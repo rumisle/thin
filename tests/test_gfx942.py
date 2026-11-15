@@ -1225,3 +1225,72 @@ def test_gfx942_dsl_high_level_mfma_agpr_and_vgpr(tmp_path):
             assert acc_rdna.file == "v" and acc_rdna.width == 8
     finally:
         thin.use_store(before_s)
+
+
+def test_gfx942_pass_aware_mfma_hazards() -> None:
+    """Compiled gfx942 kernels insert exact pass-count-aware MFMA wait states matching llc."""
+    import thin
+    from thin.target import targeting
+
+    before_s = thin.use_store(None)
+    try:
+        with targeting("gfx942"):
+
+            def make_hazard_probe(form: str, src_words: int):
+                from thin import KernelDef
+                from thin.dsl import Args, O, ptr
+
+                def body(b, k):
+                    V = b.v  # noqa: N806
+                    a_ptr, b_ptr, out_ptr = k.load()
+                    lane = V.u32(k.tid, name="lane")
+                    a0 = V.u32(n=src_words) if src_words > 1 else V.u32()
+                    b0 = V.u32(n=src_words) if src_words > 1 else V.u32()
+                    a1 = V.u32(n=src_words) if src_words > 1 else V.u32()
+                    b1 = V.u32(n=src_words) if src_words > 1 else V.u32()
+                    b.emit(O.global_load(a0, V.u32(lane * (4 * src_words)), a_ptr))
+                    b.emit(O.global_load(b0, V.u32(lane * (4 * src_words)), b_ptr))
+                    b.emit(O.global_load(a1, V.u32(lane * (4 * src_words)), a_ptr, offset=256))
+                    b.emit(O.global_load(b1, V.u32(lane * (4 * src_words)), b_ptr, offset=256))
+                    b.wait(a0, b0, a1, b1, comment="ready")
+                    acc = b.mfma(form, a0, b0, 0, acc="a")
+                    b.mfma(form, a1, b1, acc, dst=acc)
+                    v_out = b.read_acc(acc)
+                    b.emit(O.global_store(V.u32(lane * 4), v_out[0], out_ptr))
+
+                return KernelDef(
+                    f"hz_{form}",
+                    Args(a=ptr, b=ptr, out=ptr),
+                    body,
+                    wgsize=64,
+                    max_grid=(1,),
+                )
+
+            def body_ins(asm: str) -> list[str]:
+                return [
+                    ln.strip().split("//")[0].split(";")[0].strip()
+                    for ln in asm.splitlines()
+                    if ln.startswith("\t") and not ln.strip().startswith((".", ";", "//"))
+                ]
+
+            def check_probe(form: str, src_words: int, expected_tail: list[str]) -> None:
+                kern = thin.compile(make_hazard_probe, form=form, src_words=src_words)
+                ins = body_ins(kern.asm)
+                mfmas = [i for i, ln in enumerate(ins) if ln.startswith(f"v_mfma_{form}")]
+                assert len(mfmas) == 2
+                # Same-op full-register accumulation takes 0 wait states
+                assert ins[mfmas[0] + 1 : mfmas[1]] == []
+                first_read = next(
+                    i
+                    for i in range(mfmas[1] + 1, len(ins))
+                    if ins[i].startswith("v_accvgpr_read_b32")
+                )
+                assert ins[mfmas[1] + 1 : first_read] == expected_tail
+
+            # 4-pass XDL -> `s_nop 6` (7 states); 8-pass XDL -> `s_nop 10` (11 states);
+            # 16-pass SMFMA -> chunked `s_nop 15` + `s_nop 1` (18 states)
+            check_probe("f32_16x16x16_f16", 2, ["s_nop 6"])
+            check_probe("f32_32x32x8_f16", 2, ["s_nop 10"])
+            check_probe("f32_32x32x2_f32", 1, ["s_nop 15", "s_nop 1"])
+    finally:
+        thin.use_store(before_s)
