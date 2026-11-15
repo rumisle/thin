@@ -70,9 +70,11 @@ report wrong coordinates, missing or repeated partial sums and invalid stores.
 It does not establish numerical accuracy, arbitrary epilogue equivalence,
 complete K coverage across every control-flow path or correctness under every
 concurrent schedule. A coordinate/provenance match is not an algebraic proof.
-The current target has no wired GEMM matrix form for WMMA: asking the checker
-to validate that event gives an explicit limit instead of claiming success.
-Abstract matrix-form tests exercise the checker independently of execution.
+Dense `MatrixForm` shapes on `gfx942` (MFMA over AGPR/VGPR accumulators,
+including inputs staged via VMEM-to-LDS DMA) wire directly into the checker;
+forms without a wired GEMM shape model (such as `gfx1201` WMMA or sparse
+`v_smfmac_*`) raise an explicit `EmuLimit` instead of claiming success.
+Abstract matrix-form tests also exercise the checker independently of execution.
 
 MX scale factors, scale tables, nibble layouts and pending scales are not
 implemented. Unsupported machine operations and checker events must produce
