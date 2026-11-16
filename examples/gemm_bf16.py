@@ -1,18 +1,19 @@
 """High-performance CDNA 3 (gfx942 / MI300X) square BF16 GEMM (`C = A @ B`) in thin.
 
-Architecture (`v10` — 304-CU Hardware-OOB Tiles + Direct-to-VGPR `B` + `BK=64` Rolling FIFO):
-1. **304-CU Quantization-Matched Tiles (`BM x BN`, e.g. `112x512`, `224x256`)**:
+Architecture (`v12` — 304-CU Quantization-Matched Tiles + Hybrid `AGPR+VGPR` + `DTV_B` FIFO):
+1. **304-CU Wave-Quantization-Matched Tiles (`64x256`, `112x512`, `144x512`, `160x512`)**:
    - Uses CDNA 3 buffer descriptor (`SRD`) hardware OOB clamping on outer dimension `M` of `A`/`C`
-     to match `304 = 16 x 19` CUs (`296` or `304` WGs) with zero predication and zero Stream-K cost.
-   - 8-XCD chunked `pid` remapping keeps tile neighborhoods inside each XCD's private 4 MiB L2.
+     to match `304 = 16 x 19` CUs (`256 / 296 / 912 / 3296` WGs) with zero inner-loop predication.
+   - Per-304-CU-wave 8-XCD remap (`WGMXCCG = 304`) + exact non-power-of-two `GROUP_M` (`6, 8, 12`)
+     via magic-multiply scalar division keeps concurrent tile blocks inside MI300X's 4 MiB XCD L2
+     and 256 MiB MALL Infinity Cache (`80%–83%` L2 hit rate across `2048..16384`).
+   - Hybrid `AGPR + Arch-VGPR` accumulators (`a[0:255]` + overflow `v` up to `80` `16x16` tiles).
 2. **Direct-to-VGPR `B` (`DTV_B=True`) + Double-Buffered `LDS_A` (`BK = 64`)**:
-   - Each wave owns disjoint output columns (`WN in {64, 128}`), streaming `B` directly from L2/HBM
-     into a 16-slot rolling VGPR ring (`4,096` XDL cycles of latency hiding) with `LDS_B = 0`,
-     overlapped double-buffered `v_perm_b32` `B` transpose, and 1 `s_barrier` per `4,096` cycles.
-   - Zero-bubble prologue issues stage-0 `A` alongside the 20-load `B`/`A` ring (`vmcnt(20)`).
-   - `ds_read_b128` dual-substep `A` reads with zero 32-bank conflicts and zero `s_nop` hazards.
-   - `VWN` (`col = (NTILES)*i_lane + nt`) accumulator layout gives unmasked `buffer_store_dwordx2` /
-     `buffer_store_dwordx4` coalesced stores in the epilogue with optional `nt=True` MALL bypass.
+   - Each wave (`WM_WAVES=1, WN_WAVES=4`) owns disjoint output columns (`WN in {64, 128}`),
+     streaming `B` directly from L2/MALL into a sliding `PGR=2` VGPR ring with overlapped
+     `v_perm_b32` in-lane transpose, precomputed multi-row `voffset`s, folded wave LDS offsets,
+     `ds_read_b128` dual-substep `A` reads (`0` LDS bank conflicts), and 1 `s_barrier` per `BK=64`.
+   - Coalesced unmasked `buffer_store_dwordx2` / `buffer_store_dwordx4 ... nt` RNE BF16 epilogue.
 """
 
 from __future__ import annotations
@@ -135,6 +136,7 @@ def build_gemm_bf16(
     SK_GRID: int = 0,  # noqa: N803
     SPLIT_K: int = 1,  # noqa: N803
     FORCE_1WG_CU: bool = False,  # noqa: N803
+    FORCE_2WG_CU: bool = False,  # noqa: N803
 ) -> KernelDef:
     """Builds a specialized CDNA 3 BF16 GEMM kernel (`C[M, N] = A[M, K] @ B[K, N]`, bf16 out)."""
     if N is None:
@@ -151,16 +153,22 @@ def build_gemm_bf16(
     MTILES = WM // 16  # noqa: N806
     NTILES = WN // 16  # noqa: N806
 
-    assert NWAVES == 4, "Schedule uses 4 waves/WG (wgsize=256)"
+    assert NWAVES in (4, 8), "Schedule uses 4 or 8 waves/WG (wgsize=256 or 512)"
     assert WN in (32, 64, 128) and NTILES in (2, 4, 8), (WN, NTILES)
     assert 2 <= MTILES <= 16 and MTILES * NTILES <= 80, (MTILES, NTILES)
     assert BN in (128, 256, 512) and N % BN == 0, (N, BN)
     assert SPLIT_K in (1, 2, 4) and not (SK_GRID > 0 and SPLIT_K > 1), (SK_GRID, SPLIT_K)
     assert K % (128 * SPLIT_K) == 0 and (K // SPLIT_K) >= 128, (K, SPLIT_K)
     if not DTV_B:
-        assert BN == 128 and SK_GRID == 0 and SPLIT_K == 1, (BN, SK_GRID, SPLIT_K)
+        assert NWAVES == 4 and BN == 128 and SK_GRID == 0 and SPLIT_K == 1, (
+            NWAVES,
+            BN,
+            SK_GRID,
+            SPLIT_K,
+        )
 
-    a_alloc_rows = ((BM + 31) // 32) * 32
+    row_align = 8 * NWAVES
+    a_alloc_rows = ((BM + row_align - 1) // row_align) * row_align
     a_stage_bytes = a_alloc_rows * 128
     if not DTV_B:
         assert a_stage_bytes <= 16384, (BM, a_stage_bytes)
@@ -244,6 +252,9 @@ def build_gemm_bf16(
             lds_b1 = lds.region("lds_b1", nbytes=b_stage_bytes, align=16)
         elif FORCE_1WG_CU and 2 * a_stage_bytes <= 32768:
             lds.region("lds_occ_pad", nbytes=33024 - 2 * a_stage_bytes, align=16)
+            lds_b0 = lds_b1 = None
+        elif FORCE_2WG_CU and 2 * a_stage_bytes < 24576:
+            lds.region("lds_occ_pad2", nbytes=24576 - 2 * a_stage_bytes, align=16)
             lds_b0 = lds_b1 = None
         else:
             lds_b0 = lds_b1 = None
@@ -336,9 +347,13 @@ def build_gemm_bf16(
             total_sub_tiles = MTILES * NTILES
             agprs_per_wave = min(64, total_sub_tiles) * 4
             split_fa1 = False
-            b_slots = 8 if total_sub_tiles > 72 else 16
-            overlap_b_perm = (MTILES >= 4) and not (
-                not FORCE_1WG_CU and a_stage_bytes <= 16384 and 96 <= agprs_per_wave <= 128
+            b_slots = 8 if (total_sub_tiles > 72 or NWAVES == 8) else 16
+            overlap_b_perm = (
+                (NWAVES == 4)
+                and (MTILES >= 4)
+                and not (
+                    not FORCE_1WG_CU and a_stage_bytes <= 16384 and 96 <= agprs_per_wave <= 128
+                )
             )
 
             b_dwords = NTILES // 2
@@ -1444,7 +1459,7 @@ def build_gemm_bf16(
         sk_tag = f"spk{SPLIT_K}"
     else:
         sk_tag = "dp"
-    occ_tag = "_occ1" if FORCE_1WG_CU else ""
+    occ_tag = "_occ1" if FORCE_1WG_CU else ("_occ2" if FORCE_2WG_CU else "")
     dtv_tag = "" if DTV_B else "_ldsb"
     glc_tag = "glc1" if GLC else ("nt1" if NT_C else "glc0")
     name = (
