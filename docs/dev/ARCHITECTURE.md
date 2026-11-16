@@ -96,11 +96,11 @@ process-scoped tables with a scoped fresh-table context for tests.
 
 The emulator is a functional model with selected counters, not a cycle-level
 GPU simulator. Its numerical routines, wave32 WMMA model (`gfx1201`, fitted to
-GPU measurements) and wave64 MFMA / sparse SMFMAC model (`gfx942`, including
-AGPR/VGPR accumulators, FNUZ FP8/BF8, VMEM-to-LDS DMA, GFX9 DPP controls,
-packed `v_pk_*_f32` ops and 32-bank LDS conflict tracking; XDLOP multi-term
-rounding marked `provisional` pending MI300X measurement) are tested against ISA
-specifications, AMD Matrix Calculator and LLVM MC/codegen. A successful run
+RX 9070 XT measurements) and wave64 MFMA / sparse SMFMAC model (`gfx942`,
+fitted to Instinct MI300X measurements across AGPR/VGPR accumulators, FNUZ
+FP8/BF8, VMEM-to-LDS DMA, GFX9 DPP controls, packed `v_pk_*_f32` ops and
+32-bank LDS conflict tracking) are tested against ISA specifications, AMD
+Matrix Calculator, LLVM MC/codegen and GPU hardware. A successful run
 does not prove a kernel race-free on all hardware schedules. Read
 [emulator.md](emulator.md) before treating a diagnostic as a proof.
 

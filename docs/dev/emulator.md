@@ -45,10 +45,14 @@ operation is used only where its behavior matches the implemented instruction.
 Hardware tests include payload-heavy NaNs, cancellation, midpoints and dense
 transcendental sweeps. The `gfx1201` WMMA dot model incorporates measured summation and rounding
 behavior (some bf8 random cases still disagree; this is a documented model
-limit, not a license to accept a wrong output). On `gfx942`, integer and `f64`
-MFMA forms and `K = 1` `f32` SGEMM forms are exact; multi-term XDLOP dot
-summation and `xf32` input mantissa truncation follow the CDNA 3 ISA
-specification (`MatrixForm.provisional == True`) pending MI300X measurement.
+limit, not a license to accept a wrong output). On `gfx942` (measured on an
+Instinct MI300X), integer and `f64` DGEMM forms, sequential single-rounded
+`f32` SGEMM forms (including NaN payload propagation), `xf32` bitwise mantissa
+truncation (`raw & 0xFFFF_E000`) and the 128-bit grouped XDLOP dot model (`f16`,
+`bf16`, `xf32`, `fp8`/`bf8`, dense and sparse `v_smfmac_*`, with canonical
+`0xFFC0_0000` NaN output) match hardware bit for bit across the hardware suite
+(extreme wide-exponent `fp8`/`bf8` randoms remain a documented model limit, as
+on `gfx1201`).
 
 ## Provenance
 
