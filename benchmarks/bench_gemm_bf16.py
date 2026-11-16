@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import re
 import subprocess
 import threading
@@ -38,9 +39,21 @@ def sample_smi_once() -> dict:
     }
 
 
-def time_events(fn, warmup: int = 25, iters: int = 60) -> tuple[float, float, float]:
+def time_events(
+    fn, warmup: int = 25, iters: int = 60, min_warmup_ms: float = 30.0
+) -> tuple[float, float, float]:
     """Returns `(median_ms, p10_ms, p90_ms)` using per-iteration HIP events."""
-    for _ in range(warmup):
+    probe_s = torch.cuda.Event(enable_timing=True)
+    probe_e = torch.cuda.Event(enable_timing=True)
+    fn()
+    probe_s.record()
+    for _ in range(4):
+        fn()
+    probe_e.record()
+    torch.cuda.synchronize()
+    est_ms = max(0.005, probe_s.elapsed_time(probe_e) / 4.0)
+    eff_warmup = max(warmup, math.ceil(min_warmup_ms / est_ms))
+    for _ in range(eff_warmup):
         fn()
     torch.cuda.synchronize()
     starts = [torch.cuda.Event(enable_timing=True) for _ in range(iters)]
@@ -53,6 +66,33 @@ def time_events(fn, warmup: int = 25, iters: int = 60) -> tuple[float, float, fl
     ms = sorted(s.elapsed_time(e) for s, e in zip(starts, ends, strict=True))
     med = ms[iters // 2] if iters % 2 == 1 else 0.5 * (ms[iters // 2 - 1] + ms[iters // 2])
     return float(med), float(ms[iters // 10]), float(ms[(iters * 9) // 10])
+
+
+def measure_sustained_telemetry(fn, duration_s: float = 0.65) -> tuple[float | None, float | None]:
+    """Measures sustained `SOCKET_POWER` (W) and `GFX_CLK` (MHz) outside timed HIP events."""
+    samples: list[dict] = []
+    stop = [False]
+
+    def sampler():
+        time.sleep(0.12)
+        while not stop[0]:
+            with contextlib.suppress(Exception):
+                samples.append(sample_smi_once())
+            time.sleep(0.12)
+
+    th = threading.Thread(target=sampler, daemon=True)
+    th.start()
+    t0 = time.perf_counter()
+    while (time.perf_counter() - t0) < duration_s:
+        for _ in range(8):
+            fn()
+        torch.cuda.synchronize()
+    stop[0] = True
+    th.join(timeout=2.0)
+    active = [s for s in samples if s.get("power_w") and s["power_w"] > 220]
+    pwr = round(float(np.mean([s["power_w"] for s in active])), 1) if active else None
+    clk = round(float(np.mean([s["gfx_mean_mhz"] for s in active])), 1) if active else None
+    return pwr, clk
 
 
 def benchmark_config(
@@ -114,30 +154,16 @@ def benchmark_config(
     if flags is not None:
         assert int(flags.abs().max().item()) == 0
 
-    samples: list[dict] = []
-    stop = [False]
-
-    def sampler():
-        while not stop[0]:
-            with contextlib.suppress(Exception):
-                samples.append(sample_smi_once())
-            time.sleep(0.2)
-
-    th = threading.Thread(target=sampler, daemon=True)
-    th.start()
     med_ms, p10_ms, p90_ms = time_events(bound.run, warmup=warmup, iters=iters)
-    stop[0] = True
-    th.join(timeout=2.0)
 
     if flags is not None:
         assert int(flags.abs().max().item()) == 0
     assert torch.allclose(c.float(), ref.float(), rtol=2e-2, atol=2e-2)
 
+    pwr, clk = measure_sustained_telemetry(bound.run)
+
     tflops = (2.0 * (m**3) / (med_ms * 1e-3)) / 1e12
     hip_best = TUNED_HIPBLASLT_TFLOPS.get(m, 0.0)
-    active = [s for s in samples if s.get("power_w") and s["power_w"] > 250]
-    pwr = round(float(np.mean([s["power_w"] for s in active])), 1) if active else None
-    clk = round(float(np.mean([s["gfx_mean_mhz"] for s in active])), 1) if active else None
     return {
         "size": m,
         "name": kern.name,

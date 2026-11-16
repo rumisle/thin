@@ -73,14 +73,15 @@ def default_gemm_config(M: int) -> dict:  # noqa: N803
     """Returns the best GPU-verified MI300X (`gfx942`) tile config for square size `M`."""
     if M <= 2048:
         return {
-            "BM": 112,
-            "BN": 128,
+            "BM": 64,
+            "BN": 256,
             "WM_WAVES": 1,
             "WN_WAVES": 4,
-            "GROUP_M": 6,
+            "GROUP_M": 8,
             "XCD_REMAP": True,
             "DTV_B": True,
             "FORCE_1WG_CU": True,
+            "NT_C": True,
         }
     if M <= 4096:
         return {
@@ -88,10 +89,10 @@ def default_gemm_config(M: int) -> dict:  # noqa: N803
             "BN": 512,
             "WM_WAVES": 1,
             "WN_WAVES": 4,
-            "GROUP_M": 8,
+            "GROUP_M": 6,
             "XCD_REMAP": True,
             "DTV_B": True,
-            "NT_C": False,
+            "NT_C": True,
         }
     if M <= 8192:
         return {
@@ -99,7 +100,7 @@ def default_gemm_config(M: int) -> dict:  # noqa: N803
             "BN": 512,
             "WM_WAVES": 1,
             "WN_WAVES": 4,
-            "GROUP_M": 8,
+            "GROUP_M": 6,
             "XCD_REMAP": True,
             "DTV_B": True,
             "NT_C": True,
@@ -156,14 +157,18 @@ def build_gemm_bf16(
     assert BN in (128, 256, 512) and N % BN == 0, (N, BN)
     assert SPLIT_K in (1, 2, 4) and not (SK_GRID > 0 and SPLIT_K > 1), (SK_GRID, SPLIT_K)
     assert K % (128 * SPLIT_K) == 0 and (K // SPLIT_K) >= 128, (K, SPLIT_K)
-    assert DTV_B, "Schedule uses Direct-to-VGPR B"
+    if not DTV_B:
+        assert BN == 128 and SK_GRID == 0 and SPLIT_K == 1, (BN, SK_GRID, SPLIT_K)
 
     a_alloc_rows = ((BM + 31) // 32) * 32
     a_stage_bytes = a_alloc_rows * 128
+    if not DTV_B:
+        assert a_stage_bytes <= 16384, (BM, a_stage_bytes)
     a_wave_bytes = a_stage_bytes // NWAVES
     a_wave_rows = a_alloc_rows // NWAVES
     a_loads = a_wave_bytes // 1024
     b_row_bytes = BN * 2
+    b_stage_bytes = 16384 if not DTV_B else 0
 
     grid_m = (M + BM - 1) // BM
     grid_n = N // BN
@@ -234,16 +239,31 @@ def build_gemm_bf16(
         lds = b.lds()
         lds_a0 = lds.region("lds_a0", nbytes=a_stage_bytes, align=16)
         lds_a1 = lds.region("lds_a1", nbytes=a_stage_bytes, align=16)
-        if FORCE_1WG_CU and 2 * a_stage_bytes <= 32768:
+        if not DTV_B:
+            lds_b0 = lds.region("lds_b0", nbytes=b_stage_bytes, align=16)
+            lds_b1 = lds.region("lds_b1", nbytes=b_stage_bytes, align=16)
+        elif FORCE_1WG_CU and 2 * a_stage_bytes <= 32768:
             lds.region("lds_occ_pad", nbytes=33024 - 2 * a_stage_bytes, align=16)
+            lds_b0 = lds_b1 = None
+        else:
+            lds_b0 = lds_b1 = None
 
         m0_wave_a = S.u32(wave * a_wave_bytes, name="m0_wave_a")
         u_a = V.u32(lane & 7, name="u_a")
         r8_a = V.u32(lane >> 3, name="r8_a")
-        voff_a = V.u32(r8_a * stride_a + (u_a << 4), name="voff_a")
+        voff_a_base = V.u32(r8_a * stride_a + (u_a << 4), name="voff_a0")
+        voff_a_r = [voff_a_base] + [
+            V.u32(voff_a_base + i * 8 * stride_a, name=f"voff_a{i}") for i in range(1, a_loads)
+        ]
 
-        wr_a = V.u32((r8_a << 7) + ((u_a ^ r8_a) << 4), name="wr_a")
-        b.assume(wr_a, lo=0, hi=1008, why="within 1 KiB block of wave's LDS_A slice")
+        wr_a_local = V.u32((r8_a << 7) + ((u_a ^ r8_a) << 4), name="wr_a_loc")
+        wr_a_wave = V.u32(wr_a_local + m0_wave_a, name="wr_a")
+        b.assume(
+            wr_a_wave,
+            lo=0,
+            hi=a_stage_bytes - 1024 + 1008,
+            why="wave slice + 1 KiB block offset within LDS_A stage",
+        )
 
         i_low3 = V.u32(i_lane & 7, name="i_low3")
         wm_a_off = S.u32(wave_m * (WM * 128), name="wm_a_off")
@@ -256,8 +276,6 @@ def build_gemm_bf16(
 
         s_sel_lo = S.u32(0x0504_0100, name="s_sel_lo")
         s_sel_hi = S.u32(0x0706_0302, name="s_sel_hi")
-        a_step_bytes = 8 * stride_a
-        a_wrap_sub_bytes = (a_loads - 1) * 8 * stride_a - 128
 
         out_words = NTILES // 2
         c_lane_shift = 2 if out_words == 1 else (3 if out_words == 2 else 4)
@@ -325,31 +343,33 @@ def build_gemm_bf16(
 
             b_dwords = NTILES // 2
             b_lane_shift = 2 if b_dwords == 1 else (3 if b_dwords == 2 else 4)
-            voff_b_dtv = V.u32(
-                (g_lane * 8) * stride_b + (i_lane << b_lane_shift), name="voff_b_dtv"
+            voff_b_dtv0 = V.u32(
+                (g_lane * 8) * stride_b + (i_lane << b_lane_shift), name="voff_b_dtv0"
             )
+            voff_b_dtv_r = [voff_b_dtv0] + [
+                V.u32(voff_b_dtv0 + j * stride_b, name=f"voff_b_dtv{j}") for j in range(1, 4)
+            ]
             gb_dtv = [
                 (V.u32(name=f"gbd_{i}") if b_dwords == 1 else V.u32(n=b_dwords, name=f"gbd_{i}"))
                 for i in range(b_slots)
             ]
 
             def issue_a_into(dst_vec, idx: int):
-                b.emit(O.buffer_load(dst_vec, voff_a, rsrc_a, soff_a, sc0=GLC))
-                if idx < a_loads - 1:
-                    b.emit(O.op("s_add_u32", soff_a, soff_a, a_step_bytes))
-                else:
-                    b.emit(O.op("s_sub_u32", soff_a, soff_a, a_wrap_sub_bytes))
+                b.emit(O.buffer_load(dst_vec, voff_a_r[idx], rsrc_a, soff_a, sc0=GLC))
+                if idx == a_loads - 1:
+                    b.emit(O.op("s_add_u32", soff_a, soff_a, 128))
 
             def issue_one_a_load(idx: int):
                 issue_a_into(ga[idx], idx)
 
             def issue_one_b_dtv(idx: int):
                 slot = idx & (b_slots - 1)
-                b.emit(O.buffer_load(gb_dtv[slot], voff_b_dtv, rsrc_b, soff_b, sc0=GLC))
-                if idx in (7, 15):
-                    b.emit(O.op("s_add_u32", soff_b, soff_b, 25 * stride_b))
-                else:
-                    b.emit(O.op("s_add_u32", soff_b, soff_b, stride_b))
+                sub = idx & 3
+                b.emit(O.buffer_load(gb_dtv[slot], voff_b_dtv_r[sub], rsrc_b, soff_b, sc0=GLC))
+                if idx in (3, 11):
+                    b.emit(O.op("s_add_u32", soff_b, soff_b, 4 * stride_b))
+                elif idx in (7, 15):
+                    b.emit(O.op("s_add_u32", soff_b, soff_b, 28 * stride_b))
 
             def make_transpose_b_thunks(dst_fb, src_rb):
                 if b_dwords == 1:
@@ -436,7 +456,7 @@ def build_gemm_bf16(
 
                     def _sa(a_i=ai):
                         b.wait(ga[a_i], comment=f"ga slot {a_i}")
-                        b.emit(O.ds_write(lds_a_dst + m0_wave_a + wr_a, ga[a_i], offset=a_i * 1024))
+                        b.emit(O.ds_write(lds_a_dst + wr_a_wave, ga[a_i], offset=a_i * 1024))
                         if reload_a:
                             issue_one_a_load(a_i)
 
@@ -469,7 +489,7 @@ def build_gemm_bf16(
 
             b.wait(*ga_pro, comment="pro stage0 A overlapped")
             for i in range(a_loads):
-                b.emit(O.ds_write(lds_a0 + m0_wave_a + wr_a, ga_pro[i], offset=i * 1024))
+                b.emit(O.ds_write(lds_a0 + wr_a_wave, ga_pro[i], offset=i * 1024))
             del ga_pro
 
             # Allocate `fa0/fa1/fb_cur/fb_alt` AFTER `ga_pro` dies so `ga_pro` adds 0 peak VGPRs!
@@ -650,6 +670,248 @@ def build_gemm_bf16(
 
             run_dtv_stage(lds_a0, lds_a1, has_next=True, has_next2_a=False, tag="penult")
             run_dtv_stage(lds_a1, None, has_next=False, has_next2_a=False, tag="final")
+            return accs
+
+        def emit_lds_ab_tile_compute(soff_a, soff_b, n_pairs_int: int):
+            """Double-buffered `LDS_A` + pre-transposed `LDS_B` (`64 KiB` LDS, 1 barrier/stage)."""
+            accs = [
+                [
+                    b.mfma_acc(
+                        "f32_16x16x16_bf16",
+                        init=0,
+                        acc="a" if (mt * NTILES + nt) < 64 else "v",
+                        name=f"acc_{mt}_{nt}",
+                    )
+                    for nt in range(NTILES)
+                ]
+                for mt in range(MTILES)
+            ]
+            b_vecs = NTILES // 2
+            m0_wave_b = S.u32(wave * 4096, name="m0_wave_b")
+            wr_b_wave = []
+            for p in range(4):
+                cp_w = V.u32((i_lane << 2) + p, name=f"cpw_{p}")
+                cp_ws = V.u32((cp_w >> 3) & 3, name=f"cpws_{p}")
+                cp_wp = V.u32(cp_w ^ cp_ws, name=f"cpwp_{p}")
+                wrb_l = V.u32((g_lane << 10) + (cp_wp << 4), name=f"wrbl_{p}")
+                wrb_w = V.u32(wrb_l + m0_wave_b, name=f"wrb_{p}")
+                b.assume(wrb_w, lo=0, hi=16368, why="within 16 KiB LDS_B stage")
+                wr_b_wave.append(wrb_w)
+
+            rd_b = []
+            for e in range(b_vecs):
+                cp_r = V.u32(b_vecs * ((wave_n << 4) + i_lane) + e, name=f"cpr_{e}")
+                cp_rs = V.u32((cp_r >> 3) & 3, name=f"cprs_{e}")
+                cp_rp = V.u32(cp_r ^ cp_rs, name=f"cprp_{e}")
+                rdb_e = V.u32((g_lane << 10) + (cp_rp << 4), name=f"rdb_{e}")
+                b.assume(rdb_e, lo=0, hi=4080, why="within 4 KiB substep of LDS_B")
+                rd_b.append(rdb_e)
+
+            voff_bl0 = V.u32((g_lane * 8) * stride_b + (i_lane << 4), name="voff_bl0")
+            voff_b_lds_r = [voff_bl0] + [
+                V.u32(voff_bl0 + j * stride_b, name=f"voff_bl{j}") for j in range(1, 4)
+            ]
+
+            ga = [V.u32(n=4, name=f"ga{i}") for i in range(a_loads)]
+            gb = [V.u32(n=4, name=f"gb{j}") for j in range(4)]
+
+            def issue_a_into(dst_vec, idx: int):
+                b.emit(O.buffer_load(dst_vec, voff_a_r[idx], rsrc_a, soff_a, sc0=GLC))
+                if idx == a_loads - 1:
+                    b.emit(O.op("s_add_u32", soff_a, soff_a, 128))
+
+            def issue_b_all_into(dst_gb):
+                for j in range(4):
+                    b.emit(O.buffer_load(dst_gb[j], voff_b_lds_r[j], rsrc_b, soff_b, sc0=GLC))
+                b.emit(O.op("s_add_u32", soff_b, soff_b, 64 * stride_b))
+
+            def pack_and_write_b_col(lds_b_dst, src_gb, dst_tb, p: int):
+                b.emit(O.op("v_perm_b32", dst_tb[0], src_gb[1][p], src_gb[0][p], s_sel_lo))
+                b.emit(O.op("v_perm_b32", dst_tb[1], src_gb[3][p], src_gb[2][p], s_sel_lo))
+                b.emit(O.op("v_perm_b32", dst_tb[2], src_gb[1][p], src_gb[0][p], s_sel_hi))
+                b.emit(O.op("v_perm_b32", dst_tb[3], src_gb[3][p], src_gb[2][p], s_sel_hi))
+                b.emit(O.ds_write(lds_b_dst + wr_b_wave[p], dst_tb))
+
+            # Zero-bubble prologue: overlap stage-0 and stage-1 A+B global loads (`16 x dwordx4`)
+            ga_pro = [V.u32(n=4, name=f"gap_{i}") for i in range(a_loads)]
+            gb_pro = [V.u32(n=4, name=f"gbp_{j}") for j in range(4)]
+            for i in range(a_loads):
+                issue_a_into(ga_pro[i], i)
+            issue_b_all_into(gb_pro)
+            for i in range(a_loads):
+                issue_a_into(ga[i], i)
+            issue_b_all_into(gb)
+
+            b.wait(*ga_pro, comment="pro stage0 A")
+            for i in range(a_loads):
+                b.emit(O.ds_write(lds_a0 + wr_a_wave, ga_pro[i], offset=i * 1024))
+            del ga_pro
+
+            tb = [V.u32(n=4, name=f"tb_{p}") for p in range(4)]
+            b.wait(*gb_pro, comment="pro stage0 B")
+            for p in range(4):
+                pack_and_write_b_col(lds_b0, gb_pro, tb[p], p)
+            del gb_pro
+
+            fa0 = [V.u32(n=4, name=f"fa0_{mt}") for mt in range(MTILES)]
+            fa1 = [V.u32(n=4, name=f"fa1_{mt}") for mt in range(MTILES)]
+            fb_even = [V.u32(n=4, name=f"fbe_{e}") for e in range(b_vecs)]
+            fb_odd = [V.u32(n=4, name=f"fbo_{e}") for e in range(b_vecs)]
+
+            def make_ds_read_a_thunks(lds_a_src, dst_fa, s_half: int):
+                return [
+                    lambda m_i=mt: b.emit(
+                        O.ds_read(dst_fa[m_i], lds_a_src + rd_a[s_half], offset=m_i * 2048)
+                    )
+                    for mt in range(MTILES)
+                ]
+
+            def make_ds_read_b_thunks(lds_b_src, dst_fb, k_sub: int):
+                return [
+                    lambda e_i=e: b.emit(
+                        O.ds_read(dst_fb[e_i], lds_b_src + rd_b[e_i], offset=k_sub * 4096)
+                    )
+                    for e in range(b_vecs)
+                ]
+
+            def make_mfma_thunks(src_fa, hi_half: int, src_fb):
+                sl_a = slice(2, 4) if hi_half else slice(0, 2)
+                return [
+                    lambda m_i=mt, n_i=nt: b.emit(
+                        O.mfma(
+                            "f32_16x16x16_bf16",
+                            accs[m_i][n_i],
+                            src_fa[m_i][sl_a],
+                            src_fb[n_i >> 1][2:4] if (n_i & 1) else src_fb[n_i >> 1][0:2],
+                            accs[m_i][n_i],
+                        )
+                    )
+                    for mt in range(MTILES)
+                    for nt in range(NTILES)
+                ]
+
+            b.wait(lds_a0, lds_b0, comment="pro lds ready")
+            b.barrier("pro sync")
+            for fn in make_ds_read_b_thunks(lds_b0, fb_even, 0):
+                fn()
+            for fn in make_ds_read_a_thunks(lds_a0, fa0, 0):
+                fn()
+
+            def run_lds_ab_stage(
+                lds_a_curr,
+                lds_b_curr,
+                lds_a_next,
+                lds_b_next,
+                *,
+                has_next: bool,
+                has_next2: bool,
+                tag: str,
+            ):
+                b.wait(fa0[0], *fb_even, comment=f"{tag} k0 ready")
+                mfmas_0 = make_mfma_thunks(fa0, 0, fb_even)
+                for fn in mfmas_0[:NTILES]:
+                    fn()
+                if MTILES > 1:
+                    b.wait(fa0[1], comment=f"{tag} fa0_1")
+                for fn in mfmas_0[NTILES : 2 * NTILES]:
+                    fn()
+                if MTILES > 2:
+                    b.wait(*fa0[2:], comment=f"{tag} fa0 rest")
+
+                a_thunks = []
+                if has_next:
+                    for ai in range(a_loads):
+
+                        def _sa(a_i=ai):
+                            if a_i == 0:
+                                b.wait(*ga, comment=f"{tag} ga ready")
+                            b.emit(O.ds_write(lds_a_next + wr_a_wave, ga[a_i], offset=a_i * 1024))
+                            if has_next2 and a_i == a_loads - 1:
+                                for r_i in range(a_loads):
+                                    issue_a_into(ga[r_i], r_i)
+
+                        a_thunks.append(_sa)
+
+                side_0 = (
+                    make_ds_read_b_thunks(lds_b_curr, fb_odd, 1)
+                    + make_ds_read_a_thunks(lds_a_curr, fa1, 1)
+                    + a_thunks
+                )
+                _run_interleaved(mfmas_0[2 * NTILES :], side_0)
+
+                b.wait(*fb_odd, comment=f"{tag} k1 fb_odd")
+                mfmas_1 = make_mfma_thunks(fa0, 1, fb_odd)
+                b_thunks = []
+                if has_next:
+                    for pi in range(4):
+
+                        def _sb(p_i=pi):
+                            if p_i == 0:
+                                b.wait(*gb, comment=f"{tag} gb ready")
+                            pack_and_write_b_col(lds_b_next, gb, tb[p_i], p_i)
+                            if has_next2 and p_i == 3:
+                                issue_b_all_into(gb)
+
+                        b_thunks.append(_sb)
+                side_1 = make_ds_read_b_thunks(lds_b_curr, fb_even, 2) + b_thunks
+                _run_interleaved(mfmas_1, side_1)
+
+                b.wait(*fa1, *fb_even, comment=f"{tag} k2 ready")
+                mfmas_2 = make_mfma_thunks(fa1, 0, fb_even)
+                head_2 = min(4, len(mfmas_2))
+                _run_interleaved(mfmas_2[:head_2], make_ds_read_b_thunks(lds_b_curr, fb_odd, 3))
+                for fn in mfmas_2[head_2:]:
+                    fn()
+
+                b.wait(*fb_odd, comment=f"{tag} k3 fb_odd")
+                mfmas_3 = make_mfma_thunks(fa1, 1, fb_odd)
+                if not has_next:
+                    for fn in mfmas_3:
+                        fn()
+                    return
+
+                head_3 = min(4, len(mfmas_3) // 3)
+                for fn in mfmas_3[:head_3]:
+                    fn()
+                b.wait(lds_a_next, lds_b_next, comment=f"{tag} next AB lds ready")
+                b.barrier(f"{tag} sync")
+                rem_3 = mfmas_3[head_3:]
+                next_k0_reads = make_ds_read_b_thunks(
+                    lds_b_next, fb_even, 0
+                ) + make_ds_read_a_thunks(lds_a_next, fa0, 0)
+                span_ds = min(len(rem_3), max(len(next_k0_reads), len(rem_3) // 2))
+                _run_interleaved(rem_3[:span_ds], next_k0_reads)
+                for fn in rem_3[span_ds:]:
+                    fn()
+
+            if n_pairs_int > 0:
+                trips = S.u32(n_pairs_int, name="trips")
+                for _ in b.loop(trips, name="k_mainloop"):
+                    run_lds_ab_stage(
+                        lds_a0,
+                        lds_b0,
+                        lds_a1,
+                        lds_b1,
+                        has_next=True,
+                        has_next2=True,
+                        tag="ping",
+                    )
+                    run_lds_ab_stage(
+                        lds_a1,
+                        lds_b1,
+                        lds_a0,
+                        lds_b0,
+                        has_next=True,
+                        has_next2=True,
+                        tag="pong",
+                    )
+
+            run_lds_ab_stage(
+                lds_a0, lds_b0, lds_a1, lds_b1, has_next=True, has_next2=False, tag="penult"
+            )
+            run_lds_ab_stage(
+                lds_a1, lds_b1, None, None, has_next=False, has_next2=False, tag="final"
+            )
             return accs
 
         if SK_GRID > 0:
@@ -1127,10 +1389,15 @@ def build_gemm_bf16(
 
             tile_m, tile_n = map_pid_to_tile(pid)
             soff_a = S.u32((tile_m * BM + wave * a_wave_rows) * stride_a, name="soff_a")
-            soff_b = S.u32(tile_n * b_row_bytes + wave_n * (WN * 2), name="soff_b")
 
-            assert K % 128 == 0, "DTV_B even BK=64 pairs"
-            accs = emit_dtv_tile_compute(soff_a, soff_b, (K // 128) - 1)
+            assert K % 128 == 0, "even BK=64 pairs"
+            if DTV_B:
+                soff_b = S.u32(tile_n * b_row_bytes + wave_n * (WN * 2), name="soff_b")
+                accs = emit_dtv_tile_compute(soff_a, soff_b, (K // 128) - 1)
+            else:
+                w_k_base = S.u32(((wave >> 1) * 32) + ((wave & 1) * 4), name="w_k_base")
+                soff_b = S.u32(w_k_base * stride_b + tile_n * b_row_bytes, name="soff_b")
+                accs = emit_lds_ab_tile_compute(soff_a, soff_b, (K // 128) - 1)
 
             rbias = V.u32(0x7FFF, name="rbias")
             v_sel_hi = V.u32(0x0706_0302, name="v_sel_hi")
@@ -1178,10 +1445,11 @@ def build_gemm_bf16(
     else:
         sk_tag = "dp"
     occ_tag = "_occ1" if FORCE_1WG_CU else ""
+    dtv_tag = "" if DTV_B else "_ldsb"
     glc_tag = "glc1" if GLC else ("nt1" if NT_C else "glc0")
     name = (
         f"gemm_bf16_{M}x{N}x{K}_t{BM}x{BN}x64_w{WM_WAVES}x{WN_WAVES}"
-        f"_g{eff_group_m}_{sk_tag}{occ_tag}_{glc_tag}"
+        f"_g{eff_group_m}_{sk_tag}{occ_tag}{dtv_tag}_{glc_tag}"
     )
     k_args = (
         Args(a=ptr, b=ptr, c=ptr, ws=ptr, flags=ptr) if ws_slots > 0 else Args(a=ptr, b=ptr, c=ptr)
