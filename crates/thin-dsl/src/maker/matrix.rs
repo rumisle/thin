@@ -179,6 +179,7 @@ fn check_vec_reg(
     arg: &Arg,
     expected_dwords: u32,
     allow_const: bool,
+    only_v: bool,
 ) -> Result<()> {
     match arg {
         Arg::Reg(r, m) => {
@@ -186,6 +187,13 @@ fn check_vec_reg(
                 return value(format!(
                     "{mnemonic}: {role} {} carries source modifiers; pass neg=[a,b,c] where supported",
                     c.repr(r)
+                ));
+            }
+            if only_v && r.file != 'v' {
+                return value(format!(
+                    "{mnemonic}: {role} {} is in the '{}' file; sparse index takes 'v' (VGPR)",
+                    c.repr(r),
+                    r.file
                 ));
             }
             if !matches!(r.file, 'a' | 'v') {
@@ -214,7 +222,8 @@ fn check_vec_reg(
         }
         Arg::Int(_) | Arg::Float(_) | Arg::Str(_) if allow_const => Ok(()),
         _ => value(format!(
-            "{mnemonic}: {role} must be a {expected_dwords}-dword 'a' or 'v' register{}",
+            "{mnemonic}: {role} must be a {expected_dwords}-dword {} register{}",
+            if only_v { "'v'" } else { "'a' or 'v'" },
             if allow_const {
                 " (or an inline constant)"
             } else {
@@ -244,37 +253,28 @@ fn build_fields(
             return value(format!("{mnemonic}: does not take cbsz or abid"));
         }
         if mf.sparse {
-            let max_cbsz = i128::from(mf.a.bits() / 4 - 1);
+            let max_abid = i128::from(mf.a.bits() / 4 - 1);
+            if !(0..=3).contains(&opts.cbsz) {
+                return value(format!(
+                    "{mnemonic}: cbsz {} out of range (0..=3)",
+                    opts.cbsz
+                ));
+            }
+            if !(0..=max_abid).contains(&opts.abid) {
+                return value(format!(
+                    "{mnemonic}: abid {} out of range (0..={max_abid})",
+                    opts.abid
+                ));
+            }
+        } else {
+            let max_cbsz = i128::from(mf.blocks.ilog2()).min(4);
             if !(0..=max_cbsz).contains(&opts.cbsz) {
                 return value(format!(
                     "{mnemonic}: cbsz {} out of range (0..={max_cbsz})",
                     opts.cbsz
                 ));
             }
-            if !(0..=max_cbsz).contains(&opts.abid) {
-                return value(format!(
-                    "{mnemonic}: abid {} out of range (0..={max_cbsz})",
-                    opts.abid
-                ));
-            }
-            if opts.cbsz != 0 && opts.abid != 0 {
-                return value(format!(
-                    "{mnemonic}: abid ({}) selects the sparse index set only when cbsz == 0",
-                    opts.abid
-                ));
-            }
-        } else {
-            if !(0..=4).contains(&opts.cbsz) {
-                return value(format!(
-                    "{mnemonic}: cbsz {} out of range (0..=4)",
-                    opts.cbsz
-                ));
-            }
-            let max_abid = if opts.cbsz == 0 {
-                0
-            } else {
-                (1i128 << opts.cbsz) - 1
-            };
+            let max_abid = (1i128 << opts.cbsz) - 1;
             if !(0..=max_abid).contains(&opts.abid) {
                 return value(format!(
                     "{mnemonic}: abid {} out of range (0..={max_abid} for cbsz={})",
@@ -334,11 +334,30 @@ pub fn mfma(
     opts: MfmaOpts,
 ) -> Result<Made> {
     let (mnemonic, mf) = resolve_mfma(c.t, form)?;
-    check_vec_reg(c, &mnemonic, "dst", &dst, mf.dwords('d'), false)?;
-    check_vec_reg(c, &mnemonic, "src0 (A)", &a, mf.dwords('a'), false)?;
-    check_vec_reg(c, &mnemonic, "src1 (B)", &b, mf.dwords('b'), false)?;
+    check_vec_reg(c, &mnemonic, "dst", &dst, mf.dwords('d'), false, false)?;
+    check_vec_reg(c, &mnemonic, "src0 (A)", &a, mf.dwords('a'), false, false)?;
+    check_vec_reg(c, &mnemonic, "src1 (B)", &b, mf.dwords('b'), false, false)?;
     let c_arg = c_in.unwrap_or_else(|| dst.clone());
-    check_vec_reg(c, &mnemonic, "src2 (C)", &c_arg, mf.dwords('c'), true)?;
+    check_vec_reg(
+        c,
+        &mnemonic,
+        "src2 (C)",
+        &c_arg,
+        mf.dwords('c'),
+        true,
+        false,
+    )?;
+    if let (Arg::Reg(rd, _), Arg::Reg(rc, _)) = (&dst, &c_arg) {
+        if rd.file != rc.file {
+            return value(format!(
+                "{mnemonic}: dst {} ('{}') and src2 (C) {} ('{}') must use the same register file ('a' or 'v')",
+                c.repr(rd),
+                rd.file,
+                c.repr(rc),
+                rc.file
+            ));
+        }
+    }
     let fields = build_fields(c.t, &mnemonic, &mf, &opts)?;
     op(c, &mnemonic, vec![dst, a, b, c_arg], fields, opts.notes)
 }
@@ -354,10 +373,26 @@ pub fn smfmac(
     opts: MfmaOpts,
 ) -> Result<Made> {
     let (mnemonic, mf) = resolve_smfmac(c.t, form)?;
-    check_vec_reg(c, &mnemonic, "dst (C/D)", &dst, mf.dwords('d'), false)?;
-    check_vec_reg(c, &mnemonic, "src0 (A)", &a, mf.dwords('a'), false)?;
-    check_vec_reg(c, &mnemonic, "src1 (B)", &b, mf.dwords('b'), false)?;
-    check_vec_reg(c, &mnemonic, "src2 (idx)", &idx, mf.dwords('k'), false)?;
+    check_vec_reg(
+        c,
+        &mnemonic,
+        "dst (C/D)",
+        &dst,
+        mf.dwords('d'),
+        false,
+        false,
+    )?;
+    check_vec_reg(c, &mnemonic, "src0 (A)", &a, mf.dwords('a'), false, false)?;
+    check_vec_reg(c, &mnemonic, "src1 (B)", &b, mf.dwords('b'), false, false)?;
+    check_vec_reg(
+        c,
+        &mnemonic,
+        "src2 (idx)",
+        &idx,
+        mf.dwords('k'),
+        false,
+        true,
+    )?;
     let fields = build_fields(c.t, &mnemonic, &mf, &opts)?;
     op(c, &mnemonic, vec![dst, a, b, idx], fields, opts.notes)
 }

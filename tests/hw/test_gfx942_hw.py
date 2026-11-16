@@ -48,8 +48,7 @@ def _both(k, grid: tuple[int, ...], args: dict, outs: list[str]) -> tuple[dict, 
     k.bind(grid, gpu_args).run()
     torch.cuda.synchronize()
     ran = {
-        n: gpu_args[n].cpu().numpy().view(args[n].dtype).reshape(args[n].shape).copy()
-        for n in outs
+        n: gpu_args[n].cpu().numpy().view(args[n].dtype).reshape(args[n].shape).copy() for n in outs
     }
     return emulated, ran
 
@@ -679,6 +678,10 @@ def test_mfma_dense_shapes_agpr_and_vgpr(shape: str, acc_file: str):
     else:
         a = rng.uniform(-2.0, 2.0, size=64 * ab_dw).astype(np.float32).view(np.uint32)
         b = rng.uniform(-2.0, 2.0, size=64 * ab_dw).astype(np.float32).view(np.uint32)
+        if shape.endswith("_xf32"):
+            # Probe bit-12 tie (`1.0 + 2^-11 = 0x3F801000`) to discriminate RTZ truncation vs RNE:
+            a[0] = np.uint32(0x3F801000)
+            b[0] = np.uint32(0x3F800000)
 
     if shape.startswith("i32_"):
         c = rng.integers(-100, 100, size=64 * cd_dw, dtype=np.int32).view(np.uint32)

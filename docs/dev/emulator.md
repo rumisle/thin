@@ -43,9 +43,12 @@ Bit-level conversions and ALU routines explicitly handle NaNs, signed zero,
 subnormals, fused rounding and destination halves. A host floating-point
 operation is used only where its behavior matches the implemented instruction.
 Hardware tests include payload-heavy NaNs, cancellation, midpoints and dense
-transcendental sweeps. The WMMA dot model incorporates measured summation and
-rounding behavior. Some bf8 random cases still disagree; this is a documented
-model limit, not a license to accept a wrong output.
+transcendental sweeps. The `gfx1201` WMMA dot model incorporates measured summation and rounding
+behavior (some bf8 random cases still disagree; this is a documented model
+limit, not a license to accept a wrong output). On `gfx942`, integer and `f64`
+MFMA forms and `K = 1` `f32` SGEMM forms are exact; multi-term XDLOP dot
+summation and `xf32` input mantissa truncation follow the CDNA 3 ISA
+specification (`MatrixForm.provisional == True`) pending MI300X measurement.
 
 ## Provenance
 

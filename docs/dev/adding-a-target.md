@@ -17,7 +17,7 @@ The definition and hooks below supply the hardware facts used by core code.
 | `counter_names` | Counter names, in the same order as `counters`. |
 | `wave` | Lanes per wave, 32 or 64: the width of lane masks, of EXEC and VCC, of the emulator's waves, and of the DSL's masks. |
 | `files` | The register files (`v`, `s`, `a`), each with its size, allocation granule and the alignment of a 64-bit or wider range. |
-| `forms` | One form per (op, arity, returning), built from the operand table by `FormRules` (below): its slots, fields, flags (including `VMEM_TO_LDS` for direct-to-LDS DMA), kind, counter, `dst_sel`, memory class and memory bytes. |
+| `forms` | One form per (op, arity, returning), built from the operand table by `FormRules` (below): its slots, fields, flags (including `LDS_MEM` for direct-to-LDS DMA), kind, counter, `dst_sel`, memory class and memory bytes. |
 | `encodings` | The mnemonics its encoder has an opcode for. |
 | `counters` | The wait counters: name, largest count, wait field, the units it counts (VMEM, DS, SMEM) and when its results land (at issue, or at the wait). The emulator maps them onto its four counters (vector loads, vector stores, LDS, scalar memory). One counter may cover several of them (`gfx942`: `vmcnt` covers loads + stores + VMEM-to-LDS DMA; `lgkmcnt` covers DS + SMEM). |
 | `waits` | The wait instructions: mnemonic, count fields, and whether the line spells them bare or by name. |
@@ -79,12 +79,12 @@ generalized the core across both architecture families:
    `v_accvgpr_write_b32`), and unified VGPR+AGPR occupancy accounting.
 2. **Matrix units & hazards**: `MatrixForm` carries `M`, `N`, `K`, `blocks`,
    `sparse`, operand types and accumulator files. `thin-emu` executes both
-   wave32 RDNA 4 WMMA and all 46 dense wave64 CDNA 3 `v_mfma_*` + 14 sparse 4:2
-   `v_smfmac_*` shapes (with `cbsz`/`abid`/`blgp` broadcasts and `f64` `neg`),
-   wires dense `MatrixForm` shapes into the GEMM provenance checker, and models
-   pass-count-aware CDNA 3 matrix/DGEMM `s_nop` wait states in `thin-passes`.
-   The DSL exposes `b.mfma`, `b.mfma_acc`, `b.smfmac`, `b.read_acc`,
-   `b.write_acc`, `O.mfma` and `O.smfmac`.
+   wave32 RDNA 4 WMMA and all 32 dense wave64 CDNA 3 `v_mfma_*` + 14 sparse 4:2
+   `v_smfmac_*` shapes (46 total, with `cbsz`/`abid`/`blgp` broadcasts and `f64`
+   `neg`), wires dense `MatrixForm` shapes into the GEMM provenance checker, and
+   models pass-count-aware CDNA 3 matrix/DGEMM `s_nop` wait states in
+   `thin-passes`. The DSL exposes `b.mfma`, `b.mfma_acc`, `b.smfmac`,
+   `b.read_acc`, `b.write_acc`, `O.mfma` and `O.smfmac`.
 3. **8-bit floats**: both OCP FP8/BF8 (`e4m3`/`e5m2` on `gfx1201`) and FNUZ
    FP8/BF8 (`e4m3fnuz`/`e5m2fnuz` on `gfx942`, `0x80` NaN, no Inf) in
    `thin-formats`, `thin.formats` and `thin-emu`.

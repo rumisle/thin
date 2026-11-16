@@ -2281,3 +2281,181 @@ def test_gfx942_hw_suite_compiles_and_emulates_cleanly():
             assert ra["counts"].tolist() == [16 * 8 * 9 // 2] * 16
     finally:
         thin.use_store(before)
+
+
+def test_gfx942_cdna3_scalar_exec_partial_and_setreg_hazards() -> None:
+    """CDNA3 Table 11 / GCNHazardRecognizer wait states on VCC, RWLane, EXEC, PartialDst, setreg."""
+    import thin
+    from thin.target import targeting
+
+    def body_ins(asm: str) -> list[str]:
+        return [
+            ln.strip().split("//")[0].split(";")[0].strip()
+            for ln in asm.splitlines()
+            if ln.startswith("\t") and not ln.strip().startswith((".", ";", "//"))
+        ]
+
+    before = thin.use_store(None)
+    try:
+        with targeting("gfx942"):
+
+            def make_hazards():
+                from thin import KernelDef
+                from thin.dsl import Args, O, ptr
+                from thin.target import PHYS
+
+                vcc = PHYS["vcc"]
+                exec_reg = PHYS["exec"]
+                exec_lo = PHYS["exec_lo"]
+
+                def body(b, k):
+                    V, S = b.v, b.s  # noqa: N806
+                    p_in, p_out = k.load()
+                    off = V.u32(k.tid * 4, name="off")
+                    x = V.u32()
+                    y = V.u32()
+                    b.emit(O.global_load(x, off, p_in))
+                    b.emit(O.global_load(y, off, p_in, offset=256))
+                    b.wait(x, y, comment="inputs")
+
+                    # 1. v_add_co_u32 (writes VGPR + VCC) -> v_cndmask_b32: 2 states (`s_nop 1`)
+                    sum_v = V.u32()
+                    sel_v = V.u32()
+                    b.emit(O.op("v_add_co_u32", sum_v, vcc, x, y))
+                    b.emit(O.op("v_cndmask_b32", sel_v, x, sum_v, vcc))
+
+                    # 2. v_add_co_u32 (VCC) -> v_div_fmas_f32 (VCC): 4 states (`s_nop 3`)
+                    fx = V.f32()
+                    fy = V.f32()
+                    b.emit(O.op("v_cvt_f32_u32", fx, x))
+                    b.emit(O.op("v_cvt_f32_u32", fy, y))
+                    fmas_v = V.f32()
+                    b.emit(O.op("v_add_co_u32", sum_v, vcc, x, y))
+                    b.emit(O.op("v_div_fmas_f32", fmas_v, fx, fy, fx))
+
+                    # 3. VALU SGPR -> v_readlane / v_writelane lane-select: 4 states (`s_nop 3`)
+                    lsel = S.u32()
+                    got = S.u32()
+                    b.emit(O.op("v_readfirstlane_b32", lsel, x))
+                    b.emit(O.op("v_readlane_b32", got, y, lsel))
+                    b.emit(O.op("v_readfirstlane_b32", lsel, y))
+                    b.emit(O.op("v_writelane_b32", sel_v, 7, lsel))
+
+                    # 4. v_cmpx -> exec_lo (`s_nop 1`), readfirstlane (`s_nop 3`), DPP (`s_nop 4`)
+                    mb = V.u32(0)
+                    s_after = S.u32()
+                    dpp_v = V.u32(0)
+                    saved = S.u64()
+                    with b.raw_exec("cmpx hazard test"):
+                        b.emit(O.op("s_mov_b64", saved, exec_reg))
+                        b.emit(O.op("v_cmpx_ne_u32", vcc, x, -1))
+                        b.emit(O.op("v_mbcnt_lo_u32_b32", mb, exec_lo, 0))
+                        b.emit(O.op("v_cmpx_ne_u32", vcc, y, -1))
+                        b.emit(O.op("v_readfirstlane_b32", s_after, mb))
+                        b.emit(O.op("v_cmpx_ne_u32", vcc, x, -2))
+                        b.emit(
+                            O.op(
+                                "v_mov_b32_dpp",
+                                dpp_v,
+                                mb,
+                                dpp="row_shr:1",
+                                bound_ctrl=True,
+                            )
+                        )
+                        b.emit(O.op("s_mov_b64", exec_reg, saved))
+
+                    # 5. PartialDst (`v_cvt_pk_fp8_f32 op_sel:[0,0,1]`) -> next: `s_nop 0`
+                    pk = V.u32(0)
+                    b.emit(O.op("v_cvt_pk_fp8_f32", pk, fx, fy, op_sel=[0, 0, 1]))
+                    b.emit(O.op("v_cvt_pk_fp8_f32", pk, fy, fx))
+
+                    # 6. s_setreg_b32 -> s_getreg_b32 on MODE (0x0801): 2 states (`s_nop 1`)
+                    mode_s = S.u32()
+                    b.emit(O.op("s_getreg_b32", mode_s, 0x0801))
+                    b.emit(O.op("s_setreg_b32", 0x0801, mode_s))
+                    b.emit(O.op("s_getreg_b32", mode_s, 0x0801))
+
+                    out_v = V.u32(sel_v + pk + dpp_v + V.u32(got) + V.u32(s_after) + V.u32(mode_s))
+                    b.emit(O.global_store(off, out_v, p_out))
+                    b.emit(O.global_store(off, fmas_v, p_out, offset=256))
+
+                return KernelDef(
+                    "cdna3_misc_hazards",
+                    Args(p_in=ptr, p_out=ptr),
+                    body,
+                    wgsize=64,
+                    max_grid=(1,),
+                )
+
+            kern = thin.compile(make_hazards)
+            ins = body_ins(kern.asm)
+
+            def between(prefix_a: str, prefix_b: str, start: int = 0) -> tuple[int, list[str]]:
+                ia = next(i for i in range(start, len(ins)) if ins[i].startswith(prefix_a))
+                ib = next(i for i in range(ia + 1, len(ins)) if ins[i].startswith(prefix_b))
+                return ib, ins[ia + 1 : ib]
+
+            pos, mid = between("v_add_co_u32", "v_cndmask_b32", 0)
+            assert mid == ["s_nop 1"]
+
+            pos, mid = between("v_add_co_u32", "v_div_fmas_f32", pos)
+            assert mid == ["s_nop 3"]
+
+            pos, mid = between("v_readfirstlane_b32", "v_readlane_b32", pos)
+            assert mid == ["s_nop 3"]
+
+            pos, mid = between("v_readfirstlane_b32", "v_writelane_b32", pos)
+            assert mid == ["s_nop 3"]
+
+            pos, mid = between("v_cmpx_", "v_mbcnt_lo_u32_b32", pos)
+            assert mid == ["s_nop 1"]
+
+            pos, mid = between("v_cmpx_", "v_readfirstlane_b32", pos)
+            assert mid == ["s_nop 3"]
+
+            pos, mid = between("v_cmpx_", "v_mov_b32_dpp", pos)
+            assert mid == ["s_nop 4"]
+
+            pos, mid = between("v_cvt_pk_fp8_f32", "v_cvt_pk_fp8_f32", pos)
+            assert mid == ["s_nop 0"]
+
+            _, mid = between("s_setreg_b32", "s_getreg_b32", pos)
+            assert mid == ["s_nop 1"]
+    finally:
+        thin.use_store(before)
+
+
+def test_gfx942_dsl_mfma_validation_and_bounds() -> None:
+    """DSL rejects C/D file mismatch and bad cbsz, and accepts valid sparse cbsz+abid."""
+    import pytest
+
+    from thin.dsl import Builder, O
+    from thin.target import targeting
+
+    with targeting("gfx942"):
+        b = Builder()
+        va = b.v.u32(n=2)
+        vb = b.v.u32(n=2)
+        vc = b.v.f32(n=4)
+        ac = b.a.f32(n=4)
+
+        # Mixing AGPR dst and VGPR src2 (or vice versa) is rejected immediately:
+        with pytest.raises(ValueError, match="same register file"):
+            b.mfma("f32_16x16x16_f16", va, vb, vc, dst=ac)
+        with pytest.raises(ValueError, match="same register file"):
+            b.emit(O.op("v_mfma_f32_16x16x16_f16", ac, va, vb, vc))
+
+        # 2-block `32x32x4_2b_f16` allows cbsz=1 but rejects cbsz=2:
+        acc32 = b.a.f32(n=32)
+        b.mfma("f32_32x32x4_2b_f16", va, vb, acc32, dst=acc32, cbsz=1, abid=1)
+        with pytest.raises(ValueError, match=r"cbsz 2 out of range \(0\.\.=1\)"):
+            b.mfma("f32_32x32x4_2b_f16", va, vb, acc32, dst=acc32, cbsz=2)
+
+        # Sparse `v_smfmac_*` allows cbsz in 0..=3 + abid, and requires VGPR idx:
+        vb4 = b.v.u32(n=4)
+        vidx = b.v.u32()
+        aidx = b.a.u32()
+        b.smfmac("f32_16x16x32_f16", va, vb4, vidx, ac, cbsz=2, abid=1)
+        b.smfmac("f32_16x16x64_fp8_fp8", va, vb4, vidx, ac, cbsz=3, abid=1)
+        with pytest.raises(ValueError, match="sparse index takes 'v'"):
+            b.smfmac("f32_16x16x32_f16", va, vb4, aidx, ac)

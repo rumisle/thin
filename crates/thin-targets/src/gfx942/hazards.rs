@@ -3,9 +3,9 @@
 
 use std::sync::OnceLock;
 
-use thin_ir::{Instr, Operand, Reg, Snapshot};
+use thin_ir::{Imm, ImmValue, Instr, Operand, Reg, Snapshot};
 use thin_passes::hazards::{Dep, DynamicStates, HazardModel, Rule, Side, States, Test};
-use thin_target::{Elem, Flags, Kind};
+use thin_target::{phys_named, Elem, Flags, Kind};
 
 use super::mfma_form;
 
@@ -103,6 +103,151 @@ fn mat_to_mem(_: &Snapshot, prev: &Instr, _: &Instr) -> u32 {
 
 fn reg_extent(s: &Snapshot, r: &Reg) -> (char, u32, u32) {
     (r.file, s.phys(r), r.n)
+}
+
+fn extents_overlap(a: (char, u32, u32), b: (char, u32, u32)) -> bool {
+    a.0 == b.0 && a.1 < b.1 + b.2 && b.1 < a.1 + a.2
+}
+
+fn vcc_num() -> usize {
+    phys_named("vcc").expect("vcc").number
+}
+
+fn exec_num() -> usize {
+    phys_named("exec").expect("exec").number
+}
+
+fn valu_writes_scalar(i: &Instr) -> bool {
+    i.form().kind == Kind::Valu
+        && (i.sgpr_valu_def() || i.writes_exec() || i.writes().contains(&vcc_num()))
+}
+
+fn valu_sgpr_overlap(s: &Snapshot, prev: &Instr, cur: &Instr) -> bool {
+    if !valu_writes_scalar(prev) {
+        return false;
+    }
+    let sgpr_hit = prev.defs().filter(|r| r.file == 's').any(|d| {
+        let de = reg_extent(s, d);
+        cur.uses()
+            .filter(|u| u.file == 's')
+            .any(|u| extents_overlap(de, reg_extent(s, u)))
+    });
+    if sgpr_hit {
+        return true;
+    }
+    let vcc = vcc_num();
+    if prev.writes().contains(&vcc) && cur.reads().contains(&vcc) {
+        return true;
+    }
+    // Explicit EXEC / EXEC_LO / EXEC_HI constant read (excluding implicit VALU lane-mask use).
+    let exec = exec_num();
+    prev.writes_exec()
+        && cur.ops().iter().enumerate().any(|(k, op)| {
+            (cur.roles()[k] & 1 != 0) && op.whole().is_some_and(|p| p.number == exec)
+        })
+}
+
+/// CDNA3 Table 11: VALU writing SGPR/VCC/EXEC -> VALU/Matrix reading it:
+/// - `v_div_fmas_*` reading `VCC`: 4 wait states (`s_nop 3`)
+/// - `v_readlane_b32` / `v_writelane_b32` reading `src1` lane-select SGPR/VCC: 4 wait states (`s_nop 3`)
+/// - Other VALU / Matrix SGPR, `VCC`, or explicit `EXEC` constant read: 2 wait states (`s_nop 1`)
+fn valu_sgpr_to_valu_or_mat(s: &Snapshot, prev: &Instr, cur: &Instr) -> u32 {
+    if !valu_writes_scalar(prev) {
+        return 0;
+    }
+    let vcc = vcc_num();
+    let cur_op = cur.form().op.as_str();
+    if cur_op.starts_with("v_div_fmas_") && prev.writes().contains(&vcc) {
+        return 4;
+    }
+    if matches!(cur_op, "v_readlane_b32" | "v_writelane_b32") {
+        if let Some(lane_sel) = cur.ops().get(2) {
+            let sel_hit = match lane_sel {
+                Operand::Reg(u) if u.file == 's' => {
+                    let ue = reg_extent(s, u);
+                    prev.defs()
+                        .filter(|r| r.file == 's')
+                        .any(|d| extents_overlap(reg_extent(s, d), ue))
+                }
+                op => op.whole().is_some_and(|p| {
+                    (p.number == vcc && prev.writes().contains(&vcc))
+                        || (p.number == exec_num() && prev.writes_exec())
+                }),
+            };
+            if sel_hit {
+                return 4;
+            }
+        }
+    }
+    if valu_sgpr_overlap(s, prev, cur) {
+        2
+    } else {
+        0
+    }
+}
+
+/// CDNA3 Table 11: VALU writing SGPR/VCC/EXEC -> VMEM/SMEM reading it: 5 wait states (`s_nop 4`).
+fn valu_sgpr_to_mem(s: &Snapshot, prev: &Instr, cur: &Instr) -> u32 {
+    if valu_sgpr_overlap(s, prev, cur) {
+        5
+    } else {
+        0
+    }
+}
+
+fn hwreg_code(op: &Operand) -> Option<u32> {
+    match op {
+        Operand::Imm(Imm {
+            value: ImmValue::Int(v),
+            ..
+        }) => Some((*v as u32) & 0xFFFF),
+        _ => None,
+    }
+}
+
+fn setreg_info(i: &Instr) -> Option<(u32, bool)> {
+    match i.form().op.as_str() {
+        "s_setreg_b32" | "s_setreg_imm32_b32" => {
+            let code = hwreg_code(i.ops().first()?)?;
+            let id = code & 0x3F;
+            let offset = (code >> 6) & 0x1F;
+            let size = ((code >> 11) & 0x1F) + 1;
+            let touches_vskip = id == 1 && offset <= 28 && 28 < offset + size;
+            Some((id, touches_vskip))
+        }
+        "s_setvskip" => Some((1, false)),
+        _ => None,
+    }
+}
+
+fn setreg_to_salu(_: &Snapshot, prev: &Instr, cur: &Instr) -> u32 {
+    let Some((p_id, _)) = setreg_info(prev) else {
+        return 0;
+    };
+    let cur_op = cur.form().op.as_str();
+    if p_id == 3 && cur_op == "s_rfe_b64" {
+        return 1;
+    }
+    let c_id = match cur_op {
+        "s_getreg_b32" => cur.ops().get(1).and_then(hwreg_code).map(|c| c & 0x3F),
+        "s_setreg_b32" | "s_setreg_imm32_b32" if prev.form().op != "s_setvskip" => {
+            cur.ops().first().and_then(hwreg_code).map(|c| c & 0x3F)
+        }
+        _ => None,
+    };
+    if c_id == Some(p_id) {
+        2
+    } else {
+        0
+    }
+}
+
+fn setreg_vskip_to_vec(_: &Snapshot, prev: &Instr, _: &Instr) -> u32 {
+    if setreg_info(prev).is_some_and(|(_, vskip)| vskip) {
+        2
+    } else {
+        0
+    }
 }
 
 /// Partial-overlap or cross-opcode `SrcC` wait states (`getMFMAOverlappedSrcCWaitStates`).
@@ -227,6 +372,7 @@ fn dyn_rule(
 /// Chapter 4 "Program Organization / Wait States", cross-checked against
 /// `GCNHazardRecognizers.cpp` and `llc -mcpu=gfx942`).
 fn build_rules() -> Vec<Rule> {
+    let salu = || side(&[Kind::Salu], Flags::NONE, Flags::NONE, &[]);
     let valu = || side(&[Kind::Valu], Flags::NONE, Flags::NONE, &[]);
     let valu_or_mat = || side(&[Kind::Valu, Kind::Matrix], Flags::NONE, Flags::NONE, &[]);
     let mat = || side(&[Kind::Matrix], Flags::NONE, Flags::NONE, &[]);
@@ -239,30 +385,34 @@ fn build_rules() -> Vec<Rule> {
             &[],
         )
     };
+    let any_vec = || {
+        side(
+            &[Kind::Valu, Kind::Matrix, Kind::Vmem, Kind::Ds],
+            Flags::NONE,
+            Flags::NONE,
+            &[],
+        )
+    };
     vec![
-        // 1. VALU writing SGPR/VCC -> VALU/Matrix reading it: 2 wait states (S_NOP 1).
-        rule(
-            side(
-                &[Kind::Valu],
-                Flags::NONE,
-                Flags::NONE,
-                &[Test::SgprValuDef],
-            ),
+        // 1. VALU writing SGPR/VCC/EXEC -> VALU/Matrix reading it:
+        //    4 wait states on v_div_fmas (VCC) or v_readlane/v_writelane (SGPR lane-select),
+        //    2 wait states on general SGPR/VCC/explicit-EXEC constant read.
+        dyn_rule(
+            valu(),
             valu_or_mat(),
-            Dep::Raw,
-            2,
+            Dep::None,
+            4,
+            valu_sgpr_to_valu_or_mat,
+            no_late,
         ),
-        // 1b. VALU writing SGPR -> VMEM/SMEM reading SGPR (SADDR/SRSRC/SOFFSET): 5 wait states (S_NOP 4).
-        rule(
-            side(
-                &[Kind::Valu],
-                Flags::NONE,
-                Flags::NONE,
-                &[Test::SgprValuDef],
-            ),
+        // 1b. VALU writing SGPR/VCC -> VMEM/SMEM reading SGPR (SADDR/SRSRC/SOFFSET): 5 wait states (S_NOP 4).
+        dyn_rule(
+            valu(),
             side(&[Kind::Vmem, Kind::Smem], Flags::NONE, Flags::NONE, &[]),
-            Dep::Raw,
+            Dep::None,
             5,
+            valu_sgpr_to_mem,
+            no_late,
         ),
         // 1c. VALU -> READLANE / WRITELANE RAW on VGPR: 1 wait state (S_NOP 0).
         rule(
@@ -276,26 +426,37 @@ fn build_rules() -> Vec<Rule> {
             Dep::Raw,
             1,
         ),
-        // 2. VALU carry-out (VCC) -> VALU/Matrix reading VCC: 2 wait states (S_NOP 1).
-        rule(
-            side(&[Kind::Valu], Flags::NONE, Flags::CMP, &[]),
-            valu_or_mat(),
-            Dep::Raw,
+        // 2a. s_setreg / s_setvskip -> s_getreg / s_setreg on same HWReg (2 states) or s_rfe_b64 on TRAPSTS (1 state).
+        dyn_rule(salu(), salu(), Dep::None, 2, setreg_to_salu, no_late),
+        // 2b. s_setreg MODE.vskip -> any vector op: 2 wait states (S_NOP 1).
+        dyn_rule(
+            salu(),
+            any_vec(),
+            Dep::None,
             2,
+            setreg_vskip_to_vec,
+            no_late,
         ),
-        // 3a. VALU writing EXEC (v_cmpx) -> DPP / lane op: 5 wait states (S_NOP 4).
+        // 3a. VALU writing EXEC (v_cmpx) -> DPP op: 5 wait states (S_NOP 4).
+        rule(
+            side(&[Kind::Valu], Flags::CMPX, Flags::NONE, &[]),
+            side(&[Kind::Valu], Flags::DPP, Flags::NONE, &[]),
+            Dep::None,
+            5,
+        ),
+        // 3b. VALU writing EXEC (v_cmpx) -> v_readlane / v_readfirstlane / v_writelane: 4 wait states (S_NOP 3).
         rule(
             side(&[Kind::Valu], Flags::CMPX, Flags::NONE, &[]),
             side(
                 &[Kind::Valu],
                 Flags::NONE,
-                Flags::DPP | Flags::READLANE | Flags::WRITELANE,
+                Flags::READLANE | Flags::WRITELANE,
                 &[],
             ),
             Dep::None,
-            5,
+            4,
         ),
-        // 3b. VALU writing EXEC (v_cmpx) -> Matrix (MFMA / SMFMAC): 4 wait states (S_NOP 3).
+        // 3c. VALU writing EXEC (v_cmpx) -> Matrix (MFMA / SMFMAC): 4 wait states (S_NOP 3).
         rule(
             side(&[Kind::Valu], Flags::CMPX, Flags::NONE, &[]),
             mat(),
@@ -316,11 +477,11 @@ fn build_rules() -> Vec<Rule> {
             Dep::Raw,
             1,
         ),
-        // 6. Partial-dst VALU (SDWA / D16) -> VALU RAW: 1 wait state (S_NOP 0).
+        // 6. Partial-dst VALU (SDWA / D16 / op_sel hi-half / FP8 byte-sel) -> VALU RAW or WAW: 1 wait state (S_NOP 0).
         rule(
             side(&[Kind::Valu], Flags::NONE, Flags::NONE, &[Test::PartialDst]),
             valu(),
-            Dep::Raw,
+            Dep::RawOrWaw,
             1,
         ),
         // 7. SALU writing M0 -> DS / VMEM / SALU / VALU reading M0: 1 wait state (S_NOP 0).

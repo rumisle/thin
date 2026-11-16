@@ -4,8 +4,10 @@ Hardware suites run per target:
 
 - **RDNA 4 (`gfx1201`)**: validated on an RX 9070 XT (32 WGPs / 64 CUs, 16 GB)
   with ROCm 7.1 (`pytest -m gfx1201`).
-- **CDNA 3 (`gfx942`)**: validated on Instinct MI300X (304 CUs across 8 XCDs,
-  192 GB HBM3) with ROCm 6.x+ (`pytest -m gfx942`, see `tests/hw/test_gfx942_hw.py`).
+- **CDNA 3 (`gfx942`)**: hardware suite targeting Instinct MI300X (304 CUs across
+  8 XCDs, 192 GB HBM3) with ROCm 6.x+ (`pytest -m gfx942`, see
+  `tests/hw/test_gfx942_hw.py`), cross-checked offline against the CDNA 3 ISA,
+  LLVM and AMD Matrix Calculator pending on-GPU measurement.
 
 Tests explicitly select the matching GPU, enter `targeting(<arch>)`, and skip
 cleanly when that GPU is absent.
