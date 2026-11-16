@@ -109,7 +109,7 @@ def default_gemm_config(M: int) -> dict:  # noqa: N803
         "BN": 512,
         "WM_WAVES": 1,
         "WN_WAVES": 4,
-        "GROUP_M": 8,
+        "GROUP_M": 12,
         "XCD_REMAP": True,
         "DTV_B": True,
         "NT_C": True,
@@ -317,6 +317,7 @@ def build_gemm_bf16(
             ga = [V.u32(n=4, name=f"ga{i}") for i in range(a_loads)]
             total_sub_tiles = MTILES * NTILES
             agprs_per_wave = min(64, total_sub_tiles) * 4
+            split_fa1 = False
             b_slots = 8 if total_sub_tiles > 72 else 16
             overlap_b_perm = (MTILES >= 4) and not (
                 not FORCE_1WG_CU and a_stage_bytes <= 16384 and 96 <= agprs_per_wave <= 128
@@ -473,7 +474,7 @@ def build_gemm_bf16(
 
             # Allocate `fa0/fa1/fb_cur/fb_alt` AFTER `ga_pro` dies so `ga_pro` adds 0 peak VGPRs!
             fa0 = [V.u32(n=4, name=f"fa0_{mt}") for mt in range(MTILES)]
-            fa1 = [V.u32(n=4, name=f"fa1_{mt}") for mt in range(MTILES)]
+            fa1 = [V.u32(n=2 if split_fa1 else 4, name=f"fa1_{mt}") for mt in range(MTILES)]
             fb_cur = [V.u32(n=2, name=f"fb_{nt}") for nt in range(NTILES)]
             fb_alt = (
                 [V.u32(n=2, name=f"fba_{nt}") for nt in range(NTILES)] if overlap_b_perm else None
@@ -1088,11 +1089,39 @@ def build_gemm_bf16(
         else:
             # --- STANDARD DATA-PARALLEL MODE (`SK_GRID == 0, SPLIT_K == 1`) ---
             wgid = k.wgid
+            xcc_group = 38 * XCDS
             if XCD_REMAP and num_tiles >= XCDS and num_tiles % XCDS == 0:
-                per_xcd = num_tiles // XCDS
-                xcd = S.u32(wgid & (XCDS - 1), name="xcd")
-                within = S.u32(wgid >> int(math.log2(XCDS)), name="within")
-                pid = S.u32(xcd * per_xcd + within, name="pid")
+                log_xcds = int(math.log2(XCDS))
+                if num_tiles <= xcc_group:
+                    per_xcd = num_tiles // XCDS
+                    xcd = S.u32(wgid & (XCDS - 1), name="xcd")
+                    within = S.u32(wgid >> log_xcds, name="within")
+                    pid = S.u32(xcd * per_xcd + within, name="pid")
+                else:
+                    full_waves = num_tiles // xcc_group
+                    full_wgids = full_waves * xcc_group
+                    rem_wave = num_tiles - full_wgids
+                    if rem_wave == 0:
+                        wq, wr = _const_udivmod(b, S, wgid, xcc_group, num_tiles, "xccg")
+                        xcd = S.u32(wr & (XCDS - 1), name="xcd")
+                        within = S.u32(wr >> log_xcds, name="within")
+                        pid = S.u32(wq * xcc_group + xcd * 38 + within, name="pid")
+                    else:
+                        pid = S.u32(name="pid")
+                        with b.when(wgid < full_wgids, name="xccg_full"):
+                            wq, wr = _const_udivmod(b, S, wgid, xcc_group, full_wgids, "xccg")
+                            xcd_f = S.u32(wr & (XCDS - 1), name="xcd_f")
+                            win_f = S.u32(wr >> log_xcds, name="win_f")
+                            pid_f = S.u32(wq * xcc_group + xcd_f * 38 + win_f, name="pid_f")
+                            b.emit(O.op("s_mov_b32", pid, pid_f))
+                        with b.otherwise():
+                            wr_t = S.u32(wgid - full_wgids, name="wr_t")
+                            xcd_t = S.u32(wr_t & (XCDS - 1), name="xcd_t")
+                            win_t = S.u32(wr_t >> log_xcds, name="win_t")
+                            pid_t = S.u32(
+                                full_wgids + xcd_t * (rem_wave // XCDS) + win_t, name="pid_t"
+                            )
+                            b.emit(O.op("s_mov_b32", pid, pid_t))
             else:
                 pid = S.u32(wgid, name="pid")
 
