@@ -249,31 +249,55 @@ fn eval_f32_dot(av: &[f64], bv: &[f64], c_bits: u32) -> u32 {
     (total as f32).to_bits()
 }
 
+/// Evaluates an `f32`-input SGEMM MFMA (`v_mfma_f32_*_f32`) via sequential
+/// single-rounded IEEE binary32 `mul_add` steps (`D = fma(A[k], B[k], acc)`).
+fn eval_sgemm_fma(av: &[f64], bv: &[f64], c_bits: u32) -> u32 {
+    for (&x, &y) in av.iter().zip(bv) {
+        if x.is_nan()
+            || y.is_nan()
+            || (x == 0.0 && y.is_infinite())
+            || (x.is_infinite() && y == 0.0)
+        {
+            return num::DNAN32;
+        }
+    }
+    if num::is_nan32(c_bits) {
+        return c_bits | 0x0040_0000;
+    }
+    let mut acc = f32_of(c_bits);
+    for (&x, &y) in av.iter().zip(bv) {
+        acc = (x as f32).mul_add(y as f32, acc);
+        if acc.is_nan() {
+            return num::DNAN32;
+        }
+    }
+    acc.to_bits()
+}
+
 /// Evaluates an `f64`-accumulating MFMA dot product via fused `mul_add` steps.
 fn eval_f64_dot(av: &[f64], bv: &[f64], c_bits: u64) -> u64 {
     const DNAN64: u64 = 0xFFF8_0000_0000_0000;
     const QUIET64: u64 = 0x0008_0000_0000_0000;
-    let mut acc = f64::from_bits(c_bits);
-    let mut acc_bits = c_bits;
     for (&x, &y) in av.iter().zip(bv) {
-        if x.is_nan() || y.is_nan() {
+        if x.is_nan()
+            || y.is_nan()
+            || (x == 0.0 && y.is_infinite())
+            || (x.is_infinite() && y == 0.0)
+        {
             return DNAN64;
         }
-        let next = x.mul_add(y, acc);
-        if next.is_nan() {
-            if acc.is_nan() && !(x.is_infinite() && y == 0.0) && !(x == 0.0 && y.is_infinite()) {
-                return acc_bits | QUIET64;
-            }
-            return DNAN64;
-        }
-        acc = next;
-        acc_bits = acc.to_bits();
     }
+    let mut acc = f64::from_bits(c_bits);
     if acc.is_nan() {
-        acc_bits | QUIET64
-    } else {
-        acc.to_bits()
+        return c_bits | QUIET64;
     }
+    for (&x, &y) in av.iter().zip(bv) {
+        acc = x.mul_add(y, acc);
+        if acc.is_nan() {
+            return DNAN64;
+        }
+    }
+    acc.to_bits()
 }
 
 /// Executes a wave64 `v_mfma_*` or `v_smfmac_*` instruction in value mode.
@@ -312,17 +336,11 @@ pub fn mfma(w: &mut Wave, ins: &Ins, form: &MatrixForm) -> Result<(), EmuError> 
             )));
         }
         let max_sets = i128::from(form.a.bits() / 4);
-        if cbsz_i == 0 && !(0..max_sets).contains(&abid_i) {
+        if !(0..max_sets).contains(&abid_i) {
             return Err(limit(format!(
                 "{}: abid {abid_i} out of range 0..{}",
                 ins.text,
                 max_sets - 1
-            )));
-        }
-        if !(0..16).contains(&abid_i) {
-            return Err(limit(format!(
-                "{}: abid {abid_i} out of range 0..15",
-                ins.text
             )));
         }
     } else if is_f64 {
@@ -428,8 +446,7 @@ pub fn mfma(w: &mut Wave, ins: &Ins, form: &MatrixForm) -> Result<(), EmuError> 
         for i in 0..m {
             for j in 0..n {
                 let (d_dw, d_lane) = output_loc(m, n, i, j, b, d_bits);
-                if form.sparse {
-                    let k_mat = k_regs.as_ref().expect("sparse index regs");
+                if let Some(k_mat) = k_regs.as_ref() {
                     for g in 0..(k / 4) {
                         let (k_dw, k_lo, k_lane) =
                             input_loc(m, k, blocks, i, 4 * g, b, a_bits, true, true, cbsz, abid, 0);
@@ -508,6 +525,9 @@ pub fn mfma(w: &mut Wave, ins: &Ins, form: &MatrixForm) -> Result<(), EmuError> 
                         acc = acc.wrapping_add((x as i64) * (y as i64));
                     }
                     out[d_dw][d_lane] = acc as i32 as u32;
+                } else if form.a == Elem::F32 && form.b == Elem::F32 {
+                    let c_bits = c_regs[d_lane][d_dw];
+                    out[d_dw][d_lane] = eval_sgemm_fma(&av, &bv, c_bits);
                 } else {
                     let c_bits = c_regs[d_lane][d_dw];
                     out[d_dw][d_lane] = eval_f32_dot(&av, &bv, c_bits);
