@@ -1,0 +1,8 @@
+# worktrunk (https://worktrunk.dev): a new worktree starts with the primary
+# checkout's build cache, reflinked (no extra disk on btrfs, XFS, APFS), and
+# its own venv: a venv holds absolute paths, so it is made, not copied.
+[[pre-start]]
+copy = "wt step copy-ignored"
+
+[[pre-start]]
+sync = "uv sync"

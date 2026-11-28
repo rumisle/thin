@@ -1,0 +1,4 @@
+# The gitignored files a new worktree copies from the primary checkout
+# (worktrunk's wt step copy-ignored; Claude Code reads it too).
+target/
+python/thin/_native.abi3.so
