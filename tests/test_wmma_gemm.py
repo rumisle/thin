@@ -21,12 +21,13 @@ def no_store():
     thin.use_store(before)
 
 
-def _run(m, n, k, tile=None, half="f16", seed=0):
+def _run(m, n, k, tile=None, half="f16", seed=0, fixed=False):
     import thin
     from examples.wmma_gemm_op import TILE, build_wmma_gemm, codes, values
 
     t = tile or (TILE.bm, TILE.g, TILE.depth)
-    kern = thin.compile(build_wmma_gemm, tile=t, half=half)
+    sizes = {"n": (n, n), "k": (k, k)} if fixed else {}
+    kern = thin.compile(build_wmma_gemm, tile=t, half=half, **sizes)
     rng = np.random.default_rng(seed)
     a = codes(rng.standard_normal((m, k)), half)
     bt = codes(rng.standard_normal((n, k)), half)
@@ -51,6 +52,13 @@ def _run(m, n, k, tile=None, half="f16", seed=0):
 )
 def test_f16_matches_numpy(m, n, k, tile):
     err = _run(m, n, k, tile)
+    assert err.max() < 2e-2, err.max()
+
+
+@pytest.mark.parametrize(("m", "n", "k"), [(70, 256, 256), (130, 512, 128)])
+def test_constant_n_and_k_match_numpy(m, n, k):
+    """N and K fixed at compile time (the op's kernels): constant strides and trip count."""
+    err = _run(m, n, k, (128, 2, 2), fixed=True)
     assert err.max() < 2e-2, err.max()
 
 

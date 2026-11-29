@@ -132,6 +132,12 @@ def build_wmma_gemm(
     def body(b, kern):
         v, s = b.v, b.s
         a_ptr, b_ptr, d_ptr, mm, nn, kk = kern.load("A", "B", "D", "m", "n", "k")
+        # A size whose range is one value (an op's N and K: the implementation compiles a kernel for
+        # them) is a constant of the code: its loop count and the addresses' strides are then too.
+        if n[0] == n[1]:
+            nn = n[0]
+        if k[0] == k[1]:
+            kk = k[0]
         tid = kern.tid
         wave = s.u32(first_lane(tid >> 5), name="wave")
         lane = v.u32(tid & 31, name="lane")
@@ -158,7 +164,7 @@ def build_wmma_gemm(
         # ---- the global loads: lane t brings A's and B's rows (t >> 2) + rows i, chunk t & 3, at
         #      offset kf, the next block's byte in a row.
         lr, lc = v.u32(tid >> 2, name="lr"), v.u32(tid & 3, name="lc")
-        rb = s.u32(kk * 2, name="rb")  # a row's bytes
+        rb = s.u32(kk * 2, name="rb") if not isinstance(kk, int) else 2 * kk  # a row's bytes
         ga = [  # (a row past M reads row M - 1, and its D is not stored)
             v.u32(vmin(row0 + lr + rows * i, mm - 1) * rb + lc * 16, name=f"ga{i}")
             for i in range(bm // rows)
@@ -262,7 +268,11 @@ def build_wmma_gemm(
         # The first depth blocks are fetched ahead, then the blocks go in pairs (a slot each); the
         # last tail blocks, which fetch none, follow the loop. (K >> 6 is a row's bytes >> 7, the
         # pairs of blocks.)
-        trips = s.u32((kk >> 6) - tail // 2, name="trips")
+        trips = (
+            (kk >> 6) - tail // 2
+            if isinstance(kk, int)
+            else s.u32((kk >> 6) - tail // 2, name="trips")
+        )
         for d in range(depth):
             fetch(d)
         put(0, 0)
@@ -270,9 +280,10 @@ def build_wmma_gemm(
         b.barrier("the first block stored")
         fetch(depth % 2 if depth == 2 else 0)  # block depth, into the set block 0 freed
         reads(0, 0)
-        for _ in b.loop(trips, name="blk"):
-            block(0, tail + 1)
-            block(1, tail + 1)
+        if not (isinstance(trips, int) and trips == 0):  # (a constant K of the tail alone: no loop)
+            for _ in b.loop(trips, name="blk"):
+                block(0, tail + 1)
+                block(1, tail + 1)
         for i in range(tail):
             block(i, tail - 1 - i)
 
