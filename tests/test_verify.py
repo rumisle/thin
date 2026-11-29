@@ -281,5 +281,8 @@ def test_the_lds_epochs_and_their_pairs():
 
 def test_an_access_ordered_by_the_author_refuses_the_hints():
     k = thin.compile(_lds_kernel, ordered="the test says so")
-    with pytest.raises(HintsRefused, match=r"ordered=\): the prover would take it on faith"):
+    # the refusal names the claim it would rest on, and the access it is about
+    with pytest.raises(
+        HintsRefused, match=r"author's claim about the addresses of `ds_\w+ .*`: ordered='the test says so'"
+    ):
         _ = k.hints

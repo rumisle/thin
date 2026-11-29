@@ -149,8 +149,26 @@ fn epochs_json(s: &Snapshot, epochs: &[lds::Epoch]) -> Json {
         m.insert("name".into(), Json::Str(e.name.clone()));
         let acc = (e.accesses.iter()).map(|&(k, w)| Json::List(vec![ord(k), Json::Bool(w)]));
         m.insert("accesses".into(), Json::List(acc.collect()));
-        let pairs = (e.pairs.iter())
-            .map(|&(k1, k2, why)| Json::List(vec![ord(k1), ord(k2), Json::Str(why.word().into())]));
+        // the author's `ordered=` text, for a pair resting on it
+        let claim = |k: usize| {
+            (s.instrs()[k].attrs().lds_access.as_ref())
+                .map(|a| a.ordered.to_string())
+                .filter(|t| !t.is_empty())
+        };
+        let what = |k: usize| {
+            (s.instrs()[k].attrs().lds_access.as_ref())
+                .map_or(String::new(), |a| a.what.to_string())
+        };
+        // a pair resting on `ordered=`: the claim, and the access it is about
+        let pairs = (e.pairs.iter()).map(|&(k1, k2, why)| {
+            let mut x = vec![ord(k1), ord(k2), Json::Str(why.word().into())];
+            let on = (claim(k1).map(|t| (k1, t))).or_else(|| claim(k2).map(|t| (k2, t)));
+            if let Some((k, t)) = on {
+                x.push(Json::Str(t));
+                x.push(Json::Str(what(k)));
+            }
+            Json::List(x)
+        });
         m.insert("pairs".into(), Json::List(pairs.collect()));
         Json::Map(m)
     };

@@ -227,6 +227,19 @@ fn lds_section(rows: &[Row], manifest: &Json) -> Result<Option<Json>, Refusal> {
                 Some(Json::Str(w)) => w.as_str(),
                 _ => "",
             };
+            let claim = match (x.get(3), x.get(4)) {
+                (Some(Json::Str(t)), Some(Json::Str(w))) if !w.is_empty() => {
+                    format!(" of `{w}`: ordered='{t}'")
+                }
+                (Some(Json::Str(t)), _) => format!(": ordered='{t}'"),
+                _ => String::new(),
+            };
+            if why == "loaded" || (why == "ordered" && !claim.is_empty()) {
+                return refuse(
+                    Some(a),
+                    format!("the LDS accesses at {a} and {b} in epoch '{epoch}' do not race only by the author's claim about the addresses{claim} (their bytes come from values thin does not know, such as loaded data): the prover would take it on faith"),
+                );
+            }
             let faith = match why {
                 "apart" => None,
                 "ordered" => Some("their order is the author's (ordered=)"),

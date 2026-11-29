@@ -697,6 +697,9 @@ pub enum Why {
     Commute,
     /// A wave's bytes are not known (a loaded address): only the region's.
     Region,
+    /// The author's `ordered=` over an access whose bytes per wave thin does not know (a loaded
+    /// address): the order rests on a claim about loaded data.
+    Loaded,
 }
 
 impl Why {
@@ -707,6 +710,7 @@ impl Why {
             Why::Ordered => "ordered",
             Why::Commute => "commute",
             Why::Region => "region",
+            Why::Loaded => "loaded",
         }
     }
 }
@@ -740,7 +744,9 @@ pub fn certificates(s: &Snapshot, proof: &Proof, per_wave: &[WaveBytes]) -> Vec<
                     if !(a.writes(k1) || a.writes(k2)) {
                         continue;
                     }
-                    let why = if a.ordered(k1) || a.ordered(k2) {
+                    let why = if (a.ordered(k1) || a.ordered(k2)) && !(known(k1) && known(k2)) {
+                        Why::Loaded
+                    } else if a.ordered(k1) || a.ordered(k2) {
                         Why::Ordered
                     } else if a.commute(k1, k2) {
                         Why::Commute
