@@ -102,8 +102,10 @@ class Kernel:
 
     @property
     def hints(self) -> dict:
-        """The kernel's amdgpu-hints document (thin.verify); HintsRefused when
-        a fact it needs could not be recovered from the code object."""
+        """The kernel's amdgpu-hints document (thin.verify).
+
+        HintsRefused when a fact it needs could not be recovered from the code object.
+        """
         from thin.verify import HintsRefused, hints_of
 
         if not self.hints_text:
@@ -115,8 +117,10 @@ class Kernel:
 
     @property
     def roles(self) -> dict:
-        """{pointer argument: "read", "write" or "inout"}: what the code does
-        through each pointer it uses, from its memory ops (thin-lift)."""
+        """{pointer argument: "read", "write" or "inout"}, from the memory ops (thin-lift).
+
+        What the code does through each pointer it uses.
+        """
         from thin import _native
 
         return json.loads(_native.lift_roles(self.co, json.dumps(self.manifest.record())))

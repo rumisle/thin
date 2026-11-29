@@ -224,8 +224,10 @@ def _needs_met(impl, tunables, op, bounds) -> None:
 
 
 def _contract_met(impl, tunables, op, bounds) -> None:
-    """No kernel stores through a tensor the op declares In: what each kernel does
-    through a pointer is read from its code (``Kernel.roles``)."""
+    """No kernel stores through a tensor the op declares In.
+
+    What each kernel does through a pointer is read from its code (``Kernel.roles``).
+    """
     signature = op.signature()
     for b in bounds:
         given = [
@@ -239,9 +241,10 @@ def _contract_met(impl, tunables, op, bounds) -> None:
         roles = b.kernel.roles
         for arg, tensor in given:
             if roles.get(arg, "read") != "read":
+                does = roles[arg].replace("inout", "reads and writes")
                 raise ValueError(
-                    f"{impl.name} {tunables}: {b.kernel.name} {roles[arg].replace('inout', 'reads and writes')}s "
-                    f"through {arg}, given {op.name()}'s In tensor {tensor} (an In tensor is not written)"
+                    f"{impl.name} {tunables}: {b.kernel.name} {does}s through {arg}, given "
+                    f"{op.name()}'s In tensor {tensor} (an In tensor is not written)"
                 )
 
 

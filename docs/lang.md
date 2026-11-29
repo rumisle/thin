@@ -36,6 +36,7 @@ reference guide.
 | [9. Memory](#9-memory) | LDS layouts, addresses as formulas, swizzles, the LDS proof, global and buffer addressing |
 | [10. Matrix cores and the rest](#10-matrix-cores-and-the-rest) | WMMA, claims, ablation, labels, the Builder's other members |
 | [11. Compiling, running, emulating](#11-compiling-running-emulating) | `KernelDef`, `compile`, `bind`, `run`, `emulate`, the store, the emulator's reports, limits |
+| [12. Proving a kernel safe](#12-proving-a-kernel-safe) | the hints, the contract at launch, `kern.verify()` and the prover |
 
 ## How to read the examples
 
@@ -2182,3 +2183,178 @@ own API (programs, memories, clusters of ranks); its design is in
   and may be evicted.
 - A lap clock read whose low dword is zero is not recorded (one point in
   2^32); a lap taken twice in a round keeps its last reading.
+
+# 12. Proving a kernel safe
+
+thin can hand a kernel to a machine-code prover, which proves from the
+code object's bytes that no launch meeting the kernel's preconditions
+races, reads or writes out of bounds, or leaves a hazard. thin produces
+the facts the prover needs beyond the bytes, the *hints*; the prover
+trusts none of them. It checks every fact against the machine code, and a
+wrong one makes the proof fail, never a wrong proof hold. Nothing thin
+writes into the theorem is taken on faith.
+
+## 12.1 The hints
+
+`Kernel.hints` is the kernel's `amdgpu-hints` document (the format of the
+amdgpu-proofs repository, `HINT-FORMAT.md` there). It is recovered from the
+code object by thin's lift and stored with the render, so every location in
+it is a byte offset of the code the prover decodes. It holds:
+
+- the contract: the arguments' layout, kinds and ranges (from `Args`), what
+  the code does through each pointer (`read`, `write` or `inout`, from the
+  memory ops that use it), the grid's dimensions (`KernelDef(wg=)`) and
+  `max_grid`, and the workgroup size;
+- each loop: its head, latch and exit, and its trip bound in argument terms
+  (`scale·iter ≤ max`: a count `cols >> 5` gives scale 32 and max
+  `cols - 32`);
+- at each loop head, the registers a trip changes: an induction (a register
+  stepped by a constant) is `"affine"`, the prover finds its base and stride.
+
+A fact the lift cannot recover is a `thin.verify.HintsRefused` naming the
+instruction: a trip count other than `(arg >> k) - c` or a constant, a
+backward branch thin's loops do not leave, a global access whose base is not
+a pointer argument. `Kernel.roles` is the pointer roles alone.
+
+```python
+import thin
+from thin import KernelDef
+
+COLS = u32.within(32, 1 << 17).multiple_of(32)
+
+
+def rowsum():
+    def body(b, k):
+        V, S = b.v, b.s
+        x, out, cols = k.load()
+        trips = S.u32(cols >> 5, name="trips")
+        off = V.u32((k.wgid * cols + k.tid) * 4, name="off")
+        acc = V.f32(0.0, name="acc")
+        v = V.f32(name="v")
+        for it in b.loop(trips):
+            b.emit(O.global_load(v, off, x))
+            b.wait(v)
+            acc += v
+            off += 32 * 4
+        with b.lanes(k.tid == 0):
+            b.emit(O.global_store(V.u32(k.wgid * 4, name="o"), acc, out))
+
+    return KernelDef("rowsum", Args(x=ptr, out=ptr, cols=COLS), body, wgsize=32, max_grid=(4096,))
+
+
+kern = thin.compile(rowsum)
+print(kern.roles)
+print(kern.hints["loops"])
+print(kern.hints["cuts"][0]["vregs"])
+```
+
+```text
+{'out': 'write', 'x': 'read'}
+[{'bound': {'max': 'cols - 32', 'scale': 32}, 'exit': 108, 'head': 64, 'id': 'L1', 'latch': 104}]
+{'v1': 'opaque', 'v2': 'affine', 'v3': 'opaque'}
+```
+
+## 12.2 The contract at launch
+
+What the hints state of a launch, `bind` checks before every call. A grid
+past the workgroup ids the kernel reads is refused: a kernel of `wg=1`
+computes from workgroup id x alone, so a second row of workgroups would
+redo the first's work on the same data, each writing what another writes.
+
+```python
+import numpy as np
+import thin
+from thin import KernelDef
+
+
+def vadd():
+    def body(b, k):
+        V = b.v
+        x, y, z, n = k.load()
+        i = V.u32(k.wgid * 64 + k.tid, name="i")
+        with b.lanes(i < n):
+            off = V.u32(i * 4, name="off")
+            a, c = V.f32(name="a"), V.f32(name="c")
+            b.emit(O.global_load(a, off, x))
+            b.emit(O.global_load(c, off, y))
+            b.wait(a, c)
+            a += c
+            b.emit(O.global_store(off, a, z))
+
+    return KernelDef("vadd", Args(x=ptr, y=ptr, z=ptr, n=u32), body, wgsize=64)
+
+
+x = np.zeros(128, np.float32)
+thin.compile(vadd).bind(grid=(2, 2), args={"x": x, "y": x, "z": x.copy(), "n": 128})
+```
+
+```error
+LaunchError: vadd: grid (2, 2, 1): the kernel reads workgroup id x only (wg=1); a workgroup past them would redo another's work on the same data - grid (2,)
+```
+
+An operation's In tensors are not written: when an implementation binds a
+kernel that stores through the pointer it was given an In tensor for, the
+op's lowering refuses it (`thin.opspec`), naming the argument and the
+tensor. What a kernel does through a pointer is read from its code
+(`Kernel.roles`), not from the implementation.
+
+## 12.3 Proving
+
+`kern.verify(prover=None, tier="kernel", timeout=None, keep=None)` hands
+the code object and the hints to the prover and returns its `Verdict`.
+The prover is a command line, `prover=` or the environment variable
+`THIN_PROVER`, called as `PROVER CO SYMBOL HINTS OUT --tier TIER`. It prints
+its verdict as a JSON object, last on stdout; amdgpu-proofs'
+`scripts/runner/prove_hints.py` is one. thin neither imports nor depends
+on it: without one the verdict is `unavailable`.
+
+| `Verdict.status` | Means |
+|---|---|
+| `certified` | a kernel-checked theorem: `theorem`, `statement`, its `axioms` |
+| `checked` | `tier="compiled"`: the prover's checker ran compiled, no theorem |
+| `failed` | the proof did not go through: `stage`, `reason` |
+| `refused` | a fact the prover or the lift will not take (`stage` `hints`: thin's) |
+| `unavailable` | no prover |
+
+A certified kernel's theorem is about its ELF bytes: they decode (the ISA
+model's bytes-first decoder) to a program that is safe under
+`Verdict.preconditions`, the contract and what the prover derived (each
+pointer's size, the disjointness of what is written). A launch outside
+them is outside the theorem. `python -m thin.verify module:generator
+[name=value ...] [--tier compiled]` compiles a generator and prints its
+verdict.
+
+```python prover
+import thin
+from thin import KernelDef
+
+COLS = u32.within(32, 1 << 17).multiple_of(32)
+
+
+def rowsum():
+    def body(b, k):
+        V, S = b.v, b.s
+        x, out, cols = k.load()
+        trips = S.u32(cols >> 5, name="trips")
+        off = V.u32((k.wgid * cols + k.tid) * 4, name="off")
+        acc = V.f32(0.0, name="acc")
+        v = V.f32(name="v")
+        for it in b.loop(trips):
+            b.emit(O.global_load(v, off, x))
+            b.wait(v)
+            acc += v
+            off += 32 * 4
+        with b.lanes(k.tid == 0):
+            b.emit(O.global_store(V.u32(k.wgid * 4, name="o"), acc, out))
+
+    return KernelDef("rowsum", Args(x=ptr, out=ptr, cols=COLS), body, wgsize=32, max_grid=(4096,))
+
+
+v = thin.compile(rowsum).verify()
+print(v.status, v.theorem)
+print(v.statement)
+print(v.axioms)
+```
+
+```text
+```

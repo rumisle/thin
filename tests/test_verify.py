@@ -21,7 +21,7 @@ def rowsum(const=None):
     """Tutorial 3's row sum: a loop of ``cols >> 5`` trips, or ``const`` trips."""
 
     def body(b, k):
-        V, S = b.v, b.s
+        V, S = b.v, b.s  # noqa: N806
         x, out, cols = k.load()
         trips = const if const is not None else S.u32(cols >> 5, name="trips")
         off = V.u32((k.wgid * cols + k.tid) * 4, name="off")
@@ -42,7 +42,7 @@ def scaled():
     """A trip count thin's hints cannot state: ``cols * 3``."""
 
     def body(b, k):
-        V, S = b.v, b.s
+        V, S = b.v, b.s  # noqa: N806
         x, out, cols = k.load()
         trips = S.u32(cols * 3, name="trips")
         acc = V.f32(0.0, name="acc")
@@ -89,7 +89,8 @@ def test_a_loop_bound_in_argument_terms():
     assert loop["bound"] == {"scale": 32, "max": "cols - 32"}
     assert loop["head"] < loop["latch"] < loop["exit"]
     (cut,) = h["cuts"]
-    assert (cut["pc"], cut["kind"], cut["loop"], cut["hazards"]) == (loop["head"], "loop_head", "L1", "join")
+    assert (cut["pc"], cut["kind"], cut["loop"]) == (loop["head"], "loop_head", "L1")
+    assert cut["hazards"] == "join"
     assert cut["sregs"]["scc"] == "opaque"
     assert sorted(v for v in cut["vregs"].values()) == ["affine", "opaque", "opaque"]
 
@@ -102,7 +103,7 @@ def test_a_constant_trip_count():
 def test_a_trip_count_the_hints_cannot_state_is_refused():
     k = thin.compile(scaled)
     with pytest.raises(HintsRefused, match=r"pc \d+: the trip count is not an argument form"):
-        k.hints
+        _ = k.hints
     assert k.roles == {"x": "read", "out": "write"}
     v = k.verify(prover=[sys.executable, "-c", "raise SystemExit(3)"])
     assert (v.status, v.stage) == ("refused", "hints")

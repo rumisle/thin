@@ -52,7 +52,9 @@ fn refuse<T>(pc: Option<u32>, why: impl Into<String>) -> Result<T, Refusal> {
 /// manifest record as JSON text, the producer's version for the document.
 pub fn hints_text(co: &[u8], manifest: &str, version: &str) -> Result<String, String> {
     let m = thin_codegen::json::parse(manifest)?;
-    hints(co, &m, version).map(|j| j.dumps()).map_err(|r| r.to_string())
+    hints(co, &m, version)
+        .map(|j| j.dumps())
+        .map_err(|r| r.to_string())
 }
 
 /// One row of the lifted program: its byte offset and instruction.
@@ -104,23 +106,37 @@ fn lift(co: &[u8], manifest: &Json) -> Result<Lifted, Refusal> {
         pc: None,
         why: format!("code object: {e}"),
     })?;
-    let k = obj.kernels.iter().find(|k| k.name == symbol).ok_or(Refusal {
-        pc: None,
-        why: format!("code object: no kernel {symbol}"),
-    })?;
+    let k = obj
+        .kernels
+        .iter()
+        .find(|k| k.name == symbol)
+        .ok_or(Refusal {
+            pc: None,
+            why: format!("code object: no kernel {symbol}"),
+        })?;
     let target = thin_targets::get(obj.target).map_err(|e| Refusal {
         pc: None,
         why: e.to_string(),
     })?;
-    let lifted = |e: String| Refusal { pc: None, why: format!("lift: {e}") };
-    let input = thin_targets::decode(obj.target, &co[k.code.clone()]).map_err(|e| lifted(e.to_string()))?;
+    let lifted = |e: String| Refusal {
+        pc: None,
+        why: format!("lift: {e}"),
+    };
+    let input =
+        thin_targets::decode(obj.target, &co[k.code.clone()]).map_err(|e| lifted(e.to_string()))?;
     let (body, sched) = schedule::unschedule(&input);
     let (descriptor, metadata) = (k.descriptor.as_ref(), k.metadata.as_ref());
     let (Some(descriptor), Some(metadata)) = (descriptor, metadata) else {
-        return refuse(None, "code object: the kernel has no descriptor or metadata");
+        return refuse(
+            None,
+            "code object: the kernel has no descriptor or metadata",
+        );
     };
-    let iface = interface::read_interface(descriptor, metadata).map_err(|e| lifted(e.to_string()))?.0;
-    let (prog, _) = program::unrender(target, &body, &sched, &iface).map_err(|e| lifted(e.to_string()))?;
+    let iface = interface::read_interface(descriptor, metadata)
+        .map_err(|e| lifted(e.to_string()))?
+        .0;
+    let (prog, _) =
+        program::unrender(target, &body, &sched, &iface).map_err(|e| lifted(e.to_string()))?;
     Ok(Lifted {
         prog,
         target: obj.target,
@@ -150,7 +166,10 @@ pub fn hints(co: &[u8], manifest: &Json, version: &str) -> Result<Json, Refusal>
         doc.insert("loops".into(), Json::List(loops));
         doc.insert("cuts".into(), Json::List(cuts));
     }
-    doc.insert("producer".into(), map([("name", s("thin")), ("version", s(version))]));
+    doc.insert(
+        "producer".into(),
+        map([("name", s("thin")), ("version", s(version))]),
+    );
     Ok(Json::Map(doc))
 }
 
@@ -196,7 +215,10 @@ fn interface_of(m: &Json, args: &[Json], roles: &BTreeMap<String, &'static str>)
         for key in ["offset", "bytes"] {
             r.insert(key.into(), Json::Int(int(a, key).unwrap_or(0)));
         }
-        r.insert("kind".into(), s(if kinds.contains(&kind) { kind } else { "bytes" }));
+        r.insert(
+            "kind".into(),
+            s(if kinds.contains(&kind) { kind } else { "bytes" }),
+        );
         if kind == "ptr" {
             r.insert("role".into(), s(roles.get(name).copied().unwrap_or("read")));
         }
@@ -211,16 +233,25 @@ fn interface_of(m: &Json, args: &[Json], roles: &BTreeMap<String, &'static str>)
         out.push(Json::Map(r));
     }
     let mut grid = BTreeMap::new();
-    grid.insert("dims".into(), Json::Int(1 + int(m, "wgy").unwrap_or(0).clamp(0, 2)));
+    grid.insert(
+        "dims".into(),
+        Json::Int(1 + int(m, "wgy").unwrap_or(0).clamp(0, 2)),
+    );
     let max: Vec<Json> = list(m, "max_grid").to_vec();
     if !max.is_empty() {
         grid.insert("max".into(), Json::List(max));
     }
     map([
-        ("kernarg_bytes", Json::Int(int(m, "kernarg_bytes").unwrap_or(0))),
+        (
+            "kernarg_bytes",
+            Json::Int(int(m, "kernarg_bytes").unwrap_or(0)),
+        ),
         ("args", Json::List(out)),
         ("grid", Json::Map(grid)),
-        ("workgroup", map([("size", Json::Int(int(m, "wgsize").unwrap_or(0)))])),
+        (
+            "workgroup",
+            map([("size", Json::Int(int(m, "wgsize").unwrap_or(0)))]),
+        ),
         ("lds_bytes", Json::Int(int(m, "lds").unwrap_or(0))),
     ])
 }
@@ -246,7 +277,8 @@ fn name(ins: &Instr) -> &str {
 
 /// Whether the row writes scalar register `d`.
 fn defines(ins: &Instr, file: char, d: u32) -> bool {
-    ins.defs().any(|r| r.file == file && r.lo <= d && d < r.lo + r.n)
+    ins.defs()
+        .any(|r| r.file == file && r.lo <= d && d < r.lo + r.n)
 }
 
 /// The latest row before `at` that writes scalar `d`.
@@ -270,7 +302,9 @@ fn kernarg_at(rows: &[Row], at: usize, d: u32) -> Option<i128> {
 
 fn arg_at(args: &[Json], offset: i128, kind: &str) -> Option<String> {
     args.iter()
-        .find(|a| int(a, "offset") == Some(offset) && (kind.is_empty() || text(a, "kind") == Some(kind)))
+        .find(|a| {
+            int(a, "offset") == Some(offset) && (kind.is_empty() || text(a, "kind") == Some(kind))
+        })
         .and_then(|a| text(a, "name"))
         .map(str::to_owned)
 }
@@ -294,10 +328,17 @@ fn roles(rows: &[Row], args: &[Json]) -> Result<BTreeMap<String, &'static str>, 
             continue;
         }
         let ops = row.ins.ops();
-        let base = if smem { ops.get(1).and_then(reg) } else { ops.iter().rev().find_map(reg).filter(|r| r.0 == 's') };
+        let base = if smem {
+            ops.get(1).and_then(reg)
+        } else {
+            ops.iter().rev().find_map(reg).filter(|r| r.0 == 's')
+        };
         let Some((_, lo, 2)) = base else {
             if global {
-                return refuse(Some(row.pc), format!("{n}: its base is not an SGPR pair (no saddr)"));
+                return refuse(
+                    Some(row.pc),
+                    format!("{n}: its base is not an SGPR pair (no saddr)"),
+                );
             }
             continue;
         };
@@ -305,7 +346,10 @@ fn roles(rows: &[Row], args: &[Json]) -> Result<BTreeMap<String, &'static str>, 
             continue; // the kernel's own arguments
         }
         let Some(arg) = pointer_at(rows, args, i, lo) else {
-            return refuse(Some(row.pc), format!("{n}: its base s[{lo}:{}] is not a pointer argument", lo + 1));
+            return refuse(
+                Some(row.pc),
+                format!("{n}: its base s[{lo}:{}] is not a pointer argument", lo + 1),
+            );
         };
         let e = seen.entry(arg).or_default();
         if n.starts_with("global_load") || smem {
@@ -328,7 +372,11 @@ fn roles(rows: &[Row], args: &[Json]) -> Result<BTreeMap<String, &'static str>, 
 fn sym_at(rows: &[Row], args: &[Json], at: usize, d: u32, depth: u32) -> Option<Sym> {
     (depth < 8).then_some(())?;
     if let Some(off) = kernarg_at(rows, at, d) {
-        return arg_at(args, off, "").map(|name| Sym::Arg { name, shift: 0, sub: 0 });
+        return arg_at(args, off, "").map(|name| Sym::Arg {
+            name,
+            shift: 0,
+            sub: 0,
+        });
     }
     let i = def_before(rows, at, d)?;
     let ins = rows[i].ins;
@@ -341,16 +389,38 @@ fn sym_at(rows: &[Row], args: &[Json], at: usize, d: u32, depth: u32) -> Option<
     };
     match (name(ins), src(1)?, ops.get(2).and_then(imm)) {
         ("s_mov_b32", v, None) => Some(v),
-        ("s_lshr_b32", Sym::Arg { name, shift: 0, sub: 0 }, Some(k)) if (1..32).contains(&k) => {
-            Some(Sym::Arg { name, shift: k as u32, sub: 0 })
-        }
+        (
+            "s_lshr_b32",
+            Sym::Arg {
+                name,
+                shift: 0,
+                sub: 0,
+            },
+            Some(k),
+        ) if (1..32).contains(&k) => Some(Sym::Arg {
+            name,
+            shift: k as u32,
+            sub: 0,
+        }),
         ("s_lshr_b32", Sym::Const(c), Some(k)) if (0..32).contains(&k) => Some(Sym::Const(c >> k)),
-        ("s_sub_co_u32" | "s_sub_u32" | "s_sub_co_i32" | "s_sub_i32", Sym::Arg { name, shift, sub }, Some(c)) => {
-            Some(Sym::Arg { name, shift, sub: sub + c })
-        }
-        ("s_add_co_u32" | "s_add_u32" | "s_add_co_i32" | "s_add_i32", Sym::Arg { name, shift, sub }, Some(c)) => {
-            Some(Sym::Arg { name, shift, sub: sub - c })
-        }
+        (
+            "s_sub_co_u32" | "s_sub_u32" | "s_sub_co_i32" | "s_sub_i32",
+            Sym::Arg { name, shift, sub },
+            Some(c),
+        ) => Some(Sym::Arg {
+            name,
+            shift,
+            sub: sub + c,
+        }),
+        (
+            "s_add_co_u32" | "s_add_u32" | "s_add_co_i32" | "s_add_i32",
+            Sym::Arg { name, shift, sub },
+            Some(c),
+        ) => Some(Sym::Arg {
+            name,
+            shift,
+            sub: sub - c,
+        }),
         _ => None,
     }
 }
@@ -365,12 +435,23 @@ fn loops(rows: &[Row], args: &[Json]) -> Result<(Vec<Json>, Vec<Json>), Refusal>
             Some(Operand::Block(l)) => l.strip_prefix(".L").and_then(|t| t.parse::<u32>().ok()),
             _ => None,
         };
-        let Some(head) = target.filter(|&t| t <= row.pc) else { continue };
+        let Some(head) = target.filter(|&t| t <= row.pc) else {
+            continue;
+        };
         if name(row.ins) != "s_cbranch_scc1" {
-            return refuse(Some(row.pc), format!("{}: a backward branch thin's loops do not leave", name(row.ins)));
+            return refuse(
+                Some(row.pc),
+                format!(
+                    "{}: a backward branch thin's loops do not leave",
+                    name(row.ins)
+                ),
+            );
         }
         // the first row from the head (a wait there is schedule, not a row)
-        let at = |pc: u32| rows.iter().position(|r| r.pc >= pc && name(r.ins) != "ir.label");
+        let at = |pc: u32| {
+            rows.iter()
+                .position(|r| r.pc >= pc && name(r.ins) != "ir.label")
+        };
         let (Some(h), Some(cmp)) = (at(head), j.checked_sub(1)) else {
             return refuse(Some(row.pc), "the loop's head is not an instruction");
         };
@@ -379,16 +460,29 @@ fn loops(rows: &[Row], args: &[Json]) -> Result<(Vec<Json>, Vec<Json>), Refusal>
             return refuse(Some(row.pc), "the latch is not s_cmp_lt_u32 counter, count");
         };
         if name(c) != "s_cmp_lt_u32" {
-            return refuse(Some(rows[cmp].pc), format!("the latch compares with {}", name(c)));
+            return refuse(
+                Some(rows[cmp].pc),
+                format!("the latch compares with {}", name(c)),
+            );
         }
-        let start = match def_before(rows, h, i).map(|d| (name(rows[d].ins), rows[d].ins.ops().get(1).and_then(imm))) {
+        let start = match def_before(rows, h, i)
+            .map(|d| (name(rows[d].ins), rows[d].ins.ops().get(1).and_then(imm)))
+        {
             Some(("s_mov_b32", Some(v))) => v,
-            _ => return refuse(Some(rows[cmp].pc), format!("the counter s{i} does not start at an immediate")),
+            _ => {
+                return refuse(
+                    Some(rows[cmp].pc),
+                    format!("the counter s{i} does not start at an immediate"),
+                )
+            }
         };
         let count = match reg(n) {
             Some(('s', d, 1)) => {
                 if rows[h..j].iter().any(|r| defines(r.ins, 's', d)) {
-                    return refuse(Some(rows[cmp].pc), format!("the count s{d} changes in the loop"));
+                    return refuse(
+                        Some(rows[cmp].pc),
+                        format!("the count s{d} changes in the loop"),
+                    );
                 }
                 sym_at(rows, args, h, d, 0)
             }
@@ -400,7 +494,12 @@ fn loops(rows: &[Row], args: &[Json]) -> Result<(Vec<Json>, Vec<Json>), Refusal>
                 let scale = 1i128 << shift;
                 (scale, format!("{name} - {}", (sub + start + 1) * scale))
             }
-            _ => return refuse(Some(rows[cmp].pc), "the trip count is not an argument form ((arg >> k) - c) or a constant"),
+            _ => {
+                return refuse(
+                    Some(rows[cmp].pc),
+                    "the trip count is not an argument form ((arg >> k) - c) or a constant",
+                )
+            }
         };
         let id = format!("L{}", loops.len() + 1);
         let exit = rows.get(j + 1).map_or(row.pc + 4, |r| r.pc);
@@ -433,7 +532,10 @@ fn changed(body: &[Row]) -> Result<(Json, Json), Refusal> {
     for row in body {
         let ins = row.ins;
         if ins.writes_exec() {
-            return refuse(Some(row.pc), "the loop body writes EXEC (lane regions in loops are not exported)");
+            return refuse(
+                Some(row.pc),
+                "the loop body writes EXEC (lane regions in loops are not exported)",
+            );
         }
         let ops = ins.ops();
         let step = match (name(ins), ops.first().and_then(reg)) {
@@ -441,9 +543,10 @@ fn changed(body: &[Row]) -> Result<(Json, Json), Refusal> {
                 (ops.get(1).and_then(imm).is_some() && ops.get(2).and_then(reg) == Some(d))
                     || (ops.get(2).and_then(imm).is_some() && ops.get(1).and_then(reg) == Some(d))
             }
-            ("s_add_co_u32" | "s_add_u32" | "s_add_co_i32" | "s_add_i32", Some(d @ ('s', _, 1))) => {
-                ops.get(1).and_then(reg) == Some(d) && ops.get(2).and_then(imm).is_some()
-            }
+            (
+                "s_add_co_u32" | "s_add_u32" | "s_add_co_i32" | "s_add_i32",
+                Some(d @ ('s', _, 1)),
+            ) => ops.get(1).and_then(reg) == Some(d) && ops.get(2).and_then(imm).is_some(),
             _ => false,
         };
         vcc |= (ins.writes().iter()).any(|&p| thin_target::PHYS[p].name.starts_with("vcc"));

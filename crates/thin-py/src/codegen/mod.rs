@@ -104,7 +104,8 @@ fn hold_loads(on: bool) -> bool {
 /// as JSON text; a refusal is a ValueError.
 #[pyfunction]
 fn lift_hints(co: &[u8], manifest: &str, version: &str) -> PyResult<String> {
-    thin_lift::hints::hints_text(co, manifest, version).map_err(pyo3::exceptions::PyValueError::new_err)
+    thin_lift::hints::hints_text(co, manifest, version)
+        .map_err(pyo3::exceptions::PyValueError::new_err)
 }
 /// The roles of a manifest's kernel's pointer arguments in its code object,
 /// as JSON text; a refusal is a ValueError.

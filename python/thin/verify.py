@@ -104,8 +104,10 @@ class Verdict:
 
 
 def hints_of(co: bytes, manifest) -> dict:
-    """The hints of a manifest's kernel in its code object; HintsRefused when
-    thin-lift cannot recover a fact they need."""
+    """The hints of a manifest's kernel in its code object.
+
+    HintsRefused when thin-lift cannot recover a fact they need.
+    """
     from thin import __version__, _native
 
     record = manifest.record() if hasattr(manifest, "record") else dict(manifest)
@@ -142,10 +144,10 @@ def verify(kernel, *, prover=None, tier="kernel", timeout=None, keep=None) -> Ve
     with tempfile.TemporaryDirectory(prefix="thin-verify-") as tmp:
         d = Path(keep) if keep is not None else Path(tmp)
         d.mkdir(parents=True, exist_ok=True)
-        (d / f"{kernel.name}.co").write_bytes(kernel.co)
-        (d / f"{kernel.name}.hints.json").write_text(json.dumps(hints, indent=1))
-        call = [*cmd, str(d / f"{kernel.name}.co"), kernel.name, str(d / f"{kernel.name}.hints.json"),
-                str(d / "proof"), "--tier", tier]
+        co, hp = d / f"{kernel.name}.co", d / f"{kernel.name}.hints.json"
+        co.write_bytes(kernel.co)
+        hp.write_text(json.dumps(hints, indent=1))
+        call = [*cmd, str(co), kernel.name, str(hp), str(d / "proof"), "--tier", tier]
         try:
             p = subprocess.run(call, capture_output=True, text=True, timeout=timeout)
         except FileNotFoundError as e:
@@ -154,7 +156,8 @@ def verify(kernel, *, prover=None, tier="kernel", timeout=None, keep=None) -> Ve
             return Verdict("failed", "prover", f"no verdict within {timeout} s")
     line = next((ln for ln in reversed(p.stdout.splitlines()) if ln.startswith("{")), None)
     if line is None:
-        return Verdict("failed", "prover", f"no verdict (exit {p.returncode}): {(p.stderr or p.stdout)[-400:]}")
+        tail = (p.stderr or p.stdout)[-400:]
+        return Verdict("failed", "prover", f"no verdict (exit {p.returncode}): {tail}")
     return Verdict.of(json.loads(line))
 
 
