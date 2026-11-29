@@ -621,8 +621,10 @@ fn loops(rows: &[Row], args: &[Json]) -> Result<(Vec<Json>, Vec<Json>), Refusal>
     Ok((loops, cuts))
 }
 
-/// The registers a trip writes: `"affine"` for an induction (its only write
-/// in the body adds an immediate to itself), else `"opaque"`; SCC always.
+/// The registers a trip writes: `"affine"` for an induction (every write in
+/// the body adds an immediate to itself, as a double-buffered body that
+/// advances a pointer once per block does), else `"opaque"`; SCC always. The
+/// prover derives and checks the step itself.
 fn changed(body: &[Row]) -> Result<(Json, Json), Refusal> {
     let mut writes: BTreeMap<(char, u32), (u32, bool)> = BTreeMap::new();
     let mut vcc = false;
@@ -658,7 +660,7 @@ fn changed(body: &[Row]) -> Result<(Json, Json), Refusal> {
             }
         }
     }
-    let value = |&(n, step): &(u32, bool)| s(if n == 1 && step { "affine" } else { "opaque" });
+    let value = |&(n, step): &(u32, bool)| s(if n >= 1 && step { "affine" } else { "opaque" });
     let mut sregs: BTreeMap<String, Json> = BTreeMap::new();
     let mut vregs: BTreeMap<String, Json> = BTreeMap::new();
     for ((file, d), e) in &writes {
