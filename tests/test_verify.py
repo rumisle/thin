@@ -181,3 +181,65 @@ def test_the_prover_certifies_tutorial_three():
     assert v.certified, str(v)
     assert set(v.axioms) <= {"propext", "Classical.choice", "Quot.sound"}
     assert v.statement.startswith("∃ p, decodeProgram textWords = .ok p ∧ Safe p")
+
+
+def test_an_op_gives_its_tensor_sizes_as_extents():
+    """A served field is the kernel's argument: vadd's n; matmul's sizes are fixed."""
+    from examples.matmul_op import Matmul
+    from examples.vadd_op import VAdd
+
+    x = np.zeros(777, np.float32)
+    (b,) = opspec.lower(VAdd(n=777, x=x, y=x.copy(), z=x.copy()))
+    assert b.extents == {"x": "4*n", "y": "4*n", "z": "4*n"}
+    args = {a["name"]: a for a in b.hints["interface"]["args"]}
+    assert args["x"]["extent"] == "4*n" and "extent" not in args["n"]
+    assert "extent" not in {k for a in b.kernel.hints["interface"]["args"] for k in a}
+    op = Matmul(m=64, n=128, k=64)
+    c = np.zeros((64, 128), np.float32)
+    (b,) = opspec.lower(op.with_tensors({**op.inputs(0), "c": c}))
+    assert b.extents == {"a": "8192", "bt": "16384", "c": "32768"}
+    assert b.kernel.bind(grid=b.grid, args=b.args).extents == {}
+
+
+def test_an_extent_is_a_formula_or_none():
+    from thin.opspec._extent import Arg, Unstated, formula
+
+    m, k = Arg.of("M", 3), Arg.of("K", 5)
+    assert (formula(2 * m * k + 4), formula(m - 2 * k), formula(16384)) == (
+        "2*K*M + 4",
+        "-2*K + M",
+        "16384",
+    )
+    assert int(2 * m * k + 4) == 34
+    for op in (lambda: m // 2, lambda: m >> 1, lambda: m % 3, lambda: -m):
+        with pytest.raises(Unstated):
+            op()
+
+
+def test_a_size_dividing_a_served_field_has_no_extent():
+    from examples.vadd import build_vadd
+    from thin.opspec import In, Int, Out, Spec
+
+    class Half(Spec, name="test.verify.half"):
+        n = Int(lo=2)
+
+        def signature(op):  # noqa: N805
+            return {"x": In("f32", op.n // 2), "y": In("f32", op.n), "z": Out("f32", op.n)}
+
+    @opspec.implements(Half, serves=lambda op, **_: {"n": (2, 1 << 20)})
+    def half(op):
+        return thin.compile(build_vadd, n=op.n.range)(x=op.x, y=op.y, z=op.z, n=op.n)
+
+    x = np.zeros(8, np.float32)
+    (b,) = opspec.lower(Half(n=8, x=x[:4], y=x.copy(), z=x.copy()))
+    assert b.extents == {}
+
+
+@pytest.mark.prover
+def test_the_prover_certifies_an_op_with_its_extents():
+    from examples.matmul_op import Matmul
+
+    op = Matmul(m=64, n=64, k=128)
+    (b,) = opspec.lower(op.with_tensors({**op.inputs(0), "c": np.zeros((64, 64), np.float32)}))
+    v = b.verify()
+    assert v.certified, str(v)

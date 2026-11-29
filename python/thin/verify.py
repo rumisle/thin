@@ -125,12 +125,13 @@ def prover_command(prover=None) -> list[str] | None:
     return list(given) or None
 
 
-def verify(kernel, *, prover=None, tier="kernel", timeout=None, keep=None) -> Verdict:
+def verify(kernel, *, prover=None, tier="kernel", timeout=None, keep=None, hints=None) -> Verdict:
     """The prover's verdict on a Kernel: its code object and its hints.
 
     ``tier``: ``"kernel"`` for a kernel-checked theorem, ``"compiled"`` for the
     prover's checker run compiled (faster, no theorem). ``keep``: a directory
-    for the prover's files (default: a temporary one).
+    for the prover's files (default: a temporary one). ``hints``: the document
+    to give (default ``kernel.hints``; a Bound's carry its extents).
     """
     if tier not in ("kernel", "compiled"):
         raise ValueError(f"tier {tier!r}: 'kernel' or 'compiled'")
@@ -138,7 +139,7 @@ def verify(kernel, *, prover=None, tier="kernel", timeout=None, keep=None) -> Ve
     if cmd is None:
         return Verdict("unavailable", "prover", f"no prover: set {PROVER} to its command line")
     try:
-        hints = kernel.hints
+        hints = kernel.hints if hints is None else hints
     except HintsRefused as e:
         return Verdict("refused", "hints", str(e))
     with tempfile.TemporaryDirectory(prefix="thin-verify-") as tmp:

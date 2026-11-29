@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 from dataclasses import dataclass, field
 
+from thin.opspec._extent import extents
 from thin.opspec._spec import Field, Int
 
 __all__ = [
@@ -283,13 +284,17 @@ def lowered(op, impl=None, **tunables):
         if first is None:
             raise ValueError(f"no implementation covers {op.key()}")
         record, chosen, ranges = first
-    out = record.fn(_view(op, ranges), **chosen)
+    view = _view(op, ranges)
+    out = record.fn(view, **chosen)
     bounds = list(out) if isinstance(out, (list, tuple)) else [out]
     for b in bounds:
         b.group = op.group
     _honoured(record, chosen, ranges, bounds)
     _needs_met(record, chosen, op, bounds)
     _contract_met(record, chosen, op, bounds)
+    for b in bounds:
+        if hasattr(b, "extents") and not b.extents:
+            b.extents = extents(view, ranges, op, b)
     return record, chosen, bounds
 
 

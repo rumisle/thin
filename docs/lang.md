@@ -2298,6 +2298,42 @@ op's lowering refuses it (`thin.opspec`), naming the argument and the
 tensor. What a kernel does through a pointer is read from its code
 (`Kernel.roles`), not from the implementation.
 
+### Extents
+
+Without more, the prover knows nothing of a pointer's buffer: it takes each
+pointer's size as a precondition of its own (`size(x) ≥ …`, what the code
+reaches). An op knows more. Lowered through an implementation
+(`thin.opspec`), each Bound carries `Bound.extents`: every pointer given one of
+the op's tensors, with that tensor's bytes as a formula of the kernel's
+arguments. A served field is the kernel's argument of the same name, and
+every other field is fixed for the kernel the implementation compiled, so
+the signature at the served view states each size. A size it cannot state
+(a division of a served field, a tensor of sub-byte elements) has no extent.
+`Bound.hints` is the kernel's hints with them, `Bound.verify()` proves with
+them. A call made by `bind` has none.
+
+```python
+import numpy as np
+import thin
+from thin import opspec
+from examples.matmul_op import Matmul
+from examples.vadd_op import VAdd
+
+x = np.zeros(777, np.float32)
+(call,) = opspec.lower(VAdd(n=777, x=x, y=x.copy(), z=x.copy()))
+print(call.extents)
+op = Matmul(m=64, n=128, k=64)
+(call,) = opspec.lower(op.with_tensors({**op.inputs(0), "c": np.zeros((64, 128), np.float32)}))
+print(call.extents)
+print([a.get("extent") for a in call.hints["interface"]["args"]])
+```
+
+```text
+{'x': '4*n', 'y': '4*n', 'z': '4*n'}
+{'a': '8192', 'bt': '16384', 'c': '32768'}
+['8192', '16384', '32768']
+```
+
 ## 12.3 Proving
 
 `kern.verify(prover=None, tier="kernel", timeout=None, keep=None)` hands

@@ -85,7 +85,7 @@ ignore = ["D105", "D107", "D203", "D213", "D401"]
 allowed-confusables = ["–"]
 
 [tool.ruff.lint.pep8-naming]
-extend-ignore-names = ["DeviceFault", "Diag", "NoFixpoint", "Refused", "HintsRefused", "NotEmulated", "Collision", "Deadlock", "IpcPolicy", "ScopeModel", "EmuLimit"]
+extend-ignore-names = ["DeviceFault", "Diag", "NoFixpoint", "Refused", "HintsRefused", "Unstated", "NotEmulated", "Collision", "Deadlock", "IpcPolicy", "ScopeModel", "EmuLimit"]
 
 [tool.ruff.lint.per-file-ignores]
 # Public API names: the tensor makers In, Out, InOut and the GEMM problem's K.

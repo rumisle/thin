@@ -6,6 +6,7 @@ buffers; run and time on the GPU are in ``gpu``.
 
 from __future__ import annotations
 
+import json
 import operator
 import weakref
 from dataclasses import dataclass, field
@@ -117,6 +118,9 @@ class Bound:
     overread: dict = field(default_factory=dict)
     group: object = None
     """The rank's handle for a group op's call, else None."""
+    extents: dict = field(default_factory=dict)
+    """Pointer argument → its bytes, a formula of the kernel's arguments: the sizes of the
+    op's tensors it was given (thin.opspec), the hints' extents. Empty for a call made by bind."""
 
     def __post_init__(self):
         self.owned = {}
@@ -135,6 +139,29 @@ class Bound:
             return a
 
         return pack(recs, self.kernel.manifest.kernarg_bytes, self.args, addr)
+
+    @property
+    def hints(self) -> dict:
+        """The kernel's hints (Kernel.hints) with this call's extents.
+
+        Without an extent the prover takes a pointer's size as a precondition of its own.
+        """
+        doc = self.kernel.hints
+        if not self.extents:
+            return doc
+        doc = json.loads(json.dumps(doc))
+        for a in doc["interface"]["args"]:
+            if a["name"] in self.extents:
+                a["extent"] = self.extents[a["name"]]
+        return doc
+
+    def verify(self, *, prover=None, tier="kernel", timeout=None, keep=None):
+        """The prover's Verdict on the kernel under this call's hints (thin.verify.verify)."""
+        from thin.verify import verify
+
+        return verify(
+            self.kernel, prover=prover, tier=tier, timeout=timeout, keep=keep, hints=self.hints
+        )
 
     def emulate(self, sched=None):
         """Runs on the emulated device; returns the caller's arrays by name."""
