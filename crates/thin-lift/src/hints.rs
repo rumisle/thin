@@ -166,11 +166,108 @@ pub fn hints(co: &[u8], manifest: &Json, version: &str) -> Result<Json, Refusal>
         doc.insert("loops".into(), Json::List(loops));
         doc.insert("cuts".into(), Json::List(cuts));
     }
+    if let Some(lds) = lds_section(&rows, manifest)? {
+        doc.insert("lds".into(), lds);
+    }
     doc.insert(
         "producer".into(),
         map([("name", s("thin")), ("version", s(version))]),
     );
     Ok(Json::Map(doc))
+}
+
+/// The race check's epochs (the manifest's `lds_epochs`) at final byte offsets: each epoch's LDS
+/// accesses and its pairs with a write, with thin's reason they do not race (`"apart"`: any two
+/// waves' bytes are apart). A pair thin takes on faith (`ordered=`, commuting atomics) or whose
+/// bytes per wave it does not know (a loaded address) is refused: the prover would have to trust it.
+fn lds_section(rows: &[Row], manifest: &Json) -> Result<Option<Json>, Refusal> {
+    let epochs = list(manifest, "lds_epochs");
+    if epochs.is_empty() {
+        return Ok(None);
+    }
+    let ds: Vec<u32> = (rows.iter())
+        .filter(|r| name(r.ins).starts_with("ds_"))
+        .map(|r| r.pc)
+        .collect();
+    let pc_of = |o: &Json| -> Result<u32, Refusal> {
+        match o {
+            Json::Int(i) if *i >= 0 && (*i as usize) < ds.len() => Ok(ds[*i as usize]),
+            _ => refuse(
+                None,
+                "lds_epochs: an access that is no DS instruction of the code",
+            ),
+        }
+    };
+    let pair = |j: &Json| -> Result<Vec<Json>, Refusal> {
+        match j {
+            Json::List(x) => Ok(x.clone()),
+            _ => refuse(None, "lds_epochs: malformed"),
+        }
+    };
+    let mut out = Vec::new();
+    for e in epochs {
+        let epoch = text(e, "name").unwrap_or_default();
+        let mut accesses = Vec::new();
+        for a in list(e, "accesses") {
+            let x = pair(a)?;
+            let kind = if x.get(1) == Some(&Json::Bool(true)) {
+                "store"
+            } else {
+                "load"
+            };
+            let pc = pc_of(x.first().unwrap_or(&Json::Null))?;
+            accesses.push(map([("pc", Json::Int(pc.into())), ("kind", s(kind))]));
+        }
+        let mut pairs = Vec::new();
+        for p in list(e, "pairs") {
+            let x = pair(p)?;
+            let a = pc_of(x.first().unwrap_or(&Json::Null))?;
+            let b = pc_of(x.get(1).unwrap_or(&Json::Null))?;
+            let why = match x.get(2) {
+                Some(Json::Str(w)) => w.as_str(),
+                _ => "",
+            };
+            let claim = match (x.get(3), x.get(4)) {
+                (Some(Json::Str(t)), Some(Json::Str(w))) if !w.is_empty() => {
+                    format!(" of `{w}`: ordered='{t}'")
+                }
+                (Some(Json::Str(t)), _) => format!(": ordered='{t}'"),
+                _ => String::new(),
+            };
+            if why == "loaded" || (why == "ordered" && !claim.is_empty()) {
+                return refuse(
+                    Some(a),
+                    format!("the LDS accesses at {a} and {b} in epoch '{epoch}' do not race only by the author's claim about the addresses{claim} (their bytes come from values thin does not know, such as loaded data): the prover would take it on faith"),
+                );
+            }
+            let faith = match why {
+                "apart" => None,
+                "ordered" => Some("their order is the author's (ordered=)"),
+                "commute" => Some("they are commuting atomics"),
+                "region" => {
+                    Some("a wave's bytes are not known (a loaded address), only the region's")
+                }
+                _ => Some("thin states no reason"),
+            };
+            if let Some(f) = faith {
+                return refuse(
+                    Some(a),
+                    format!("the LDS accesses at {a} and {b} in epoch '{epoch}' do not race because {f}: the prover would take it on faith"),
+                );
+            }
+            pairs.push(map([
+                ("a", Json::Int(a.into())),
+                ("b", Json::Int(b.into())),
+                ("why", s(why)),
+            ]));
+        }
+        out.push(map([
+            ("name", s(epoch)),
+            ("accesses", Json::List(accesses)),
+            ("pairs", Json::List(pairs)),
+        ]));
+    }
+    Ok(Some(map([("epochs", Json::List(out))])))
 }
 
 fn s(v: &str) -> Json {

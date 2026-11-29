@@ -132,8 +132,47 @@ fn ranges_of(b: &mut Builder, s: &Arc<Snapshot>, l: &ranges::Launch) -> Result<r
         pipeline::timed(b, "LDS races", |b| {
             lds::races(s, &p, &bytes).map_err(|d| refused(b, d, s, Form::Bare))
         })?;
+        records(b).lds_epochs = Some(epochs_json(s, &lds::certificates(s, &p, &bytes)));
     }
     Ok(report)
+}
+
+/// The race check's epochs as the manifest records them: each access by its
+/// ordinal among the stream's DS instructions (the code object's, in order).
+fn epochs_json(s: &Snapshot, epochs: &[lds::Epoch]) -> Json {
+    let ds: Vec<usize> = (0..s.instrs().len())
+        .filter(|&k| s.instrs()[k].form().kind == Kind::Ds)
+        .collect();
+    let ord = |k: usize| Json::Int(ds.binary_search(&k).map_or(-1, |o| o as i128));
+    let epoch = |e: &lds::Epoch| {
+        let mut m = BTreeMap::new();
+        m.insert("name".into(), Json::Str(e.name.clone()));
+        let acc = (e.accesses.iter()).map(|&(k, w)| Json::List(vec![ord(k), Json::Bool(w)]));
+        m.insert("accesses".into(), Json::List(acc.collect()));
+        // the author's `ordered=` text, for a pair resting on it
+        let claim = |k: usize| {
+            (s.instrs()[k].attrs().lds_access.as_ref())
+                .map(|a| a.ordered.to_string())
+                .filter(|t| !t.is_empty())
+        };
+        let what = |k: usize| {
+            (s.instrs()[k].attrs().lds_access.as_ref())
+                .map_or(String::new(), |a| a.what.to_string())
+        };
+        // a pair resting on `ordered=`: the claim, and the access it is about
+        let pairs = (e.pairs.iter()).map(|&(k1, k2, why)| {
+            let mut x = vec![ord(k1), ord(k2), Json::Str(why.word().into())];
+            let on = (claim(k1).map(|t| (k1, t))).or_else(|| claim(k2).map(|t| (k2, t)));
+            if let Some((k, t)) = on {
+                x.push(Json::Str(t));
+                x.push(Json::Str(what(k)));
+            }
+            Json::List(x)
+        });
+        m.insert("pairs".into(), Json::List(pairs.collect()));
+        Json::Map(m)
+    };
+    Json::List(epochs.iter().map(epoch).collect())
 }
 
 /// A file's report lines.
@@ -426,6 +465,11 @@ pub fn compile(b: &mut Builder, c: Call<'_>, o: &Options) -> Result<Artifact> {
     m.insert("phases".into(), phases_json(b));
     m.insert("max_grid".into(), ints(&c.max_grid));
     m.insert("needs".into(), needs_json(b));
+    let epochs = records(b).lds_epochs.clone();
+    m.insert(
+        "lds_epochs".into(),
+        epochs.unwrap_or(Json::List(Vec::new())),
+    );
     let record = Json::Map(m);
     let n: u64 = mix.values().sum();
     let wgs = if res.resident == 1 { "WG" } else { "WGs" };

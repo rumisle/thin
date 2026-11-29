@@ -76,6 +76,9 @@ pub struct Records {
     pub reports: Vec<FileReport>,
     /// The render's proof and the length of the stream it read.
     pub proof: Option<(lds::Proof, usize)>,
+    /// The race check's epochs and pairs (`lds::certificates`), for the hints: accesses by their
+    /// ordinal among the stream's DS instructions.
+    pub lds_epochs: Option<crate::json::Json>,
     /// The first run's placement, held for the audit.
     pub pending: Option<crate::place::Pending>,
 }

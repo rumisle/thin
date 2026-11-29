@@ -2209,12 +2209,19 @@ it is a byte offset of the code the prover decodes. It holds:
   (`scale·iter ≤ max`: a count `cols >> 5` gives scale 32 and max
   `cols - 32`);
 - at each loop head, the registers a trip changes: an induction (a register
-  stepped by a constant) is `"affine"`, the prover finds its base and stride.
+  stepped by a constant) is `"affine"`, the prover finds its base and stride;
+- `lds`: each epoch of the LDS race check ([9.4](#94-what-is-proved-about-lds))
+  at final byte offsets, its accesses and the pairs with a write among them,
+  with thin's reason they do not race (`"apart"`: any two waves' bytes are
+  apart). The prover checks every pair itself from the accesses' per-lane
+  addresses.
 
 A fact the lift cannot recover is a `thin.verify.HintsRefused` naming the
 instruction: a trip count other than `(arg >> k) - c` or a constant, a
 backward branch thin's loops do not leave, a global access whose base is not
-a pointer argument. `Kernel.roles` is the pointer roles alone.
+a pointer argument, an LDS pair thin takes on faith (`ordered=`, commuting
+atomics) or whose bytes per wave it does not know (an address from loaded
+data). `Kernel.roles` is the pointer roles alone.
 
 ```python
 import thin

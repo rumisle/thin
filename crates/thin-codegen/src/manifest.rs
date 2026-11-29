@@ -28,8 +28,9 @@ fn defaults() -> BTreeMap<String, Json> {
         ("notes", list.clone()),
         ("grid", list.clone()),
         ("phases", map.clone()),
-        ("max_grid", list),
+        ("max_grid", list.clone()),
         ("needs", map),
+        ("lds_epochs", list),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v))
@@ -37,7 +38,7 @@ fn defaults() -> BTreeMap<String, Json> {
 }
 
 /// The fields the line leaves out when empty.
-const OPTIONAL: [&str; 3] = ["phases", "max_grid", "needs"];
+const OPTIONAL: [&str; 4] = ["phases", "max_grid", "needs", "lds_epochs"];
 
 /// An argument's defaults, left out of the record.
 fn arg_default(key: &str, v: &Json) -> bool {
