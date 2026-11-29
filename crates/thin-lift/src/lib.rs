@@ -5,7 +5,8 @@
 //! entry interface ([`interface`]), separating its schedule ([`schedule`]),
 //! reversing long-branch relaxation ([`branches`]), constructing a pinned
 //! physical IR Program ([`program`]), resolving its calls ([`calls`]) and
-//! recovering its values from its registers ([`unassign`]).
+//! recovering its values from its registers ([`unassign`]); and the hints a
+//! machine-code prover reads of a kernel thin rendered ([`hints`]).
 //!
 //! **Depends on** thin-formats, thin-target, thin-targets (the decoder),
 //! thin-emu, thin-ir and thin-passes.
@@ -25,3 +26,5 @@ pub mod program;
 pub mod calls;
 
 pub mod unassign;
+
+pub mod hints;

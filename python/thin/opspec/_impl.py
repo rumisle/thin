@@ -223,6 +223,28 @@ def _needs_met(impl, tunables, op, bounds) -> None:
                 )
 
 
+def _contract_met(impl, tunables, op, bounds) -> None:
+    """No kernel stores through a tensor the op declares In: what each kernel does
+    through a pointer is read from its code (``Kernel.roles``)."""
+    signature = op.signature()
+    for b in bounds:
+        given = [
+            (arg, n)
+            for arg, v in b.args.items()
+            for n, t in op.tensors.items()
+            if v is t and signature[n].io == "in"
+        ]
+        if not given or not hasattr(b.kernel, "co"):
+            continue
+        roles = b.kernel.roles
+        for arg, tensor in given:
+            if roles.get(arg, "read") != "read":
+                raise ValueError(
+                    f"{impl.name} {tunables}: {b.kernel.name} {roles[arg].replace('inout', 'reads and writes')}s "
+                    f"through {arg}, given {op.name()}'s In tensor {tensor} (an In tensor is not written)"
+                )
+
+
 def lowered(op, impl=None, **tunables):
     """(implementation, tunables, Bounds) of op."""
     missing = sorted(n for n in op.signature() if n not in op.tensors)
@@ -264,6 +286,7 @@ def lowered(op, impl=None, **tunables):
         b.group = op.group
     _honoured(record, chosen, ranges, bounds)
     _needs_met(record, chosen, op, bounds)
+    _contract_met(record, chosen, op, bounds)
     return record, chosen, bounds
 
 

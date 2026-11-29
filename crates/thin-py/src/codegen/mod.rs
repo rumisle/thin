@@ -100,6 +100,19 @@ fn hold_loads(on: bool) -> bool {
 }
 
 /// Adds this module's functions to `thin._native`.
+/// The hints of a manifest's kernel in its code object (thin-lift's hints),
+/// as JSON text; a refusal is a ValueError.
+#[pyfunction]
+fn lift_hints(co: &[u8], manifest: &str, version: &str) -> PyResult<String> {
+    thin_lift::hints::hints_text(co, manifest, version).map_err(pyo3::exceptions::PyValueError::new_err)
+}
+/// The roles of a manifest's kernel's pointer arguments in its code object,
+/// as JSON text; a refusal is a ValueError.
+#[pyfunction]
+fn lift_roles(co: &[u8], manifest: &str) -> PyResult<String> {
+    thin_lift::hints::roles_text(co, manifest).map_err(pyo3::exceptions::PyValueError::new_err)
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(code_object, m)?)?;
     m.add_function(wrap_pyfunction!(encode, m)?)?;
@@ -110,5 +123,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(split_manifest, m)?)?;
     m.add_function(wrap_pyfunction!(hold_loads, m)?)?;
     m.add_function(wrap_pyfunction!(counter_waits, m)?)?;
+    m.add_function(wrap_pyfunction!(lift_hints, m)?)?;
+    m.add_function(wrap_pyfunction!(lift_roles, m)?)?;
     pipeline::register(m)
 }

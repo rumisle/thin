@@ -11,6 +11,7 @@ publish = false
 authors.workspace = true
 
 [dependencies]
+thin-codegen.workspace = true
 thin-ir.workspace = true
 thin-passes.workspace = true
 thin-formats.workspace = true

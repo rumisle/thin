@@ -163,13 +163,24 @@ def _whole(m):
         return None
 
 
-def _grid(k, grid, max_grid) -> tuple:
-    """The grid as three positive ints: an int or one to three ints."""
+def _grid(k, grid, max_grid, dims=3) -> tuple:
+    """The grid as three positive ints: an int or one to three ints.
+
+    ``dims``: the workgroup ids the kernel reads (1: x, 2: x and y). Past
+    them the grid is 1: a workgroup there would redo another's work on the
+    same data, a race on what it writes.
+    """
     members = tuple(grid) if isinstance(grid, (tuple, list)) else (grid,)
     g = tuple(_whole(m) for m in members)
     if not (1 <= len(g) <= 3 and all(m is not None and m >= 1 for m in g)):
         raise LaunchError(f"{k}: grid {grid!r}: one to three positive ints")
     g = g + (1,) * (3 - len(g))
+    if any(m > 1 for m in g[dims:]):
+        ids = "x" if dims == 1 else "x and y"
+        raise LaunchError(
+            f"{k}: grid {g}: the kernel reads workgroup id {ids} only (wg={dims}); a workgroup "
+            f"past them would redo another's work on the same data - grid {g[:dims]}"
+        )
     if max_grid:
         # A dimension max_grid does not name is bounded by 1.
         bound = tuple(max_grid) + (1,) * (3 - len(max_grid))
@@ -218,7 +229,11 @@ def bind(kernel, grid=None, args=None, *, co_resident=False, overread=None) -> B
         if not grid:
             raise TypeError(f"{k}: no grid given and none in the manifest")
     return Bound(
-        kernel, _grid(k, grid, kernel.manifest.max_grid), args, bool(co_resident), overread
+        kernel,
+        _grid(k, grid, kernel.manifest.max_grid, 1 + (kernel.manifest.wgy or 0)),
+        args,
+        bool(co_resident),
+        overread,
     )
 
 
@@ -271,7 +286,7 @@ def accepts(d, given):
         check(d.symbol, recs, dict(args or {}), lambda v: is_buffer(v) or isinstance(v, _StandIn))
         _overread(d.symbol, {r["name"]: r for r in recs}, overread)
         if grid is not None:
-            _grid(d.symbol, grid, d.max_grid)
+            _grid(d.symbol, grid, d.max_grid, d.wg)
 
     try:
         d.host(checking, **given)

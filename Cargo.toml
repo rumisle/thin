@@ -16,6 +16,7 @@ thin-ir = { path = "crates/thin-ir", version = "0.1.0" }
 thin-passes = { path = "crates/thin-passes", version = "0.1.0" }
 thin-targets = { path = "crates/thin-targets", version = "0.1.0" }
 thin-dsl = { path = "crates/thin-dsl", version = "0.1.0" }
+thin-lift = { path = "crates/thin-lift", version = "0.1.0" }
 thin-codegen = { path = "crates/thin-codegen", version = "0.1.0" }
 thin-emu = { path = "crates/thin-emu", version = "0.1.0" }
 pyo3 = "0.30"
