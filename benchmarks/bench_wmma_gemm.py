@@ -7,12 +7,19 @@ torch f32 reference on the GPU, the error relative to |want| + 1 below 2e-2 (bf1
 RX 9070 XT (examples/gfx1201/wmma_gemm.py there).
 
     python benchmarks/bench_wmma_gemm.py [--half f16|bf16] [--runs 5] [--iters 20] [--json out.json]
+        [--shapes 2048,2048,2048 4096,4096,8192 ...] [--cooldown S] [--no-check]
+
+``--cooldown`` idles S seconds before each shape: the chip settles to its power limit within a
+few hundred launches, and nacre's figures for the smaller shapes are a cool chip's. Each row also
+reports the CPU time of a launch (``launch_us``: the host's cost of ``Bound.run``, measured without
+waiting for the GPU). Where it nears the kernel's time, the timed loop is bound by the host.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import time
 
 import torch
 
@@ -75,15 +82,35 @@ def check(half: str) -> list[str]:
     return bad + [str(f) for f in fails]
 
 
-def time_shapes(half: str, runs: int, iters: int) -> list[dict]:
-    """Time nacre's shapes: the best of `runs` means of `iters` launches."""
+def launch_us(bound, n: int = 50) -> float:
+    """The host's microseconds per launch: n launches enqueued back to back, on the CPU's clock."""
+    torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    for _ in range(n):
+        bound.run()
+    t1 = time.perf_counter()
+    torch.cuda.synchronize()
+    return (t1 - t0) / n * 1e6
+
+
+def time_shapes(half: str, runs: int, iters: int, shapes, cooldown: float) -> list[dict]:
+    """Time the shapes: the best of `runs` means of `iters` launches."""
     rows = []
-    for (m, n, k), ref in NACRE_TFLOPS.items():
+    for m, n, k in shapes:
+        ref = NACRE_TFLOPS.get((m, n, k))
+        if cooldown:
+            time.sleep(cooldown)
         bound, *_ = _bound(m, n, k, half)
         us = min(bound.time(iters=iters) for _ in range(runs))
+        host = launch_us(bound)
         tf = 2 * m * n * k / us / 1e6
-        rows.append({"m": m, "n": n, "k": k, "us": us, "tflops": tf, "nacre_tflops": ref})
-        print(f"{m:6} {n:6} {k:6}  {us:10.1f} us  {tf:6.1f} TFLOPS  (nacre {ref})")
+        rows.append(
+            {"m": m, "n": n, "k": k, "us": us, "tflops": tf, "launch_us": host, "nacre_tflops": ref}
+        )
+        print(
+            f"{m:6} {n:6} {k:6}  {us:10.1f} us  {tf:6.1f} TFLOPS"
+            f"  launch {host:6.1f} us  (nacre {ref})"
+        )
         torch.cuda.empty_cache()
     return rows
 
@@ -95,10 +122,18 @@ def main() -> None:
     p.add_argument("--runs", type=int, default=5)
     p.add_argument("--iters", type=int, default=20)
     p.add_argument("--json")
+    p.add_argument("--shapes", nargs="*", help="M,N,K each (default: nacre's seven, in its order)")
+    p.add_argument("--cooldown", type=float, default=0.0, help="seconds idle before each shape")
+    p.add_argument("--no-check", action="store_true")
     a = p.parse_args()
-    bad = check(a.half)
+    shapes = (
+        [tuple(int(x) for x in sh.split(",")) for sh in a.shapes]
+        if a.shapes
+        else list(NACRE_TFLOPS)
+    )
+    bad = [] if a.no_check else check(a.half)
     print("     M      N      K        time      rate")
-    rows = time_shapes(a.half, a.runs, a.iters)
+    rows = time_shapes(a.half, a.runs, a.iters, shapes, a.cooldown)
     if a.json:
         with open(a.json, "w") as f:
             json.dump({"half": a.half, "check_failures": bad, "rows": rows}, f, indent=1)
