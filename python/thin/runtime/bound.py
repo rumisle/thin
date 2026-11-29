@@ -175,12 +175,6 @@ def _grid(k, grid, max_grid, dims=3) -> tuple:
     if not (1 <= len(g) <= 3 and all(m is not None and m >= 1 for m in g)):
         raise LaunchError(f"{k}: grid {grid!r}: one to three positive ints")
     g = g + (1,) * (3 - len(g))
-    if any(m > 1 for m in g[dims:]):
-        ids = "x" if dims == 1 else "x and y"
-        raise LaunchError(
-            f"{k}: grid {g}: the kernel reads workgroup id {ids} only (wg={dims}); a workgroup "
-            f"past them would redo another's work on the same data - grid {g[:dims]}"
-        )
     if max_grid:
         # A dimension max_grid does not name is bounded by 1.
         bound = tuple(max_grid) + (1,) * (3 - len(max_grid))
@@ -189,6 +183,12 @@ def _grid(k, grid, max_grid, dims=3) -> tuple:
                 f"{k}: grid {g} past the kernel's max_grid {tuple(max_grid)} "
                 "(its ranges are proven for that)"
             )
+    if any(m > 1 for m in g[dims:]):
+        ids = "x" if dims == 1 else "x and y"
+        raise LaunchError(
+            f"{k}: grid {g}: the kernel reads workgroup id {ids} only (wg={dims}); a workgroup "
+            f"past them would redo another's work on the same data - grid {g[:dims]}"
+        )
     return g
 
 

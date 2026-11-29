@@ -712,7 +712,7 @@
    {
     "what": "the default options",
     "using": {},
-    "format": 2,
+    "format": 3,
     "identity": [
      "make_saxpy",
      "58bfd34f7ef5d658ba99e30e63a3dbb33f1db7b3b74a22d4b2b6c5cdf75bbbb8",
@@ -761,14 +761,14 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/bbf7c72cca8a016c1d1e0973a599fc9b8f702c7e6a9a2e527207b29ff4bab54b"
+    "address": "render/3b5533cb649a20f5b6bc6c01e749ba7f350f72a1ac00bf02ff98b5a47499f839"
    },
    {
     "what": "using(audit=True): another address",
     "using": {
      "audit": true
     },
-    "format": 2,
+    "format": 3,
     "identity": [
      "make_saxpy",
      "58bfd34f7ef5d658ba99e30e63a3dbb33f1db7b3b74a22d4b2b6c5cdf75bbbb8",
@@ -817,14 +817,14 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/f296ecfbf5974af8a3d0e7ff4f140af6d67bd9d7da4fa72a3b0b7401db32caf6"
+    "address": "render/7a44562cd1ab9a33fe4b7f0d469ef3c32763354c08b4f2b0532b48ee6efbc65d"
    },
    {
     "what": "using(keep_dead=True): another address",
     "using": {
      "keep_dead": true
     },
-    "format": 2,
+    "format": 3,
     "identity": [
      "make_saxpy",
      "58bfd34f7ef5d658ba99e30e63a3dbb33f1db7b3b74a22d4b2b6c5cdf75bbbb8",
@@ -873,14 +873,14 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/8c744026770da472d6e4150ea920d1d400f891c2a2425446951b07296a37ffb9"
+    "address": "render/f438b575e401d4e500553731a558bc6836cc565c72c0abddb8b308df46f8ee47"
    },
    {
     "what": "using(safe_barrier=True): another address",
     "using": {
      "safe_barrier": true
     },
-    "format": 2,
+    "format": 3,
     "identity": [
      "make_saxpy",
      "58bfd34f7ef5d658ba99e30e63a3dbb33f1db7b3b74a22d4b2b6c5cdf75bbbb8",
@@ -929,14 +929,14 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/3e1d034c2ced60f747777f4b0033a5c45e3012c2f132701c16e123a41a0a4e9c"
+    "address": "render/a1796e47def30a051cf3e2e2a13f92cb8f5e3d15e22adf7c37d912e77502cb79"
    },
    {
     "what": "using(waits_unique=True): another address",
     "using": {
      "waits_unique": true
     },
-    "format": 2,
+    "format": 3,
     "identity": [
      "make_saxpy",
      "58bfd34f7ef5d658ba99e30e63a3dbb33f1db7b3b74a22d4b2b6c5cdf75bbbb8",
@@ -985,14 +985,14 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/05104d00dda32fb4e8870b7b161aea5bccbb85da06ae3c1dbdccd481dba3dc35"
+    "address": "render/581a34a3a1d2cd2e5f81487dce9762966b02e7cb2860cfd0663bd729df83c442"
    },
    {
     "what": "using(safe_waits=True): another address",
     "using": {
      "safe_waits": true
     },
-    "format": 2,
+    "format": 3,
     "identity": [
      "make_saxpy",
      "58bfd34f7ef5d658ba99e30e63a3dbb33f1db7b3b74a22d4b2b6c5cdf75bbbb8",
@@ -1041,14 +1041,14 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/137c204d23244b48716c421c555abd58e8d1b9a5c314684f44e567d828b056ef"
+    "address": "render/96bc6ca370b20a047bccefef0b300360da778d47df83ac09614529030ca8f796"
    },
    {
     "what": "using(regions=False): another address",
     "using": {
      "regions": false
     },
-    "format": 2,
+    "format": 3,
     "identity": [
      "make_saxpy",
      "58bfd34f7ef5d658ba99e30e63a3dbb33f1db7b3b74a22d4b2b6c5cdf75bbbb8",
@@ -1097,14 +1097,14 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/2cfea64a0b2b0fe4cd7263abcd0277939c5ed7c5918580dddc434c993302daff"
+    "address": "render/3fc9208b8ea553fc52305137b58fbbcd5cbd4312782b9d53acff1765bc8f972e"
    },
    {
     "what": "using(lds_wave_order=False): another address",
     "using": {
      "lds_wave_order": false
     },
-    "format": 2,
+    "format": 3,
     "identity": [
      "make_saxpy",
      "58bfd34f7ef5d658ba99e30e63a3dbb33f1db7b3b74a22d4b2b6c5cdf75bbbb8",
@@ -1153,14 +1153,14 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/0a0fb1103f95cab13b49defaadf38bbffa339d91189403e560f94a9823895378"
+    "address": "render/8830362b922cf66fc6183db1ad39c1932006b12620cd02e910c812641ce091ce"
    },
    {
     "what": "using(peak_report=True): the defaults' address (it changes no output)",
     "using": {
      "peak_report": true
     },
-    "format": 2,
+    "format": 3,
     "identity": [
      "make_saxpy",
      "58bfd34f7ef5d658ba99e30e63a3dbb33f1db7b3b74a22d4b2b6c5cdf75bbbb8",
@@ -1209,7 +1209,7 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/bbf7c72cca8a016c1d1e0973a599fc9b8f702c7e6a9a2e527207b29ff4bab54b"
+    "address": "render/3b5533cb649a20f5b6bc6c01e749ba7f350f72a1ac00bf02ff98b5a47499f839"
    },
    {
     "what": "using(pressure=True, peak_list=3): the defaults' address",
@@ -1217,7 +1217,7 @@
      "pressure": true,
      "peak_list": 3
     },
-    "format": 2,
+    "format": 3,
     "identity": [
      "make_saxpy",
      "58bfd34f7ef5d658ba99e30e63a3dbb33f1db7b3b74a22d4b2b6c5cdf75bbbb8",
@@ -1266,7 +1266,7 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/bbf7c72cca8a016c1d1e0973a599fc9b8f702c7e6a9a2e527207b29ff4bab54b"
+    "address": "render/3b5533cb649a20f5b6bc6c01e749ba7f350f72a1ac00bf02ff98b5a47499f839"
    },
    {
     "what": "using(pressure=True, safe_waits=True): safe_waits' address",
@@ -1274,7 +1274,7 @@
      "pressure": true,
      "safe_waits": true
     },
-    "format": 2,
+    "format": 3,
     "identity": [
      "make_saxpy",
      "58bfd34f7ef5d658ba99e30e63a3dbb33f1db7b3b74a22d4b2b6c5cdf75bbbb8",
@@ -1323,12 +1323,12 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/137c204d23244b48716c421c555abd58e8d1b9a5c314684f44e567d828b056ef"
+    "address": "render/96bc6ca370b20a047bccefef0b300360da778d47df83ac09614529030ca8f796"
    },
    {
     "what": "a closure capturing lanes = 32",
     "using": {},
-    "format": 2,
+    "format": 3,
     "identity": [
      "make_saxpy",
      "58bfd34f7ef5d658ba99e30e63a3dbb33f1db7b3b74a22d4b2b6c5cdf75bbbb8",
@@ -1382,12 +1382,12 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/d666be64120498a0265ce285c0b025bccffd33c4941acb0b216d401848fc7c3e"
+    "address": "render/e69aaaa6bd01b78fc0df0a80eafe3716b383bdebed1818132be3db1c02aaf8fd"
    },
    {
     "what": "the same factory's closure capturing lanes = 96: another address",
     "using": {},
-    "format": 2,
+    "format": 3,
     "identity": [
      "make_saxpy",
      "58bfd34f7ef5d658ba99e30e63a3dbb33f1db7b3b74a22d4b2b6c5cdf75bbbb8",
@@ -1441,12 +1441,12 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/d74d4f2b85fc982633768db6b907df85cc4278bd8f6dcf9f965dae4efa83b4a7"
+    "address": "render/463d76649db49690456ffb702ac2d9e77cb48ab20fc061db14880b1ad94e50ed"
    },
    {
     "what": "two captures in name order, a list held as a tuple",
     "using": {},
-    "format": 2,
+    "format": 3,
     "identity": [
      "make_saxpy",
      "58bfd34f7ef5d658ba99e30e63a3dbb33f1db7b3b74a22d4b2b6c5cdf75bbbb8",
@@ -1504,12 +1504,12 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/aa7525a9880f073adc9b212cb9599493f3ac3fff39b8306608c177edd8bd849e"
+    "address": "render/3dfe9887579c9dac8f759bef37917c092547c480fcc2aa04faf04f3fba04f86f"
    },
    {
     "what": "the same qualified name defined at line 53: another address",
     "using": {},
-    "format": 2,
+    "format": 3,
     "identity": [
      "make_saxpy",
      "58bfd34f7ef5d658ba99e30e63a3dbb33f1db7b3b74a22d4b2b6c5cdf75bbbb8",
@@ -1558,12 +1558,12 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/f84188ee7f37c4c5d058eb5e17746da331c870368504692696089d99c36f8ca2"
+    "address": "render/0ae4a63957cfe3d0c2897482b8d843d9ec3f2a655b1aa1840be04eb11e51b60e"
    },
    {
     "what": "another held parameter value: another address",
     "using": {},
-    "format": 2,
+    "format": 3,
     "identity": [
      "make_saxpy",
      "58bfd34f7ef5d658ba99e30e63a3dbb33f1db7b3b74a22d4b2b6c5cdf75bbbb8",
@@ -1612,12 +1612,12 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/a76b954e9fd85df71b6a32c9200759ceec2ca9fb2d45dfdd0232c4f8c338dfaf"
+    "address": "render/77eeb682bf2f1b903242372bc133601c2e870e1cea374d747de413f5bd85c6ef"
    },
    {
     "what": "another target name: another address",
     "using": {},
-    "format": 2,
+    "format": 3,
     "identity": [
      "make_saxpy",
      "58bfd34f7ef5d658ba99e30e63a3dbb33f1db7b3b74a22d4b2b6c5cdf75bbbb8",
@@ -1666,12 +1666,12 @@
     ],
     "target": "gfx1100",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/990aa2e1c63faf856bed383ee669178f0d14a1aefacfa4d61302ad694f941a5d"
+    "address": "render/6bb73f8f14b40b6b7c8071869990f9d34c0a9725073795b22362b6517d530574"
    },
    {
     "what": "another packages digest: another address",
     "using": {},
-    "format": 2,
+    "format": 3,
     "identity": [
      "make_saxpy",
      "58bfd34f7ef5d658ba99e30e63a3dbb33f1db7b3b74a22d4b2b6c5cdf75bbbb8",
@@ -1720,7 +1720,7 @@
     ],
     "target": "gfx1201",
     "packages_digest": "00668cd2fac3641e59d889b730c2f8e6193770a76eb3153703026059b273749c",
-    "address": "render/4c6be45d1e6025eb05d65125ed7eefaa79c17f158be8bffa1b9f0a3da13330b2"
+    "address": "render/8735372a12302c58bf4c6f8caa0bd8acc13602da5494a9a12685982412b7cd73"
    }
   ]
  },
@@ -1735,6 +1735,7 @@
   "equal_after_forgetting": true,
   "entry_members": [
    "co",
+   "hints",
    "s"
   ]
  },

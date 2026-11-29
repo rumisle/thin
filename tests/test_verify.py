@@ -17,7 +17,7 @@ from thin.verify import HintsRefused, Verdict
 COLS = u32.within(32, 1 << 17).multiple_of(32)
 
 
-def rowsum(const=None):
+def rowsum(const=None, max_grid=(4096,)):
     """Tutorial 3's row sum: a loop of ``cols >> 5`` trips, or ``const`` trips."""
 
     def body(b, k):
@@ -35,7 +35,7 @@ def rowsum(const=None):
         with b.lanes(k.tid == 0):
             b.emit(O.global_store(V.u32(k.wgid * 4, name="o"), acc, out))
 
-    return KernelDef("rowsum", Args(x=ptr, out=ptr, cols=COLS), body, wgsize=32, max_grid=(4096,))
+    return KernelDef("rowsum", Args(x=ptr, out=ptr, cols=COLS), body, wgsize=32, max_grid=max_grid)
 
 
 def scaled():
@@ -110,14 +110,16 @@ def test_a_trip_count_the_hints_cannot_state_is_refused():
 
 
 def test_bind_refuses_a_grid_past_the_workgroup_ids_read():
-    from examples.vadd import build_vadd
-
-    k = thin.compile(build_vadd)
+    """Without a max_grid (which bounds the dimensions it does not name by 1)."""
+    k = thin.compile(rowsum)
+    unbounded = thin.compile(rowsum, max_grid=())
     x = np.zeros(1024, np.float32)
-    args = {"x": x, "y": x, "z": x.copy(), "n": 1024}
-    with pytest.raises(LaunchError, match=r"reads workgroup id x only \(wg=1\)"):
+    args = {"x": x, "out": x.copy(), "cols": 32}
+    with pytest.raises(LaunchError, match=r"past the kernel's max_grid"):
         k.bind(grid=(4, 2), args=args)
-    assert k.bind(grid=4, args=args).grid == (4, 1, 1)
+    with pytest.raises(LaunchError, match=r"reads workgroup id x only \(wg=1\)"):
+        unbounded.bind(grid=(4, 2), args=args)
+    assert unbounded.bind(grid=4, args=args).grid == (4, 1, 1)
 
 
 def _swapped():
