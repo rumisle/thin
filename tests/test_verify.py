@@ -243,3 +243,43 @@ def test_the_prover_certifies_an_op_with_its_extents():
     (b,) = opspec.lower(op.with_tensors({**op.inputs(0), "c": np.zeros((64, 64), np.float32)}))
     v = b.verify()
     assert v.certified, str(v)
+
+
+def _lds_kernel(ordered=""):
+    """Two waves store a word each, then read across waves: an epoch of stores, one of loads."""
+
+    def body(b, k):
+        V = b.v  # noqa: N806
+        (out,) = k.load()
+        L = b.lds()  # noqa: N806
+        A = L.region("A", (64,), "u32")  # noqa: N806
+        x = V.u32(k.tid * 3, name="x")
+        b.emit(O.ds_write(A.at(k.tid), x, ordered=ordered))
+        b.wait(A)
+        b.barrier()
+        y = V.u32(name="y")
+        b.emit(O.ds_read(y, A.at(63 - k.tid)))
+        b.wait(y)
+        b.emit(O.global_store(V.u32(k.tid * 4, name="o"), y, out))
+
+    return KernelDef("ldsk", Args(out=ptr), body, wgsize=64, max_grid=(1,))
+
+
+def test_the_lds_epochs_and_their_pairs():
+    """The race check's epochs at final byte offsets: the pairs with a write, and thin's reason."""
+    h = thin.compile(_lds_kernel).hints
+    epochs = h["lds"]["epochs"]
+    stores = [e for e in epochs if any(a["kind"] == "store" for a in e["accesses"])]
+    (st,) = stores
+    (acc,) = st["accesses"]
+    assert st["pairs"] == [{"a": acc["pc"], "b": acc["pc"], "why": "apart"}]
+    reads = [e for e in epochs if e is not st and e["accesses"]]
+    assert all(a["kind"] == "load" for e in reads for a in e["accesses"])
+    assert all(not e["pairs"] for e in reads)
+    assert not {"lds"} & set(thin.compile(rowsum).hints)
+
+
+def test_an_access_ordered_by_the_author_refuses_the_hints():
+    k = thin.compile(_lds_kernel, ordered="the test says so")
+    with pytest.raises(HintsRefused, match=r"ordered=\): the prover would take it on faith"):
+        _ = k.hints
