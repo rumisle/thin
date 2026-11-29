@@ -6,6 +6,23 @@ torch f32 reference on the GPU, the error relative to |want| + 1 below 2e-2 (bf1
 (``Bound.time``, HIP events), in TFLOPS, beside nacre's figures for the same kernel on an
 RX 9070 XT (examples/gfx1201/wmma_gemm.py there).
 
+Measured on an RX 9070 XT (f16, default tile, best of 5 runs of 20 launches; nacre's figures are
+from another session):
+
+    shapes in nacre's order, no cooldown     cool chip (--cooldown 30)
+    M      N      K       TFLOPS (nacre)      TFLOPS  launch
+    4096   4096   4096    146.5  (147)        147.2   -
+    8192   8192   8192    126.6  (126)
+    2048   2048   2048    123.7  (140)        132.5   14.4 us (129.6 us a launch)
+    4096   4096   8192    125.6  (131)        139.7
+    8192   4096   14336   126.0  (126)
+    8192   14336  4096    127.7  (128)
+    16384  16384  4096    126.8  (127)
+
+The smaller shapes measured after the large ones ran on a chip at its power limit. The host's
+launch cost (14 us) is far below the kernel's time. Correctness: every CHECK shape within 7.2e-4
+relative error, and thin.check on the GPU with 0 failures.
+
     python benchmarks/bench_wmma_gemm.py [--half f16|bf16] [--runs 5] [--iters 20] [--json out.json]
         [--shapes 2048,2048,2048 4096,4096,8192 ...] [--cooldown S] [--no-check]
 
