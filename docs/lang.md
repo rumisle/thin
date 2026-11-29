@@ -2357,4 +2357,7 @@ print(v.axioms)
 ```
 
 ```text
+certified HintPkg.K_rowsum.safe_elf
+∃ p, decodeProgram textWords = .ok p ∧ Safe p (spec.withPre derivedPre)
+('propext', 'Classical.choice', 'Quot.sound')
 ```
