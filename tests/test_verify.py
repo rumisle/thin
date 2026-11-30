@@ -10,7 +10,7 @@ import pytest
 
 import thin
 from thin import KernelDef, opspec
-from thin.dsl import Args, O, ptr, u32
+from thin.dsl import Args, O, first_lane, ptr, u32
 from thin.runtime.bound import LaunchError
 from thin.verify import HintsRefused, Verdict
 
@@ -100,6 +100,33 @@ def test_a_constant_trip_count():
     assert loop["bound"] == {"scale": 1, "max": "7"}
 
 
+def workgroup_trips(shift=1, max_grid=(32,)):
+    """A causal-style trip count in workgroup ID terms."""
+
+    def body(b, k):
+        (out,) = k.load()
+        trips = b.s.u32(k.wgid >> shift, name="trips")
+        v = b.v.u32(k.tid)
+        for _ in b.loop(trips):
+            v += 1
+        address = b.v.u32(4 * (32 * k.wgid + k.tid))
+        b.emit(O.global_store(address, v, out))
+
+    return KernelDef("wg_trips", Args(out=ptr), body, wgsize=32, max_grid=max_grid)
+
+
+@pytest.mark.parametrize("shift,scale,maximum", [(0, 1, "30"), (1, 2, "29")])
+def test_a_wgid_loop_uses_the_grid_contract(shift, scale, maximum):
+    (loop,) = thin.compile(workgroup_trips, shift=shift).hints["loops"]
+    assert loop["bound"] == {"scale": scale, "max": maximum}
+
+
+def test_a_wgid_loop_without_a_grid_bound_is_refused():
+    k = thin.compile(workgroup_trips, max_grid=())
+    with pytest.raises(HintsRefused, match=r"WGID\.x trip count needs a finite max_grid\.x"):
+        _ = k.hints
+
+
 def test_a_trip_count_the_hints_cannot_state_is_refused():
     k = thin.compile(scaled)
     with pytest.raises(HintsRefused, match=r"pc \d+: the trip count is not an argument form"):
@@ -107,6 +134,31 @@ def test_a_trip_count_the_hints_cannot_state_is_refused():
     assert k.roles == {"x": "read", "out": "write"}
     v = k.verify(prover=[sys.executable, "-c", "raise SystemExit(3)"])
     assert (v.status, v.stage) == ("refused", "hints")
+
+
+def kernel_with_exit(wave_dependent=False):
+    def body(b, k):
+        (out,) = k.load()
+        cond = first_lane(k.tid) >= 32 if wave_dependent else k.wgid >= 2
+        b.exit_when(cond, to="L_end")
+        b.barrier()
+        off = b.v.u32(4 * (64 * k.wgid + k.tid))
+        b.emit(O.global_store(off, b.v.u32(k.tid), out))
+        b.put_label("L_end", from_branches=True)
+
+    return KernelDef("kernel_exit", Args(out=ptr), body, wgsize=64, max_grid=(4,))
+
+
+def test_a_workgroup_uniform_exit_is_only_advice():
+    (exit_hint,) = thin.compile(kernel_with_exit).hints["exits"]
+    assert exit_hint["uniform"] == "workgroup"
+    assert exit_hint["pc"] < exit_hint["exit"]
+
+
+def test_a_wave_dependent_exit_before_a_barrier_is_refused():
+    k = thin.compile(kernel_with_exit, wave_dependent=True)
+    with pytest.raises(HintsRefused, match="an exit before a barrier whose condition is not the same"):
+        _ = k.hints
 
 
 def test_bind_refuses_a_grid_past_the_workgroup_ids_read():

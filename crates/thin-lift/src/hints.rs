@@ -5,7 +5,7 @@
 //! **Owns** recovering, from the code object and its manifest record, the
 //! kernel's contract (argument layout, ranges, pointer roles, grid
 //! dimensions) and its loops (head, latch and exit, the trip bound in
-//! argument terms, and which registers a trip changes). Every location is a
+//! argument or grid-contract terms, and which registers a trip changes). Every location is a
 //! byte offset of the code object, so the hints name what the prover decodes.
 //!
 //! **Invariants.** Nothing here is trusted: the prover re-checks every fact
@@ -63,10 +63,21 @@ struct Row<'a> {
     ins: &'a Instr,
 }
 
-/// A scalar's value in argument terms: `(arg >> shift) - sub`, or a constant.
+/// The uniform source of a scalar trip-count expression.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CountSource {
+    Arg(String),
+    WorkgroupX,
+}
+
+/// A scalar's value in launch terms: `(source >> shift) - sub`, or a constant.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Sym {
-    Arg { name: String, shift: u32, sub: i128 },
+    Term {
+        source: CountSource,
+        shift: u32,
+        sub: i128,
+    },
     Const(i128),
 }
 
@@ -84,6 +95,7 @@ pub fn roles_text(co: &[u8], manifest: &str) -> Result<String, String> {
 struct Lifted {
     prog: program::Program,
     target: &'static str,
+    wgid_x: Option<&'static str>,
     code_bytes: usize,
 }
 
@@ -140,6 +152,7 @@ fn lift(co: &[u8], manifest: &Json) -> Result<Lifted, Refusal> {
     Ok(Lifted {
         prog,
         target: obj.target,
+        wgid_x: target.definition().chip.wgids.first().copied(),
         code_bytes: k.code.len(),
     })
 }
@@ -161,7 +174,11 @@ pub fn hints(co: &[u8], manifest: &Json, version: &str) -> Result<Json, Refusal>
     ];
     doc.insert("kernel".into(), map(kernel));
     doc.insert("interface".into(), interface_of(manifest, args, &roles));
-    let (loops, cuts) = loops(&rows, args)?;
+    let max_grid_x = list(manifest, "max_grid").first().and_then(|v| match v {
+        Json::Int(n) if (1..=i128::from(u32::MAX)).contains(n) => Some(*n),
+        _ => None,
+    });
+    let (loops, cuts) = loops(&rows, args, lifted.wgid_x, max_grid_x)?;
     if !loops.is_empty() {
         doc.insert("loops".into(), Json::List(loops));
         doc.insert("cuts".into(), Json::List(cuts));
@@ -469,12 +486,19 @@ fn roles(rows: &[Row], args: &[Json]) -> Result<BTreeMap<String, &'static str>, 
     Ok(seen.iter().map(|(k, v)| (k.clone(), role(v))).collect())
 }
 
-/// A scalar's value at row `at` in argument terms, from its definitions.
-fn sym_at(rows: &[Row], args: &[Json], at: usize, d: u32, depth: u32) -> Option<Sym> {
+/// A scalar's value at row `at` in launch terms, from its definitions.
+fn sym_at(
+    rows: &[Row],
+    args: &[Json],
+    wgid_x: Option<&str>,
+    at: usize,
+    d: u32,
+    depth: u32,
+) -> Option<Sym> {
     (depth < 8).then_some(())?;
     if let Some(off) = kernarg_at(rows, at, d) {
-        return arg_at(args, off, "").map(|name| Sym::Arg {
-            name,
+        return arg_at(args, off, "").map(|name| Sym::Term {
+            source: CountSource::Arg(name),
             shift: 0,
             sub: 0,
         });
@@ -483,44 +507,52 @@ fn sym_at(rows: &[Row], args: &[Json], at: usize, d: u32, depth: u32) -> Option<
     let ins = rows[i].ins;
     let ops = ins.ops();
     let src = |k: usize| -> Option<Sym> {
-        match reg(ops.get(k)?) {
-            Some(('s', lo, 1)) => sym_at(rows, args, i, lo, depth + 1),
-            _ => imm(ops.get(k)?).map(Sym::Const),
+        let op = ops.get(k)?;
+        match op {
+            Operand::Phys(p) if Some(p.name) == wgid_x => Some(Sym::Term {
+                source: CountSource::WorkgroupX,
+                shift: 0,
+                sub: 0,
+            }),
+            _ => match reg(op) {
+                Some(('s', lo, 1)) => sym_at(rows, args, wgid_x, i, lo, depth + 1),
+                _ => imm(op).map(Sym::Const),
+            },
         }
     };
     match (name(ins), src(1)?, ops.get(2).and_then(imm)) {
         ("s_mov_b32", v, None) => Some(v),
         (
             "s_lshr_b32",
-            Sym::Arg {
-                name,
+            Sym::Term {
+                source,
                 shift: 0,
                 sub: 0,
             },
             Some(k),
-        ) if (1..32).contains(&k) => Some(Sym::Arg {
-            name,
+        ) if (1..32).contains(&k) => Some(Sym::Term {
+            source,
             shift: k as u32,
             sub: 0,
         }),
         ("s_lshr_b32", Sym::Const(c), Some(k)) if (0..32).contains(&k) => Some(Sym::Const(c >> k)),
         (
             "s_sub_co_u32" | "s_sub_u32" | "s_sub_co_i32" | "s_sub_i32",
-            Sym::Arg { name, shift, sub },
+            Sym::Term { source, shift, sub },
             Some(c),
-        ) => Some(Sym::Arg {
-            name,
+        ) => Some(Sym::Term {
+            source,
             shift,
-            sub: sub + c,
+            sub: sub.checked_add(c)?,
         }),
         (
             "s_add_co_u32" | "s_add_u32" | "s_add_co_i32" | "s_add_i32",
-            Sym::Arg { name, shift, sub },
+            Sym::Term { source, shift, sub },
             Some(c),
-        ) => Some(Sym::Arg {
-            name,
+        ) => Some(Sym::Term {
+            source,
             shift,
-            sub: sub - c,
+            sub: sub.checked_sub(c)?,
         }),
         _ => None,
     }
@@ -632,7 +664,12 @@ fn exits(rows: &[Row]) -> Result<Vec<Json>, Refusal> {
 /// The loops thin's counted-loop lowering leaves: the latch is
 /// `s_cmp_lt_u32 i, n` and `s_cbranch_scc1` back to the head, the counter
 /// starts at an immediate before the head and steps by 1.
-fn loops(rows: &[Row], args: &[Json]) -> Result<(Vec<Json>, Vec<Json>), Refusal> {
+fn loops(
+    rows: &[Row],
+    args: &[Json],
+    wgid_x: Option<&str>,
+    max_grid_x: Option<i128>,
+) -> Result<(Vec<Json>, Vec<Json>), Refusal> {
     let (mut loops, mut cuts) = (Vec::new(), Vec::new());
     for (j, row) in rows.iter().enumerate() {
         let target = match row.ins.ops().first() {
@@ -688,20 +725,41 @@ fn loops(rows: &[Row], args: &[Json]) -> Result<(Vec<Json>, Vec<Json>), Refusal>
                         format!("the count s{d} changes in the loop"),
                     );
                 }
-                sym_at(rows, args, h, d, 0)
+                sym_at(rows, args, wgid_x, h, d, 0)
             }
             _ => imm(n).map(Sym::Const),
         };
         let (scale, max) = match count {
             Some(Sym::Const(n)) if n - start >= 1 => (1i128, (n - start - 1).to_string()),
-            Some(Sym::Arg { name, shift, sub }) => {
+            Some(Sym::Term { source, shift, sub }) => {
                 let scale = 1i128 << shift;
-                (scale, format!("{name} - {}", (sub + start + 1) * scale))
+                let offset = sub
+                    .checked_add(start)
+                    .and_then(|v| v.checked_add(1))
+                    .and_then(|v| v.checked_mul(scale));
+                let Some(offset) = offset else {
+                    return refuse(Some(rows[cmp].pc), "the trip count expression overflows");
+                };
+                match source {
+                    CountSource::Arg(name) => (scale, format!("{name} - {offset}")),
+                    CountSource::WorkgroupX => {
+                        let Some(max) = max_grid_x.and_then(|g| (g - 1).checked_sub(offset)) else {
+                            return refuse(Some(rows[cmp].pc),
+                                "a WGID.x trip count needs a finite max_grid.x");
+                        };
+                        if max < 0 {
+                            return refuse(Some(rows[cmp].pc), "the loop has no trips under max_grid.x");
+                        }
+                        // `wx <= max_grid.x - 1`; keep the scaled bound so the checker
+                        // needn't round a quotient to a constant. Every incoming edge proves it.
+                        (scale, max.to_string())
+                    }
+                }
             }
             _ => {
                 return refuse(
                     Some(rows[cmp].pc),
-                    "the trip count is not an argument form ((arg >> k) - c) or a constant",
+                    "the trip count is not an argument form ((arg >> k) - c), a bounded WGID.x form, or a constant",
                 )
             }
         };
