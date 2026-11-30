@@ -33,10 +33,9 @@ __all__ = ["PROVER", "HintsRefused", "Verdict", "main", "verify"]
 PROVER = "THIN_PROVER"
 """The environment variable naming the prover's command line."""
 
-STATUSES = ("certified", "checked", "failed", "refused", "unavailable")
-"""A verdict's status: a kernel-checked theorem, the checker run compiled (no
-theorem), a proof that did not go through, a fact the prover will not take,
-or no prover."""
+STATUSES = ("certified", "conditional", "checked", "failed", "refused", "unavailable")
+"""Certified under the stated contract, a theorem with extra conditions, the
+compiled checker (no theorem), failure, refusal, or no prover."""
 
 
 class HintsRefused(ValueError):
@@ -54,7 +53,7 @@ class Verdict:
     reason: str = ""
     """Why, when not certified."""
     theorem: str | None = None
-    """The theorem's name, when certified."""
+    """The theorem's name, for certified and conditional proofs."""
     statement: str | None = None
     """What it states: the kernel's ELF code words decode to a program that is
     safe under the preconditions."""
@@ -69,10 +68,12 @@ class Verdict:
     """The code object the theorem is about (its SHA-256, the code's range)."""
     record: dict = field(default_factory=dict)
     """The prover's whole verdict record."""
+    additional_conditions: tuple = ()
+    """Readable conditions not discharged by the kernel's contract."""
 
     @property
     def certified(self) -> bool:
-        """Whether a kernel-checked theorem says the kernel is safe."""
+        """Whether a kernel-checked theorem suffices under the stated contract."""
         return self.status == "certified"
 
     @classmethod
@@ -81,26 +82,125 @@ class Verdict:
         status = record.get("status")
         if status not in STATUSES:
             raise ValueError(f"the prover's verdict has no status of {STATUSES}: {record!r}")
+        reason = str(record.get("reason", ""))
+        derived = tuple(record.get("derived_pre") or ())
+        extra = record.get("additional_conditions")
+        audit = record.get("contract_audit")
+        audited = isinstance(audit, dict) and bool(audit.get("theorem")) and isinstance(extra, list)
+        if status in ("certified", "conditional"):
+            if not audited and (derived or "derived_pre" not in record):
+                # Older provers can prove safety under a strengthened contract but cannot
+                # distinguish its original conditions from extra ones.
+                status = "conditional"
+                reason = "the prover did not check that the contract implies the derived conditions"
+                extra = record.get("derived_pre_readable") or derived
+            elif audited and extra:
+                status = "conditional"
+                reason = reason or "requires additional launch conditions"
+        pre = record.get("precondition")
+        if pre is None:
+            pre = (*tuple(record.get("spec_pre") or ()), *derived)
         return cls(
-            status,
-            str(record.get("stage", "")),
-            str(record.get("reason", "")),
-            record.get("theorem"),
-            record.get("statement"),
-            tuple(record.get("axioms") or ()),
-            tuple(record.get("derived_pre") or ()),
-            tuple(record.get("claims") or ()),
-            dict(record.get("elf") or {}),
-            dict(record),
+            status=status,
+            stage=str(record.get("stage", "")),
+            reason=reason,
+            theorem=record.get("theorem"),
+            statement=record.get("statement"),
+            axioms=tuple(record.get("axioms") or ()),
+            preconditions=tuple(pre),
+            claims=tuple(record.get("claims") or ()),
+            elf=dict(record.get("elf") or {}),
+            record={**record, "status": status},
+            additional_conditions=tuple(extra or ()),
         )
 
     def __str__(self) -> str:
-        if self.certified:
-            return (
-                f"certified: {self.theorem}\n  {self.statement}\n"
+        if self.status in ("certified", "conditional"):
+            msg = (
+                f"{self.status}: {self.theorem}\n  {self.statement}\n"
                 f"  axioms {', '.join(self.axioms)}; {len(self.preconditions)} preconditions"
             )
+            if self.status == "conditional":
+                msg += f"\n  {self.reason}"
+                msg += "".join(f"\n  - {c}" for c in self.additional_conditions)
+            return msg
         return f"{self.status} ({self.stage}): {self.reason}"
+
+
+@dataclass(frozen=True)
+class _CheckedLaunch:
+    plan: str
+    names: tuple[str, ...]
+
+    def check(self, bound, address=None):
+        import operator
+        import struct
+
+        from thin import _native
+        from thin.runtime.bound import LaunchError
+
+        def integer(x):
+            try:
+                return operator.index(x)
+            except TypeError:
+                return None
+
+        # HIP owns the kernarg address. Do not pick a dummy address for a proof
+        # condition that actually needs it.
+        values = [None, *bound.grid]
+        logical = {}
+        sizes = {}
+        for name, arg in bound.kernel.args.items():
+            v = bound.args.get(name)
+            kind = arg["kind"]
+            if kind == "ptr":
+                ptr = None if address is None else integer(address(name))
+                actual = bound.owned.get(name, v)
+                size = integer(getattr(actual, "nbytes", None))
+                if size is None and arg["owned"]:
+                    size = (
+                        len(actual) if isinstance(actual, (bytes, bytearray)) else integer(actual)
+                    )
+                if size is not None:
+                    size += bound.overread.get(name, 0)
+                sizes[name] = size
+                logical[name] = ptr
+                logical[f"size.{name}"] = size
+            elif kind == "f32" and v is not None:
+                logical[name] = int.from_bytes(struct.pack("<f", float(v)), "little")
+            elif kind == "i32" and (word := integer(v)) is not None:
+                logical[name] = word & 0xFFFF_FFFF
+            else:
+                logical[name] = integer(v)
+        values.extend(logical.get(name) for name in self.names[4:])
+        try:
+            _native.check_proof_launch(
+                self.plan, json.dumps(values), json.dumps(sizes), address is not None
+            )
+        except ValueError as e:
+            raise LaunchError(f"{bound.kernel.name}: {e}") from None
+
+
+def checked_launch(bound, verdict: Verdict) -> _CheckedLaunch:
+    """A verdict's launch checks, bound to this exact code object and kernel symbol."""
+    from hashlib import sha256
+
+    from thin.runtime.bound import LaunchError
+
+    k = bound.kernel
+    if (
+        not isinstance(verdict, Verdict)
+        or verdict.status not in ("certified", "conditional")
+        or not verdict.theorem
+        or verdict.record.get("symbol") != k.name
+        or verdict.elf.get("elf_sha256") != sha256(k.co).hexdigest()
+    ):
+        raise LaunchError(f"{k.name}: no kernel-tier verdict for this code object and symbol")
+    plan = verdict.record.get("launch_check")
+    names = plan.get("arguments") if isinstance(plan, dict) else None
+    if not isinstance(names, list) or names[:4] != ["ka", "gx", "gy", "gz"]:
+        raise LaunchError(f"{k.name}: the verdict has no structured launch checks")
+    return _CheckedLaunch(json.dumps(plan), tuple(names))
 
 
 def hints_of(co: bytes, manifest) -> dict:

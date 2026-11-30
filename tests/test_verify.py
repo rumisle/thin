@@ -157,7 +157,9 @@ def test_a_workgroup_uniform_exit_is_only_advice():
 
 def test_a_wave_dependent_exit_before_a_barrier_is_refused():
     k = thin.compile(kernel_with_exit, wave_dependent=True)
-    with pytest.raises(HintsRefused, match="an exit before a barrier whose condition is not the same"):
+    with pytest.raises(
+        HintsRefused, match="an exit before a barrier whose condition is not the same"
+    ):
         _ = k.hints
 
 
@@ -217,7 +219,9 @@ def test_the_prover_protocol(tmp_path):
         "print('noise')\n"
         "print(json.dumps({'status': 'certified', 'stage': 'done', 'tier': tier,\n"
         "  'theorem': 'K.safe_elf', 'statement': 'S', 'axioms': ['propext'],\n"
-        "  'derived_pre': ['p'], 'claims': [], 'elf': {'text_bytes': 4}}))\n"
+        "  'derived_pre': ['p'], 'additional_conditions': [],\n"
+        "  'contract_audit': {'theorem': 'K.contract_covers'},\n"
+        "  'claims': [], 'elf': {'text_bytes': 4}}))\n"
     )
     v = thin.compile(rowsum).verify(prover=[sys.executable, str(fake)], keep=tmp_path / "k")
     assert v.certified and v.theorem == "K.safe_elf" and v.preconditions == ("p",)
@@ -227,10 +231,65 @@ def test_the_prover_protocol(tmp_path):
         Verdict.of({"status": "fine"})
 
 
+def test_a_theorem_with_an_extra_buffer_extent_is_conditional():
+    record = {
+        "status": "certified",
+        "stage": "done",
+        "theorem": "K.safe_elf",
+        "derived_pre": ["size x ≥ 32831"],
+        "additional_conditions": ["size.x ≥ 32831"],
+        "contract_audit": {"theorem": "K.contract_covers"},
+    }
+    verdict = Verdict.of(record)
+    assert (verdict.status, verdict.certified, verdict.theorem) == (
+        "conditional",
+        False,
+        "K.safe_elf",
+    )
+    assert "size.x ≥ 32831" in str(verdict)
+    legacy = Verdict.of({k: v for k, v in record.items() if k != "contract_audit"})
+    assert not legacy.certified
+    assert "did not check" in legacy.reason
+
+
+def test_binding_with_a_conditional_verdict_checks_extent_and_device_address():
+    from hashlib import sha256
+
+    k = thin.compile(rowsum)
+    plan = {
+        "version": 1,
+        "arguments": ["ka", "gx", "gy", "gz", "x", "size.x", "out", "size.out", "cols"],
+        "conditions": [
+            ["size.x ≥ 256", ["le", ["lit", 256], ["arg", 5]]],
+            ["x is 16-byte aligned", ["dvd", 16, ["arg", 4]]],
+        ],
+        "regions": [["x", ["lit", 256]]],
+    }
+    verdict = Verdict.of(
+        {
+            "status": "conditional",
+            "symbol": k.name,
+            "theorem": "K.safe_elf",
+            "derived_pre": ["size.x ≥ 256", "x is 16-byte aligned"],
+            "elf": {"elf_sha256": sha256(k.co).hexdigest()},
+            "launch_check": plan,
+        }
+    )
+    args = {"x": np.zeros(32, np.float32), "out": np.zeros(32, np.float32), "cols": 32}
+    with pytest.raises(LaunchError, match=r"size\.x ≥ 256"):
+        k.bind(grid=1, args=args, verdict=verdict)
+    args["x"] = np.zeros(64, np.float32)
+    b = k.bind(grid=1, args=args, verdict=verdict)
+    with pytest.raises(LaunchError, match="x is 16-byte aligned"):
+        b.kernarg(lambda _: 17)
+    assert len(b.kernarg(lambda _: 32)) == k.manifest.kernarg_bytes
+
+
 @pytest.mark.prover
-def test_the_prover_certifies_tutorial_three():
+def test_the_prover_checks_tutorial_three_under_extra_conditions():
     v = thin.compile(rowsum).verify()
-    assert v.certified, str(v)
+    assert v.status == "conditional", str(v)
+    assert v.additional_conditions
     assert set(v.axioms) <= {"propext", "Classical.choice", "Quot.sound"}
     assert v.statement.startswith("∃ p, decodeProgram textWords = .ok p ∧ Safe p")
 

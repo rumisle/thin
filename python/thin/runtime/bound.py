@@ -125,6 +125,16 @@ class Bound:
     def __post_init__(self):
         self.owned = {}
         """The last call's own memory."""
+        self._proof_launch = None
+
+    def require_proof(self, verdict):
+        """Check the certificate against this launch, and retain its device-time checks."""
+        from thin.verify import checked_launch
+
+        plan = checked_launch(self, verdict)
+        plan.check(self)
+        self._proof_launch = plan
+        return self
 
     def kernarg(self, address) -> bytes:
         """The packed kernarg given ``address(name)`` for every pointer argument."""
@@ -138,6 +148,8 @@ class Bound:
                 return [*a, a[rank]]
             return a
 
+        if self._proof_launch is not None:
+            self._proof_launch.check(self, addr)
         return pack(recs, self.kernel.manifest.kernarg_bytes, self.args, addr)
 
     @property
@@ -238,7 +250,7 @@ def _overread(k, recs: dict, overread) -> dict:
     return overread
 
 
-def bind(kernel, grid=None, args=None, *, co_resident=False, overread=None) -> Bound:
+def bind(kernel, grid=None, args=None, *, co_resident=False, overread=None, verdict=None) -> Bound:
     """Validate the launch contract and construct the Bound."""
     k = kernel.name
     args = dict(args or {})
@@ -255,13 +267,14 @@ def bind(kernel, grid=None, args=None, *, co_resident=False, overread=None) -> B
         grid = kernel.manifest.grid
         if not grid:
             raise TypeError(f"{k}: no grid given and none in the manifest")
-    return Bound(
+    bound = Bound(
         kernel,
         _grid(k, grid, kernel.manifest.max_grid, 1 + (kernel.manifest.wgy or 0)),
         args,
         bool(co_resident),
         overread,
     )
+    return bound if verdict is None else bound.require_proof(verdict)
 
 
 # --- accepts ---------------------------------------------------------------------

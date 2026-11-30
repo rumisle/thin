@@ -141,11 +141,11 @@ class Kernel:
         recs = self.manifest.args if isinstance(self.manifest, Manifest) else self.manifest["args"]
         return {a["name"]: {**defaults, **a} for a in recs}
 
-    def bind(self, grid=None, args=None, *, co_resident=False, overread=None):
-        """A Bound: one call, not yet made."""
+    def bind(self, grid=None, args=None, *, co_resident=False, overread=None, verdict=None):
+        """A Bound, optionally restricted by a machine-code prover's verdict."""
         from thin.runtime.bound import bind
 
-        return bind(self, grid, args, co_resident=co_resident, overread=overread)
+        return bind(self, grid, args, co_resident=co_resident, overread=overread, verdict=verdict)
 
     def __call__(self, **given):
         """The kernel's own host."""

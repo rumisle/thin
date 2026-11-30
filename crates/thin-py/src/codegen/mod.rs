@@ -114,6 +114,12 @@ fn lift_roles(co: &[u8], manifest: &str) -> PyResult<String> {
     thin_lift::hints::roles_text(co, manifest).map_err(pyo3::exceptions::PyValueError::new_err)
 }
 
+#[pyfunction]
+fn check_proof_launch(plan: &str, args: &str, sizes: &str, require_all: bool) -> PyResult<()> {
+    thin_lift::launch_check::check(plan, args, sizes, require_all)
+        .map_err(pyo3::exceptions::PyValueError::new_err)
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(code_object, m)?)?;
     m.add_function(wrap_pyfunction!(encode, m)?)?;
@@ -126,5 +132,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(counter_waits, m)?)?;
     m.add_function(wrap_pyfunction!(lift_hints, m)?)?;
     m.add_function(wrap_pyfunction!(lift_roles, m)?)?;
+    m.add_function(wrap_pyfunction!(check_proof_launch, m)?)?;
     pipeline::register(m)
 }

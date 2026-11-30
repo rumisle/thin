@@ -2353,19 +2353,29 @@ on it: without one the verdict is `unavailable`.
 
 | `Verdict.status` | Means |
 |---|---|
-| `certified` | a kernel-checked theorem: `theorem`, `statement`, its `axioms` |
+| `certified` | an ELF-bound theorem whose extra conditions follow from the stated launch contract |
+| `conditional` | an ELF-bound theorem still requiring `additional_conditions` |
 | `checked` | `tier="compiled"`: the prover's checker ran compiled, no theorem |
 | `failed` | the proof did not go through: `stage`, `reason` |
 | `refused` | a fact the prover or the lift will not take (`stage` `hints`: thin's) |
 | `unavailable` | no prover |
 
-A certified kernel's theorem is about its ELF bytes: they decode (the ISA
-model's bytes-first decoder) to a program that is safe under
-`Verdict.preconditions`, the contract and what the prover derived (each
-pointer's size, the disjointness of what is written). A launch outside
-them is outside the theorem. `python -m thin.verify module:generator
-[name=value ...] [--tier compiled]` compiles a generator and prints its
-verdict.
+The theorem is about the kernel's ELF bytes: they decode to a program
+that is safe under `Verdict.preconditions`. A `conditional` verdict retains
+that theorem but does not say the original contract suffices. A legacy prover
+that returns un-audited derived conditions is also reported as conditional.
+Extra buffer extent, alignment, or non-aliasing requirements do not count as
+proved merely because they are sufficient. Use an op's declared extents when
+available rather than treating any larger allocation as part of the contract.
+
+`kern.bind(..., verdict=v)` (or `bound.require_proof(v)` for an existing
+bound) checks the verdict's ELF and symbol, validates available conditions
+at bind, and checks the rest when packing the actual device addresses. If a
+condition needs an operand the runtime cannot observe (for example the
+kernarg address managed by HIP), the checked launch refuses rather than
+assuming it. Without a verdict, ordinary binding still checks its authored
+launch contract. `python -m thin.verify module:generator [name=value ...]
+[--tier compiled]` compiles a generator and prints its verdict.
 
 ```python prover
 import thin
@@ -2400,7 +2410,7 @@ print(v.axioms)
 ```
 
 ```text
-certified HintPkg.K_rowsum.safe_elf
+conditional HintPkg.K_rowsum.safe_elf
 ∃ p, decodeProgram textWords = .ok p ∧ Safe p (spec.withPre derivedPre)
 ('propext', 'Classical.choice', 'Quot.sound')
 ```
