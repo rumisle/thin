@@ -10,6 +10,7 @@ import json
 import operator
 import weakref
 from dataclasses import dataclass, field
+from functools import cache
 
 from thin.runtime.args import check, pack
 from thin.runtime.errors import DeviceFault, LaunchError
@@ -121,6 +122,10 @@ class Bound:
     extents: dict = field(default_factory=dict)
     """Pointer argument → its bytes, a formula of the kernel's arguments: the sizes of the
     op's tensors it was given (thin.opspec), the hints' extents. Empty for a call made by bind."""
+    distinct_args: tuple = ()
+    """Pointer argument pairs with a disjoint-byte-range contract from the op."""
+    allocation_args: tuple = ()
+    """Direct, unpadded tensor arguments whose declared ranges must fit the address space."""
 
     def __post_init__(self):
         self.owned = {}
@@ -141,6 +146,7 @@ class Bound:
         rank = getattr(self.group, "rank", 0) if self.group is not None else 0
         recs = list(self.kernel.args.values())
 
+        @cache
         def addr(name):
             a = address(name)
             rec = self.kernel.args[name]
@@ -149,6 +155,13 @@ class Bound:
             return a
 
         data = pack(recs, self.kernel.manifest.kernarg_bytes, self.args, addr)
+        for x in self.allocation_args:
+            if int(addr(x)) + self.args[x].nbytes > 1 << 64:
+                raise LaunchError(f"{self.kernel.name}: argument {x}'s range crosses 2^64")
+        for x, y in self.distinct_args:
+            xb, yb = int(addr(x)), int(addr(y))
+            if not (xb + self.args[x].nbytes <= yb or yb + self.args[y].nbytes <= xb):
+                raise LaunchError(f"{self.kernel.name}: distinct arguments {x} and {y} overlap")
         if self._proof_launch is not None:
             self._proof_launch.check(self, addr, data)
         return data
@@ -158,6 +171,8 @@ class Bound:
         """The kernel's hints (Kernel.hints) with this call's extents.
 
         Without an extent the prover takes a pointer's size as a precondition of its own.
+        An explicit opspec distinctness contract also exports the corresponding
+        pointer pairs. Having an extent does not imply distinctness.
         """
         doc = self.kernel.hints
         if not self.extents:
@@ -166,6 +181,13 @@ class Bound:
         for a in doc["interface"]["args"]:
             if a["name"] in self.extents:
                 a["extent"] = self.extents[a["name"]]
+        if self.allocation_args:
+            doc["interface"].setdefault("pre", []).extend(
+                f"{x} + ({self.extents[x]}) <= {1 << 64}" for x in self.allocation_args
+            )
+        if self.distinct_args:
+            groups = doc["interface"].setdefault("noalias", [])
+            groups.extend(list(pair) for pair in self.distinct_args if list(pair) not in groups)
         return doc
 
     def verify(self, *, prover=None, tier="kernel", timeout=None, keep=None):

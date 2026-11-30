@@ -2319,6 +2319,15 @@ the signature at the served view states each size. A size it cannot state
 `Bound.hints` is the kernel's hints with them, `Bound.verify()` proves with
 them. A call made by `bind` has none.
 
+A Spec may declare `distinct=(("a", "c"), ("b", "c"))`: each group names
+local tensors whose contiguous byte ranges must be pairwise disjoint. The
+op refuses overlapping views even if they are different array objects;
+adjacent views of one allocation are allowed. The hints export only explicitly
+stated pairs with known extents bound directly and without overread padding.
+Packing a call checks those pairs at their actual addresses. Extents alone
+never imply disjointness. Direct, unpadded tensor arguments with known
+extents also get a checked allocation-fit condition (`base + extent ≤ 2^64`).
+
 ```python
 import numpy as np
 import thin

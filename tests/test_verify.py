@@ -252,13 +252,14 @@ def test_a_theorem_with_an_extra_buffer_extent_is_conditional():
     assert "did not check" in legacy.reason
 
 
-def test_binding_with_a_conditional_verdict_checks_extent_and_device_address():
+@pytest.mark.parametrize("size_key", ["size.x", "size(x)"])
+def test_binding_with_a_conditional_verdict_checks_extent_and_device_address(size_key):
     from hashlib import sha256
 
     k = thin.compile(rowsum)
     plan = {
         "version": 1,
-        "arguments": ["ka", "gx", "gy", "gz", "x", "size.x", "out", "size.out", "cols"],
+        "arguments": ["ka", "gx", "gy", "gz", "x", size_key, "out", "size(out)", "cols"],
         "workgroup_size": 32,
         "kernarg_bytes": k.manifest.kernarg_bytes,
         "kernarg": [[0, 8, ["arg", 4]], [8, 8, ["arg", 6]], [16, 4, ["arg", 8]]],
@@ -317,6 +318,36 @@ def test_an_op_gives_its_tensor_sizes_as_extents():
     (b,) = opspec.lower(op.with_tensors({**op.inputs(0), "c": c}))
     assert b.extents == {"a": "8192", "bt": "16384", "c": "32768"}
     assert b.kernel.bind(grid=b.grid, args=b.args).extents == {}
+    assert not b.hints["interface"].get("noalias")
+
+
+def test_explicit_distinct_ranges_reject_overlapping_views_and_reach_hints():
+    from examples.vadd import build_vadd
+    from thin.opspec import In, Int, Out, Spec
+
+    class Distinct(Spec, name="test.verify.distinct", distinct=(("x", "z"), ("y", "z"))):
+        n = Int(lo=1)
+
+        def signature(op):  # noqa: N805
+            return {"x": In("f32", op.n), "y": In("f32", op.n), "z": Out("f32", op.n)}
+
+    @opspec.implements(Distinct, serves=lambda op, **_: {"n": (1, 1 << 20)})
+    def add(op):
+        return thin.compile(build_vadd, n=op.n.range)(x=op.x, y=op.y, z=op.z, n=op.n)
+
+    storage = np.zeros(16, np.float32)
+    x = storage[:8]
+    for z in (x, storage[1:9]):
+        with pytest.raises(ValueError, match="distinct tensors x and z overlap"):
+            Distinct(n=8, x=x, y=x, z=z)
+    (b,) = opspec.lower(Distinct(n=8, x=x, y=x, z=storage[8:]))
+    assert b.hints["interface"]["noalias"] == [["x", "z"], ["y", "z"]]
+    assert f"z + (4*n) <= {1 << 64}" in b.hints["interface"]["pre"]
+    with pytest.raises(LaunchError, match="argument z's range crosses 2\\^64"):
+        b.kernarg({"x": 0x200, "y": 0x200, "z": (1 << 64) - 31}.__getitem__)
+    with pytest.raises(LaunchError, match="distinct arguments x and z overlap"):
+        b.kernarg({"x": 0x200, "y": 0x200, "z": 0x210}.__getitem__)
+    assert b.kernarg({"x": 0x200, "y": 0x200, "z": 0x220}.__getitem__)
 
 
 def test_an_extent_is_a_formula_or_none():
@@ -354,13 +385,14 @@ def test_a_size_dividing_a_served_field_has_no_extent():
 
 
 @pytest.mark.prover
-def test_the_prover_certifies_an_op_with_its_extents():
+def test_the_prover_checks_an_op_with_its_extents():
     from examples.matmul_op import Matmul
 
     op = Matmul(m=64, n=64, k=128)
     (b,) = opspec.lower(op.with_tensors({**op.inputs(0), "c": np.zeros((64, 64), np.float32)}))
     v = b.verify()
-    assert v.certified, str(v)
+    assert v.status in ("certified", "conditional") and v.theorem, str(v)
+    assert all(not name.startswith("size(") for name in v.record["launch_check"]["arguments"])
 
 
 def _lds_kernel(ordered=""):

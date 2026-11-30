@@ -137,17 +137,20 @@ def sizes(view, served) -> dict:
 def extents(view, served, op, bound) -> dict:
     """Pointer argument → extent formula for one Bound: each pointer given one of op's tensors.
 
-    A formula names only the kernel's own scalar arguments; one naming another is left out.
+    A formula names only the kernel's own scalar arguments, bound to the corresponding
+    op values; otherwise it is left out.
     """
     known = sizes(view, served)
     scalars = {n for n, r in bound.kernel.args.items() if r.get("kind") != "ptr"}
     out = {}
     for arg, v in bound.args.items():
+        if bound.kernel.args.get(arg, {}).get("kind") != "ptr":
+            continue
         tensor = next((n for n, t in op.tensors.items() if v is t), None)
         if tensor is None or tensor not in known:
             continue
         size = known[tensor]
         names = {a for m in Arg._poly(size) for a in m}
-        if names <= scalars:
+        if names <= scalars and all(bound.args.get(n) == getattr(op, n) for n in names):
             out[arg] = formula(size)
     return out

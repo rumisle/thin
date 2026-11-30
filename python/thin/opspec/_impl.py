@@ -249,6 +249,37 @@ def _contract_met(impl, tunables, op, bounds) -> None:
                 )
 
 
+def _allocation_args(b) -> tuple:
+    """The direct, unpadded allocations whose extents the op states."""
+    return tuple(
+        a
+        for a in b.extents
+        if a not in b.overread
+        and not b.kernel.args[a].get("owned")
+        and b.kernel.args[a].get("ranks") is None
+        and b.kernel.args[a].get("kind") == "ptr"
+    )
+
+
+def _distinct_args(op, b) -> tuple:
+    """Project explicit opspec disjointness onto direct, unpadded pointer arguments."""
+    if not op._distinct or not b.allocation_args:
+        return ()
+    direct = {n: [a for a in b.allocation_args if b.args[a] is t] for n, t in op.tensors.items()}
+    return tuple(
+        sorted(
+            {
+                tuple(sorted((a, z)))
+                for names in op._distinct
+                for x, y in itertools.combinations(names, 2)
+                for a in direct[x]
+                for z in direct[y]
+                if a != z
+            }
+        )
+    )
+
+
 def lowered(op, impl=None, **tunables):
     """(implementation, tunables, Bounds) of op."""
     missing = sorted(n for n in op.signature() if n not in op.tensors)
@@ -295,6 +326,9 @@ def lowered(op, impl=None, **tunables):
     for b in bounds:
         if hasattr(b, "extents") and not b.extents:
             b.extents = extents(view, ranges, op, b)
+            if hasattr(b, "allocation_args"):
+                b.allocation_args = _allocation_args(b)
+                b.distinct_args = _distinct_args(op, b)
     return record, chosen, bounds
 
 

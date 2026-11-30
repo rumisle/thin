@@ -165,7 +165,8 @@ class _CheckedLaunch:
                     size += bound.overread.get(name, 0)
                 sizes[name] = size
                 logical[name] = ptr
-                logical[f"size.{name}"] = size
+                logical[f"size({name})"] = size
+                logical[f"size.{name}"] = size  # older launch plans
             elif kind == "f32" and v is not None:
                 logical[name] = int.from_bytes(struct.pack("<f", float(v)), "little")
             elif kind == "i32" and (word := integer(v)) is not None:
