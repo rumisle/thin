@@ -169,6 +169,10 @@ pub fn hints(co: &[u8], manifest: &Json, version: &str) -> Result<Json, Refusal>
     if let Some(lds) = lds_section(&rows, manifest)? {
         doc.insert("lds".into(), lds);
     }
+    let exits = exits(&rows)?;
+    if !exits.is_empty() {
+        doc.insert("exits".into(), Json::List(exits));
+    }
     doc.insert(
         "producer".into(),
         map([("name", s("thin")), ("version", s(version))]),
@@ -520,6 +524,109 @@ fn sym_at(rows: &[Row], args: &[Json], at: usize, d: u32, depth: u32) -> Option<
         }),
         _ => None,
     }
+}
+
+/// Whether the row writes SCC.
+fn writes_scc(ins: &Instr) -> bool {
+    ins.writes()
+        .iter()
+        .any(|&p| thin_target::PHYS[p].name == "scc")
+}
+
+/// Whether the row reads SCC.
+fn reads_scc(ins: &Instr) -> bool {
+    ins.reads()
+        .iter()
+        .any(|&p| thin_target::PHYS[p].name == "scc")
+}
+
+/// Whether the sources of scalar row `i` (all its operands for an `s_cmp`, else the ones after
+/// the destination) hold the same value in every wave of a workgroup.
+fn srcs_wg_uniform(rows: &[Row], i: usize, depth: u32) -> bool {
+    let ins = rows[i].ins;
+    let skip = usize::from(!name(ins).starts_with("s_cmp"));
+    let ops_ok = ins.ops().iter().skip(skip).all(|op| match op {
+        Operand::Imm(_) => true,
+        Operand::Phys(p) => p.name == "ttmp9" || p.name == "ttmp7",
+        Operand::Reg(r) if r.file == 's' => {
+            (r.lo..r.lo + r.n).all(|k| wg_uniform(rows, i, k, depth + 1))
+        }
+        _ => false,
+    });
+    ops_ok && (!reads_scc(ins) || scc_wg_uniform(rows, i, depth + 1))
+}
+
+/// Whether scalar `d` at row `at` holds the same value in every wave of a workgroup: the kernarg
+/// pointer, a kernarg load, or scalar ALU ops of those, the workgroup ids (`ttmp9`, `ttmp7`) and
+/// immediates; never a lane's value (`v_readfirstlane_b32`), EXEC or VCC.
+fn wg_uniform(rows: &[Row], at: usize, d: u32, depth: u32) -> bool {
+    if depth > 24 {
+        return false;
+    }
+    let Some(i) = def_before(rows, at, d) else {
+        return d < 2;
+    };
+    let ins = rows[i].ins;
+    let nm = name(ins);
+    if nm.starts_with("s_load_b") {
+        return ins.ops().get(1).and_then(reg) == Some(('s', 0, 2));
+    }
+    nm.starts_with("s_") && !nm.starts_with("s_load") && srcs_wg_uniform(rows, i, depth)
+}
+
+/// Whether SCC at row `at` holds the same value in every wave of a workgroup.
+fn scc_wg_uniform(rows: &[Row], at: usize, depth: u32) -> bool {
+    match (0..at).rev().find(|&i| writes_scc(rows[i].ins)) {
+        Some(i) => name(rows[i].ins).starts_with("s_") && srcs_wg_uniform(rows, i, depth),
+        None => false,
+    }
+}
+
+/// The early exits: a branch on SCC to an `s_endpgm` with barriers after it. Its workgroups end
+/// with fewer barriers than the others, which is safe only if every wave of a workgroup takes
+/// it alike: its condition must read only workgroup ids, kernel arguments and constants
+/// (`"uniform": "workgroup"`; the prover proves it again from the binary). A wave-dependent exit
+/// would leave the other waves of its workgroup waiting at a barrier: refused.
+fn exits(rows: &[Row]) -> Result<Vec<Json>, Refusal> {
+    let mut out = Vec::new();
+    for (j, row) in rows.iter().enumerate() {
+        if !matches!(name(row.ins), "s_cbranch_scc0" | "s_cbranch_scc1") {
+            continue;
+        }
+        let target = match row.ins.ops().first() {
+            Some(Operand::Block(l)) => l.strip_prefix(".L").and_then(|t| t.parse::<u32>().ok()),
+            _ => None,
+        };
+        let Some(target) = target.filter(|&t| t > row.pc) else {
+            continue;
+        };
+        let Some(end) = rows
+            .iter()
+            .find(|r| r.pc >= target && name(r.ins) != "ir.label")
+        else {
+            continue;
+        };
+        let barrier_after = rows[j..]
+            .iter()
+            .any(|r| name(r.ins).starts_with("s_barrier"));
+        if name(end.ins) != "s_endpgm" || !barrier_after {
+            continue;
+        }
+        if !scc_wg_uniform(rows, j, 0) {
+            return refuse(
+                Some(row.pc),
+                "an exit before a barrier whose condition is not the same in every wave of a \
+                 workgroup (it reads a lane, EXEC, VCC or a value thin cannot trace to workgroup \
+                 ids, kernel arguments and constants): the other waves would wait at the barrier",
+            );
+        }
+        out.push(map([
+            ("pc", Json::Int(row.pc.into())),
+            ("exit", Json::Int(end.pc.into())),
+            ("uniform", s("workgroup")),
+        ]));
+    }
+    Ok(out)
 }
 
 /// The loops thin's counted-loop lowering leaves: the latch is
