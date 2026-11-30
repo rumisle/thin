@@ -115,8 +115,9 @@ fn lift_roles(co: &[u8], manifest: &str) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn check_proof_launch(plan: &str, args: &str, sizes: &str, require_all: bool) -> PyResult<()> {
-    thin_lift::launch_check::check(plan, args, sizes, require_all)
+#[pyo3(signature = (plan, args, sizes, kernarg=None))]
+fn check_proof_launch(plan: &str, args: &str, sizes: &str, kernarg: Option<&[u8]>) -> PyResult<()> {
+    thin_lift::launch_check::check(plan, args, sizes, kernarg)
         .map_err(pyo3::exceptions::PyValueError::new_err)
 }
 

@@ -104,8 +104,9 @@ fn holds(c: &Json, args: &[Json]) -> Result<Option<bool>, String> {
 }
 
 /// Validate the conditions and allocation extents of a proved launch contract.
-/// `require_all` is false for bind's first pass, true before handing kernargs to the device.
-pub fn check(plan: &str, args: &str, sizes: &str, require_all: bool) -> Result<(), String> {
+/// On bind, the packed bytes are absent and unknown values are deferred. At launch,
+/// also require exactly the kernarg bytes described by the theorem's layout.
+pub fn check(plan: &str, args: &str, sizes: &str, kernarg: Option<&[u8]>) -> Result<(), String> {
     let plan = json::parse(plan)?;
     let args = json::parse(args)?;
     let sizes = json::parse(sizes)?;
@@ -120,7 +121,9 @@ pub fn check(plan: &str, args: &str, sizes: &str, require_all: bool) -> Result<(
     let validate = |proof: Option<bool>, what: &str| match proof {
         Some(true) => Ok(()),
         Some(false) => Err(format!("launch condition failed: {what}")),
-        None if require_all => Err(format!("launch condition could not be established: {what}")),
+        None if kernarg.is_some() => {
+            Err(format!("launch condition could not be established: {what}"))
+        }
         None => Ok(()),
     };
     for c in list(field("conditions")?)? {
@@ -138,6 +141,28 @@ pub fn check(plan: &str, args: &str, sizes: &str, require_all: bool) -> Result<(
             actual.zip(nat(extent, args)?).map(|(a, e)| e <= a),
             &format!("buffer {name} has the declared extent"),
         )?;
+    }
+    if let Some(bytes) = kernarg {
+        if bytes.len() as u128 != number(field("kernarg_bytes")?)? {
+            return Err("kernarg size does not match the proof".into());
+        }
+        let mut expected = vec![0; bytes.len()];
+        let layout_err = || "malformed kernarg layout in proof".to_string();
+        for f in list(field("kernarg")?)? {
+            let [offset, width, value] = list(f)? else {
+                return Err(layout_err());
+            };
+            let off = usize::try_from(number(offset)?).map_err(|_| layout_err())?;
+            let width = usize::try_from(number(width)?).map_err(|_| layout_err())?;
+            let end = off.checked_add(width).ok_or_else(layout_err)?;
+            let dst = expected.get_mut(off..end).ok_or_else(layout_err)?;
+            let n = nat(value, args)?.ok_or("kernarg value could not be established")?;
+            let data = n.to_le_bytes();
+            dst.copy_from_slice(data.get(..width).ok_or_else(layout_err)?);
+        }
+        if expected != bytes {
+            return Err("packed kernargs do not match the proof's layout".into());
+        }
     }
     Ok(())
 }

@@ -259,6 +259,9 @@ def test_binding_with_a_conditional_verdict_checks_extent_and_device_address():
     plan = {
         "version": 1,
         "arguments": ["ka", "gx", "gy", "gz", "x", "size.x", "out", "size.out", "cols"],
+        "workgroup_size": 32,
+        "kernarg_bytes": k.manifest.kernarg_bytes,
+        "kernarg": [[0, 8, ["arg", 4]], [8, 8, ["arg", 6]], [16, 4, ["arg", 8]]],
         "conditions": [
             ["size.x ≥ 256", ["le", ["lit", 256], ["arg", 5]]],
             ["x is 16-byte aligned", ["dvd", 16, ["arg", 4]]],
@@ -283,6 +286,10 @@ def test_binding_with_a_conditional_verdict_checks_extent_and_device_address():
     with pytest.raises(LaunchError, match="x is 16-byte aligned"):
         b.kernarg(lambda _: 17)
     assert len(b.kernarg(lambda _: 32)) == k.manifest.kernarg_bytes
+    plan["kernarg"][0][2] = ["arg", 6]
+    b.require_proof(verdict)
+    with pytest.raises(LaunchError, match="packed kernargs do not match"):
+        b.kernarg({"x": 32, "out": 64}.__getitem__)
 
 
 @pytest.mark.prover

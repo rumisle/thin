@@ -148,9 +148,10 @@ class Bound:
                 return [*a, a[rank]]
             return a
 
+        data = pack(recs, self.kernel.manifest.kernarg_bytes, self.args, addr)
         if self._proof_launch is not None:
-            self._proof_launch.check(self, addr)
-        return pack(recs, self.kernel.manifest.kernarg_bytes, self.args, addr)
+            self._proof_launch.check(self, addr, data)
+        return data
 
     @property
     def hints(self) -> dict:

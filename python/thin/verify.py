@@ -132,7 +132,7 @@ class _CheckedLaunch:
     plan: str
     names: tuple[str, ...]
 
-    def check(self, bound, address=None):
+    def check(self, bound, address=None, kernarg=None):
         import operator
         import struct
 
@@ -174,9 +174,7 @@ class _CheckedLaunch:
                 logical[name] = integer(v)
         values.extend(logical.get(name) for name in self.names[4:])
         try:
-            _native.check_proof_launch(
-                self.plan, json.dumps(values), json.dumps(sizes), address is not None
-            )
+            _native.check_proof_launch(self.plan, json.dumps(values), json.dumps(sizes), kernarg)
         except ValueError as e:
             raise LaunchError(f"{bound.kernel.name}: {e}") from None
 
@@ -200,6 +198,11 @@ def checked_launch(bound, verdict: Verdict) -> _CheckedLaunch:
     names = plan.get("arguments") if isinstance(plan, dict) else None
     if not isinstance(names, list) or names[:4] != ["ka", "gx", "gy", "gz"]:
         raise LaunchError(f"{k.name}: the verdict has no structured launch checks")
+    if (
+        plan.get("workgroup_size") != k.manifest.wgsize
+        or plan.get("kernarg_bytes") != k.manifest.kernarg_bytes
+    ):
+        raise LaunchError(f"{k.name}: the proof has a different workgroup size or kernarg layout")
     return _CheckedLaunch(json.dumps(plan), tuple(names))
 
 
