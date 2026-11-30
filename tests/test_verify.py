@@ -251,6 +251,17 @@ def test_a_theorem_with_an_extra_buffer_extent_is_conditional():
     assert not legacy.certified
     assert "did not check" in legacy.reason
 
+    abi = Verdict.of(
+        {
+            **record,
+            "additional_conditions": [],
+            "abi_conditions": [["kernarg_aligned4", "ka is DWORD aligned"]],
+        }
+    )
+    assert abi.certified
+    assert abi.abi_conditions == (("kernarg_aligned4", "ka is DWORD aligned"),)
+    assert "kernarg_aligned4: ka is DWORD aligned" in str(abi)
+
 
 @pytest.mark.parametrize("size_key", ["size.x", "size(x)"])
 def test_binding_with_a_conditional_verdict_checks_extent_and_device_address(size_key):

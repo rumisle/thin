@@ -69,11 +69,13 @@ class Verdict:
     record: dict = field(default_factory=dict)
     """The prover's whole verdict record."""
     additional_conditions: tuple = ()
-    """Readable conditions not discharged by the kernel's contract."""
+    """Readable conditions not discharged by the kernel's contract or named ABI premises."""
+    abi_conditions: tuple = ()
+    """Named launch ABI premises: (name, readable condition) pairs."""
 
     @property
     def certified(self) -> bool:
-        """Whether a kernel-checked theorem suffices under the stated contract."""
+        """Whether the checked theorem suffices under the contract and named ABI premises."""
         return self.status == "certified"
 
     @classmethod
@@ -112,6 +114,13 @@ class Verdict:
             elf=dict(record.get("elf") or {}),
             record={**record, "status": status},
             additional_conditions=tuple(extra or ()),
+            abi_conditions=tuple(
+                (a[0], a[1])
+                for a in record.get("abi_conditions", ()) or ()
+                if isinstance(a, (list, tuple))
+                and len(a) == 2
+                and all(isinstance(s, str) for s in a)
+            ),
         )
 
     def __str__(self) -> str:
@@ -120,6 +129,10 @@ class Verdict:
                 f"{self.status}: {self.theorem}\n  {self.statement}\n"
                 f"  axioms {', '.join(self.axioms)}; {len(self.preconditions)} preconditions"
             )
+            if self.abi_conditions:
+                msg += "\n  launch ABI:" + "".join(
+                    f"\n  - {name}: {c}" for name, c in self.abi_conditions
+                )
             if self.status == "conditional":
                 msg += f"\n  {self.reason}"
                 msg += "".join(f"\n  - {c}" for c in self.additional_conditions)
