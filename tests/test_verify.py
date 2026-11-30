@@ -292,6 +292,29 @@ def test_binding_with_a_conditional_verdict_checks_extent_and_device_address(siz
     with pytest.raises(LaunchError, match="packed kernargs do not match"):
         b.kernarg({"x": 32, "out": 64}.__getitem__)
 
+    plan["kernarg"][0][2] = ["arg", 4]
+    ka, out = ["arg", 0], ["arg", 6]
+    ka_end = ["add", ka, ["lit", k.manifest.kernarg_bytes]]
+    out_end = ["add", out, ["arg", 7]]
+    plan["conditions"].extend(
+        [
+            ["kernarg_aligned4", ["dvd", 4, ka]],
+            ["kernarg_fits_u64", ["le", ka_end, ["lit", 1 << 64]]],
+            ["kernarg_separate_0", ["or", ["le", ka_end, out], ["le", out_end, ka]]],
+        ]
+    )
+    b.require_proof(verdict)
+    address = {"x": 32, "out": 256}.__getitem__
+    with pytest.raises(LaunchError, match="could not be established: kernarg_aligned4"):
+        b.kernarg(address)
+    with pytest.raises(LaunchError, match="kernarg_aligned4"):
+        b.kernarg(address, kernarg_address=513)
+    with pytest.raises(LaunchError, match="kernarg_fits_u64"):
+        b.kernarg(address, kernarg_address=(1 << 64) - 4)
+    with pytest.raises(LaunchError, match="kernarg_separate_0"):
+        b.kernarg(address, kernarg_address=252)
+    assert b.kernarg(address, kernarg_address=512)
+
 
 @pytest.mark.prover
 def test_the_prover_checks_tutorial_three_under_extra_conditions():

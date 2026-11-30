@@ -132,7 +132,7 @@ class _CheckedLaunch:
     plan: str
     names: tuple[str, ...]
 
-    def check(self, bound, address=None, kernarg=None):
+    def check(self, bound, address=None, kernarg=None, *, kernarg_address=None):
         import operator
         import struct
 
@@ -145,9 +145,9 @@ class _CheckedLaunch:
             except TypeError:
                 return None
 
-        # HIP owns the kernarg address. Do not pick a dummy address for a proof
-        # condition that actually needs it.
-        values = [None, *bound.grid]
+        # HIP does not expose the segment's device address through its packed
+        # launch call. A launcher with the real address can check it here.
+        values = [integer(kernarg_address), *bound.grid]
         logical = {}
         sizes = {}
         for name, arg in bound.kernel.args.items():

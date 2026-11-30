@@ -141,8 +141,8 @@ class Bound:
         self._proof_launch = plan
         return self
 
-    def kernarg(self, address) -> bytes:
-        """The packed kernarg given ``address(name)`` for every pointer argument."""
+    def kernarg(self, address, *, kernarg_address=None) -> bytes:
+        """Pack the call; pass the real device kernarg address if the launcher exposes it."""
         rank = getattr(self.group, "rank", 0) if self.group is not None else 0
         recs = list(self.kernel.args.values())
 
@@ -163,7 +163,7 @@ class Bound:
             if not (xb + self.args[x].nbytes <= yb or yb + self.args[y].nbytes <= xb):
                 raise LaunchError(f"{self.kernel.name}: distinct arguments {x} and {y} overlap")
         if self._proof_launch is not None:
-            self._proof_launch.check(self, addr, data)
+            self._proof_launch.check(self, addr, data, kernarg_address=kernarg_address)
         return data
 
     @property

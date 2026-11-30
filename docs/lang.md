@@ -2362,7 +2362,7 @@ on it: without one the verdict is `unavailable`.
 
 | `Verdict.status` | Means |
 |---|---|
-| `certified` | an ELF-bound theorem whose extra conditions follow from the stated launch contract |
+| `certified` | an ELF-bound theorem whose extra conditions follow from the stated launch contract and named kernarg ABI premises |
 | `conditional` | an ELF-bound theorem still requiring `additional_conditions` |
 | `checked` | `tier="compiled"`: the prover's checker ran compiled, no theorem |
 | `failed` | the proof did not go through: `stage`, `reason` |
@@ -2382,7 +2382,10 @@ bound) checks the verdict's ELF and symbol, validates available conditions
 at bind, and checks the rest when packing the actual device addresses. If a
 condition needs an operand the runtime cannot observe (for example the
 kernarg address managed by HIP), the checked launch refuses rather than
-assuming it. Without a verdict, ordinary binding still checks its authored
+assuming it. A launcher that allocates the segment itself can pass the real
+address to `bound.kernarg(address, kernarg_address=ka)`; alignment, fit,
+and disjointness are checked like other launch conditions. Without a verdict,
+ordinary binding still checks its authored
 launch contract. `python -m thin.verify module:generator [name=value ...]
 [--tier compiled]` compiles a generator and prints its verdict.
 
