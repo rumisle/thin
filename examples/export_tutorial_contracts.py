@@ -18,9 +18,11 @@ import json
 import sys
 from pathlib import Path
 
-from examples.tutorial_contracts import CASES
+from examples.tutorial_contracts import CASES, VADD_MAX_GRID
 
 FIT = 1 << 64
+# t01's KernelDef states neither. The Spec does, because the 32-bit index requires them.
+T01_N_HI = 1 << 30
 
 
 def apply(hints: dict, spec) -> dict:
@@ -35,6 +37,13 @@ def apply(hints: dict, spec) -> dict:
             pres.append(f"{arg['name']} + ({arg['extent']}) <= {FIT}")
     if pres:
         iface["pre"] = pres
+    if spec.name() == "tutorial.vadd":
+        for arg in iface["args"]:
+            if arg["name"] == "n":
+                arg["lo"] = 0
+                arg["hi"] = T01_N_HI
+        grid = iface.setdefault("grid", {})
+        grid["max"] = list(VADD_MAX_GRID)
     return doc
 
 

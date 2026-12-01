@@ -17,8 +17,13 @@ from typing import ClassVar
 
 from thin.opspec import In, Int, Out, Spec
 
-# Tutorial 1 leaves n a bare u32 and states no max_grid.
-N_TUTORIAL = Int()
+# Tutorial 1's index is a 32-bit ``i * 4`` (``i = wgid * 256 + tid``). That is a real
+# requirement of the kernel, not a prover residual: n * 4 must fit in 32 bits, and the
+# workgroup id that forms i must too. ex_vadd_b256 states a tighter served range; here
+# the contract states exactly the bound the 32-bit index needs.
+N_TUTORIAL = Int(lo=0, hi=1 << 30)
+# gx ≤ 2^24. With 256 lanes, i = gx*256 + tid still fits the same 32-bit byte offset.
+VADD_MAX_GRID = (1 << 24,)
 # examples/vadd.py: the kernel is compiled for this range, max_grid 2^22.
 N_SERVED = Int(lo=1, hi=(1 << 30) - 1)
 # Tutorial 3: cols is a multiple of the wave (or of 32*depth), at most 2^17.
@@ -29,7 +34,10 @@ COLS_AHEAD4 = Int(lo=128, hi=1 << 17)
 
 def _vadd():
     class VAdd(Spec, name="tutorial.vadd", distinct=(("x", "z"), ("y", "z"))):
-        """z[i] = x[i] + y[i] for i < n, three f32 buffers. z is not x and not y."""
+        """z[i] = x[i] + y[i] for i < n, three f32 buffers. z is not x and not y.
+
+        n ≤ 2^30 and at most 2^24 workgroups: the index is a 32-bit ``i * 4``.
+        """
 
         n = N_TUTORIAL
 
