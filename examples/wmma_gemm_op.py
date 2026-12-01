@@ -317,10 +317,11 @@ def build_wmma_gemm(
 def _spec():
     from thin.opspec import Choice, In, Int, Out, Spec
 
-    class Gemm(Spec, name="example.wmma_gemm"):
+    class Gemm(Spec, name="example.wmma_gemm", distinct=(("A", "B", "D"),)):
         """D = A·Bᵀ of 16-bit A (m x k) and B (n x k).
 
         D (m x n) is of the same type (f16 or bf16, ``half``); the products are summed in f32.
+        The three row-major tensor byte ranges must be disjoint.
         """
 
         m = Int(lo=1)

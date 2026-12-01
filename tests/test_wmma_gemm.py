@@ -75,6 +75,31 @@ def test_the_op_checks_under_every_schedule():
     assert thin.check(Gemm(m=40, n=256, k=128), impl="tiled", seeds=(0,)) == []
 
 
+def test_fixed_n_and_k_export_the_exact_disjoint_tensor_contract():
+    from examples.wmma_gemm_op import Gemm
+    from thin import opspec
+    from thin.runtime.bound import LaunchError
+
+    op = Gemm(m=1, n=256, k=256)
+    a = np.zeros((1, 256), np.uint16)
+    b = np.zeros((256, 256), np.uint16)
+    with pytest.raises(ValueError, match="distinct tensors A and D overlap"):
+        op.with_tensors({"A": a, "B": b, "D": a})
+    (call,) = opspec.lower(op.with_tensors({"A": a, "B": b, "D": a.copy()}), impl="tiled")
+    assert call.extents == {"A": "512*m", "B": "131072", "D": "512*m"}
+    interface = call.hints["interface"]
+    assert interface["noalias"] == [["A", "B"], ["A", "D"], ["B", "D"]]
+    assert interface["grid"] == {"dims": 2, "max": [4, 16]}
+    assert interface["kernarg_bytes"] == 36
+    assert interface["workgroup"]["size"] == 512
+    end = 1 << 64
+    assert set(interface["pre"]) == {f"{p} + ({n}) <= {end}" for p, n in call.extents.items()}
+    # The declared allocation fits exactly; do not ask for padding after it.
+    assert call.kernarg({"A": end - a.nbytes, "B": 0x10000, "D": 0x40000}.__getitem__)
+    with pytest.raises(LaunchError, match="argument A's range crosses"):
+        call.kernarg({"A": end - a.nbytes + 1, "B": 0x10000, "D": 0x40000}.__getitem__)
+
+
 def test_the_op_refuses_sizes_the_tiles_do_not_take():
     from examples.wmma_gemm_op import Gemm, tiles_fit
 
