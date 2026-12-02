@@ -723,7 +723,7 @@ written; a write adds the data plus a transient `tobytes()` copy.
 
 ### 14.1 Hardware captures (gfx1201)
 
-1 617 469 cases over 358 instructions, captured on an RX 9070 XT, each from a
+1 617 469 cases over 358 instructions, captured on a gfx1201 GPU, each from a
 probe kernel (inputs into registers, one instruction, outputs stored); probe
 code objects come with the captures. Mostly ALU kinds (`vgen`, `sgen`,
 `valu*`, `salu*`, `sopc`, `vopc`, …), plus single-wave data-path probes of
