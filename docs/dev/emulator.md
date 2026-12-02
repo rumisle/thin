@@ -22,7 +22,8 @@ value already there (strict mode, `lds_strict_ww`, reports that too) or
 both are atomics. A write in flight at a barrier and covered after it is
 reported where the byte is next read, as before. Scope checks require policy bits when IPC memory is
 used. Rank clusters model cooperating kernels and their progress; lack of
-progress is reported as deadlock rather than silently completing.
+progress is reported as deadlock rather than silently completing. A workgroup of more
+work-items than the target holds (1024 on every target) is refused.
 
 Instruction counts, bank counts and supported clock observations are model
 outputs, not hardware latency estimates. Scheduling, caches and arbitrary

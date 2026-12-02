@@ -9,6 +9,8 @@ versioning; before 1.0 a breaking release raises the minor version.
   a write-write race (it had passed unless the first write was in flight
   at a barrier). A write of the value already there passes; `lds_strict_ww=True`
   (`Machine.configure`, `Cluster`) reports it too. Two atomics still pass.
+- Emulator: a workgroup of more than 1024 work-items is refused
+  (`Machine.run_wg`, `Cluster`); the hardware would not dispatch it.
 - Emulator: `s_movk_i32` sign-extends its 16-bit immediate (`0xe800` is
   -6144); it had zero-extended a hex immediate.
 

@@ -178,6 +178,10 @@ pub trait Hooks: Syntax + Send + Sync {
     fn fnuz_fp8(&self) -> bool {
         false
     }
+    /// The most work-items a workgroup holds.
+    fn max_workitems(&self) -> u32 {
+        1024
+    }
 }
 
 /// What a target module supplies, from which the target is built.

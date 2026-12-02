@@ -55,6 +55,8 @@ pub struct Facts {
     pub has_a: bool,
     /// Whether `fp8` / `bf8` ops use FNUZ (`e4m3fnuz` / `e5m2fnuz`).
     pub fnuz_fp8: bool,
+    /// The most work-items a workgroup holds.
+    pub max_workitems: u32,
     /// The counter vector-memory stores count on: their own, or the
     /// loads' when one counter counts both.
     pub store_counter: usize,
@@ -200,6 +202,7 @@ impl Facts {
             ns: ns as usize,
             has_a: target.file('a').is_some(),
             fnuz_fp8: hooks.fnuz_fp8(),
+            max_workitems: hooks.max_workitems(),
             store_counter,
             waits,
             barrier,

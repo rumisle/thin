@@ -170,3 +170,20 @@ def test_pc_decoded_programs_refuse_missing_or_invalid_byte_layouts():
     encoded["pc_layout"] = {"ranges": [[0, 8], [4, 8]], "end": 8}
     with pytest.raises(ValueError, match="ranges overlap"):
         Program.of(encoded)
+
+
+@pytest.mark.parametrize(("target", "waves"), [("gfx950", 17), ("gfx1201", 33)])
+def test_a_workgroup_over_1024_work_items_is_refused(target, waves):
+    from thin.emu import Cluster, EmuError, Memory, load_kernel
+    from thin.target import targeting
+
+    with targeting(target):
+        m = Memory()
+        mach = load_kernel("\ts_endpgm\n", 4, 0, 0, m)
+        with pytest.raises(EmuError, match="holds at most 1024 work-items"):
+            mach.run_wg(0, (0, 0), waves)
+        mach.run_wg(0, (0, 0), waves - 1)
+        k = m.alloc("k", 16, tagged=False)
+        lanes = 64 if target == "gfx950" else 32
+        with pytest.raises(EmuError, match="holds at most 1024 work-items"):
+            Cluster("\ts_endpgm\n", {"wgsize": lanes * waves, "vgpr": 4}, m, [k]).run()

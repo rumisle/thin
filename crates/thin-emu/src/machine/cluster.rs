@@ -346,6 +346,9 @@ impl Cluster {
     /// Runs every rank; the machines keep their reports.
     #[allow(clippy::too_many_lines)]
     pub fn run(&mut self, mem: &mut Memory, tables: &mut Tables) -> Result<(), EmuError> {
+        for m in &self.machines {
+            m.check_workgroup(self.waves)?;
+        }
         let n = self.machines.len();
         let per_rank = self.machines.first().map_or(1, |m| m.facts.xcds.max(1));
         mem.scope = Some(Scope::new(per_rank));

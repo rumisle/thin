@@ -235,6 +235,19 @@ impl Machine {
             .collect()
     }
 
+    /// Refuses a workgroup of more work-items than the target holds (the
+    /// launch's fault: the hardware would not dispatch it).
+    pub fn check_workgroup(&self, waves: usize) -> Result<(), EmuError> {
+        let items = waves * self.facts.w;
+        if items > self.facts.max_workitems as usize {
+            return Err(fault(format!(
+                "a workgroup of {waves} waves ({items} work-items): {} holds at most {} work-items",
+                self.facts.name, self.facts.max_workitems
+            )));
+        }
+        Ok(())
+    }
+
     /// A fresh LDS for a workgroup.
     pub fn new_lds(&self, waves: usize) -> Lds {
         let mut lds = Lds::new(self.lds_bytes, waves);
@@ -554,6 +567,7 @@ impl Machine {
         wg_serial: usize,
         init: Option<Init<'_>>,
     ) -> Result<(Vec<Wave>, Lds), EmuError> {
+        self.check_workgroup(waves)?;
         let mut ws = self.make_waves(kernarg, wgid, waves, wg_serial, 0);
         if let Some(f) = init {
             for w in &mut ws {
