@@ -5,6 +5,11 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator: two waves writing one LDS byte with no barrier between them is
+  a write-write race (it had passed unless the first write was in flight
+  at a barrier). A write of the value already there passes; `lds_strict_ww=True`
+  (`Machine.configure`, `Cluster`) reports it too. Two atomics still pass.
+
 - Emulator, gfx1201 WMMA: a negative accumulator below one grid unit adds
   -1 grid unit when the step's grid is at or below D's smallest normal
   exponent (it adds nothing above), for f32, f16 and bf16 D; and a result

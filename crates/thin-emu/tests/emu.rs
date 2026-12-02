@@ -265,6 +265,7 @@ fn lds_op(op: &str, out: &mut Vec<thin_emu::Ins>) {
             op,
         ),
         "write" => mk("ds.store.b32", "ds", &["v1", "v3"], off, op),
+        "write8" => mk("ds.store.b32", "ds", &["v1", "v5"], off, op),
         "atomic" => mk("ds.add.u32", "ds", &["v1", "v3"], off, op),
         "wait_ds" => mk("s.wait.dscnt", "wait", &["#0"], &[], op),
         "wait_ds(1)" => mk("s.wait.dscnt", "wait", &["#1"], &[], op),
@@ -339,6 +340,7 @@ fn lds_case(case: &Case<'_>) -> Result<(), String> {
     };
     let mut m =
         Machine::new(program, Facts::of(default_target()), 8, 0, 512).map_err(|e| e.message)?;
+    m.lds_strict_ww = c["strict"].as_bool().unwrap_or(false);
     let mut mem = Memory::default();
     let mut tables = thin_emu::Tables::default();
     let src = mem
@@ -360,6 +362,7 @@ fn lds_case(case: &Case<'_>) -> Result<(), String> {
         for l in 0..32 {
             w.v[32 + l] = 4 * l as u32;
             w.v[3 * 32 + l] = 7;
+            w.v[5 * 32 + l] = 8;
         }
     };
     let got = m.run_wg(&mut mem, &mut tables, 0, (0, 0), 2, 0, Some(&mut init));

@@ -127,8 +127,18 @@ impl EmuMachine {
         machine(py, decoded(py, json, t)?, t, counts)
     }
 
-    /// Sets sum mode, the IPC policy, the rank and tracing.
-    fn configure(&mut self, sum_records: bool, ipc_policy: bool, rank: usize, trace: bool) {
+    /// Sets sum mode, the IPC policy, the rank, tracing and strict LDS
+    /// write-write checking.
+    #[pyo3(signature = (sum_records, ipc_policy, rank, trace, lds_strict_ww=false))]
+    fn configure(
+        &mut self,
+        sum_records: bool,
+        ipc_policy: bool,
+        rank: usize,
+        trace: bool,
+        lds_strict_ww: bool,
+    ) {
+        self.inner.lds_strict_ww = lds_strict_ww;
         self.inner.sum_records = sum_records;
         self.inner.ipc_policy = ipc_policy;
         self.inner.rank = rank;
@@ -192,6 +202,7 @@ struct HostOptions {
     hog_stall: u64,
     carry: Vec<(String, Vec<u8>, Vec<i64>)>,
     max_ins: u64,
+    lds_strict_ww: bool,
 }
 
 fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
@@ -220,6 +231,7 @@ fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
         hog_stall: o.hog_stall,
         carry: carry.map_err(|e| emu_error(py, e))?,
         max_ins: o.max_ins,
+        lds_strict_ww: o.lds_strict_ww,
     })
 }
 

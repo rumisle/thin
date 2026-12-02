@@ -72,6 +72,8 @@ pub struct Options {
     pub carry: Vec<Carry>,
     /// A Deadlock once all ranks together ran more instructions (0: none).
     pub max_ins: u64,
+    /// Strict LDS write-write checking (equal-value writes race too).
+    pub lds_strict_ww: bool,
 }
 
 impl Default for Options {
@@ -91,6 +93,7 @@ impl Default for Options {
             hog_stall: 2000,
             carry: Vec::new(),
             max_ins: 0,
+            lds_strict_ww: false,
         }
     }
 }
@@ -284,6 +287,7 @@ impl Cluster {
             let m = &self.machines[r];
             let waves = m.make_waves(kernarg, (x, y), self.waves, serial, l2);
             let mut lds = m.new_lds(self.waves);
+            lds.strict_ww |= self.options.lds_strict_ww;
             let size = lds.size();
             let fill = |lds: &mut Lds, d: &(Vec<u8>, Vec<i64>)| {
                 let n = size.min(d.0.len());
