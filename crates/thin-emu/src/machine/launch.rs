@@ -224,6 +224,10 @@ pub struct Resources {
     pub agpr: u32,
     /// The metadata's VGPR count.
     pub vgpr_meta: u32,
+    /// The metadata's AGPR count.
+    pub agpr_meta: u32,
+    /// The metadata's SGPR count.
+    pub sgpr_meta: u32,
     /// Static LDS bytes.
     pub lds: u32,
     /// Static private bytes per work-item.
@@ -728,4 +732,51 @@ pub fn run(
     c.run(mem, tables)?;
     let m = c.machines.pop().expect("one machine");
     Ok((m, prepared))
+}
+
+/// A cluster of `launches.len()` ranks running one spec, rank r's queued
+/// launches in order, each with its explicit kernarg bytes (thin's
+/// kernels: the whole segment), all over geometry `g`; with each launch's
+/// non-fatal notes.
+#[allow(clippy::too_many_arguments)]
+pub fn cluster(
+    spec: &LaunchSpec,
+    facts: &super::facts::Facts,
+    mem: &mut Memory,
+    origin: u64,
+    launches: &[Vec<Vec<u8>>],
+    g: &Geometry,
+    options: super::cluster::Options,
+    firmware: bool,
+) -> Result<(super::cluster::Cluster, Vec<String>), EmuError> {
+    let mut machines = Vec::new();
+    let (mut kernargs, mut dispatches, mut notes) = (Vec::new(), Vec::new(), Vec::new());
+    let mut id = 0;
+    for (rank, queue) in launches.iter().enumerate() {
+        let mut m =
+            super::run::Machine::from_spec(spec, facts.clone(), origin, g.dynamic_lds, firmware)?;
+        m.rank = rank;
+        machines.push(m);
+        let (mut ks, mut ds) = (Vec::new(), Vec::new());
+        for explicit in queue {
+            id += 1;
+            let p = prepare(spec, facts, mem, origin, explicit, g, id)?;
+            ks.push(p.dispatch.kernarg);
+            ds.push(p.dispatch);
+            for n in p.notes {
+                if !notes.contains(&n) {
+                    notes.push(n);
+                }
+            }
+        }
+        kernargs.push(ks);
+        dispatches.push(ds);
+    }
+    let items: u32 = g.block.iter().product();
+    let waves = (items as usize).div_ceil(facts.w).max(1);
+    let mut c =
+        super::cluster::Cluster::new(machines, kernargs, (g.grid[0], g.grid[1]), waves, options);
+    c.grid[2] = g.grid[2];
+    c.dispatches = dispatches;
+    Ok((c, notes))
 }

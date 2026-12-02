@@ -496,6 +496,16 @@ fn decode_lenient(
 /// Loads one kernel of an ELF image (`kernel`: its symbol, with or without
 /// `.kd`; none: the image's only kernel).
 pub fn load(img: &[u8], kernel: Option<&str>) -> Result<LaunchSpec, LoadError> {
+    load_listed(img, kernel, None)
+}
+
+/// [`load`] with the kernel's listing (thin's `.s`) laid over its code
+/// ([`crate::listing::attach`]).
+pub fn load_listed(
+    img: &[u8],
+    kernel: Option<&str>,
+    listing: Option<&str>,
+) -> Result<LaunchSpec, LoadError> {
     if img.len() >= 18 && u16::from_le_bytes([img[16], img[17]]) != ET_DYN {
         return refuse("not a linked code object (ELF type is not ET_DYN): link it first");
     }
@@ -626,7 +636,10 @@ pub fn load(img: &[u8], kernel: Option<&str>) -> Result<LaunchSpec, LoadError> {
             ));
         }
     }
-    let code = program(target, base, &functions)?;
+    let mut code = program(target, base, &functions)?;
+    if let Some(asm) = listing {
+        crate::listing::attach(&mut code, target, base, text, asm)?;
+    }
     let index_of = |off: usize| {
         code.pc_layout
             .as_ref()
@@ -767,6 +780,8 @@ fn resources(target: &Target, d: &[u8; 64], meta: &Value) -> Result<Resources, L
         vgpr,
         agpr,
         vgpr_meta,
+        agpr_meta: int(meta, ".agpr_count").unwrap_or(0) as u32,
+        sgpr_meta: int(meta, ".sgpr_count").unwrap_or(0) as u32,
         lds: word(d, 0),
         private: word(d, 4),
         dynamic_stack: false,

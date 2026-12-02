@@ -16,6 +16,9 @@ class Refused(LaunchError):
 class DeviceFault(RuntimeError):
     """A fault while a kernel runs; ``cause`` says which."""
 
+    finding = None
+    """On the emulator, the ``thin.emu.Finding`` (kind, site, detail); else None."""
+
     def __init__(self, message: str, cause: str = "fault") -> None:
         super().__init__(message)
         self.cause = cause
@@ -24,6 +27,9 @@ class DeviceFault(RuntimeError):
 
 class NotEmulated(RuntimeError):
     """What the emulator does not model; never the kernel's fault."""
+
+    finding = None
+    """The ``thin.emu.Finding`` of the refusal, when the emulator raised it."""
 
 
 class Collision(Exception):

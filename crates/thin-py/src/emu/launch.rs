@@ -6,7 +6,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use super::memory::EmuMemory;
-use super::run::{options, reports, HostOptions};
+use super::run::{options, reports, EmuCluster, HostOptions};
 use super::{emu_error, tables};
 use thin_emu::machine::launch::{self, ArgKind, Geometry, LaunchSpec, UserValue};
 
@@ -43,14 +43,28 @@ fn emu_image_target(image: &[u8]) -> PyResult<&'static str> {
 
 /// One kernel of an image, loaded for launch.
 #[pyfunction]
-#[pyo3(signature = (image, kernel=None))]
-fn emu_load(image: &[u8], kernel: Option<&str>) -> PyResult<EmuLaunchSpec> {
+#[pyo3(signature = (image, kernel=None, listing=None))]
+fn emu_load(image: &[u8], kernel: Option<&str>, listing: Option<&str>) -> PyResult<EmuLaunchSpec> {
     let target = thin_lift::object::read(image)
         .map(|o| o.target)
         .map_err(|e| PyValueError::new_err(e.0))?;
-    let inner = thin_lift::launch::load(image, kernel).map_err(load_error)?;
+    let inner = thin_lift::launch::load_listed(image, kernel, listing).map_err(load_error)?;
     Ok(EmuLaunchSpec { inner, target })
 }
+
+/// A thin manifest's facts as host values: (symbol, kernarg_bytes, lds,
+/// wgsize, wgy, (vgpr, agpr, sgpr), preload if recorded, args as (name,
+/// offset, bytes)).
+type ManifestRow = (
+    String,
+    u32,
+    u32,
+    u32,
+    bool,
+    (u32, u32, u32),
+    Option<u32>,
+    Vec<(String, u32, u32)>,
+);
 
 fn kind_name(k: &ArgKind) -> String {
     match k {
@@ -157,6 +171,61 @@ impl EmuLaunchSpec {
         d.set_item("private_wave_offset", e.private_wave_offset)?;
         d.set_item("workitem_ids", e.workitem_ids)?;
         Ok(d)
+    }
+
+    /// Checks a thin manifest's facts against the code object.
+    fn cross_check(&self, m: ManifestRow) -> PyResult<()> {
+        let (symbol, kernarg_bytes, lds, wgsize, wgy, (vgpr, agpr, sgpr), preload, args) = m;
+        let m = thin_lift::listing::Manifest {
+            symbol,
+            kernarg_bytes,
+            lds,
+            wgsize,
+            wgy,
+            vgpr,
+            agpr,
+            sgpr,
+            preload,
+            args,
+        };
+        thin_lift::listing::cross_check(&self.inner, &m).map_err(load_error)
+    }
+
+    /// A cluster of one rank per entry of `launches` (each rank's queued
+    /// explicit kernargs) over a placed image; returns it and the notes.
+    #[allow(clippy::too_many_arguments)]
+    fn cluster(
+        &self,
+        py: Python<'_>,
+        mem: &mut EmuMemory,
+        origin: u64,
+        launches: Vec<Vec<Vec<u8>>>,
+        geometry: ([u32; 3], [u32; 3], u32, u64),
+        firmware: bool,
+        opts: HostOptions,
+    ) -> PyResult<(EmuCluster, Vec<String>)> {
+        let t = thin_targets::get(self.target).map_err(|e| crate::target::target_error(py, e))?;
+        let (grid, block, dynamic_lds, heap) = geometry;
+        let g = Geometry {
+            grid,
+            block,
+            dynamic_lds,
+            heap,
+        };
+        let o = options(py, opts)?;
+        let facts = thin_emu::api::facts(t);
+        let r = launch::cluster(
+            &self.inner,
+            &facts,
+            &mut mem.inner,
+            origin,
+            &launches,
+            &g,
+            o,
+            firmware,
+        );
+        let (inner, notes) = r.map_err(|e| emu_error(py, e))?;
+        Ok((EmuCluster { inner }, notes))
     }
 
     /// The decoded instructions' texts.

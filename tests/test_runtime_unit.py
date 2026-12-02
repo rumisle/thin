@@ -1011,9 +1011,9 @@ def test_a_groups_ranks_queue_until_a_wait_then_run_together():
 
 def test_a_groups_run_refusals():
     from thin.runtime import dispatch
-    from thin.runtime.errors import LaunchError, NotEmulated
+    from thin.runtime.errors import LaunchError
 
-    _, (a, _b), (pa, pb) = _queued_group(2, resident=2)
+    shared, (a, _b), (pa, pb) = _queued_group(2, resident=2)
     with pytest.raises(
         LaunchError, match=r"a cooperative launch of 3 workgroups; the group's residency 2"
     ):
@@ -1022,9 +1022,10 @@ def test_a_groups_run_refusals():
     dispatch(pb, (2, 1, 1), b"", {}, "two")
     with pytest.raises(LaunchError, match="one kernel and one grid a group's run"):
         a.wait()
+    # A grid in z runs (the code object's launch is 3-D).
     dispatch(pa, (1, 1, 2), b"", {}, "z")
-    with pytest.raises(NotEmulated, match="z: a grid of 2 in z on the emulator"):
-        a.wait()
+    a.wait()
+    assert shared.emu.runs[-1] == ["z"]
 
 
 def test_the_bank_warning_text():
@@ -1428,29 +1429,34 @@ def test_a_successful_hip_call_leaves_the_last_error_alone(monkeypatch):
     assert fake.cleared == 2  # once for each ordered pair it accepted
 
 
-def test_a_staged_copy_takes_its_bytes_at_its_ranks_first_launch_only(monkeypatch):
+def test_a_staged_copy_takes_its_bytes_at_its_ranks_first_launch_only():
     """A later launch of the rank finds what the earlier ones left in the copy."""
-    import thin.emu
     from thin.runtime.emulated import Emulator
 
     seen = {}
 
-    class Fake:
-        def __init__(self, *args, **kw):
-            self.texts = []
+    class FakeCluster:
+        def run(self, mem, staged, gemm):
+            seen["staged"] = staged
 
-        def run(self):
-            seen["staged"] = self.staged
+        def texts(self):
             return []
 
-    monkeypatch.setattr(thin.emu, "Cluster", Fake)
+        def reports(self, rank):
+            return {"banks": {}}
+
+    class FakeSpec:
+        def cluster(self, mem, origin, queues, geometry, firmware, options):
+            seen["queues"] = queues
+            return FakeCluster(), []
+
     emu = Emulator()
     k = emu.alloc(4, 0, {"staged": b"\x01\x02\x03\x04"}, rank=0)
-    kernarg = emu.alloc(8, 0, {"tagged": False})
-    code = ("", 32, 1, 0, 0)
-    launches = [(0, "k", code, (1, 1, 1), kernarg, f"k launch {n}") for n in range(2)]
+    code = (FakeSpec(), 0, (32, 1))
+    launches = [(0, "k", code, (1, 1, 1), bytes(8), f"k launch {n}") for n in range(2)]
     emu.run(launches, 100, {})
-    assert seen["staged"] == [(0, 0, k, 0, b"\x01\x02\x03\x04")]
+    assert seen["staged"] == [(0, 0, emu.buffers[k].index, 0, b"\x01\x02\x03\x04")]
+    assert seen["queues"] == [[bytes(8), bytes(8)]]
 
 
 def test_gpus_keeps_an_unreadable_device_at_its_index(monkeypatch):

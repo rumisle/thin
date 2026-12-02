@@ -58,6 +58,8 @@ class Emulator:
         self.buffers: list = []
         self.staged: list = []
         self.stale_seen = 0
+        self.images: dict = {}
+        """Placed code-object images: their origin in the memory."""
 
     def alloc(self, nbytes: int, fill: int, meta, rank=0) -> int:
         """A buffer ``b<k>`` (tagged unless meta says ``tagged: False``); returns its index."""
@@ -79,40 +81,56 @@ class Emulator:
         """Writes bytes into buffer k."""
         self.buffers[k].write(offset, data)
 
+    def place(self, spec, image: bytes) -> int:
+        """Places a code object's image in the memory once; returns its origin."""
+        origin = self.images.get(image)
+        if origin is None:
+            _, origin = spec.place(self.memory._native, f"image {len(self.images)}")
+            self.images[image] = origin
+        return origin
+
     def run(self, launches, stall_rounds, interleaving, staged=None) -> None:
-        """Runs a group's queued launches in one emulator run."""
-        from thin.emu import Cluster, EmuError, EmuLimit
+        """Runs a group's queued launches in one emulator run, from the code object."""
+        from types import SimpleNamespace
+
+        from thin.emu import EmuError, EmuLimit
+        from thin.emu.cluster import RankMachine, _options
 
         whats = "; ".join(x[5] for x in launches)
-        (asm, wgsize, vgpr, agpr, lds), grid = launches[0][2], launches[0][3]
+        (spec, origin, block), grid = launches[0][2], launches[0][3]
         world = max(x[0] or 0 for x in launches) + 1
-        kernargs = [
-            [self.buffers[x[4]] for x in launches if (x[0] or 0) == r] for r in range(world)
-        ]
-        man = {"wgsize": wgsize, "vgpr": max(vgpr, 1), "agpr": agpr, "lds": lds}
+        queues = [[x[4] for x in launches if (x[0] or 0) == r] for r in range(world)]
         options = {k: v for k, v in interleaving.items() if k in INTERLEAVING}
+        geometry = (list(grid), [block[0], block[1], 1], 0, 0)
         try:
-            c = Cluster(
-                asm,
-                man,
-                self.memory,
-                kernargs,
-                grid[:2],
-                stall_rounds=stall_rounds,
-                target=self.target,
-                **options,
+            c, _notes = spec.cluster(
+                self.memory._native,
+                origin,
+                queues,
+                geometry,
+                True,
+                _options(stall_rounds=stall_rounds, **options),
             )
             # A staged copy takes its bytes as its rank's first launch starts:
             # later launches find what the earlier ones left in it.
-            c.staged = [
-                (r, 0, k, 0, data) for r, k, data in self.staged if r < world and kernargs[r]
+            staged = [
+                (r, 0, self.buffers[k].index, 0, data)
+                for r, k, data in self.staged
+                if r < world and queues[r]
             ]
-            machines = c.run()
+            c.run(self.memory._native, staged, None)
         except EmuLimit as e:
-            raise NotEmulated(f"{whats}: {e}") from None
+            refused = NotEmulated(f"{whats}: {e}")
+            refused.finding = e.finding
+            raise refused from None
         except EmuError as e:
-            raise DeviceFault(f"{whats}: {e}", e.cause) from None
-        _bank_warning(whats, machines, c.texts, self.target)
+            if e.finding is not None and e.finding.kind == "launch":
+                raise LaunchError(f"{whats}: {e}") from None
+            fault = DeviceFault(f"{whats}: {e}", e.cause)
+            fault.finding = e.finding
+            raise fault from None
+        machines = [RankMachine(SimpleNamespace(_native=c), r) for r in range(world)]
+        _bank_warning(whats, machines, c.texts(), self.target)
         events = self.memory.flight.events
         new, self.stale_seen = events[self.stale_seen :], len(events)
         if new:
@@ -211,20 +229,17 @@ class EmulatedDevice(Device):
         """The emulator's memory lives as long as the group."""
 
     def load(self, image, code_object, asm, block, key):
-        """refusals, in order; the code is the .s with its counts."""
+        """The code object loaded for launch: (spec, origin, block).
+
+        Its .s is laid over it as its listing and its manifest cross-checked.
+        """
         emu, obj = self.shared.emu, code_object
         if obj.target != emu.target:
             raise LaunchError(
                 f"{key}: a code object for {obj.target}, the emulated device is {emu.target}"
             )
-        meta = (obj.metadata.get("amdhsa.kernels") or [{}])[0]
-        block = tuple(block)
-        if block[0] % emu.wave or block[1] != 1:
-            raise LaunchError(f"{key}: block {block} on the emulated device: whole waves, one row")
-        _same_kernel(key, asm, obj)
-        _encodes(key, asm, obj)
-        agpr = meta.get(".agpr_count", 0)
-        return (asm, block[0], meta.get(".vgpr_count", 0) - agpr, agpr, obj.lds)
+        spec = _spec(key, bytes(image), obj.symbol, asm)
+        return (spec, emu.place(spec, bytes(image)), tuple(block))
 
     def run(self, code, key, grid, block, kernarg, what, cooperative):
         """Queues the launch; a group of one runs it at once."""
@@ -235,11 +250,7 @@ class EmulatedDevice(Device):
                 f"{what}: a cooperative launch of {workgroups} workgroups; the group's residency "
                 f"{resident}"
             )
-        k = self.shared.emu.alloc(
-            len(kernarg), 0, {"name": f"{what} rank {self.rank}#kernarg", "tagged": False}
-        )
-        self.shared.emu.write(k, 0, kernarg)
-        self.shared.queue.append((self.rank, key, code, grid, k, what))
+        self.shared.queue.append((self.rank, key, code, grid, bytes(kernarg), what))
         if self.shared.world == 1:
             self._drain()
 
@@ -260,8 +271,6 @@ class EmulatedDevice(Device):
                     f"{whats}: rank {rank} loaded other code under {key} than rank {rank0}: one "
                     "program a group's run"
                 )
-        if grid[2] != 1:
-            raise NotEmulated(f"{whats}: a grid of {grid[2]} in z on the emulator")
         self.shared.emu.run(queue, self.shared.stall_rounds, self.shared.interleaving)
         after, self.shared.after = self.shared.after, []
         for op in after:
@@ -272,42 +281,40 @@ class EmulatedDevice(Device):
         self._drain()
 
 
-def _same_kernel(key, asm, obj) -> None:
-    """The .s names the code object's kernel and user SGPR count."""
-    name, count = None, 2
-    seen = False
-    for line in asm.splitlines():
-        words = line.split()
-        if len(words) >= 2 and words[0] == ".amdhsa_kernel" and name is None:
-            name = words[1]
-        elif len(words) >= 2 and words[0] == ".amdhsa_user_sgpr_count" and not seen:
-            count, seen = int(words[1], 0), True
-    rsrc2 = int.from_bytes(obj.descriptor[52:56], "little")
-    theirs = (rsrc2 >> 1) & 0x1F
-    if name != obj.symbol or count != theirs:
-        raise LaunchError(
-            f"{key}: the .s is not this code object's (.amdhsa_kernel {name}, "
-            f".amdhsa_user_sgpr_count {count}; "
-            f"the code object's {obj.symbol}, {theirs})"
-        )
+_SPECS: dict = {}
 
 
-_ENCODED: dict = {}
+def _spec(key, image: bytes, symbol: str, asm):
+    """The kernel loaded for launch with its listing, cross-checked with its manifest.
 
+    A spec is immutable: one per (image, .s).
+    """
+    from thin import _native
+    from thin.codegen import split_manifest
 
-def _encodes(key, asm, obj) -> None:
-    """The .s encodes to exactly the code object's .text."""
-    from thin import codegen, formats
-
-    text = _ENCODED.get(asm)
-    if text is None:
-        try:
-            text = formats.read(codegen.code_object(asm)).text
-        except Exception as e:
-            raise LaunchError(f"{key}: the .s does not encode: {e}") from None
-        _ENCODED[asm] = text
-    if text != obj.text:
-        raise LaunchError(f"{key}: the .s does not encode to the code object's .text")
+    spec = _SPECS.get((image, asm))
+    if spec is not None:
+        return spec
+    try:
+        spec = _native.emu_load(image, symbol, asm)
+        _, m = split_manifest(asm) if asm else (None, None)
+        if m is not None:
+            spec.cross_check(
+                (
+                    m.symbol,
+                    m.kernarg_bytes,
+                    m.lds,
+                    m.wgsize,
+                    bool(m.wgy),
+                    (m.vgpr, m.agpr, m.sgpr),
+                    m.build.get("preload"),
+                    [(a["name"], a["offset"], a["bytes"]) for a in m.args],
+                )
+            )
+    except ValueError as e:
+        raise LaunchError(f"{key}: {e}") from None
+    _SPECS[(image, asm)] = spec
+    return spec
 
 
 def group(world, stall_rounds=20000, *, target=None, **interleaving) -> list[EmulatedDevice]:

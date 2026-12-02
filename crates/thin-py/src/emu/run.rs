@@ -185,8 +185,8 @@ impl EmuMachine {
 
 /// Several ranks' launches over one memory.
 #[pyclass(module = "thin._native", unsendable)]
-struct EmuCluster {
-    inner: Cluster,
+pub(super) struct EmuCluster {
+    pub(super) inner: Cluster,
 }
 
 /// The cluster's options as host values, normalised by the caller.

@@ -5,6 +5,15 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator: `Bound.emulate` (the emulated device) runs thin's kernels from
+  their code objects, loaded as the runtime loads them (entry state,
+  kernarg segment, the whole 3-D grid; a grid in z now runs), with the
+  `.s` laid over the decoded code as its listing (its lines, comments and
+  claims) and the manifest checked against the code object (symbol,
+  kernarg size, LDS, workgroup size, workgroup id y, register counts,
+  argument offsets). The emulation of the `.s` text and its encoding check
+  are gone. `DeviceFault` and `NotEmulated` from the emulator carry
+  `.finding`.
 - Emulator: structured findings. Every emulator error carries `.finding`
   (`thin.emu.Finding`: `kind`, `site`, `detail`, `message`): the category
   (`out_of_bounds`, `lds_race`, `missing_wait`, `uninitialized_read`,

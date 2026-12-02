@@ -2131,7 +2131,10 @@ every wave of every workgroup, with registers, EXEC, the counters, LDS
 and global memory. It computes what the GPU computes, bit for bit, for
 the instructions it models (WMMA included: its summation and rounding
 follow measurements of gfx1201), and is a functional model: it counts
-instructions and clock reads, but does not predict time.
+instructions and clock reads, but does not predict time. `Bound.emulate`
+loads the code object as the runtime would (its entry state, kernarg
+segment and the whole 3-D grid), with the `.s` as its listing, after
+checking the manifest against it.
 
 `Bound.emulate` raises `DeviceFault` (its `cause` says which) where the
 kernel's behaviour would depend on something the hardware does not fix:
@@ -2153,7 +2156,8 @@ kernel's behaviour would depend on something the hardware does not fix:
   counter commented `SPIN`, that times out `TIMEOUTS` times in a row).
 
 It raises `NotEmulated` for an instruction or field it does not model,
-which is never the kernel's fault. Reads of global memory another
+which is never the kernel's fault. Both carry `.finding`: the category,
+the instruction (its `.s` line) and the wave, and what it touched. Reads of global memory another
 workgroup was still writing, with nothing ordering the two, are reported
 as a `StaleReads` warning. `sched=` sets how the emulator interleaves
 workgroups and waves (`order`, `skew`, `speed`, `jitter`, `wave_jitter`,
@@ -2170,9 +2174,9 @@ own API (programs, memories, clusters of ranks); its design is in
   and no MX-scaled instructions; MX formats exist on the host, in
   `thin.formats`.
 - Instruction support is explicit: the encoder refuses a form it cannot
-  encode as written (some literal and inline constants of 16- and 64-bit
-  operands, some VOP3 clamp combinations), and never rewrites it into
-  another.
+  encode as written (a literal in an f64 operand, a 64-bit integer
+  literal outside 65 .. 2^31, `clamp` on an op that does not take it),
+  and never rewrites it into another.
 - The waits pass is conservative: a wait may stay where a scalar read of
   a value it cannot track would have let it go.
 - A loop written with labels and branches, not `b.loop`, has no loop
