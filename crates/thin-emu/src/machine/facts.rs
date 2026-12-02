@@ -73,6 +73,11 @@ pub struct Facts {
     pub fnuz_fp8: bool,
     /// Whether a 16-bit VALU result zeroes the destination's high half.
     pub zeroes_high16: bool,
+    /// V_DIV_SCALE_F32 by exponents (measured on gfx1201).
+    pub div_scale_by_exponents: bool,
+    /// The f64 transcendentals are the hardware's approximation, not
+    /// modelled: refused.
+    pub f64_trans_approximate: bool,
     /// The flat apertures (shared base, private base), where there are.
     pub apertures: Option<(u64, u64)>,
     /// The most work-items a workgroup holds.
@@ -242,6 +247,8 @@ impl Facts {
             has_a: target.file('a').is_some(),
             fnuz_fp8: hooks.fnuz_fp8(),
             zeroes_high16: hooks.zeroes_high16(),
+            div_scale_by_exponents: hooks.div_scale_by_exponents(),
+            f64_trans_approximate: hooks.f64_trans_approximate(),
             apertures: hooks.apertures(),
             max_workitems: hooks.max_workitems(),
             lds_max: def.lds_max,
@@ -277,7 +284,8 @@ impl Facts {
     /// part, count), or none for one the core does not model.
     pub fn named_reg(&self, name: &str) -> Option<(&'static str, u32, u32)> {
         // On a 32-lane wave VCC is vcc_lo and vcc_hi is an SGPR of its
-        // own; on a 64-lane one VCC is the pair.
+        // own (`vcc`, the pair, names both: a 64-bit operand); on a 64-lane
+        // one VCC is the pair.
         let wide = self.w == 64;
         Some(match name {
             "exec_lo" => ("exec", 0, 1),
@@ -285,7 +293,7 @@ impl Facts {
             "exec" => ("exec", 0, 2),
             "vcc_lo" => ("vcc", 0, 1),
             "vcc_hi" if !wide => ("vcc", 1, 1),
-            "vcc" if wide => ("vcc", 0, 2),
+            "vcc" => ("vcc", 0, 2),
             "m0" => ("m0", 0, 1),
             "scc" => ("scc", 0, 1),
             "null" => ("null", 0, 1),

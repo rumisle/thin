@@ -460,6 +460,16 @@ impl Syntax for Gfx1201 {
 }
 
 impl Hooks for Gfx1201 {
+    fn div_scale_by_exponents(&self) -> bool {
+        true
+    }
+
+    // Measured: v_rcp_f64 and v_sqrt_f64 differ from the correctly
+    // rounded value in the low bits for most inputs.
+    fn f64_trans_approximate(&self) -> bool {
+        true
+    }
+
     // The shared and private apertures are the runtime's (SH_MEM_BASES):
     // measured on gfx1201 under ROCm, hidden_shared_base and
     // hidden_private_base hold 0x10000 and 0x20000, the high halves of

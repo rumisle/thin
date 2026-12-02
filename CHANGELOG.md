@@ -5,6 +5,23 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator, gfx1201: fixes found by running hardware-captured probe
+  kernels through the code-object loader (1.37 million cases, every one
+  that runs now matching): `s_cmp_*_f32` / `_f16` compare as IEEE floats
+  (they compared bits as integers); `s_min` / `s_max` set SCC only when the
+  first source is strictly selected; `v_cmp_*_u16` / `_i16` / `_f16` read
+  the low halves; `s_buffer_load_*` reads 0 for a dword past NUM_RECORDS
+  and takes the base from the descriptor's 48 bits; `v_div_scale_f32`
+  decides by exponents as the hardware does (fitted to 9528 captured
+  cases); `v_div_fmas_f32` scales before its one rounding, so a product
+  that overflows f32 comes back in range; `v_cvt_pk_f32_fp8` / `_bf8`
+  `op_sel` reads the high word; wave32 `vcc` names vcc_lo and vcc_hi.
+  `v_rcp_f64` / `v_sqrt_f64` / `v_rsq_f64` are refused on gfx1201: the
+  hardware's approximation differs from the correctly rounded value.
+  `v_fmaak_*` / `v_fmamk_*` / `s_fmaak_f32` / `s_fmamk_f32` encode and
+  decode. A function of a code object the emulator cannot read no longer
+  stops the load of its other kernels.
+
 - Emulator, gfx1201: flat loads, stores and atomics (`flat_*`), each lane
   reaching global memory or its private memory by the aperture its address
   falls in (flat access to LDS, and lanes in different apertures, are

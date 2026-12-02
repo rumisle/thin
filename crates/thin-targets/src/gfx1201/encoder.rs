@@ -342,6 +342,64 @@ fn setreg_imm32(word: &mut Word<'_>, line: &Line) -> Refusal {
     }
 }
 
+/// FMAAK / FMAMK (VOP2_LIT, SOP2_LIT): `d, s0, s1, K` or `d, s0, K, s1`,
+/// K in the class's own literal dword (an integer, its bits; for an f32 op
+/// also a float exactly an f32). The sources take no literal of their own.
+fn fma_lit(word: &mut Word<'_>, op: &Op, mnemonic: &str, line: &Line) -> Refusal {
+    count(line, 4)?;
+    let ops = &line.operands;
+    let amk = mnemonic.contains("fmamk");
+    let (d, a, k, b) = if amk {
+        (&ops[0], &ops[1], &ops[2], &ops[3])
+    } else {
+        (&ops[0], &ops[1], &ops[3], &ops[2])
+    };
+    let sixteen = op.operand("src0").is_some_and(|f| f.bits == 16);
+    let kv = match (k.kind, &k.value) {
+        (OperandKind::Int, Some(Value::Int(v))) if sixteen && (0..=0xFFFF).contains(v) => *v as u32,
+        (OperandKind::Int, Some(Value::Int(v)))
+            if !sixteen && (-(1i128 << 31)..1i128 << 32).contains(v) =>
+        {
+            *v as u32
+        }
+        (OperandKind::Float, Some(Value::Float(f))) if !sixteen && f64::from(*f as f32) == *f => {
+            (*f as f32).to_bits()
+        }
+        _ => {
+            return Err(format!(
+                "`{}`: K, a {}-bit constant",
+                k.text,
+                if sixteen { 16 } else { 32 }
+            ))
+        }
+    };
+    let vector = op.class == "VOP2_LIT";
+    let (fd, f0, f1) = if vector {
+        ("vdst", "src0", "vsrc1")
+    } else {
+        ("sdst", "ssrc0", "ssrc1")
+    };
+    let field = |n: &str| op.operand(n).ok_or_else(|| format!("no operand {n}"));
+    let file = if vector {
+        OperandKind::V
+    } else {
+        OperandKind::S
+    };
+    word.put(fd, u64::from(register(d, file, 1)?))?;
+    let c0 = source(word, field(f0)?, a)?;
+    let c1 = if vector {
+        register(b, OperandKind::V, 1)?
+    } else {
+        source(word, field(f1)?, b)?
+    };
+    if word.literal.is_some() || c0 == 255 || c1 == 255 {
+        return Err(format!("{mnemonic}: a literal source beside K"));
+    }
+    word.put(f0, u64::from(c0))?;
+    word.put(f1, u64::from(c1))?;
+    word.put("literal", u64::from(kv))
+}
+
 /// Program control.
 fn sopp(word: &mut Word<'_>, op: &Op, line: &Line) -> Result<Option<Encoded>, String> {
     let simm = op.operand("simm16");
@@ -1187,7 +1245,10 @@ pub fn encode(t: &Gfx1201, text: &str) -> Result<Encoded, String> {
         dpp(t, &line.mnemonic, &line)?
     } else {
         let (name, op) = select(t, &line)?;
-        if op.class.ends_with("_LIT") && name != "s_setreg_imm32_b32" {
+        if op.class.ends_with("_LIT")
+            && name != "s_setreg_imm32_b32"
+            && !matches!(op.class.as_str(), "VOP2_LIT" | "SOP2_LIT")
+        {
             return Err(format!(
                 "{name}: its class {} takes a literal of its own",
                 op.class
@@ -1208,6 +1269,7 @@ pub fn encode(t: &Gfx1201, text: &str) -> Result<Encoded, String> {
         match op.class.as_str() {
             "SOP1" | "SOP2" | "SOPC" | "SOPK" => salu(&mut word, op, &line)?,
             "SOPK_LIT" => setreg_imm32(&mut word, &line)?,
+            "VOP2_LIT" | "SOP2_LIT" => fma_lit(&mut word, op, m, &line)?,
             "SOPP" => {
                 if let Some(branch) = sopp(&mut word, op, &line)? {
                     return unread(&line).map(|()| branch);

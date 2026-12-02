@@ -420,6 +420,10 @@ impl Wave {
             },
             Base::Reg(f, _, _) if f == "exec" => Ok(self.exec),
             Base::Reg(f, r, _) if f == "vcc" && self.hi(*r) => Err(not_mask()),
+            // Wave32's `vcc` pair: vcc_lo and vcc_hi.
+            Base::Reg(f, 0, 2) if f == "vcc" && self.w == 32 => {
+                Ok(self.vcc | u64::from(self.vcc_hi) << 32)
+            }
             Base::Reg(f, _, _) if f == "vcc" => Ok(self.vcc),
             Base::Reg(f, _, _) if f == "null" => Ok(0),
             Base::Reg(f, _, _) if self.aperture(f).is_some() => Ok(self.aperture(f).unwrap_or(0)),
@@ -484,6 +488,10 @@ impl Wave {
             },
             "exec" => self.exec = v & self.all(),
             "vcc" if self.hi(*r) => return Err(not_mask()),
+            "vcc" if self.w == 32 && *n == 2 => {
+                self.vcc = v & self.all();
+                self.vcc_hi = (v >> 32) as u32;
+            }
             "vcc" => self.vcc = v & self.all(),
             "null" => {}
             _ => return Err(fault(format!("scalar dest {}", o.spelling()))),

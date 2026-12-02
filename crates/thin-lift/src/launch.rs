@@ -604,6 +604,13 @@ pub fn load(img: &[u8], kernel: Option<&str>) -> Result<LaunchSpec, LoadError> {
         ));
     }
     let entry_off = (entry_vaddr - base) as usize;
+    // A function whose decoded text the emulator does not read is
+    // undecodable code like any other.
+    for f in &mut functions {
+        if let Err(e) = reads_back(target, f) {
+            f.decoded = Err(format!("the emulator does not read it: {e}"));
+        }
+    }
     let mine = functions
         .iter()
         .find(|f| f.start <= entry_off && entry_off < f.end.max(f.start + 1))
@@ -811,6 +818,37 @@ fn entry_state(d: &[u8; 64], iface: &crate::interface::Interface) -> Result<Entr
         private_wave_offset: iface.private_segment.enabled,
         workitem_ids: iface.workitem_id_components,
     })
+}
+
+/// Whether a decoded function's text reads back as emulator code (its
+/// branches to other functions' labels resolved to stubs).
+fn reads_back(target: &Target, f: &Function) -> Result<(), String> {
+    let Ok(ins) = &f.decoded else {
+        return Ok(());
+    };
+    let mut src = String::new();
+    let mut here = BTreeSet::new();
+    let mut wanted = BTreeSet::new();
+    for (off, _, t) in ins {
+        here.insert(*off);
+        if let Some(l) = t.split_whitespace().last().filter(|w| w.starts_with(".L")) {
+            if let Ok(n) = l[2..].parse::<usize>() {
+                wanted.insert(n);
+            }
+        }
+    }
+    for (off, _, t) in ins {
+        if wanted.contains(off) {
+            src += &format!("{}:\n", thin_targets::decode::label(*off as u32));
+        }
+        src += &format!("\t{t}\n");
+    }
+    for n in wanted.difference(&here) {
+        src += &format!("{}:\n\ts_nop 0\n", thin_targets::decode::label(*n as u32));
+    }
+    thin_emu::read_program(&src, target)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// The decoded functions as one program, with byte layout in virtual

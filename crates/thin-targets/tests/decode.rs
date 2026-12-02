@@ -392,6 +392,18 @@ fn sixteen_bit_halves_round_trip() {
     }
 }
 
+/// FMAAK / FMAMK: K in the class's own literal dword.
+#[test]
+fn fma_literal_ops_round_trip() {
+    agree_with_llvm_mc(&[
+        ("v_fmaak_f32_e32 v8, v2, v3, 0x3fc00000", "0207105a0000c03f"),
+        ("v_fmamk_f32_e32 v8, v2, 0x3fc00000, v3", "020710580000c03f"),
+        ("s_fmaak_f32 s12, s13, s12, 0x3fc00000", "0d0c8ca20000c03f"),
+        ("s_fmamk_f32 s12, s13, 0x3fc00000, s12", "0d0c0ca30000c03f"),
+        ("v_fmaak_f16_e32 v8, v2, v3, 0x3e00", "02071070003e0000"),
+    ]);
+}
+
 /// The aperture operands are 64-bit scalar sources.
 #[test]
 fn aperture_operands_round_trip() {

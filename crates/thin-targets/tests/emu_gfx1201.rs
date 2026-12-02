@@ -439,3 +439,154 @@ fn wmma_iu8_clamp_saturates_each_half_of_k() {
     assert!(run(" clamp").iter().all(|&d| d == 0x7ffe_03ff));
     assert!(run("").iter().all(|&d| d == 0x7fff_fbf8));
 }
+
+/// `run` with 64 dwords of x.
+fn run_wide(body: &str) -> Vec<u32> {
+    run_ipc(body, 64, false).unwrap()
+}
+
+/// Lane 0's scalar result: `body` leaves it in s20.
+fn scalar(body: &str) -> u32 {
+    run(&format!(
+        "{body}\nv_mov_b32 v1, s20\nglobal_store_b32 v9, v1, s[4:5]"
+    ))[0]
+}
+
+/// SCC after `body`, as 0 / 1.
+fn scc(body: &str) -> u32 {
+    scalar(&format!("{body}\ns_cselect_b32 s20, 1, 0"))
+}
+
+// The cases below are from hardware captures on gfx1201.
+
+#[test]
+fn scalar_float_compares_are_ieee() {
+    let cmp = |op: &str, a: u32, b: u32| {
+        scc(&format!(
+            "s_mov_b32 s12, {a:#x}\ns_mov_b32 s13, {b:#x}\n{op} s12, s13"
+        ))
+    };
+    // 0x1526ca1c (> 0) < 0xe08b79c7 (< 0) is false; as integers it is true.
+    assert_eq!(cmp("s_cmp_lt_f32", 0x1526_ca1c, 0xe08b_79c7), 0);
+    assert_eq!(cmp("s_cmp_lt_f32", 0x8fe7_2b04, 0x7e65_25c4), 1);
+    // NaN: equal bits do not compare equal; lg is ordered.
+    assert_eq!(cmp("s_cmp_eq_f32", 0x7fc0_0000, 0x7fc0_0000), 0);
+    assert_eq!(cmp("s_cmp_lg_f32", 0x7fa5_0c72, 0xc007_49a5), 0);
+    assert_eq!(cmp("s_cmp_neq_f32", 0x7fa5_0c72, 0xc007_49a5), 1);
+}
+
+#[test]
+fn scalar_min_max_set_scc_when_the_first_source_is_strictly_selected() {
+    let mm = |op: &str, a: u32, b: u32| {
+        scc(&format!(
+            "s_mov_b32 s12, {a:#x}\ns_mov_b32 s13, {b:#x}\n{op} s14, s12, s13"
+        ))
+    };
+    for op in ["s_max_i32", "s_max_u32", "s_min_i32", "s_min_u32"] {
+        assert_eq!(mm(op, 1, 1), 0, "{op} of equal sources");
+    }
+    assert_eq!(mm("s_max_i32", 2, 1), 1);
+    assert_eq!(mm("s_min_u32", 1, 2), 1);
+}
+
+#[test]
+fn sixteen_bit_vector_compares_read_the_low_halves() {
+    let x = run("v_mov_b32 v2, 0x00000000\nv_mov_b32 v3, 0x01000000\n\
+         v_cmp_eq_u16 vcc_lo, v2, v3\nv_cndmask_b32 v1, 0, 1, vcc_lo\n\
+         global_store_b32 v9, v1, s[4:5]");
+    assert_eq!(x[0], 1);
+    let x = run("v_mov_b32 v2, 0xf1e69e9c\nv_mov_b32 v3, 0x3966d10a\n\
+         v_cmp_lt_u16 vcc_lo, v2, v3\nv_cndmask_b32 v1, 0, 1, vcc_lo\n\
+         global_store_b32 v9, v1, s[4:5]");
+    assert_eq!(x[0], 1);
+}
+
+#[test]
+fn a_scalar_buffer_load_reads_zero_past_num_records() {
+    // x[1] = 0x1111, x[2] = 0x2222; a raw buffer over x of NUM_RECORDS
+    // bytes: a dword is read when its offset + 4 <= NUM_RECORDS.
+    let load = |records: u32| {
+        run(&format!(
+            "v_mov_b32 v1, 0x1111\nv_mov_b32 v2, 0x2222\nv_mov_b32 v3, 4\n\
+             global_store_b32 v3, v1, s[4:5]\nglobal_store_b32 v3, v2, s[4:5] offset:4\n\
+             s_wait_storecnt 0\n\
+             s_mov_b32 s12, s4\ns_and_b32 s13, s5, 0xffff\ns_mov_b32 s14, {records}\n\
+             s_mov_b32 s15, 0x30020000\n\
+             s_buffer_load_b64 s[16:17], s[12:15], 0x4\ns_wait_kmcnt 0\n\
+             v_mov_b32 v1, s16\nv_mov_b32 v2, s17\nv_mov_b32 v3, 64\n\
+             global_store_b64 v3, v[1:2], s[4:5]"
+        ))[16..18]
+            .to_vec()
+    };
+    assert_eq!(load(12), [0x1111, 0x2222]);
+    assert_eq!(load(8), [0x1111, 0]);
+    assert_eq!(load(6), [0, 0]);
+}
+
+#[test]
+fn div_scale_decides_by_exponents() {
+    // (S0, S1, S2) -> (D, VCC), captured.
+    type Case = ((u32, u32, u32), (u32, u32));
+    let cases: [Case; 6] = [
+        // The quotient's exponent 96 below: VCC, the numerator scaled.
+        ((0x3735_dbc7, 0xe712_fe43, 0x3735_dbc7), (0x5735_dbc7, 1)),
+        // ... and the denominator left as it is.
+        ((0xed83_26b6, 0xed83_26b6, 0xbd33_1b12), (0xed83_26b6, 1)),
+        // A random S0 is scaled as a numerator.
+        ((0x9e8d_d73c, 0xfbfd_4914, 0xbc02_cdce), (0xbe8d_d73c, 1)),
+        // A NaN S1 (exponent 255): S0 scaled by 2^-64, out of range: ∞.
+        ((0x13e3_dcd5, 0xff85_0fa1, 0x7787_7f75), (0x7f80_0000, 0)),
+        // Both 1/S1 and the quotient small: the denominator by 2^-64.
+        ((0x7f7f_ffff, 0x7f7f_ffff, 0x0000_0001), (0x5f7f_ffff, 1)),
+        // A zero: the default NaN, VCC by the exponents.
+        ((0x8000_0000, 0x8000_0000, 0x3400_0000), (0xffc0_0000, 1)),
+    ];
+    for ((a, b, c), want) in cases {
+        let x = run_wide(&format!(
+            "v_mov_b32 v2, {a:#x}\nv_mov_b32 v3, {b:#x}\nv_mov_b32 v4, {c:#x}\n\
+             v_div_scale_f32 v8, vcc_lo, v2, v3, v4\nv_cndmask_b32 v1, 0, 1, vcc_lo\n\
+             global_store_b32 v9, v8, s[4:5]\nglobal_store_b32 v9, v1, s[4:5] offset:128"
+        ));
+        assert_eq!((x[0], x[32]), want, "{a:#x} {b:#x} {c:#x}");
+    }
+}
+
+#[test]
+fn div_fmas_scales_before_it_rounds() {
+    // S0 · S1 overflows f32; with VCC the quotient is scaled back in range.
+    let x = run(
+        "v_mov_b32 v2, 0xfdfcc56e\nv_mov_b32 v3, 0x44635bc8\nv_mov_b32 v4, 0x861250ab\n\
+         s_mov_b32 vcc_lo, -1\nv_div_fmas_f32 v8, v2, v3, v4\nglobal_store_b32 v9, v8, s[4:5]",
+    );
+    assert_eq!(x[0], 0xe2e0_7db0);
+}
+
+#[test]
+fn cvt_pk_f32_fp8_op_sel_reads_the_high_word() {
+    let x = run_wide(
+        "v_mov_b32 v2, 0xd2bb52c8\nv_cvt_pk_f32_fp8_e64 v[10:11], v2 op_sel:[1,0]\n\
+         v_lshlrev_b32 v12, 3, v0\nglobal_store_b64 v12, v[10:11], s[4:5]",
+    );
+    assert_eq!(&x[..2], &[0xbfb0_0000, 0xc120_0000]);
+}
+
+#[test]
+fn f64_transcendentals_are_refused() {
+    let err = run_ipc("v_rcp_f64 v[2:3], v[4:5]", 32, false).unwrap_err();
+    assert!(
+        err.message.contains("approximation is not modelled"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn a_wave32_vcc_pair_is_vcc_lo_and_vcc_hi() {
+    let x = run(
+        "s_mov_b32 vcc_lo, 1\ns_mov_b32 vcc_hi, 2\ns_mov_b64 s[20:21], vcc\n\
+         s_mov_b64 vcc, s[20:21]\ns_mov_b32 s22, vcc_hi\n\
+         v_mov_b32 v1, s20\nv_mov_b32 v2, s22\nv_add_nc_u32 v1, v1, v2\n\
+         global_store_b32 v9, v1, s[4:5]",
+    );
+    assert_eq!(x[0], 3);
+}

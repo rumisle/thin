@@ -499,6 +499,60 @@ fn ldexp32(x: u32, n: i32) -> u32 {
     ((f64::from(v) * 2f64.powi(n)) as f32).to_bits()
 }
 
+/// V_DIV_SCALE_F32 as gfx1201 runs it (fitted to 9528 measured cases,
+/// every one matched: random, S0 = S1 and S0 = S2 forms, specials): the
+/// guide's branches decided by exponents rather than exact quotients.
+/// With E the biased exponent and d = E(S2) - E(S1):
+///
+/// - d >= 96: VCC; S0 = S1 scaled by 2^64;
+/// - else S1 denormal: S0 scaled by 2^64;
+/// - else E(S1) >= 253 (1/S1 near f32's denormals) and d <= -96: VCC;
+///   S0 = S1 scaled by 2^-64;
+/// - else E(S1) >= 253: S0 scaled by 2^-64;
+/// - else d <= -96 (the quotient near the denormals): VCC; S0 != S1
+///   scaled by 2^64;
+/// - else E(S2) <= 24: S0 scaled by 2^64;
+///
+/// a scaling by 2^-64 that leaves the normal range gives ±∞ (S0's sign); a
+/// NaN S0 comes out quieted whatever the branch; a zero S1 or S2 gives the
+/// default NaN 0xFFC00000, VCC as the branches say.
+pub fn div_scale32_measured(s0: u32, s1: u32, s2: u32) -> (u32, bool) {
+    let e = |u: u32| ((u >> 23) & 0xFF) as i32;
+    let nan = |u: u32| u & 0x7FFF_FFFF > 0x7F80_0000;
+    let scale = |u: u32, k: i32| -> u32 {
+        if nan(u) {
+            return u | 0x0040_0000;
+        }
+        if k < 0 && e(u) <= -k && u & 0x7FFF_FFFF != 0 {
+            return (u & 0x8000_0000) | 0x7F80_0000;
+        }
+        ldexp32(u, k)
+    };
+    let d = e(s2) - e(s1);
+    let (mut out, vcc) = if d >= 96 {
+        (if s0 == s1 { scale(s0, 64) } else { s0 }, true)
+    } else if is_denorm32(s1) {
+        (scale(s0, 64), false)
+    } else if e(s1) >= 253 && d <= -96 {
+        (if s0 == s1 { scale(s0, -64) } else { s0 }, true)
+    } else if e(s1) >= 253 {
+        (scale(s0, -64), false)
+    } else if d <= -96 {
+        (if s0 == s1 { s0 } else { scale(s0, 64) }, true)
+    } else if e(s2) <= 24 {
+        (scale(s0, 64), false)
+    } else {
+        (s0, false)
+    };
+    if nan(s0) {
+        out = s0 | 0x0040_0000;
+    }
+    if s1 & 0x7FFF_FFFF == 0 || s2 & 0x7FFF_FFFF == 0 {
+        out = 0xFFC0_0000;
+    }
+    (out, vcc)
+}
+
 /// CDNA4 V_DIV_SCALE_F32 for one lane: (D, VCC bit). The guide's
 /// pseudocode assigns D only in some branches; elsewhere D is S0 (the
 /// value to scale passes through), the reading LLVM's division expansion
@@ -552,17 +606,21 @@ pub fn div_scale32(s0: u32, s1: u32, s2: u32) -> (u32, bool) {
 /// from LLVM's division being exact, not measured.
 pub fn div_fmas32(x: u32, y: u32, z: u32, vcc: bool) -> u32 {
     let r = super::alu::fma(x, y, z);
-    let rv = f32::from_bits(r);
-    if !vcc || rv.is_nan() || rv.is_infinite() || rv == 0.0 {
+    let finite = |u: u32| f32::from_bits(u).is_finite();
+    if !vcc || !(finite(x) && finite(y) && finite(z)) {
         return r;
     }
-    // r finite and nonzero: the sources are finite, the product exact in
-    // binary64 and the sum s + e exact (TwoSum).
+    // Finite sources: the product exact in binary64 and the sum s + e exact
+    // (TwoSum); scaled before the one rounding, so an fma that overflows
+    // f32 before the scale comes back in range (measured on gfx1201).
     let p = f64::from(f32::from_bits(x)) * f64::from(f32::from_bits(y));
     let c = f64::from(f32::from_bits(z));
     let s = p + c;
     let bb = s - p;
     let e = (p - (s - bb)) + (c - bb);
+    if s == 0.0 && e == 0.0 {
+        return r;
+    }
     let k = 2f64.powi(if exp32(z) > 127 { 64 } else { -64 });
     round_pair32(s * k, e * k)
 }
@@ -1038,7 +1096,11 @@ pub fn valu(
             let (a, b, c) = (rd(wv, 2)?, rd(wv, 3)?, rd(wv, 4)?);
             let mut m = 0u64;
             for l in 0..w {
-                let (d, v) = div_scale32(a.v[l], b.v[l], c.v[l]);
+                let (d, v) = if e.facts.div_scale_by_exponents {
+                    div_scale32_measured(a.v[l], b.v[l], c.v[l])
+                } else {
+                    div_scale32(a.v[l], b.v[l], c.v[l])
+                };
                 out[l] = d;
                 if v && exec >> l & 1 != 0 {
                     m |= 1 << l;
@@ -1144,6 +1206,13 @@ pub fn valu(
         // the default NaN, sqrt(−0) −0.
         "v.rcp.f64" | "v.rsq.f64" | "v.sqrt.f64" => {
             refuse_mods(ins, &["clamp", "omod"])?;
+            if e.facts.f64_trans_approximate {
+                return Err(limit(format!(
+                    "{}: the hardware's f64 approximation is not modelled (it differs from the \
+                     correctly rounded value)",
+                    ins.text
+                )));
+            }
             let x = rd64(wv, arg(ins, 1)?, Wide::F64, &ins.text)?;
             let mut r = [0u64; MAX_W];
             for l in 0..w {

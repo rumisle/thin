@@ -183,6 +183,17 @@ pub trait Hooks: Syntax + Send + Sync {
     fn zeroes_high16(&self) -> bool {
         false
     }
+    /// Whether V_DIV_SCALE_F32 decides by exponents, as measured on the
+    /// hardware, rather than by the guide's exact quotient tests.
+    fn div_scale_by_exponents(&self) -> bool {
+        false
+    }
+    /// Whether V_RCP_F64 / V_RSQ_F64 / V_SQRT_F64 are measured to differ
+    /// from the correctly rounded values (the hardware's approximation,
+    /// which the emulator does not model).
+    fn f64_trans_approximate(&self) -> bool {
+        false
+    }
     /// The flat apertures `(shared base, private base)` the
     /// `src_shared_base` / `src_private_base` operands read, each 4 GiB
     /// long, where the target has those operands.

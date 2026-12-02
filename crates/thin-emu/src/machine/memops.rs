@@ -1470,7 +1470,72 @@ pub fn smem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bo
     // the poll report counts it.
     let polls = level(e, ins, false, false) >= Level::Agent;
     match parts.as_slice() {
-        ["s", "load", last] | ["s", "buffer", "load", last] => {
+        // S_BUFFER_LOAD: a raw buffer (stride 0) of NUM_RECORDS bytes at
+        // the descriptor's base; a dword past it reads 0 (measured on
+        // gfx1201: a dword is read when its offset + 4 <= NUM_RECORDS).
+        ["s", "buffer", "load", last] => {
+            let Some((n, _)) = width(last) else {
+                return Ok(false);
+            };
+            let Base::Reg(f, r, _) = &ops[1].base else {
+                return Err(fault(format!("{}: a buffer descriptor", ins.text)));
+            };
+            let desc = |k: u32| -> Result<u32, EmuError> {
+                let o = Operand {
+                    base: Base::Reg(f.clone(), r + k, 1),
+                    neg: false,
+                    abs: false,
+                };
+                Ok(w.sread(&o)? as u32)
+            };
+            let (d0, d1, d2) = (desc(0)?, desc(1)?, desc(2)?);
+            if d1 >> 16 & 0x3FFF != 0 {
+                return Err(limit(format!(
+                    "{}: a scalar buffer load with a stride is not modelled",
+                    ins.text
+                )));
+            }
+            let base = u64::from(d0) | u64::from(d1 & 0xFFFF) << 32;
+            let off = match ops.get(2) {
+                Some(o) => w.sread(o)? as u32 as i64,
+                None => 0,
+            } + int_field(ins, "offset", 0) as i64;
+            let Base::Reg(df, dr, _) = &ops[0].base else {
+                return Err(fault(format!("scalar dest {}", ops[0].spelling())));
+            };
+            if df != "s" {
+                return Err(fault(format!("scalar dest {}", ops[0].spelling())));
+            }
+            let (df, dr) = (df.clone(), *dr);
+            for d in 0..u64::from(n / 4) {
+                let o = off + 4 * d as i64;
+                let v = if o >= 0 && o as u64 + 4 <= u64::from(d2) {
+                    let a = base.wrapping_add(o as u64);
+                    let Some((b, boff)) = e.mem.resolve(a) else {
+                        return Err(fault(format!("load from unmapped address {a:#x}")));
+                    };
+                    if boff + 4 > e.mem.bufs[b].size() {
+                        return Err(fault(format!(
+                            "{}: a scalar load past the end of {}",
+                            ins.text, e.mem.bufs[b].name
+                        )));
+                    }
+                    e.check_ipc(ins, &[b], Some(false))?;
+                    e.mem.count(b, boff, 4, 0, e.rank);
+                    let offs: Vec<u64> = (0..4).map(|k| boff + k).collect();
+                    let (data, _) = e.read_global(w, ins, b, &offs);
+                    u32::from_le_bytes([data[0], data[1], data[2], data[3]])
+                } else {
+                    0
+                };
+                let i = dr as usize + d as usize;
+                debug_assert_eq!(df, "s");
+                if i < w.s.len() {
+                    w.s[i] = v;
+                }
+            }
+        }
+        ["s", "load", last] => {
             let Some((n, _)) = width(last) else {
                 return Ok(false);
             };

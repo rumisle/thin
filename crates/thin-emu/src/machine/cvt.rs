@@ -339,13 +339,16 @@ pub fn cvt(wv: &mut Wave, ins: &Ins, canon: &str, fnuz: bool) -> Result<bool, Em
             wv.vwrite(&ops[0], 0, &out, x.tagged.then_some(t.as_slice()), exec)?;
         }
         "pk.f32.fp8" | "pk.f32.bf8" => {
+            // OPSEL[0] reads the source's high word (bytes 2-3).
             let fmt = small(&name[7..], fnuz).unwrap_or(Small::E4M3);
             let x = wv.vread(arg(1)?, 0)?;
+            let word = (hw & 1) as usize;
             for d in 0..2 {
                 let mut t = vec![[0; 4]; w];
                 for l in 0..w {
-                    out[l] = num::up_bits(num::up(x.v[l] >> (8 * d) & 0xFF, ONE, fmt)).0;
-                    t[l] = [x.tag(l)[d]; 4];
+                    let byte = x.v[l] >> (8 * (2 * word + d)) & 0xFF;
+                    out[l] = num::up_bits(num::up(byte, ONE, fmt)).0;
+                    t[l] = [x.tag(l)[2 * word + d]; 4];
                 }
                 wv.vwrite(
                     &ops[0],

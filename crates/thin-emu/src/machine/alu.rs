@@ -1958,6 +1958,33 @@ fn compare(wv: &Wave, ins: &Ins, canon: &str, first: usize) -> Result<u64, EmuEr
             continue;
         }
         let r = match ty {
+            // 16-bit compares read the sources' low halves (measured on
+            // gfx1201: v_cmp_lt_u16 ignores bits 31:16).
+            "f16" if kind != "class" => float_compare(
+                kind,
+                num::f16_value(x.v[l] & 0xFFFF),
+                num::f16_value(y.v[l] & 0xFFFF),
+            )
+            .ok_or_else(|| limit(format!("instruction not emulated: {}", ins.text)))?,
+            "u16" | "i16" => {
+                let h = |v: u32| {
+                    if ty == "i16" {
+                        i128::from((v & 0xFFFF) as u16 as i16)
+                    } else {
+                        i128::from(v & 0xFFFF)
+                    }
+                };
+                let (a, b) = (h(x.v[l]), h(y.v[l]));
+                match kind {
+                    "eq" => a == b,
+                    "ne" | "lg" | "neq" => a != b,
+                    "lt" => a < b,
+                    "le" => a <= b,
+                    "gt" => a > b,
+                    "ge" => a >= b,
+                    _ => return Err(limit(format!("instruction not emulated: {}", ins.text))),
+                }
+            }
             "f32" => {
                 let (a, b) = (f(x.v[l]), f(y.v[l]));
                 if kind == "class" {
@@ -2587,7 +2614,14 @@ fn salu_inner(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, EmuError> {
                 _ => (x as i32).max(y as i32) as u32,
             };
             wv.swrite(&ops[0], u64::from(r))?;
-            wv.scc = r == x;
+            // SCC: the first source strictly selected (measured on gfx1201:
+            // equal sources give 0; the guide's pseudocode has >= for max).
+            wv.scc = match canon {
+                "s.min.u32" => x < y,
+                "s.max.u32" => x > y,
+                "s.min.i32" => (x as i32) < (y as i32),
+                _ => (x as i32) > (y as i32),
+            };
         }
         c if c.starts_with("s.cmp.") => {
             let parts: Vec<&str> = c.split('.').collect();
@@ -2595,6 +2629,20 @@ fn salu_inner(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, EmuError> {
                 parts.get(2).copied().unwrap_or(""),
                 parts.get(3).copied().unwrap_or(""),
             );
+            if ty == "f32" || ty == "f16" {
+                // RDNA4 S_CMP_*_F32 / _F16: IEEE compares (an unordered
+                // pair is false but for the negated kinds), F16 on the low
+                // halves.
+                let (x, y) = (r32(wv, 0)?, r32(wv, 1)?);
+                let (a, b) = if ty == "f32" {
+                    (f64::from(f(x)), f64::from(f(y)))
+                } else {
+                    (num::f16_value(x & 0xFFFF), num::f16_value(y & 0xFFFF))
+                };
+                wv.scc = float_compare(kind, a, b)
+                    .ok_or_else(|| limit(format!("instruction not emulated: {}", ins.text)))?;
+                return Ok(true);
+            }
             let (a, b): (i128, i128) = match ty {
                 "u64" => (i128::from(r64(wv, 0)?), i128::from(r64(wv, 1)?)),
                 "i32" => (

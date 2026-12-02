@@ -195,6 +195,8 @@ enum Rule {
     Vop3,
     Vop3p,
     Global,
+    /// The FMAAK / FMAMK ops: a literal K of their class's own.
+    FmaLit,
     /// Flat memory: the global layout with SADDR `null` and no operand.
     Flat,
     Buffer,
@@ -309,6 +311,7 @@ fn rule_of(class: &str) -> Rule {
         "VOP3P" => Rule::Vop3p,
         "VGLOBAL" => Rule::Global,
         "VFLAT" => Rule::Flat,
+        "VOP2_LIT" | "SOP2_LIT" => Rule::FmaLit,
         "VBUFFER" => Rule::Buffer,
         "DS" => Rule::Ds,
         c if c.ends_with("_LIT") => Rule::Refused("its class takes a literal of its own"),
@@ -1316,6 +1319,54 @@ impl Cx<'_, '_> {
         self.cache(Some(dst))
     }
 
+    /// The encoder's `fma_lit`: `d, s0, s1, K` (FMAAK) or `d, s0, K, s1`
+    /// (FMAMK), K the class's literal dword; a literal source besides K is
+    /// not written.
+    fn fma_lit(&mut self) -> R<()> {
+        let vector = self.class.name.starts_with("VOP2");
+        let (dst, s0, s1) = if vector {
+            (VDST, SRC0, VSRC1)
+        } else {
+            (SDST, SSRC0, SSRC1)
+        };
+        for f in [s0, s1] {
+            if self.info.opd[f].is_some() && self.get(f) == 255 {
+                return Err(self.err(
+                    Why::Operand,
+                    Some(NAMES[f]),
+                    "a literal source beside K: thin writes K only".into(),
+                ));
+            }
+        }
+        let d = self.register(dst, vector)?;
+        let a = self.source(s0)?;
+        let b = if vector {
+            self.register(s1, true)?
+        } else {
+            self.source(s1)?
+        };
+        let kv = self.take(LITERAL);
+        if self.opnd(s0).sixteen && kv > 0xFFFF {
+            return Err(self.err(
+                Why::Field,
+                Some("literal"),
+                format!(
+                    "K = {kv:#x}: a 16-bit op's K is its low half, the rest 0 as thin writes it"
+                ),
+            ));
+        }
+        let k = Opd::Int(i64::from(kv));
+        let order = if self.info.mnemonic.contains("fmamk") {
+            [d, a, k, b]
+        } else {
+            [d, a, b, k]
+        };
+        for o in order {
+            self.push(o);
+        }
+        Ok(())
+    }
+
     /// The encoder's `flat`: SADDR null, the address a VGPR pair.
     fn flat(&mut self) -> R<()> {
         let (mut dst, data) = (self.info.opd[VDST].is_some(), self.info.opd[VSRC].is_some());
@@ -1669,6 +1720,7 @@ impl Decoder {
             }
             Rule::Global => cx.global()?,
             Rule::Flat => cx.flat()?,
+            Rule::FmaLit => cx.fma_lit()?,
             Rule::Buffer => cx.buffer()?,
             Rule::Setreg => cx.setreg_imm32()?,
             Rule::Ds => cx.ds()?,
