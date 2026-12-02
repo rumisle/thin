@@ -321,6 +321,15 @@ fn fp8_op_sel_round_trips() {
     }
 }
 
+/// The aperture operands are 64-bit scalar sources.
+#[test]
+fn aperture_operands_round_trip() {
+    agree_with_llvm_mc(&[
+        ("s_mov_b64 s[2:3], src_private_base", "ed0182be"),
+        ("s_mov_b64 s[4:5], src_shared_limit", "ec0184be"),
+    ]);
+}
+
 /// permlane's OPSEL is two flags, `op_sel:[fi, bound_ctrl]`.
 #[test]
 fn permlane_op_sel_round_trips() {

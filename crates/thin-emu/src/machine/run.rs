@@ -237,6 +237,7 @@ impl Machine {
                 let ttmp = self.facts.ids == Ids::Ttmp;
                 launch::enter(&mut wave, e, d, [x, y, z], k, waves, ttmp, *private);
                 wave.mode = self.mode;
+                wave.mode_strict = true;
                 wave.pc = *start;
                 wave.private_bytes = *private;
                 wave.wg = wg;

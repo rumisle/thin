@@ -71,7 +71,7 @@ cannot hold, and every fact both carry is cross-checked. Along the way:
 | thin's metadata | codegen | `.args` is one opaque `by_value` blob of the kernarg size — the cooperative launch depends on that (H2); `amdhsa.version [1, 2]` beside `.amdhsa_code_object_version 6` |
 | Preload (CDNA) | `cdna/code_object.rs`, `thin-dsl` entry | preload length up to 16, no compatibility block; used only by golden tests, never by a shipped or hardware-tested kernel |
 | Errors | `EmuError {cause, message}` | six causes; context only in text (~216 sites) |
-| Float mode | — | RNE, denormals kept; `s_setreg` MODE.FP_DENORM accepted and ignored |
+| Float mode | — | RNE, denormals kept; `s_setreg` MODE.FP_DENORM accepted and ignored (refused in a code-object launch) |
 | Same-address lanes | `memops.rs` | ascending lane order, so the highest lane wins by accident |
 | Memory | `memory.rs` | `data` plus one `i64` tag per byte, eager for tagged buffers (the default): a 414 MB buffer costs 4.1 GB RSS tagged, 0.85 GB untagged |
 | Cross-workgroup memory | `flight.rs`, `scope.rs` | flight model (flag-first, data-late adversary, records with frontiers and kept previous bytes; stale reads are warnings), scope model for IPC buffers; no per-byte race shadow |
@@ -213,13 +213,15 @@ skips id SGPRs with architected SGPRs):
 1. user SGPRs as above (same refusals);
 2. workgroup info directly after them, if enabled:
    `{14'h0, ordered_append_term[11:0], work_group_size_in_waves[5:0]}`,
-   ordered-append poisoned;
+   the ordered-append term being the wave's index in its workgroup
+   (measured);
 3. **no workgroup-id SGPRs**; `TTMP9` = X;
    `TTMP7` = {Z[15:0], Y[15:0]} when Y or Z is enabled, poisoned otherwise;
    `TTMP8` = {DebugMark = 0, GridYZvalid, waveIDinGroup[4:0],
-   dispatchIndex[24:0]}, the dispatch index being the dispatch packet's
-   address bits [24:0] (LLVM reads the wave id from bits 29:25); `TTMP6`
-   poisoned;
+   dispatchIndex[24:0]}, the dispatch index being the dispatch id's low
+   bits (measured; LLVM reads the wave id from bits 29:25); `TTMP6`
+   poisoned (it holds no launch value on hardware); `TTMP7` with Y and Z
+   disabled holds no launch value on hardware either (measured: stale);
 4. `v0` packed as above.
 
 This ends today's SGPR write of workgroup ids on gfx1201 — a behaviour change
@@ -249,7 +251,7 @@ private segment size.
 | user SGPR enables, count | values per 5.4 | private segment buffer, flat scratch init; `USER_SGPR_COUNT` below the enabled values + preload, or above 16 | |
 | workgroup ids, info, work-item ids | per 5.4 | | |
 | preload length/offset (CDNA) | per 5.4 | on gfx1201 | |
-| `FLOAT_MODE` (rounding, denormals) | per 10 | | |
+| `FLOAT_MODE` (rounding, denormals) | per 10 | until 10 lands: a round mode other than nearest-even, a denormal mode that flushes (and, in a launch, an `s_setreg` that writes one) | |
 | `FP16_OVFL` | per 10 | | |
 | `IEEE_MODE`, `DX10_CLAMP` (CDNA) | IEEE = 1, clamp = 1 | either 0, until modelled | |
 | FP exception enables (rsrc2 24–30) | | ≠ 0 | |
@@ -290,13 +292,14 @@ reads `blockDim` from the dispatch packet; v5 and v6 add the hidden table.
 | `block_count_{x,y,z}` | 4 | workgroups per dimension |
 | `group_size_{x,y,z}` | 2 | block size per dimension |
 | `remainder_{x,y,z}` | 2 | work-items of the partial last workgroup; 0 unless `grid_items=` (7.1) |
-| `grid_dims` | 2 | dimensions used |
+| `grid_dims` | 2 | 3: HIP's launches are 3-D (measured; the packet's setup is 3 too) |
 | `global_offset_{x,y,z}` | 8 | 0 |
 | `dynamic_lds_size` | 4 | the launch's dynamic LDS |
 | `private_base`, `shared_base` | 4 | aperture high dwords |
 | `queue_ptr` | 8 | the queue buffer |
 | `heap_v1` | 8 | a heap buffer when `heap=` bytes are given; else a sentinel region |
-| `printf_buffer`, `hostcall_buffer`, `multigrid_sync_arg`, `default_queue`, `completion_action` | 8 | a distinct sentinel region each: any access is an `unsupported` finding naming the argument |
+| `printf_buffer`, `hostcall_buffer` | 8 | a distinct sentinel region each: any access is an `unsupported` finding naming the argument |
+| `multigrid_sync_arg`, `default_queue`, `completion_action` | 8 | 0, as the runtime gives a launch that is not cooperative, enqueues nothing and signals nothing (measured) |
 | `none`, `tool_correlation_id` | as declared | 0 |
 
 A hidden argument whose `.size` is not the ABI size, or an unknown kind,
@@ -410,8 +413,12 @@ kernarg, dynamic_lds, packet }`.
   ≤ `.max_flat_workgroup_size`, = `.reqd_workgroup_size` when present; static
   + dynamic LDS ≤ the target's; registers within the target; grid × block
   < 2³² per dimension (the packet's u32 `grid_size`); on gfx1201 grid y and
-  z ≤ 65535 (16 bits in TTMP7). Non-fatal: a 2-D/3-D block on a kernel that
-  enables fewer work-item id components.
+  z ≤ 65535 (16 bits in TTMP7); the workgroup resident at once on the unit
+  that holds it (a WGP's SIMDs, a CU's in CU mode), its waves spread evenly:
+  per SIMD, waves × the allocated VGPRs within a lane's file and waves within
+  the wave slots (the hardware aborts the queue on a dispatch that does not
+  fit: measured for 1024 work-items × 216 VGPRs on gfx1201). Non-fatal: a
+  2-D/3-D block on a kernel that enables fewer work-item id components.
 
 ### 7.2 Python
 

@@ -119,6 +119,9 @@ pub struct Wave {
     /// The MODE hardware register: FP_ROUND [3:0], FP_DENORM [7:4] (the
     /// descriptor's FLOAT_MODE at dispatch).
     pub mode: u32,
+    /// A write of MODE that the machine does not model is refused rather
+    /// than taken without effect (a code-object launch).
+    pub mode_strict: bool,
     /// The next instruction's index.
     pub pc: usize,
     /// Ended.
@@ -210,6 +213,7 @@ impl Wave {
             ttmp8: POISON,
             ttmp6: POISON,
             mode: 0xF0,
+            mode_strict: false,
             pc: 0,
             done: false,
             at_barrier: false,

@@ -279,7 +279,8 @@ pub fn salu(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, EmuError> {
         // wave's MODE (S_GETREG reads it back). A write of FP_DENORM
         // (MODE[7:4]) has no effect on the arithmetic: kernels compiled with
         // f32 denormal flushing toggle it around divisions, and that
-        // flushing is not modelled (results keep denormals). FP_ROUND
+        // flushing is not modelled (results keep denormals); in a
+        // code-object launch such a write is refused instead. FP_ROUND
         // (MODE[3:0]) may be written with round to nearest even (0) only;
         // any other field, or another register, is refused.
         "s.setreg.imm32.b32" | "s.setreg.b32" => {
@@ -293,6 +294,13 @@ pub fn salu(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, EmuError> {
                 return Err(limit(format!(
                     "{}: only the MODE register's FP_ROUND and FP_DENORM fields are modelled",
                     ins.text
+                )));
+            }
+            if wv.mode_strict && new & 0xF0 != 0xF0 {
+                return Err(limit(format!(
+                    "{}: FP_DENORM {:#x}: denormal flushing is not modelled yet",
+                    ins.text,
+                    (new >> 4) & 0xF
                 )));
             }
             if new & 0xF != 0 {

@@ -267,8 +267,9 @@ def test_gfx1201_user_sgprs_come_in_their_order():
     dispatch, queue, kernarg = (int(r[i]) | int(r[i + 1]) << 32 for i in (0, 2, 4))
     assert len({dispatch, queue, kernarg}) == 3 and 0 not in (dispatch, queue, kernarg)
     assert r[6] | int(r[7]) << 32 == 1  # the dispatch id of the first dispatch
-    # Workgroup info right after the user SGPRs: one wave in the workgroup.
-    assert r[8] & 0x3F == 1
+    # Workgroup info right after the user SGPRs: one wave in the
+    # workgroup, this the first.
+    assert r[8] == 1
 
 
 def test_a_block_with_more_dimensions_than_the_kernel_reads_is_noted():
@@ -307,7 +308,7 @@ def test_hidden_arguments_hold_the_launch_geometry():
     assert [u32(8), u32(12), u32(16)] == [3, 2, 1]
     assert [u16(20), u16(22), u16(24)] == [48, 2, 1]
     assert [u16(26), u16(28), u16(30)] == [0, 0, 0]  # uniform: no partial group
-    assert u16(72) == 2
+    assert u16(72) == 3  # HIP's launches are 3-D
     assert u32(128) == 512
 
 
@@ -366,16 +367,15 @@ def test_a_float_round_mode_is_refused():
         CodeObject.read(build("rz", "\ts_endpgm", float_round_mode_32=3)).kernel()
 
 
-def test_a_denorm_mode_that_flushes_is_noted():
-    k = CodeObject.read(build("ftz", "\ts_endpgm", float_denorm_mode_32=0)).kernel()
-    assert any("denormal flushing is not modelled" in n for n in k.notes)
+def test_a_denorm_mode_that_flushes_is_refused():
+    with pytest.raises(ValueError, match="denormal flushing is not modelled"):
+        CodeObject.read(build("ftz", "\ts_endpgm", float_denorm_mode_32=0)).kernel()
 
 
-def test_the_mode_register_reads_back_the_descriptors_float_mode():
-    body = """\
+MODE = """\
 \ts_load_b64 s[2:3], s[0:1], 0x0
-\ts_getreg_b32 s4, hwreg(HW_REG_WAVE_MODE, 0, 8)
-\ts_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 4, 4), 0x3
+\ts_getreg_b32 s4, hwreg(HW_REG_WAVE_MODE, 0, 32)
+\ts_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 4, 4), {denorm}
 \ts_getreg_b32 s5, hwreg(HW_REG_WAVE_MODE, 0, 8)
 \tv_mov_b32 v1, s4
 \tv_mov_b32 v2, s5
@@ -383,10 +383,19 @@ def test_the_mode_register_reads_back_the_descriptors_float_mode():
 \ts_wait_kmcnt 0x0
 \tglobal_store_b64 v3, v[1:2], s[2:3]
 \ts_endpgm"""
-    co = CodeObject.read(build("mode", body, float_denorm_mode_32=0))
+
+
+def test_the_mode_register_reads_back_the_descriptors_float_mode():
+    co = CodeObject.read(build("mode", MODE.format(denorm="0xf")))
     out = np.zeros(2, np.uint32)
     co.kernel().launch(grid=1, block=32, args=[out])
-    assert list(out) == [0xC0, 0x30]
+    assert list(out) == [0xF0, 0xF0]  # MODE's other bits read 0, as measured
+
+
+def test_a_mode_write_that_flushes_denormals_is_refused():
+    co = CodeObject.read(build("mode", MODE.format(denorm="0x3")))
+    with pytest.raises(Exception, match="denormal flushing is not modelled"):
+        co.kernel().launch(grid=1, block=32, args=[np.zeros(2, np.uint32)])
 
 
 def test_data_symbols_and_relocations_are_placed_with_the_image():
@@ -444,3 +453,87 @@ def test_cdna_takes_workgroup_ids_and_info_in_sgprs_after_the_user_sgprs():
                 r = out[x + 3 * (y + 2 * z)]
                 assert list(r[:3]) == [x, y, z]
                 assert r[3] & 0x3F == 2  # two waves of 64 in the workgroup
+
+
+def fit_kernel(vgprs, block, **desc):
+    co = CodeObject.read(build("fit", "\ts_endpgm", next_free_vgpr=vgprs, **desc))
+    return co.kernel().launch(grid=1, block=block, args=[np.zeros(4, np.uint32)])
+
+
+def test_a_workgroup_must_fit_its_units_vgprs():
+    # 1024 work-items are 8 waves on each of a WGP's 4 SIMDs: 192 VGPRs a
+    # wave fit a 1536-VGPR lane, 216 do not.
+    fit_kernel(192, 1024)
+    with pytest.raises(Exception, match="at most 192 VGPRs"):
+        fit_kernel(200, 1024)
+    fit_kernel(240, 768)
+    # In CU mode the waves share 2 SIMDs.
+    fit_kernel(96, 1024, workgroup_processor_mode=0)
+    with pytest.raises(Exception, match="a CU's"):
+        fit_kernel(104, 1024, workgroup_processor_mode=0)
+
+
+WAVES = """\
+\ts_load_b64 s[4:5], s[0:1], 0x0
+\ts_load_b128 s[8:11], s[0:1], 0xc8
+\tv_mov_b32 v1, s2
+\tv_mov_b32 v2, ttmp8
+\ts_wait_kmcnt 0x0
+\tv_mov_b32 v3, s8
+\tv_mov_b32 v4, s9
+\ts_lshr_b32 s6, ttmp8, 25
+\ts_and_b32 s6, s6, 31
+\ts_lshl_b32 s6, s6, 4
+\ts_add_co_u32 s4, s4, s6
+\ts_add_co_ci_u32 s5, s5, 0
+\tv_mov_b32 v5, 0
+\tglobal_store_b128 v5, v[1:4], s[4:5]
+\ts_endpgm"""
+
+
+def test_waves_see_their_index_dispatch_and_the_apertures():
+    args = (
+        (0, 8, "global_buffer"),
+        (200, 4, "hidden_private_base"),
+        (204, 4, "hidden_shared_base"),
+    )
+    co = CodeObject.read(
+        build("waves", WAVES, args=args, kernarg_size=264, system_sgpr_workgroup_info=1)
+    )
+    out = np.zeros((3, 4), np.uint32)
+    co.kernel().launch(grid=1, block=96, args=[out])
+    for k, (info, ttmp8, private, shared) in enumerate(out):
+        # Workgroup info: {wave index in the workgroup, waves}.
+        assert info == k << 6 | 3
+        # TTMP8: the wave index at [29:25], the dispatch id below.
+        assert ttmp8 >> 25 & 31 == k and ttmp8 & 0x1FFFFFF == 1
+        # The apertures' high halves.
+        assert (private, shared) == (0x20000, 0x10000)
+
+
+def test_services_a_launch_does_not_use_are_null():
+    args = (
+        (0, 8, "global_buffer"),
+        (96, 8, "hidden_multigrid_sync_arg"),
+        (112, 8, "hidden_default_queue"),
+        (120, 8, "hidden_completion_action"),
+    )
+    body = """\
+\ts_load_b64 s[2:3], s[0:1], 0x0
+\ts_load_b64 s[4:5], s[0:1], 0x60
+\ts_load_b128 s[8:11], s[0:1], 0x70
+\ts_wait_kmcnt 0x0
+\tv_mov_b32 v1, s4
+\tv_mov_b32 v2, s5
+\tv_mov_b32 v3, s8
+\tv_mov_b32 v4, s9
+\tv_mov_b32 v5, s10
+\tv_mov_b32 v6, s11
+\tv_mov_b32 v7, 0
+\tglobal_store_b64 v7, v[1:2], s[2:3]
+\tglobal_store_b128 v7, v[3:6], s[2:3] offset:8
+\ts_endpgm"""
+    co = CodeObject.read(build("nulls", body, args=args, kernarg_size=264))
+    out = np.full(6, 7, np.uint32)
+    co.kernel().launch(grid=1, block=32, args=[out])
+    assert list(out) == [0] * 6

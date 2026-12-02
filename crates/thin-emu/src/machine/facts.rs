@@ -42,6 +42,22 @@ pub struct Wait {
 /// An LDS access's bank rule: banks and each lane's phase.
 pub type BankRule = (u64, Vec<u32>);
 
+/// The resources that hold a workgroup's waves at once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Residency {
+    /// SIMDs of the unit that holds a workgroup (a WGP, or a CU).
+    pub simds: u32,
+    /// A SIMD lane's VGPR file.
+    pub vgprs_per_lane: u32,
+    /// Waves a SIMD holds.
+    pub wave_slots: u32,
+    /// The VGPR allocation granule.
+    pub granule: u32,
+    /// Whether VGPRs and AGPRs share the file (the AGPRs after the VGPRs
+    /// rounded up to 4).
+    pub unified: bool,
+}
+
 /// The facts of one target.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts {
@@ -65,6 +81,8 @@ pub struct Facts {
     pub lds_max: u32,
     /// VGPRs (architected and accumulation together) a wave may hold.
     pub vgprs_max: u32,
+    /// What a workgroup must fit in.
+    pub chip: Residency,
     /// The counter vector-memory stores count on: their own, or the
     /// loads' when one counter counts both.
     pub store_counter: usize,
@@ -134,6 +152,19 @@ fn roles_of(def: &thin_target::Definition, c: &thin_target::Counter) -> Vec<usiz
         roles.push(role::SMEM);
     }
     roles
+}
+
+impl Facts {
+    /// The VGPRs a wave of (vgpr, agpr) allocates.
+    pub fn allocated_vgprs(&self, vgpr: u32, agpr: u32) -> u32 {
+        let total = if self.chip.unified {
+            vgpr.div_ceil(4) * 4 + agpr
+        } else {
+            vgpr
+        };
+        let g = self.chip.granule.max(1);
+        total.div_ceil(g) * g
+    }
 }
 
 impl Facts {
@@ -216,6 +247,13 @@ impl Facts {
             lds_max: def.lds_max,
             vgprs_max: target.file('v').map_or(0, |f| f.size)
                 + target.file('a').map_or(0, |f| f.size),
+            chip: Residency {
+                simds: def.chip.simds,
+                vgprs_per_lane: def.chip.vgprs_per_lane,
+                wave_slots: def.chip.wave_slots,
+                granule: target.file('v').map_or(1, |f| f.granule.max(1)),
+                unified: target.file('a').is_some(),
+            },
             store_counter,
             waits,
             barrier,

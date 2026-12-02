@@ -176,8 +176,8 @@ fn dot2_bf16(x: u32, y: u32, z: u32) -> u32 {
 }
 
 /// `v_dot2_f32_f16`: as [`dot2_bf16`] with binary16 inputs, one step of
-/// the dot unit the f16 WMMAs use (provisional: the unit is measured on
-/// the WMMAs and v_dot2_f32_bf16, not on this op).
+/// the dot unit the f16 WMMAs use (agrees with gfx1201 on 256 lanes of
+/// special and random inputs; a wider sweep is to come).
 fn dot2_f16(x: u32, y: u32, z: u32) -> u32 {
     use super::dot::{Step, F16, F32};
     super::dot::step(&[x, x >> 16], &[y, y >> 16], z, Step::new(F16, F16, F32))

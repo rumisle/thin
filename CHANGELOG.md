@@ -15,8 +15,12 @@ versioning; before 1.0 a breaking release raises the minor version.
   workgroup ids in TTMP9 / TTMP7 rather than SGPRs; packed work-item ids),
   the hidden arguments of code object v5 filled from the launch, and a
   1-, 2- or 3-D grid. What it cannot model it refuses at load (a float
-  round mode other than nearest-even, a dynamic stack, ...) or notes
-  (denormal flushing, unknown metadata keys). An instruction encoded
+  round mode other than nearest-even, denormal flushing, a dynamic stack,
+  ...) or notes (unknown metadata keys). A launch whose workgroup does not
+  fit the unit that holds it (waves × allocated VGPRs per SIMD) is refused,
+  as the hardware refuses it. The entry state, hidden arguments and
+  dispatch packet were checked field by field against a gfx1201 GPU over
+  six descriptor variants and six geometries. An instruction encoded
   otherwise than thin writes it to the same effect (an unused VOP3 source
   of 128, a literal holding an inline constant's value) is read as thin
   writes it, with a note.
@@ -24,10 +28,10 @@ versioning; before 1.0 a breaking release raises the minor version.
   (the descriptor's float mode at dispatch); FP_ROUND may be written with
   nearest-even only. New instructions: `s_add_nc_u64` / `s_sub_nc_u64` /
   `s_mul_u64`, the SALU float ops, `v_add` / `sub` / `subrev` / `mul` /
-  `fma_f16`, `v_pk_add_f16` / `v_pk_fma_f16`, `v_dot2_f32_f16`
-  (provisional), `v_xor3_b32`, `global_wbinv`, `s_wait_samplecnt` /
-  `bvhcnt`, `v_permlane16_b32` / `v_permlanex16_b32` with
-  `op_sel:[fi, bound_ctrl]` in thin's syntax.
+  `fma_f16`, `v_pk_add_f16` / `v_pk_fma_f16`, `v_dot2_f32_f16`,
+  `v_xor3_b32`, the aperture operands (`src_shared_base` ..),
+  `global_wbinv`, `s_wait_samplecnt` / `bvhcnt`, `v_permlane16_b32` /
+  `v_permlanex16_b32` with `op_sel:[fi, bound_ctrl]` in thin's syntax.
 - Emulator: a buffer costs its bytes. Provenance tags (8 bytes a byte,
   built eagerly for every tagged buffer) are now paged and created only
   where a store changes them, and `Buffer.write` reads a NumPy array or

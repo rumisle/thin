@@ -238,6 +238,9 @@ pub struct Resources {
     pub reqd_workgroup_size: Option<[u32; 3]>,
     /// `.uniform_work_group_size`.
     pub uniform_work_group_size: bool,
+    /// The descriptor asks for CU mode (WGP_MODE = 0 on a target with
+    /// workgroup processors): a workgroup's waves share one CU's SIMDs.
+    pub cu_mode: bool,
 }
 
 /// A kernel ready to launch.
@@ -353,9 +356,10 @@ pub fn enter(
         // enabled, TTMP8 = {DebugMark, GridYZvalid, waveIDinGroup[4:0],
         // dispatchIndex[24:0]}.
         if e.workgroup_info && next < s.len() {
-            // {14'h0, ordered_append_term[11:0], size_in_waves[5:0]}: the
-            // ordered-append term is not modelled, so poisoned.
-            s[next] = (POISON & 0x3FFC0) | size_in_waves;
+            // {14'h0, ordered_append_term[11:0], size_in_waves[5:0]}; the
+            // term is the wave's index in its workgroup (measured on
+            // gfx1201 over 123 waves of 1 to 4 a workgroup).
+            s[next] = ((k as u32 & 0xFFF) << 6) | size_in_waves;
         }
         let yz = e.workgroup_ids[1] || e.workgroup_ids[2];
         wave.ttmp9 = wgid[0];
@@ -364,8 +368,8 @@ pub fn enter(
         } else {
             POISON
         };
-        wave.ttmp8 =
-            (u32::from(yz) << 30) | ((k as u32 & 31) << 25) | (d.packet as u32 & 0x1FF_FFFF);
+        // dispatchIndex: the dispatch id's low 25 bits (measured on gfx1201).
+        wave.ttmp8 = (u32::from(yz) << 30) | ((k as u32 & 31) << 25) | (d.id as u32 & 0x1FF_FFFF);
         wave.ttmp6 = POISON;
     } else {
         for (axis, on) in e.workgroup_ids.iter().enumerate() {
@@ -441,6 +445,46 @@ fn launch_error(message: String) -> EmuError {
     }
 }
 
+/// A workgroup's waves must be resident at once on the unit that holds it
+/// (a WGP's SIMDs, or a CU's in CU mode), spread evenly over its SIMDs:
+/// per SIMD, the waves' VGPR allocations within a lane's register file and
+/// the waves within its wave slots. The hardware refuses a dispatch that
+/// does not fit (measured on gfx1201: 1024 work-items of a kernel
+/// allocating 216 VGPRs, 8 waves × 216 > 1536 per SIMD, abort the queue).
+fn fits(r: &Resources, facts: &super::facts::Facts, items: u64) -> Result<(), EmuError> {
+    let c = &facts.chip;
+    if c.simds == 0 || c.vgprs_per_lane == 0 {
+        return Ok(());
+    }
+    let simds = if r.cu_mode {
+        (c.simds / 2).max(1)
+    } else {
+        c.simds
+    };
+    let waves = items.div_ceil(u64::from(r.wave.max(1)));
+    let per_simd = waves.div_ceil(u64::from(simds));
+    let alloc = u64::from(facts.allocated_vgprs(r.vgpr, r.agpr));
+    let unit = if r.cu_mode { "a CU" } else { "the unit" };
+    if per_simd * alloc > u64::from(c.vgprs_per_lane) {
+        return Err(launch_error(format!(
+            "a block of {items} work-items is {waves} waves, {per_simd} on each of {unit}'s \
+             {simds} SIMDs; each allocates {alloc} VGPRs, {} in all, and a SIMD lane holds {} \
+             (at most {} VGPRs a wave for this block)",
+            per_simd * alloc,
+            c.vgprs_per_lane,
+            u64::from(c.vgprs_per_lane) / per_simd / u64::from(c.granule.max(1))
+                * u64::from(c.granule.max(1))
+        )));
+    }
+    if c.wave_slots > 0 && per_simd > u64::from(c.wave_slots) {
+        return Err(launch_error(format!(
+            "a block of {items} work-items puts {per_simd} waves on a SIMD; it holds {}",
+            c.wave_slots
+        )));
+    }
+    Ok(())
+}
+
 /// Checks a launch against the spec and the target and builds what its
 /// waves are given: the kernarg segment (the caller's explicit argument
 /// bytes, then the hidden arguments), the dispatch packet, the queue and
@@ -514,6 +558,7 @@ pub fn prepare(
             facts.vgprs_max
         )));
     }
+    fits(r, facts, items)?;
     let needed = if g.block[2] > 1 {
         2
     } else {
@@ -549,13 +594,9 @@ pub fn prepare(
         sentinel(mem, "the device heap (pass heap=)")?
     };
     let mut kernarg = explicit.to_vec();
-    let dims = if g.grid[2] > 1 || g.block[2] > 1 {
-        3
-    } else if g.grid[1] > 1 || g.block[1] > 1 {
-        2
-    } else {
-        1
-    };
+    // HIP's launches are 3-D whatever the grid (measured on gfx1201: the
+    // packet's setup and hidden_grid_dims are 3 for 1- and 2-D grids).
+    let dims = 3u64;
     let apertures = facts.apertures.unwrap_or((0, 0));
     let mut lds_next = u64::from(r.lds);
     for a in &spec.args {
@@ -606,7 +647,9 @@ pub fn prepare(
     let kernarg_addr = mem.bufs[kb].base;
     // The AQL kernel dispatch packet (64 bytes).
     let mut p = [0u8; 64];
-    let header: u16 = 2 | 1 << 8 | 2 << 9 | 2 << 11;
+    // Kernel dispatch, barrier, acquire fence at system scope, release at
+    // agent scope (measured on gfx1201: 0x0d02).
+    let header: u16 = 2 | 1 << 8 | 2 << 9 | 1 << 11;
     p[0..2].copy_from_slice(&header.to_le_bytes());
     p[2..4].copy_from_slice(&(dims as u16).to_le_bytes());
     for a in 0..3 {

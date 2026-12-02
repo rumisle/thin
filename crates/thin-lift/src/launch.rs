@@ -140,8 +140,8 @@ fn check_descriptor(d: &[u8; 64], cdna: bool, notes: &mut Vec<String>) -> Result
         return refuse("a float round mode other than round-to-nearest-even is not modelled yet");
     }
     if bits(rsrc1, 16, 4) != 0xF {
-        notes.push(format!(
-            "float denorm mode {:#x}: denormal flushing is not modelled yet (results keep denormals)",
+        return refuse(format!(
+            "float denorm mode {:#x}: denormal flushing is not modelled yet",
             bits(rsrc1, 16, 4)
         ));
     }
@@ -314,8 +314,10 @@ fn hidden(kind: &str) -> Option<(Hidden, u32)> {
         "shared_base" => (Hidden::SharedBase, 4),
         "queue_ptr" => (Hidden::QueuePtr, 8),
         "heap_v1" => (Hidden::Heap, 8),
-        "printf_buffer" | "hostcall_buffer" | "multigrid_sync_arg" | "default_queue"
-        | "completion_action" => (Hidden::Sentinel(kind.to_owned()), 8),
+        // A launch that is not cooperative, enqueues nothing and signals
+        // nothing gets null pointers (measured on gfx1201 under HIP).
+        "multigrid_sync_arg" | "default_queue" | "completion_action" => (Hidden::Zero, 8),
+        "printf_buffer" | "hostcall_buffer" => (Hidden::Sentinel(kind.to_owned()), 8),
         "none" | "tool_correlation_id" => (Hidden::Zero, 0),
         _ => return None,
     })
@@ -763,6 +765,9 @@ fn resources(target: &Target, d: &[u8; 64], meta: &Value) -> Result<Resources, L
         reqd_workgroup_size: reqd,
         uniform_work_group_size: int(meta, ".uniform_work_group_size") == Some(1)
             || meta.get(".uniform_work_group_size") == Some(&Value::Bool(true)),
+        // COMPUTE_PGM_RSRC1.WGP_MODE (bit 29) on a target with workgroup
+        // processors.
+        cu_mode: target.file('a').is_none() && rsrc1 >> 29 & 1 == 0,
     })
 }
 

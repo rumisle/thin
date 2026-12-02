@@ -22,7 +22,7 @@ use thin_target::Row;
 pub const NAME: &str = "gfx1201";
 
 /// The scalar source-space names: (name, number, dwords).
-pub static SPECIALS: [(&str, u32, u32); 15] = [
+pub static SPECIALS: [(&str, u32, u32); 19] = [
     ("vcc", 106, 2),
     ("vcc_lo", 106, 1),
     ("vcc_hi", 107, 1),
@@ -38,6 +38,12 @@ pub static SPECIALS: [(&str, u32, u32); 15] = [
     ("scc", 253, 1),
     ("vccz", 251, 1),
     ("execz", 252, 1),
+    // RDNA4 ISA guide, scalar operand codes: the memory apertures
+    // (64-bit sources).
+    ("src_shared_base", 235, 2),
+    ("src_shared_limit", 236, 2),
+    ("src_private_base", 237, 2),
+    ("src_private_limit", 238, 2),
 ];
 
 /// The hardware registers `hwreg(...)` names, with their ids: the
@@ -454,6 +460,14 @@ impl Syntax for Gfx1201 {
 }
 
 impl Hooks for Gfx1201 {
+    // The shared and private apertures are the runtime's (SH_MEM_BASES):
+    // measured on gfx1201 under ROCm, hidden_shared_base and
+    // hidden_private_base hold 0x10000 and 0x20000, the high halves of
+    // these (the same as Linux amdkfd's GFX9 bases).
+    fn apertures(&self) -> Option<(u64, u64)> {
+        Some((1 << 48, 2 << 48))
+    }
+
     fn mem_of(&self, mnemonic: &str) -> Option<Mem> {
         match self.isa.ops.get(mnemonic)?.class.as_str() {
             "DS" => Some(Mem::Ds),
