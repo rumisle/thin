@@ -688,3 +688,25 @@ fn lane_selects_round_trip() {
     let hooks = get(T).unwrap().hooks();
     assert!(hooks.encode("v_readlane_b32 s0, v2, 100").is_err());
 }
+
+/// The MIX ops' source signs: neg in NEG, abs in NEG_HI.
+#[test]
+fn fma_mix_signs_round_trip() {
+    agree_with_llvm_mc(&[
+        ("v_fma_mix_f32 v8, -v2, |v3|, v4", "080220cc02071224"),
+        ("v_fma_mixlo_f16 v8, -|v2|, v3, -v4", "080121cc020712a4"),
+        (
+            "v_fma_mixhi_f16 v8, v2, -|v3|, |v4| op_sel:[0,1,0] op_sel_hi:[0,1,1]",
+            "085622cc02071254",
+        ),
+        ("v_fma_mix_f32 v8, -|2.0|, v3, v4", "080120ccf4061224"),
+    ]);
+}
+
+/// VOP3 CLMP, on the ops that take it.
+#[test]
+fn vop3_clamp_round_trips() {
+    agree_with_llvm_mc(&[("v_sub_nc_u32_e64 v8, v2, v3 clamp", "088026d502070200")]);
+    let hooks = get(T).unwrap().hooks();
+    assert!(hooks.encode("v_and_b32_e64 v8, v2, v3 clamp").is_err());
+}

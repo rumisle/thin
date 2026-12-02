@@ -19,8 +19,9 @@ use std::sync::OnceLock;
 use thin_target::Error;
 
 use super::encoder::{
-    dwords, opsel_bits, opsel_flags, packed_rules, signs_of, soffset_code, BUFFER_OFFSET_MAX,
-    F16_INLINE, INLINE_FLOATS, LITERAL_CLASSES, SPELLED_OTHERWISE, UNTYPED_FORMAT, VCC_LO,
+    dwords, opsel_bits, opsel_flags, packed_rules, signs_of, soffset_code, vop3_clamp,
+    BUFFER_OFFSET_MAX, F16_INLINE, INLINE_FLOATS, LITERAL_CLASSES, SPELLED_OTHERWISE,
+    UNTYPED_FORMAT, VCC_LO,
 };
 use super::{data, Data, DEPCTR, DEPCTR_NONE, HWREG, SCOPE, SPECIALS, TH_BYPASS, TH_SYMBOLS};
 use crate::decode::{label, Decode, DecodeError, Instruction, MVal, Opd, Why};
@@ -1020,8 +1021,29 @@ impl Cx<'_, '_> {
         let opsel = self.take(OPSEL);
         let hi = self.take(OPSEL_HI);
         let hi2 = self.take(OPSEL_HI2);
-        let neg = self.take(NEG);
-        let neg_hi = self.take(NEG_HI);
+        let mut neg = self.take(NEG);
+        let mut neg_hi = self.take(NEG_HI);
+        if self.info.mnemonic.starts_with("v_fma_mix") && neg | neg_hi != 0 {
+            // MIX: NEG is a source's neg, NEG_HI its abs (the encoder's
+            // `packed`).
+            let k0 = self.ins.operands().len() - nsrc as usize;
+            for i in 0..nsrc {
+                let (n, a) = (neg >> i & 1 == 1, neg_hi >> i & 1 == 1);
+                let k = k0 + i as usize;
+                let constant = matches!(self.ins.operands()[k], Opd::Int(_) | Opd::Float(_));
+                if n && !a && constant {
+                    return Err(self.err(
+                        Why::Operand,
+                        Some("neg"),
+                        "neg on a constant: the line syntax writes no negated constant".into(),
+                    ));
+                }
+                if n || a {
+                    self.ins.sign(k, n, a);
+                }
+            }
+            (neg, neg_hi) = (0, 0);
+        }
         let hi2_default = (self.base & mask(self.class.slots[OPSEL_HI2]) != 0) as u32;
         let default_hi = (
             hi_default as u32 & 3,
@@ -1102,6 +1124,17 @@ impl Cx<'_, '_> {
             *item = (v >> bit & 1) as u8;
         }
         self.ins.modify("op_sel", MVal::List(items, nsrc as u8 + 1));
+        Ok(())
+    }
+
+    /// VOP3 CLMP (the encoder's `vop3_clamp`).
+    fn vop3_clamp(&mut self) -> R<()> {
+        if self.take(CLMP) == 1 {
+            if !vop3_clamp(self.info.mnemonic) {
+                return Err(self.err(Why::Field, Some("clmp"), "clamp: not taken".into()));
+            }
+            self.ins.modify("clamp", MVal::Flag);
+        }
         Ok(())
     }
 
@@ -1713,6 +1746,7 @@ impl Decoder {
                 cx.vop3()?;
                 cx.vop3_opsel()?;
                 cx.vop3_signs()?;
+                cx.vop3_clamp()?;
             }
             Rule::Vop3p => {
                 cx.vop3()?;

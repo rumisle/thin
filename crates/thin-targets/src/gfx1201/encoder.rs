@@ -858,6 +858,190 @@ fn vop3_signs(word: &mut Word<'_>, op: &Op, name: &str, line: &Line) -> Refusal 
     Ok(())
 }
 
+/// The VOP3 ops that take CLMP: those LLVM's assembler accepts `clamp` on
+/// for gfx1201 (the encoder_lines golden rows); sorted.
+const VOP3_CLAMPS: &[&str] = &[
+    "v_add_co_u32",
+    "v_add_f16_e64",
+    "v_add_f32_e64",
+    "v_add_f64_e64",
+    "v_add_nc_i16",
+    "v_add_nc_i32",
+    "v_add_nc_u16",
+    "v_add_nc_u32_e64",
+    "v_alignbit_b32",
+    "v_alignbyte_b32",
+    "v_ceil_f16_e64",
+    "v_ceil_f32_e64",
+    "v_ceil_f64_e64",
+    "v_cos_f16_e64",
+    "v_cos_f32_e64",
+    "v_cubeid_f32",
+    "v_cubema_f32",
+    "v_cubesc_f32",
+    "v_cubetc_f32",
+    "v_cvt_f16_f32_e64",
+    "v_cvt_f16_i16_e64",
+    "v_cvt_f16_u16_e64",
+    "v_cvt_f32_f16_e64",
+    "v_cvt_f32_f64_e64",
+    "v_cvt_f32_i32_e64",
+    "v_cvt_f32_u32_e64",
+    "v_cvt_f32_ubyte0_e64",
+    "v_cvt_f32_ubyte1_e64",
+    "v_cvt_f32_ubyte2_e64",
+    "v_cvt_f32_ubyte3_e64",
+    "v_cvt_f64_f32_e64",
+    "v_cvt_f64_i32_e64",
+    "v_cvt_f64_u32_e64",
+    "v_cvt_floor_i32_f32_e64",
+    "v_cvt_i16_f16_e64",
+    "v_cvt_i32_f32_e64",
+    "v_cvt_i32_f64_e64",
+    "v_cvt_nearest_i32_f32_e64",
+    "v_cvt_norm_i16_f16_e64",
+    "v_cvt_norm_u16_f16_e64",
+    "v_cvt_off_f32_i4_e64",
+    "v_cvt_pk_i16_f32",
+    "v_cvt_pk_norm_i16_f16",
+    "v_cvt_pk_norm_i16_f32",
+    "v_cvt_pk_norm_u16_f16",
+    "v_cvt_pk_norm_u16_f32",
+    "v_cvt_pk_rtz_f16_f32_e64",
+    "v_cvt_pk_u16_f32",
+    "v_cvt_pk_u8_f32",
+    "v_cvt_u16_f16_e64",
+    "v_cvt_u32_f32_e64",
+    "v_cvt_u32_f64_e64",
+    "v_div_fixup_f16",
+    "v_div_fixup_f32",
+    "v_div_fixup_f64",
+    "v_div_fmas_f32",
+    "v_div_fmas_f64",
+    "v_div_scale_f32",
+    "v_div_scale_f64",
+    "v_exp_f16_e64",
+    "v_exp_f32_e64",
+    "v_floor_f16_e64",
+    "v_floor_f32_e64",
+    "v_floor_f64_e64",
+    "v_fma_dx9_zero_f32",
+    "v_fma_f16",
+    "v_fma_f32",
+    "v_fma_f64",
+    "v_fmac_f16_e64",
+    "v_fmac_f32_e64",
+    "v_fract_f16_e64",
+    "v_fract_f32_e64",
+    "v_fract_f64_e64",
+    "v_frexp_exp_i16_f16_e64",
+    "v_frexp_exp_i32_f32_e64",
+    "v_frexp_exp_i32_f64_e64",
+    "v_frexp_mant_f16_e64",
+    "v_frexp_mant_f32_e64",
+    "v_frexp_mant_f64_e64",
+    "v_ldexp_f16_e64",
+    "v_ldexp_f32",
+    "v_ldexp_f64",
+    "v_log_f16_e64",
+    "v_log_f32_e64",
+    "v_mad_co_i64_i32",
+    "v_mad_co_u64_u32",
+    "v_mad_i16",
+    "v_mad_i32_i16",
+    "v_mad_i32_i24",
+    "v_mad_u16",
+    "v_mad_u32_u16",
+    "v_mad_u32_u24",
+    "v_max3_i16",
+    "v_max3_num_f16",
+    "v_max3_num_f32",
+    "v_max3_u16",
+    "v_max_num_f16_e64",
+    "v_max_num_f32_e64",
+    "v_max_num_f64_e64",
+    "v_maximum3_f16",
+    "v_maximum3_f32",
+    "v_maximum_f16",
+    "v_maximum_f32",
+    "v_maximum_f64",
+    "v_maximumminimum_f16",
+    "v_maximumminimum_f32",
+    "v_maxmin_num_f16",
+    "v_maxmin_num_f32",
+    "v_med3_i16",
+    "v_med3_num_f16",
+    "v_med3_num_f32",
+    "v_med3_u16",
+    "v_min3_i16",
+    "v_min3_num_f16",
+    "v_min3_num_f32",
+    "v_min3_u16",
+    "v_min_num_f16_e64",
+    "v_min_num_f32_e64",
+    "v_min_num_f64_e64",
+    "v_minimum3_f16",
+    "v_minimum3_f32",
+    "v_minimum_f16",
+    "v_minimum_f32",
+    "v_minimum_f64",
+    "v_minimummaximum_f16",
+    "v_minimummaximum_f32",
+    "v_minmax_num_f16",
+    "v_minmax_num_f32",
+    "v_mqsad_pk_u16_u8",
+    "v_mqsad_u32_u8",
+    "v_msad_u8",
+    "v_mul_dx9_zero_f32_e64",
+    "v_mul_f16_e64",
+    "v_mul_f32_e64",
+    "v_mul_f64_e64",
+    "v_mul_i32_i24_e64",
+    "v_mul_u32_u24_e64",
+    "v_mullit_f32",
+    "v_pack_b32_f16",
+    "v_qsad_pk_u16_u8",
+    "v_rcp_f16_e64",
+    "v_rcp_f32_e64",
+    "v_rcp_f64_e64",
+    "v_rcp_iflag_f32_e64",
+    "v_rndne_f16_e64",
+    "v_rndne_f32_e64",
+    "v_rndne_f64_e64",
+    "v_rsq_f16_e64",
+    "v_rsq_f32_e64",
+    "v_rsq_f64_e64",
+    "v_sad_hi_u8",
+    "v_sad_u16",
+    "v_sad_u32",
+    "v_sad_u8",
+    "v_sin_f16_e64",
+    "v_sin_f32_e64",
+    "v_sqrt_f16_e64",
+    "v_sqrt_f32_e64",
+    "v_sqrt_f64_e64",
+    "v_sub_co_u32",
+    "v_sub_f16_e64",
+    "v_sub_f32_e64",
+    "v_sub_nc_i16",
+    "v_sub_nc_i32",
+    "v_sub_nc_u16",
+    "v_sub_nc_u32_e64",
+    "v_subrev_co_u32",
+    "v_subrev_f16_e64",
+    "v_subrev_f32_e64",
+    "v_subrev_nc_u32_e64",
+    "v_trig_preop_f64",
+    "v_trunc_f16_e64",
+    "v_trunc_f32_e64",
+    "v_trunc_f64_e64",
+];
+
+/// Whether the VOP3 op `name` (its ISA-table name) takes CLMP.
+pub(super) fn vop3_clamp(name: &str) -> bool {
+    VOP3_CLAMPS.binary_search(&name).is_ok()
+}
+
 /// What a packed op takes: masks of op_sel, op_sel_hi, neg_lo, neg_hi;
 /// clamp; the op_sel_hi default; literals.
 pub(super) fn packed_rules(m: &str) -> ([u64; 4], bool, u64, bool) {
@@ -924,6 +1108,23 @@ fn packed(word: &mut Word<'_>, op: &Op, mnemonic: &str, line: &Line) -> Refusal 
             return Err(format!("{key}: a bit this op does not take"));
         }
         values[k] = Some(v);
+    }
+    // Source signs: the MIX ops write a source's neg in NEG and its abs in
+    // NEG_HI (RDNA4 ISA guide "OPSEL for MIX instructions"; LLVM spells
+    // them `-v2`, `|v2|`); no other packed op takes one.
+    let srcs = fields(op, &["src0", "src1", "src2"]);
+    let first = line.operands.len().saturating_sub(srcs.len());
+    let (mut neg, mut abs) = (0u64, 0u64);
+    for (i, o) in line.operands.iter().skip(first).enumerate() {
+        neg |= u64::from(o.neg) << i;
+        abs |= u64::from(o.abs) << i;
+    }
+    if neg | abs != 0 {
+        if !mnemonic.starts_with("v_fma_mix") {
+            return Err(format!("{mnemonic} takes no neg or abs on a source"));
+        }
+        values[2] = Some(neg);
+        values[3] = Some(abs);
     }
     let hi = values[1].unwrap_or(hi_default);
     word.put("opsel_hi", hi & 3)?;
@@ -1257,9 +1458,10 @@ pub fn encode(t: &Gfx1201, text: &str) -> Result<Encoded, String> {
         if SPELLED_OTHERWISE.contains(&name.as_str()) {
             return Err(format!("{name}: LLVM spells it otherwise on gfx1201"));
         }
-        if let Some(o) =
-            signed.filter(|_| !matches!(op.class.as_str(), "VOP3" | "VOP3_SDST" | "VOP3SD"))
-        {
+        if let Some(o) = signed.filter(|_| {
+            !matches!(op.class.as_str(), "VOP3" | "VOP3_SDST" | "VOP3SD")
+                && !(op.class == "VOP3P" && name.starts_with("v_fma_mix"))
+        }) {
             return no_signs(o);
         }
         let encoding = (t.isa.encodings.get(&op.class))
@@ -1281,6 +1483,12 @@ pub fn encode(t: &Gfx1201, text: &str) -> Result<Encoded, String> {
                 vop3(&mut word, op, &line)?;
                 vop3_opsel(&mut word, op, &name, &line)?;
                 vop3_signs(&mut word, op, &name, &line)?;
+                if line.modifiers.take("clamp").is_some() {
+                    if !vop3_clamp(&name) {
+                        return Err("clamp: not taken".into());
+                    }
+                    word.put("clmp", 1)?;
+                }
             }
             "VOP3P" => {
                 vop3(&mut word, op, &line)?;
