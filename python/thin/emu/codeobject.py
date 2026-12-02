@@ -138,12 +138,18 @@ class Run:
     """An illegal dual issue ran as if legal (``checks={"vopd": "run"}``)."""
 
 
-def _vopd_run(checks) -> bool:
-    checks = dict(checks or {})
-    vopd = checks.pop("vopd", "refuse")
-    if checks or vopd not in ("refuse", "run"):
-        raise ValueError(f'checks {checks or {"vopd": vopd}!r}: only {{"vopd": "run" or "refuse"}}')
-    return vopd == "run"
+_CHECKS = {"vopd": ("refuse", "run"), "hazards": ("auto", "dynamic", "off")}
+
+
+def _checks(checks) -> dict:
+    """``checks`` with its defaults: ``vopd`` "refuse", ``hazards`` "auto"."""
+    out = {k: v[0] for k, v in _CHECKS.items()}
+    for k, v in dict(checks or {}).items():
+        if k not in _CHECKS or v not in _CHECKS[k]:
+            want = ", ".join(f"{k!r}: {' or '.join(map(repr, v))}" for k, v in _CHECKS.items())
+            raise ValueError(f"checks {{{k!r}: {v!r}}}: only {{{want}}}")
+        out[k] = v
+    return out
 
 
 def _dims(v, what) -> list:
@@ -182,6 +188,24 @@ class LaunchSpec:
 
     def __init__(self, co: CodeObject, native):
         self.co, self._n = co, native
+        self._static = None
+
+    def _watch(self):
+        """The dynamic hazard check's watched instructions (virtual addresses).
+
+        Those the static check flags, or None (every one) when it could not
+        check the code. An instruction it passes needs nothing on any path.
+        """
+        if self._static is None:
+            try:
+                self._static = self.hazards()
+            except ValueError as e:
+                from thin.emu import Detail, Finding
+
+                self._static = [Finding("unsupported", None, Detail(), str(e))]
+        if any(f.kind == "unsupported" for f in self._static):
+            return None
+        return [f.site.offset for f in self._static if f.kind == "hazard"]
 
     @property
     def symbol(self) -> str:
@@ -270,6 +294,18 @@ class LaunchSpec:
         ``{"vopd": "run"}`` runs an illegal dual issue as if legal, marking the
         run ``tainted``, where by default executing one is an ``encoding``
         error.
+
+        ``hazards``: the dynamic hazard check runs the target's hazard model
+        over what the launch executed (each distinct window of a wave's recent
+        instructions, along the paths taken) and adds a ``hazard`` finding,
+        not fatal, to ``Run.findings`` for each instruction that lacks wait
+        states, ``s_wait_alu`` counts or a VALU op as executed. ``"auto"``
+        (default) checks the instructions the static check
+        (``LaunchSpec.hazards()``, every path) flags, and nothing when it
+        flags none; ``"dynamic"`` checks every executed instruction when the
+        static check could not rebuild the code (slower: a fixed cost per
+        distinct window); ``"off"`` checks nothing.
+        ``Run.reports["hazards_checked"]`` counts the instructions checked.
         """
         from thin.emu.cluster import _options
 
@@ -279,14 +315,33 @@ class LaunchSpec:
         mem = self.co.memory
         origin = self.co._placed(self._n)
         backs = _place_buffers(self.symbol, mem, blob, buffers)
+        checks = _checks(checks)
+        window, watch = 0, None
+        if checks["hazards"] != "off":
+            watch = self._watch()
+            if watch is None and checks["hazards"] == "auto":
+                watch = []
+            if watch != []:
+                window = _native.emu_hazard_window(self.co.target)
         reports, notes = self._n.launch(
             mem._native,
             origin,
             bytes(blob),
             (grid, block, int(dynamic_lds), int(heap)),
             bool(preload_firmware),
-            _options(vopd_run=_vopd_run(checks), **sched),
+            _options(
+                vopd_run=checks["vopd"] == "run",
+                hazard_window=window,
+                hazard_watch=watch,
+                **sched,
+            ),
         )
+        windows = reports.pop("windows")
+        reports["hazards_checked"] = 0
+        if window:
+            found, checked = self._n.hazards_dynamic(self.co.image, windows)
+            reports["findings"] = list(reports["findings"]) + list(found)
+            reports["hazards_checked"] = checked
         for back in backs:
             back()
         from thin.emu import Detail, Finding

@@ -12,6 +12,13 @@ versioning; before 1.0 a breaking release raises the minor version.
   finds none. Lifting for analysis takes `v_cmpx_*_e64` with its EXEC
   operand, DPP `bound_ctrl` / `fi`, 16-bit halves, `ttmp6`, `ttmp8` and the
   aperture registers.
+- Emulator: a dynamic hazard check. A launch replays the windows of
+  instructions each wave executed through the hazard model and reports, as
+  non-fatal `hazard` findings in `Run.findings`, the static check's flags
+  that hold on a path the launch took (`launch(checks={"hazards": "auto"})`,
+  the default; `"dynamic"` also watches code the static check could not
+  rebuild; `"off"`). Static-clean code costs nothing; `Run.reports` gains
+  `hazards_checked`.
 - The hazard check of foreign code reads three patterns as LLVM does (an
   SMEM or buffer instruction committing the SGPR writes in flight on
   gfx1201; a `v_dot<N>c` accumulating back to back and wide DS stores on

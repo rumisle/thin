@@ -16,6 +16,17 @@ found and how it was settled.
 | gfx1201: LLVM-compiled kernels of the whole-kernel bundle | 39 | 5267 | 0 | 0 |
 | gfx950: a sample of HIP kernels | 459 | 287 831 | 1 | 190 (SDWA, `s_set_gpr_idx_on`: the decoder reads neither) |
 
+## Dynamic check
+
+`launch(checks={"hazards": "auto"})`, the default, replays every distinct
+executed window ending at an instruction the static check flags and keeps
+the flags that hold on a path the launch took (`hazard` findings, not
+fatal, in `Run.findings`); `"dynamic"` watches every instruction when the
+static check could not rebuild the code; `"off"` turns it off. Design and
+measured overhead: emu-code-objects.md 9.1. On the SGPR-hazard probe the
+dynamic and static checks agree on all 16 variants (the `none`,
+`global_load` and `ds_load` reads flagged, the committing ones clean).
+
 ## Two models
 
 thin's code generation places waits by the **conservative** models

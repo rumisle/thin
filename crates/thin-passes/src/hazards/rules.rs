@@ -100,7 +100,7 @@ pub enum States {
 
 impl States {
     /// The most states it can ask.
-    fn most(&self) -> u32 {
+    pub fn most(&self) -> u32 {
         match self {
             States::Const(s) => *s,
             States::Dynamic(d) => d.max,

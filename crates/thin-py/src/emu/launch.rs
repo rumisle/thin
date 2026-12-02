@@ -55,6 +55,12 @@ fn emu_hazards<'py>(
         .collect()
 }
 
+/// The dynamic hazard check's window on a target (instructions).
+#[pyfunction]
+fn emu_hazard_window(target: &str) -> usize {
+    thin_lift::hazard_check::window(target)
+}
+
 /// One kernel of an image, loaded for launch.
 #[pyfunction]
 #[pyo3(signature = (image, kernel=None, listing=None))]
@@ -130,6 +136,23 @@ impl EmuLaunchSpec {
     }
 
     /// The load's findings, as `thin.emu.Finding`s.
+    /// The dynamic hazard check over the windows (instruction indices) a
+    /// launch of this kernel of `image` executed: (findings, instructions
+    /// checked).
+    fn hazards_dynamic<'py>(
+        &self,
+        py: Python<'py>,
+        image: &[u8],
+        windows: Vec<Vec<usize>>,
+    ) -> PyResult<(Vec<Bound<'py, PyAny>>, usize)> {
+        let report = thin_lift::hazard_check::dynamic_launched(image, &self.inner, &windows)
+            .map_err(load_error)?;
+        let f = (report.findings.iter())
+            .map(|f| super::finding_object(py, f))
+            .collect::<PyResult<_>>()?;
+        Ok((f, report.checked))
+    }
+
     fn findings<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyAny>>> {
         (self.inner.findings.iter())
             .map(|f| super::finding_object(py, f))
@@ -233,7 +256,9 @@ impl EmuLaunchSpec {
             dynamic_lds,
             heap,
         };
-        let o = options(py, opts)?;
+        let watch = self.watch(opts.hazard_watch.clone());
+        let mut o = options(py, opts)?;
+        o.hazard_watch = watch;
         let facts = thin_emu::api::facts(t);
         let r = launch::cluster(
             &self.inner,
@@ -262,6 +287,23 @@ impl EmuLaunchSpec {
             .map_err(|e| emu_error(py, e))
     }
 
+    /// Each instruction's virtual address.
+    fn starts(&self) -> Vec<u64> {
+        (self.inner.code.pc_layout.as_ref())
+            .map_or_else(Vec::new, |l| l.ranges.iter().map(|r| r.0).collect())
+    }
+
+    /// The dynamic hazard check's watched instructions from their
+    /// addresses (none: every one).
+    fn watch(&self, addresses: Option<Vec<u64>>) -> Option<Vec<usize>> {
+        let starts = self.starts();
+        addresses.map(|w| {
+            (w.iter())
+                .filter_map(|a| starts.binary_search(a).ok())
+                .collect()
+        })
+    }
+
     /// Runs one launch over the whole grid; returns (reports, notes).
     #[allow(clippy::too_many_arguments)]
     fn launch<'py>(
@@ -282,7 +324,9 @@ impl EmuLaunchSpec {
             dynamic_lds,
             heap,
         };
-        let o = options(py, opts)?;
+        let watch = self.watch(opts.hazard_watch.clone());
+        let mut o = options(py, opts)?;
+        o.hazard_watch = watch;
         let facts = thin_emu::api::facts(t);
         let r = launch::run(
             &self.inner,
@@ -296,7 +340,11 @@ impl EmuLaunchSpec {
             firmware,
         );
         let (m, prepared) = r.map_err(|e| emu_error(py, e))?;
-        Ok((reports(py, &m.reports)?, prepared.notes))
+        let d = reports(py, &m.reports)?;
+        // The dynamic hazard check's windows (instruction indices).
+        let windows: Vec<Vec<usize>> = m.reports.windows.values().cloned().collect();
+        d.set_item("windows", windows)?;
+        Ok((d, prepared.notes))
     }
 }
 
@@ -307,5 +355,6 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(emu_kernels, m)?)?;
     m.add_function(wrap_pyfunction!(emu_image_target, m)?)?;
     m.add_function(wrap_pyfunction!(emu_hazards, m)?)?;
+    m.add_function(wrap_pyfunction!(emu_hazard_window, m)?)?;
     m.add_function(wrap_pyfunction!(emu_load, m)?)
 }

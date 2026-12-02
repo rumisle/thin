@@ -82,6 +82,10 @@ pub struct Reports {
     /// An illegal dual issue ran as if legal (`vopd_run`): the results are
     /// not the hardware's.
     pub tainted: bool,
+    /// The dynamic hazard check's input (`Machine.hazard_window` > 0):
+    /// each distinct sequence of the last instructions a wave issued
+    /// (indices, oldest first), by its hash.
+    pub windows: std::collections::HashMap<u64, Vec<usize>>,
 }
 
 /// A workgroup's shared state: its serial, epoch and barrier frontier.

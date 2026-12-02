@@ -209,6 +209,8 @@ pub(super) struct HostOptions {
     max_ins: u64,
     lds_strict_ww: bool,
     vopd_run: bool,
+    hazard_window: usize,
+    pub(super) hazard_watch: Option<Vec<u64>>,
 }
 
 pub(super) fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
@@ -239,6 +241,9 @@ pub(super) fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
         max_ins: o.max_ins,
         lds_strict_ww: o.lds_strict_ww,
         vopd_run: o.vopd_run,
+        hazard_window: o.hazard_window,
+        // Addresses: the launch maps them to instructions.
+        hazard_watch: None,
     })
 }
 

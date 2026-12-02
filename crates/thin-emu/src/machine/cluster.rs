@@ -77,6 +77,11 @@ pub struct Options {
     /// Run an illegal dual issue as if legal (exploration): the run is
     /// tainted (`Reports.tainted`) instead of refused.
     pub vopd_run: bool,
+    /// The dynamic hazard check's window (instructions; 0: off): each
+    /// distinct window a wave executes lands in `Reports.windows`.
+    pub hazard_window: usize,
+    /// The instructions whose windows are kept (none: every one).
+    pub hazard_watch: Option<Vec<usize>>,
 }
 
 impl Default for Options {
@@ -98,6 +103,8 @@ impl Default for Options {
             max_ins: 0,
             lds_strict_ww: false,
             vopd_run: false,
+            hazard_window: 0,
+            hazard_watch: None,
         }
     }
 }
@@ -206,6 +213,19 @@ impl Cluster {
         waves: usize,
         options: Options,
     ) -> Cluster {
+        let mut machines = machines;
+        for m in &mut machines {
+            m.hazard_window = options.hazard_window;
+            m.hazard_watch = options.hazard_watch.as_ref().map(|w| {
+                let mut on = vec![false; m.program.ins.len()];
+                for &pc in w {
+                    if let Some(x) = on.get_mut(pc) {
+                        *x = true;
+                    }
+                }
+                on
+            });
+        }
         Cluster {
             machines,
             launches,

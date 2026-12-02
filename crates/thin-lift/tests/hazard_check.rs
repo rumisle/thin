@@ -56,3 +56,54 @@ fn a_buffer_load_between_commits_the_salu_write() {
     );
     assert!(f.is_empty(), "{f:?}");
 }
+
+/// The dynamic check over windows given as the body's instruction
+/// indices (0: the body's first instruction).
+fn dynamic(body: &str, windows: &[&[usize]]) -> thin_lift::hazard_check::Report {
+    let img = object(body);
+    let name = thin_lift::launch::kernels(&img).unwrap().remove(0);
+    let spec = thin_lift::launch::load(&img, Some(&name)).unwrap();
+    let starts: Vec<u64> = spec
+        .code
+        .pc_layout
+        .as_ref()
+        .unwrap()
+        .ranges
+        .iter()
+        .map(|r| r.0)
+        .collect();
+    let first = (spec.code.ins.iter())
+        .position(|i| i.text.contains("v5, s2, v5"))
+        .unwrap();
+    let w: Vec<Vec<u64>> = (windows.iter())
+        .map(|w| w.iter().map(|&i| starts[first + i]).collect())
+        .collect();
+    thin_lift::hazard_check::dynamic(&img, &name, &w).unwrap()
+}
+
+#[test]
+fn the_dynamic_check_judges_each_window_s_last_instruction_by_its_path() {
+    let body = "\tv_add_nc_u32 v5, s2, v5\n\ts_cmp_eq_u32 s3, 0\n\ts_cbranch_scc1 .Lskip\n\t\
+                s_mov_b32 s2, 7\n.Lskip:\n\tv_add_nc_u32 v6, s2, v6\n\ts_endpgm";
+    // Through the write: 0 1 2 3 4; around it: 0 1 2 4.
+    let through = dynamic(body, &[&[0, 1, 2, 3, 4]]);
+    assert_eq!(through.findings.len(), 1, "{:?}", through.findings);
+    assert_eq!(through.findings[0].kind, thin_emu::Kind::Hazard);
+    assert!(through.findings[0].message.contains("depctr_sa_sdst(0)"));
+    assert_eq!(through.checked, 1);
+    let around = dynamic(body, &[&[0, 1, 2, 4]]);
+    assert!(around.findings.is_empty(), "{:?}", around.findings);
+    // A window cut after the write sees no VALU read before it.
+    assert!(dynamic(body, &[&[3, 4]]).findings.is_empty());
+}
+
+#[test]
+fn the_window_covers_the_furthest_rule() {
+    for t in thin_targets::names() {
+        let reach = thin_targets::hazards_foreign(t)
+            .map(|m| m.rules().iter().map(|r| r.states.most()).max().unwrap_or(0))
+            .unwrap_or(0);
+        let w = thin_lift::hazard_check::window(t);
+        assert!(w >= 64 && w > reach as usize, "{t}: {w} for reach {reach}");
+    }
+}

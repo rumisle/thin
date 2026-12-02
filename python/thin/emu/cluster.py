@@ -56,6 +56,8 @@ def _options(
     max_ins=0,
     lds_strict_ww=False,
     vopd_run=False,
+    hazard_window=0,
+    hazard_watch=None,
 ):
     """The cluster's scheduling options, normalised for the native side."""
     carry = [_carry(c) for c in (lds_carry or [lds_seed] * bool(lds_seed))]
@@ -77,6 +79,8 @@ def _options(
             "max_ins": max_ins,
             "lds_strict_ww": lds_strict_ww,
             "vopd_run": vopd_run,
+            "hazard_window": hazard_window,
+            "hazard_watch": None if hazard_watch is None else [int(a) for a in hazard_watch],
         }
     )
 
@@ -161,6 +165,8 @@ class Cluster:
             "max_ins": max_ins,
             "lds_strict_ww": lds_strict_ww,
             "vopd_run": False,
+            "hazard_window": 0,
+            "hazard_watch": None,
         }
         counts = (man["vgpr"], man.get("agpr", 0), man.get("lds", 0), man["wgsize"])
         launches = [_launches(k) for k in kernargs]

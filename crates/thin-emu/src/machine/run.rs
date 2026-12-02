@@ -87,6 +87,10 @@ pub struct Machine {
     pub illegal: BTreeMap<usize, String>,
     /// Run them as if legal, tainting the run.
     pub vopd_run: bool,
+    /// The dynamic hazard check's window (instructions; 0: off).
+    pub hazard_window: usize,
+    /// The instructions whose windows are kept, by index (none: every one).
+    pub hazard_watch: Option<Vec<bool>>,
     /// The reports.
     pub reports: Reports,
     /// The clock the clock reads advance.
@@ -185,6 +189,8 @@ impl Machine {
             origin: 0,
             illegal: BTreeMap::new(),
             vopd_run: false,
+            hazard_window: 0,
+            hazard_watch: None,
         })
     }
 
@@ -386,6 +392,30 @@ impl Machine {
         })
     }
 
+    /// The dynamic hazard check: `pc` joins the wave's window of recent
+    /// instructions; a window not seen before is kept. A rolling
+    /// polynomial hash over the window keeps this a few operations per
+    /// instruction.
+    fn record_window(&mut self, w: &mut Wave, pc: usize) {
+        const B: u64 = 0x0000_0100_0000_01B3;
+        let n = self.hazard_window;
+        let x = pc as u64 + 1;
+        let mut h = w.recent_hash.wrapping_mul(B).wrapping_add(x);
+        if w.recent.len() == n {
+            let old = w.recent.pop_front().expect("a full window") as u64 + 1;
+            h = h.wrapping_sub(old.wrapping_mul(B.wrapping_pow(n as u32)));
+        }
+        w.recent.push_back(pc);
+        w.recent_hash = h;
+        if (self.hazard_watch.as_ref()).is_some_and(|on| !on.get(pc).copied().unwrap_or(false)) {
+            return;
+        }
+        self.reports
+            .windows
+            .entry(h)
+            .or_insert_with(|| w.recent.iter().copied().collect());
+    }
+
     /// The site of the instruction at `pc` in wave `w`.
     fn site(&self, w: &Wave, pc: usize) -> Option<crate::Site> {
         let ins = self.program.ins.get(pc)?;
@@ -459,6 +489,9 @@ impl Machine {
                 .with_kind(crate::Kind::Encoding));
             }
             self.reports.tainted = true;
+        }
+        if self.hazard_window > 0 {
+            self.record_window(w, pc);
         }
         w.pc += 1;
         w.nins += 1;

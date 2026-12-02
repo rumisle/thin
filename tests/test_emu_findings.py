@@ -155,3 +155,51 @@ def test_the_static_hazard_check_finds_a_missing_s_wait_alu():
         "\ts_mov_b32 s2, 7\n", "\ts_mov_b32 s2, 7\n\ts_wait_alu depctr_sa_sdst(0)\n"
     )
     assert CodeObject.read(build("k", fixed)).kernel("k").hazards() == []
+
+
+def _branchy(skip_write: int) -> str:
+    # A VALU reads pair s[2:3]; an SALU writes s2 on one side of a branch;
+    # a VALU reads s2 after the join. s3 == skip_write takes the branch.
+    return (
+        "\ts_mov_b32 s2, 1\n\ts_mov_b32 s3, 0\n\tv_mov_b32 v5, 0\n\tv_mov_b32 v6, 0\n"
+        "\ts_wait_alu 0\n\tv_add_nc_u32 v5, s2, v5\n"
+        f"\ts_cmp_eq_u32 s3, {skip_write}\n\ts_cbranch_scc1 .Lskip\n\ts_mov_b32 s2, 7\n"
+        ".Lskip:\n\tv_add_nc_u32 v6, s2, v6"
+    )
+
+
+def test_the_dynamic_hazard_check_reports_only_hazards_on_executed_paths():
+    for skip, want in ((1, 1), (0, 0)):
+        co = CodeObject.read(build("k", LOAD + _branchy(skip) + "\n\ts_endpgm"))
+        # The static check flags the read either way: one path has the write.
+        (s,) = co.kernel("k").hazards()
+        run = co.kernel("k").launch(block=32, args=[np.zeros(64, np.uint32)])
+        hz = [f for f in run.findings if f.kind == "hazard"]
+        assert len(hz) == want, (skip, hz)
+        assert run.reports["hazards_checked"] == 1
+        if want:
+            (f,) = hz
+            assert "depctr_sa_sdst(0)" in f.message and "as executed" in f.message
+            assert f.site.text == "v_add_nc_u32 v6, s2, v6"
+            assert f.site.offset == s.site.offset
+            assert co.kernel("k").texts()[f.site.index].endswith("v6, s2, v6")
+
+
+def test_the_dynamic_hazard_check_can_be_off_or_checked_everywhere():
+    co = CodeObject.read(build("k", LOAD + _branchy(1) + "\n\ts_endpgm"))
+    off = co.kernel("k").launch(block=32, args=[np.zeros(64, np.uint32)], checks={"hazards": "off"})
+    assert not [f for f in off.findings if f.kind == "hazard"]
+    assert off.reports["hazards_checked"] == 0
+    every = co.kernel("k").launch(
+        block=32, args=[np.zeros(64, np.uint32)], checks={"hazards": "dynamic"}
+    )
+    assert len([f for f in every.findings if f.kind == "hazard"]) == 1
+    with pytest.raises(ValueError, match="hazards"):
+        co.kernel("k").launch(block=32, args=[np.zeros(64, np.uint32)], checks={"hazards": "x"})
+
+
+def test_code_the_static_check_passes_records_no_windows():
+    co = CodeObject.read(build("k", LOAD + "\tv_mov_b32 v1, 1\n\ts_endpgm"))
+    run = co.kernel("k").launch(block=32, args=[np.zeros(64, np.uint32)])
+    assert run.reports["hazards_checked"] == 0
+    assert not [f for f in run.findings if f.kind == "hazard"]

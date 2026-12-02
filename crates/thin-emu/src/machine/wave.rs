@@ -150,6 +150,11 @@ pub struct Wave {
     pub wgx: u32,
     /// Its workgroup's id (x, y, z).
     pub wgid: [u32; 3],
+    /// The last instructions it issued, oldest first (the dynamic hazard
+    /// check), and their rolling hash.
+    pub recent: std::collections::VecDeque<usize>,
+    /// The rolling hash of `recent`.
+    pub recent_hash: u64,
     /// Its L2's index on its rank.
     pub xcd: usize,
     /// The previous loop-head hash and the progress then.
@@ -227,6 +232,8 @@ impl Wave {
             wg: 0,
             wgx: 0,
             wgid: [0; 3],
+            recent: std::collections::VecDeque::new(),
+            recent_hash: 0,
             xcd: 0,
             head: None,
             watch: BTreeMap::new(),

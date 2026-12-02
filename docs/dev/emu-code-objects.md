@@ -532,6 +532,25 @@ check is **on by default if the overhead is below about 10–15 %**, opt-in
 always on in the hunt driver's schedules, for the functions or instructions
 the static check marked "not checked" (restricted to them), in the
 whole-kernel bundle runs and in a CI sample of thin's own kernels.
+*Dynamic check implemented* (`thin_lift::hazard_check::dynamic`,
+`launch(checks={"hazards": ...})`): each wave keeps a ring of the
+instruction indices it issued and their rolling hash; at a watched
+instruction a window not seen before is kept (one hash lookup). After the
+run each distinct window is replayed as straight-line code (a branch as the
+wait state it takes) through the same foreign-code model, judging only its
+last instruction; a producer older than the window (64 instructions, more
+where a rule reaches further) is not seen, and EXEC is not consulted (the
+rules do not depend on it). The static check is a may-analysis over every
+path, so an instruction it passes needs nothing on any executed path: by
+default (`"auto"`) only the instructions it flags are watched, and the
+dynamic check says which of those are hazards on a path the launch took.
+Measured (wall time of the launch, this machine): with nothing flagged
+(thin's gfx950 and gfx942 GEMMs, 16–53 k wave instructions; the 52
+whole-kernel bundle cases) +0 %; the SGPR-hazard probe loop, every
+iteration through a flagged instruction, +5 %. Watching every instruction,
+for code the static check cannot rebuild (`"dynamic"`), costs a fixed
+~0.2 ms per distinct window: +95 % to +230 % on those launches. So `"auto"`
+is the default and `"dynamic"` is opt-in; `"off"` turns it off.
 
 ### 9.2 VOPD legality (gfx1201)
 
