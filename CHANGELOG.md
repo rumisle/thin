@@ -19,8 +19,11 @@ versioning; before 1.0 a breaking release raises the minor version.
   `flat_store_d16_hi_b16`, `buffer_atomic_add_f32` and
   `buffer_atomic_pk_add_f16`, and VOP3 `clamp` on the 32-bit integer adds
   and subtracts (saturating).
-- gfx1201 encoder and decoder: VOP3 `clamp` on the ops that take it, and
-  the MIX ops' source signs (`-v2`, `|v2|`, held in NEG and NEG_HI).
+- gfx1201 encoder and decoder: VOP3 `clamp` on the ops that take it, the
+  MIX ops' source signs (`-v2`, `|v2|`, held in NEG and NEG_HI), the
+  inline floats in an f64 source (`v_fma_f64 ..., 1.0`), a literal in a
+  64-bit integer source (65..2^31, where zero- and sign-extension agree),
+  and `byte_sel:N` on `v_cvt_f32_fp8_e64` / `_bf8_e64` (emulated too).
 
 - Emulator, gfx1201: fixes found by running hardware-captured probe
   kernels through the code-object loader (1.37 million cases, every one

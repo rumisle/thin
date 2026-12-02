@@ -742,3 +742,31 @@ fn sixteen_bit_integer_ops_keep_the_high_half() {
         0x1111_c000
     );
 }
+
+#[test]
+fn cvt_f32_fp8_byte_sel_reads_that_byte() {
+    // 0x40 (fp8 E4M3) = 2.0 in byte 2.
+    assert_eq!(
+        vop(
+            "v_cvt_f32_fp8_e64 v8, v2 byte_sel:2",
+            [0x0040_0000, 0, 0],
+            0
+        ),
+        0x4000_0000
+    );
+}
+
+#[test]
+fn sixty_four_bit_constants_extend_by_type() {
+    // v_mad_co_u64_u32: 3 · 5 + 0x80 (zero-extended).
+    let x = run("v_mov_b32 v2, 3\nv_mov_b32 v3, 5\n\
+         v_mad_co_u64_u32 v[4:5], null, v2, v3, 0x80\nglobal_store_b32 v9, v4, s[4:5]");
+    assert_eq!(x[0], 0x8f);
+    // v_fma_f64 with 1.0: 2 · 3 + 1 = 7.
+    let x = run(
+        "v_mov_b32 v2, 0\nv_mov_b32 v3, 0x40000000\nv_mov_b32 v4, 0\n\
+         v_mov_b32 v5, 0x40080000\nv_fma_f64 v[2:3], v[2:3], v[4:5], 1.0\n\
+         global_store_b32 v9, v3, s[4:5]",
+    );
+    assert_eq!(x[0], 0x401c_0000);
+}

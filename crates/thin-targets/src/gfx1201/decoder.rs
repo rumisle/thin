@@ -19,7 +19,7 @@ use std::sync::OnceLock;
 use thin_target::Error;
 
 use super::encoder::{
-    dwords, opsel_bits, opsel_flags, packed_rules, signs_of, soffset_code, vop3_clamp,
+    dwords, opsel_bits, opsel_byte, opsel_flags, packed_rules, signs_of, soffset_code, vop3_clamp,
     BUFFER_OFFSET_MAX, F16_INLINE, INLINE_FLOATS, LITERAL_CLASSES, SPELLED_OTHERWISE,
     UNTYPED_FORMAT, VCC_LO,
 };
@@ -183,6 +183,11 @@ struct Opnd {
     wide: bool,
     /// A binary16 float source: inline float codes are binary16 values.
     f16: bool,
+    /// An f64 source: inline float codes are doubles.
+    f64: bool,
+    /// A 64-bit integer source: a literal is extended (the encoder's
+    /// `constant`).
+    int64: bool,
     xml: Xml,
 }
 
@@ -481,6 +486,11 @@ fn op_info(
                 "FMT_NUM_F32" | "FMT_NUM_B32" | "FMT_NUM_U32" | "FMT_NUM_I32"
             ),
             f16: o.format == "FMT_NUM_F16",
+            f64: o.format == "FMT_NUM_F64",
+            int64: matches!(
+                o.format.as_str(),
+                "FMT_NUM_U64" | "FMT_NUM_I64" | "FMT_NUM_B64"
+            ),
             xml: xml_of(&o.xml_type),
         });
         // A message id in a source field is its raw byte, never a literal.
@@ -779,7 +789,9 @@ impl Cx<'_, '_> {
         match c {
             128..=192 => Ok(Opd::Int(i64::from(c) - 128)),
             193..=208 => Ok(Opd::Int(192 - i64::from(c))),
-            240..=247 if o.wide => Ok(Opd::Float(INLINE_FLOATS[c as usize - 240])),
+            240..=247 if o.wide || (o.f64 && width == 2) => {
+                Ok(Opd::Float(INLINE_FLOATS[c as usize - 240]))
+            }
             248 if o.wide && width == 1 => Ok(Opd::Int(0x3E22_F983)),
             // A binary16 source's inline floats are binary16 values: thin
             // writes them as their bit patterns.
@@ -800,6 +812,9 @@ impl Cx<'_, '_> {
             if l <= 64 || (o.f16 && F16_INLINE.contains(&(l as u16))) {
                 return refuse(self, format!("literal 0x{l:x}: thin writes it inline"));
             }
+            return Ok(Opd::Int(i64::from(l)));
+        }
+        if o.int64 && width == 2 && (65..1 << 31).contains(&l) {
             return Ok(Opd::Int(i64::from(l)));
         }
         if !o.wide || width != 1 {
@@ -1108,6 +1123,11 @@ impl Cx<'_, '_> {
                 self.info.mnemonic, self.info.opsel
             );
             return Err(self.err(Why::Field, Some("opsel"), what));
+        }
+        if opsel_byte(self.info.mnemonic) {
+            let b = (v >> 1 & 1) | (v & 1) << 1;
+            self.ins.modify("byte_sel", MVal::Int(b as i32));
+            return Ok(());
         }
         let flags = opsel_flags(self.info.mnemonic);
         let nsrc = if flags {

@@ -300,6 +300,10 @@ fn fields(spelling: &str, encoding: &str, nsrc: usize) -> Result<Vec<Field>, Err
             bits("neg_hi")?,
             flag("clamp")?,
         ],
+        // The fp8 / bf8 to f32 conversions choose a byte with byte_sel.
+        "ENC_VOP3" if encoder::opsel_byte(spelling) => {
+            vec![int("byte_sel", 2, false)?, flag("clamp")?]
+        }
         // The fp8 / bf8 packs and unpacks choose a word or byte with
         // op_sel: one bit per source, then the destination's.
         "ENC_VOP3" if encoder::opsel_bits(spelling) != 0 => vec![

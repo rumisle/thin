@@ -210,6 +210,33 @@ fn constant(
         field.format.as_str(),
         "FMT_NUM_F32" | "FMT_NUM_B32" | "FMT_NUM_U32" | "FMT_NUM_I32"
     );
+    // A 64-bit source (RDNA4 ISA guide "32-bit literal constant"): an f64
+    // takes the inline floats as doubles; a 64-bit integer a literal,
+    // zero-extended (unsigned and binary) or sign-extended (signed). thin
+    // writes such a literal only for 65..2^31, where both extensions agree,
+    // and writes no literal for an f64 (its literal is the high dword).
+    let int64 = matches!(
+        field.format.as_str(),
+        "FMT_NUM_U64" | "FMT_NUM_I64" | "FMT_NUM_B64"
+    );
+    if width == 2 {
+        match (o.kind, &o.value) {
+            (OperandKind::Float, Some(Value::Float(f))) if field.format == "FMT_NUM_F64" => {
+                if *f == 0.0 && f.is_sign_positive() {
+                    return Ok(128);
+                }
+                if let Some(i) = INLINE_FLOATS.iter().position(|x| f64::from(*x) == *f) {
+                    return Ok(240 + i as u32);
+                }
+                return Err(format!("`{text}`: not an inline f64 constant"));
+            }
+            (OperandKind::Int, Some(Value::Int(v))) if int64 && (65..1i128 << 31).contains(v) => {
+                word.literal(*v as u32)?;
+                return Ok(255);
+            }
+            _ => {}
+        }
+    }
     match (o.kind, &o.value) {
         (OperandKind::Int, Some(Value::Int(v))) => {
             if (0..=64).contains(v) {
@@ -720,7 +747,9 @@ fn vop3_operands(word: &mut Word<'_>, present: &[&OpOperand], operands: &[Operan
 /// with FP8 and BF8 Conversions"), each with the OPSEL bits it reads: the
 /// packs write DST[31:16] with OPSEL[3]; the unpacks read SRC0[31:16] with
 /// OPSEL[0].
-pub(super) const OPSEL_OPS: [(&str, u32); 6] = [
+pub(super) const OPSEL_OPS: [(&str, u32); 8] = [
+    ("v_cvt_f32_fp8_e64", 0b0011),
+    ("v_cvt_f32_bf8_e64", 0b0011),
     ("v_cvt_pk_fp8_f32", 0b1000),
     ("v_cvt_pk_bf8_f32", 0b1000),
     ("v_cvt_pk_f32_fp8_e64", 0b0001),
@@ -728,6 +757,13 @@ pub(super) const OPSEL_OPS: [(&str, u32); 6] = [
     ("v_permlane16_b32", 0b0011),
     ("v_permlanex16_b32", 0b0011),
 ];
+
+/// The ops whose OPSEL is a byte select, written `byte_sel:N` (LLVM's
+/// spelling): byte N of SRC0, its bit 0 in OPSEL[1] and its bit 1 in
+/// OPSEL[0].
+pub(super) fn opsel_byte(name: &str) -> bool {
+    matches!(name, "v_cvt_f32_fp8_e64" | "v_cvt_f32_bf8_e64")
+}
 
 /// The ops whose OPSEL is not a half select but two flags, written
 /// `op_sel:[fi, bound_ctrl]` (LLVM's spelling): OPSEL[0] is FI (read
@@ -752,6 +788,15 @@ fn vop3_opsel(word: &mut Word<'_>, op: &Op, name: &str, line: &Line) -> Refusal 
     let allowed = opsel_bits(name);
     if allowed == 0 {
         return Ok(());
+    }
+    if opsel_byte(name) {
+        return match line.modifiers.take("byte_sel") {
+            None => Ok(()),
+            Some(ModValue::Int(b)) if (0..4).contains(b) => {
+                word.put("opsel", ((*b as u64 & 1) << 1) | (*b as u64 >> 1))
+            }
+            Some(_) => Err("byte_sel: 0..3".into()),
+        };
     }
     let Some(given) = line.modifiers.take("op_sel") else {
         return Ok(());

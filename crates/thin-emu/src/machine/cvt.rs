@@ -370,10 +370,15 @@ pub fn cvt(wv: &mut Wave, ins: &Ins, canon: &str, fnuz: bool) -> Result<bool, Em
         "f32.fp8" | "f32.bf8" => {
             let fmt = small(&name[4..], fnuz).unwrap_or(Small::E4M3);
             let x = wv.vread(arg(1)?, 0)?;
+            // gfx1201 `byte_sel:N` (OPSEL): byte N of the source.
+            let byte = match ins.field("byte_sel") {
+                Some(Field::Int(b)) => (*b as usize) & 3,
+                _ => 0,
+            };
             let mut t = vec![[0; 4]; w];
             for l in 0..w {
-                out[l] = num::up_bits(num::up(x.v[l] & 0xFF, ONE, fmt)).0;
-                t[l] = [x.tag(l)[0]; 4];
+                out[l] = num::up_bits(num::up(x.v[l] >> (8 * byte) & 0xFF, ONE, fmt)).0;
+                t[l] = [x.tag(l)[byte]; 4];
             }
             wv.vwrite(&ops[0], 0, &out, x.tagged.then_some(t.as_slice()), exec)?;
         }

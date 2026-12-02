@@ -392,7 +392,7 @@
    "src": "u, w = V.u32(name=\"u\", at=3), V.u32(name=\"w\", at=4)\nk0, k1 = S.u32(name=\"k0\", at=1), S.u32(name=\"k1\", at=2)\nb.emit(O.op(\"v_add_nc_u32\", u, w, u, glc=1))",
    "error": {
     "class": "ValueError",
-    "message": "v_add_nc_u32: no field glc (the fields: dpp, row_mask, bank_mask, bound_ctrl, offen, idxen, offset, offset0, offset1, th, scope, op_sel, op_sel_hi, neg_lo, neg_hi, clamp, omod)"
+    "message": "v_add_nc_u32: no field glc (the fields: dpp, row_mask, bank_mask, bound_ctrl, offen, idxen, offset, offset0, offset1, th, scope, op_sel, op_sel_hi, neg_lo, neg_hi, clamp, omod, byte_sel)"
    }
   },
   {

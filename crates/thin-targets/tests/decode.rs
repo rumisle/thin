@@ -710,3 +710,34 @@ fn vop3_clamp_round_trips() {
     let hooks = get(T).unwrap().hooks();
     assert!(hooks.encode("v_and_b32_e64 v8, v2, v3 clamp").is_err());
 }
+
+/// 64-bit sources: an f64 takes the inline floats as doubles, a 64-bit
+/// integer a literal in 65..2^31.
+#[test]
+fn sixty_four_bit_constants_round_trip() {
+    agree_with_llvm_mc(&[
+        ("v_fma_f64 v[8:9], -v[2:3], v[4:5], 1.0", "080014d60209ca23"),
+        ("v_add_f64 v[10:11], v[24:25], -4.0", "0a0002d518ef0100"),
+        (
+            "v_mad_co_u64_u32 v[8:9], null, v2, v3, 0x80",
+            "087cfed60207fe0380000000",
+        ),
+    ]);
+    let hooks = get(T).unwrap().hooks();
+    for refused in [
+        "v_add_f64 v[10:11], v[24:25], 0x1234",
+        "v_mad_co_u64_u32 v[8:9], null, v2, v3, 0x80000000",
+    ] {
+        assert!(hooks.encode(refused).is_err(), "{refused}");
+    }
+}
+
+/// The fp8 / bf8 to f32 conversions' `byte_sel:N`.
+#[test]
+fn fp8_byte_sel_round_trips() {
+    agree_with_llvm_mc(&[
+        ("v_cvt_f32_fp8_e64 v8, v2 byte_sel:1", "0810ecd502010000"),
+        ("v_cvt_f32_bf8_e64 v8, v2 byte_sel:2", "0808edd502010000"),
+        ("v_cvt_f32_bf8_e64 v8, v2 byte_sel:3", "0818edd502010000"),
+    ]);
+}
