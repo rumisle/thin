@@ -19,18 +19,21 @@ fn waits(lines: &[&str]) -> Vec<Vec<String>> {
         .collect()
 }
 
-const MEMORY: [&str; 6] = [
-    "s_load_b32 s20, s[0:1], 0x0",
-    "s_load_b512 s[24:39], s[0:1], 0x0",
-    "buffer_load_b32 v3, off, s[4:7], s8",
-    "global_load_b32 v1, v0, s[4:5]",
-    "ds_load_b32 v1, v2",
-    "buffer_store_b32 v3, off, s[4:7], s8",
+/// Memory instructions and whether each commits the SGPR writes in flight:
+/// SMEM and buffer instructions do; FLAT, global, scratch and LDS do not
+/// (LLVM's SGPR-hazard pass; a gfx1201 kernel relying on it measured).
+const MEMORY: [(&str, bool); 6] = [
+    ("s_load_b32 s20, s[0:1], 0x0", true),
+    ("s_load_b512 s[24:39], s[0:1], 0x0", true),
+    ("buffer_load_b32 v3, off, s[4:7], s8", true),
+    ("global_load_b32 v1, v0, s[4:5]", false),
+    ("ds_load_b32 v1, v2", false),
+    ("buffer_store_b32 v3, off, s[4:7], s8", true),
 ];
 
 #[test]
-fn an_salu_write_stays_pending_across_every_memory_kind() {
-    for mem in MEMORY {
+fn an_salu_write_stays_pending_across_flat_and_lds_only() {
+    for (mem, commits) in MEMORY {
         let lines = [
             "v_add_nc_u32 v5, s2, v5",
             "s_mov_b32 s2, 7",
@@ -38,14 +41,15 @@ fn an_salu_write_stays_pending_across_every_memory_kind() {
             "s_add_co_u32 s9, s2, 1",
         ];
         let got = waits(&lines);
-        assert_eq!(got[3], ["depctr_sa_sdst(0)"], "{mem}: {got:?}");
+        let want: &[&str] = if commits { &[] } else { &["depctr_sa_sdst(0)"] };
+        assert_eq!(got[3], want, "{mem}: {got:?}");
         assert!(got[..3].iter().all(Vec::is_empty), "{mem}: {got:?}");
     }
 }
 
 #[test]
-fn a_valu_write_stays_pending_across_every_memory_kind() {
-    for mem in MEMORY {
+fn a_valu_write_stays_pending_across_flat_and_lds_only() {
+    for (mem, commits) in MEMORY {
         let lines = [
             "v_add_nc_u32 v5, s2, v5",
             "v_readfirstlane_b32 s2, v6",
@@ -54,7 +58,8 @@ fn a_valu_write_stays_pending_across_every_memory_kind() {
             "v_add_nc_u32 v7, s2, v7",
         ];
         let got = waits(&lines);
-        assert_eq!(got[3], ["depctr_va_sdst(0)"], "{mem}: {got:?}");
+        let want: &[&str] = if commits { &[] } else { &["depctr_va_sdst(0)"] };
+        assert_eq!(got[3], want, "{mem}: {got:?}");
     }
 }
 

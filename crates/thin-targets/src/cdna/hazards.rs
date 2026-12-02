@@ -641,9 +641,11 @@ fn build_cdna_rules(cdna4: bool) -> Vec<Rule> {
             mat_src_c_late,
         ),
         // 13. Wide store (>2 dwords) without SGPR soffset -> VALU overwriting store data: 2 wait states (S_NOP 1).
+        //     Buffer and FLAT (global, scratch) stores only: CDNA 4 ISA Table 11
+        //     lists no DS store, nor does LLVM's createsVALUHazard.
         rule(
             side(
-                &[Kind::Vmem, Kind::Ds],
+                &[Kind::Vmem],
                 Flags::STORE,
                 Flags::NONE,
                 &[Test::SgprSoffset(false)],

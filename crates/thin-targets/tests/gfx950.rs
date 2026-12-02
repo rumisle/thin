@@ -1268,3 +1268,52 @@ fn cdna4_hazard_rules_match_llvm_gfx950_wait_states() {
         );
     }
 }
+
+/// The wait states of each line on gfx950.
+fn states950(lines: &[&str]) -> Vec<u32> {
+    let t = thin_targets::get(ARCH).unwrap();
+    let m = thin_targets::hazards(ARCH).unwrap();
+    let snap = thin_test_support::asm::snapshot(t, thin_test_support::asm::read(t, lines).unwrap());
+    thin_passes::hazards::needs(&snap, m)
+        .into_iter()
+        .map(|n| n.states)
+        .collect()
+}
+
+#[test]
+fn a_dot_c_accumulating_back_to_back_needs_no_wait_states() {
+    // `v_dot2c` accumulates into its destination: the next one of the same
+    // op reading it as SrcC needs nothing (LLVM: the use is SrcC); reading
+    // it as SrcA does.
+    assert_eq!(
+        states950(&[
+            "v_dot2c_f32_bf16 v2, v14, v14",
+            "v_dot2c_f32_bf16 v2, v13, v13"
+        ]),
+        [0, 0]
+    );
+    assert_eq!(
+        states950(&[
+            "v_dot2c_f32_bf16 v2, v14, v14",
+            "v_dot2c_f32_bf16 v3, v2, v13"
+        ]),
+        [0, 3]
+    );
+}
+
+#[test]
+fn a_wide_ds_store_has_no_store_data_hazard() {
+    // CDNA 4 ISA Table 11 lists buffer and FLAT stores of more than 64
+    // bits, not DS ones.
+    assert_eq!(
+        states950(&["ds_write_b128 v2, v[4:7]", "v_and_b32 v6, 15, v0"]),
+        [0, 0]
+    );
+    assert_eq!(
+        states950(&[
+            "global_store_dwordx4 v2, v[4:7], off",
+            "v_and_b32 v6, 15, v0"
+        ])[1],
+        2
+    );
+}

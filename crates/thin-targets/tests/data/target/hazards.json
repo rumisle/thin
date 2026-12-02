@@ -785,9 +785,7 @@
     },
     {
      "states": 0,
-     "waits": [
-      "depctr_va_sdst(0)"
-     ],
+     "waits": [],
      "valu": null,
      "delay": 1,
      "delay_text": "instid0(VALU_DEP_1)"
@@ -800,7 +798,7 @@
      "delay_text": null
     }
    ],
-   "name": "buffer memory operation does not commit vector selector state"
+   "name": "buffer memory operation commits the SGPR writes in flight"
   },
   {
    "lines": [
@@ -834,9 +832,7 @@
     },
     {
      "states": 0,
-     "waits": [
-      "depctr_va_sdst(0)"
-     ],
+     "waits": [],
      "valu": null,
      "delay": 1,
      "delay_text": "instid0(VALU_DEP_1)"
@@ -849,7 +845,7 @@
      "delay_text": null
     }
    ],
-   "name": "scalar memory operation does not commit vector selector state"
+   "name": "scalar memory operation commits the SGPR writes in flight"
   },
   {
    "lines": [

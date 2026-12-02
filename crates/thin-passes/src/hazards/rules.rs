@@ -185,8 +185,16 @@ impl<'a> Engine<'a> {
     /// Accumulator read (`SrcC`): operand 0 on a sparse matrix form (`rw`
     /// destination), operand 3 otherwise.
     fn src_c<'i>(&self, i: &'i Instr) -> Option<&'i Reg> {
-        let idx = match self.s.target().hooks().matrix_form(&i.form().op) {
+        let op = i.form().op.as_str();
+        // A `v_dot<N>c` accumulates into its destination: SrcC is operand 0
+        // (as LLVM's GCNHazardRecognizer reads the tied src2).
+        let dot_c = op.strip_prefix("v_dot").is_some_and(|r| {
+            r.trim_start_matches(|c: char| c.is_ascii_digit())
+                .starts_with('c')
+        });
+        let idx = match self.s.target().hooks().matrix_form(op) {
             Some(mf) if mf.sparse => 0,
+            _ if dot_c => 0,
             _ => 3,
         };
         i.ops().get(idx).and_then(Operand::reg)

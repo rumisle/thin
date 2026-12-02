@@ -7,7 +7,7 @@ use thin_ir::solve::solve_forward_all;
 use thin_ir::{FieldValue, Instr, Operand, Reg, Snapshot};
 use thin_passes::hazards::HazardModel;
 use thin_passes::{Need, Valu};
-use thin_target::{Flags, Kind, WaitCounts, PHYS};
+use thin_target::{Flags, Kind, Mem, WaitCounts, PHYS};
 
 use super::{DEPCTR, DEPCTR_NONE};
 
@@ -35,7 +35,9 @@ fn counted(p: usize) -> Option<SReg> {
         "vcc" => (106, 2),
         "vcc_lo" => (106, 1),
         "vcc_hi" => (107, 1),
+        "ttmp6" => (114, 1),
         "ttmp7" => (115, 1),
+        "ttmp8" => (116, 1),
         "ttmp9" => (117, 1),
         _ => return None,
     };
@@ -195,7 +197,19 @@ impl Sgpr {
         let unit = match f.kind {
             Kind::Valu | Kind::Matrix => VALU,
             Kind::Salu | Kind::Branch | Kind::Barrier | Kind::Wait | Kind::Nop => SALU,
-            _ => return Waits::default(),
+            _ => {
+                // An SMEM or a buffer instruction (VMEM other than FLAT,
+                // global and scratch) commits every SALU and VALU SGPR
+                // write in flight, as LLVM's SGPR-hazard pass has it
+                // (AMDGPUWaitSGPRHazards: "SMEM or VMEM clears hazards");
+                // measured on gfx1201: a Triton layernorm kernel whose VALU
+                // reads an SGPR an SALU wrote before a buffer load, with no
+                // s_wait_alu, gives the emulator's outputs.
+                if f.kind == Kind::Smem || f.mem == Some(Mem::Buffer) {
+                    (self.salu, self.valu, self.vcc) = (0, 0, 0);
+                }
+                return Waits::default();
+            }
         };
         let call = matches!(f.op.as_str(), "s_setpc_b64" | "s_swappc_b64" | "s_call_b64");
         let w = if call {
