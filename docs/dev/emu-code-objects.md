@@ -511,6 +511,13 @@ gfx942/gfx950) is "not checked" at that instruction, never a silent pass.
 expected result is **zero `hazard` findings on LLVM-compiled code**. Each
 finding is either an LLVM bug (worth reporting) or a thin rule error (into the
 9.3 table). This free differential test is step 6's gate.
+*Static check implemented* (`thin_lift::hazard_check`, `KernelSpec.hazards()`):
+the decoded code (lenient, dual issues as their two operations) lifted
+for analysis (`unrender_lossy`), the hazard model run path-aware over it.
+The gate holds on the whole-kernel bundle: 39 LLVM kernels, 0 `hazard`
+findings; the differences found on the way are in
+[hazard-rules.md](hazard-rules.md), as is the gfx950 sample's state.
+
 **Dynamic check**: the same rules run per wave on the executed trace in the
 emulator (states from the instructions as they issue, real EXEC), which
 catches hazards on paths the static join merges conservatively and confirms

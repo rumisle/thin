@@ -47,7 +47,7 @@ const fn phys(number: usize, name: &'static str, dwords: u32, space: Space, whol
 }
 
 /// The named registers of every target; the order is normative.
-pub static PHYS: [Phys; 12] = [
+pub static PHYS: [Phys; 18] = [
     phys(0, "exec", 2, Space::S, 0),
     phys(1, "exec_lo", 1, Space::S, 0),
     phys(2, "exec_hi", 1, Space::S, 0),
@@ -60,6 +60,14 @@ pub static PHYS: [Phys; 12] = [
     phys(9, "ttmp7", 1, Space::S, 9),
     phys(10, "ttmp9", 1, Space::S, 10),
     phys(11, "null", 1, Space::S, 11),
+    // Appended: the trap temporaries the dispatch fills (read by code
+    // other compilers write) and the 64-bit memory apertures.
+    phys(12, "ttmp6", 1, Space::S, 12),
+    phys(13, "ttmp8", 1, Space::S, 13),
+    phys(14, "src_shared_base", 2, Space::S, 14),
+    phys(15, "src_shared_limit", 2, Space::S, 15),
+    phys(16, "src_private_base", 2, Space::S, 16),
+    phys(17, "src_private_limit", 2, Space::S, 17),
 ];
 
 /// The named register of that name.

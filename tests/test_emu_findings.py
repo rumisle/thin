@@ -142,3 +142,16 @@ def test_a_stale_read_served_is_a_non_fatal_finding():
     f = run.findings[kinds.index("global_race_unverified")]
     assert f.site.workgroup == (1, 0, 0)
     assert f.detail.offset == 4 and f.detail.other is not None
+
+
+def test_the_static_hazard_check_finds_a_missing_s_wait_alu():
+    body = (
+        LOAD + "\tv_add_nc_u32 v5, s2, v5\n\ts_mov_b32 s2, 7\n\tv_add_nc_u32 v6, s2, v6\n\ts_endpgm"
+    )
+    (f,) = CodeObject.read(build("k", body)).kernel("k").hazards()
+    assert f.kind == "hazard" and "depctr_sa_sdst(0)" in f.message
+    assert f.site.text == "v_add_nc_u32 v6, s2, v6"
+    fixed = body.replace(
+        "\ts_mov_b32 s2, 7\n", "\ts_mov_b32 s2, 7\n\ts_wait_alu depctr_sa_sdst(0)\n"
+    )
+    assert CodeObject.read(build("k", fixed)).kernel("k").hazards() == []

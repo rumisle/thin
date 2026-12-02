@@ -500,6 +500,65 @@ fn decode_lenient(
     Err(first)
 }
 
+/// The instructions of `text[start..end]` as the loader reads them: an
+/// encoding thin writes otherwise read as thin writes it, a dual issue as
+/// its two operations (each re-encoded as the VALU instruction it is, at
+/// the dual issue's offset and the next dword's). Offsets are from
+/// `start`; branch targets are offsets in `text`, so pass `start` 0 and
+/// the code's own bytes for targets in the same space. Padding after the
+/// last `s_endpgm` ends the code.
+pub fn instructions(
+    target: &Target,
+    text: &[u8],
+    start: usize,
+    end: usize,
+) -> Result<Vec<thin_targets::decode::Instruction>, String> {
+    let d = thin_targets::decoder(target.name()).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    let mut at = start;
+    let mut lenient = Vec::new();
+    let one = |line: &str| -> Result<thin_targets::decode::Instruction, String> {
+        match target.hooks().encode(line) {
+            Ok(thin_target::Encoded::Bytes(b)) => d.decode_at(&b, 0).map_err(|e| e.to_string()),
+            _ => Err(format!("`{line}` does not encode")),
+        }
+    };
+    while at < end {
+        let rel = (at - start) as u32;
+        if let Some(v) = thin_targets::dual(target.name(), text, at) {
+            let v = v.map_err(|e| format!("{rel:#x}: {e}"))?;
+            let (first, second) = if v.y_first { (v.y, v.x) } else { (v.x, v.y) };
+            let mut a = one(&first)?;
+            let mut b = one(&second)?;
+            (a.offset, a.size) = (rel, 4);
+            (b.offset, b.size) = (rel + 4, (v.size - 4) as u8);
+            out.push(a);
+            out.push(b);
+            at += v.size;
+            continue;
+        }
+        match decode_lenient(target.name(), d, text, at, &mut lenient) {
+            Ok((mut i, size)) => {
+                (i.offset, i.size) = (rel, size as u8);
+                out.push(i);
+                at += size;
+            }
+            Err(e) => {
+                let word = text
+                    .get(at..at + 4)
+                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+                if matches!(word, Some(0 | 0xBF9F_0000))
+                    && out.iter().any(|i| i.mnemonic == "s_endpgm")
+                {
+                    break;
+                }
+                return Err(format!("{rel:#x}: {e}"));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Loads one kernel of an ELF image (`kernel`: its symbol, with or without
 /// `.kd`; none: the image's only kernel).
 pub fn load(img: &[u8], kernel: Option<&str>) -> Result<LaunchSpec, LoadError> {

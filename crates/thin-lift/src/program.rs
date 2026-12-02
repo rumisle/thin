@@ -175,7 +175,13 @@ fn entry_bindings(target: &Target, interface: &Interface) -> Vec<EntryBinding> {
     out
 }
 
-fn operand(target: &Target, i: &Instruction, k: usize, o: &Opd) -> Result<Operand, ProgramError> {
+fn operand(
+    target: &Target,
+    i: &Instruction,
+    k: usize,
+    o: &Opd,
+    lossy: bool,
+) -> Result<Operand, ProgramError> {
     Ok(match *o {
         Opd::V { n, count } => physical(target, 'v', n.into(), count.into()),
         Opd::S { n, count } => physical(target, 's', n.into(), count.into()),
@@ -194,7 +200,9 @@ fn operand(target: &Target, i: &Instruction, k: usize, o: &Opd) -> Result<Operan
             text: i.line().operands[k].text.clone().into(),
         }),
         Opd::Label(t) => Operand::Block(thin_targets::decode::label(t).into()),
-        // The IR has no 16-bit register halves yet.
+        // The IR has no 16-bit register halves yet; a lossy lift takes the
+        // whole VGPR.
+        Opd::VHi { n } if lossy => physical(target, 'v', n.into(), 1),
         Opd::VHi { n } => {
             return Err(error(
                 Some(i.offset),
@@ -205,9 +213,15 @@ fn operand(target: &Target, i: &Instruction, k: usize, o: &Opd) -> Result<Operan
     })
 }
 
-fn fields(i: &Instruction, f: &Form) -> Result<Vec<(FieldId, FieldValue)>, ProgramError> {
+fn fields(
+    i: &Instruction,
+    f: &Form,
+    lossy: bool,
+) -> Result<Vec<(FieldId, FieldValue)>, ProgramError> {
     i.modifiers()
         .iter()
+        // A lossy lift drops the DPP flags the IR does not keep.
+        .filter(|m| !(lossy && matches!(m.key, "bound_ctrl" | "fi")))
         .map(|m| {
             if m.key == "bound_ctrl" && m.value != MVal::Int(0) {
                 return Err(error(
@@ -287,16 +301,20 @@ fn fields(i: &Instruction, f: &Form) -> Result<Vec<(FieldId, FieldValue)>, Progr
 }
 
 /// One decoded instruction as pinned physical IR.
-fn instr_of(target: &'static Target, i: &Instruction) -> Result<Instr, ProgramError> {
+fn instr_of(target: &'static Target, i: &Instruction, lossy: bool) -> Result<Instr, ProgramError> {
     let f = thin_targets::physical_form(target.name(), i)
         .map_err(|e| error(Some(i.offset), "form", e.to_string()))?;
+    // An operand the form leaves implicit (a v_cmpx's EXEC destination)
+    // comes first.
+    let skip = i.operands().len().saturating_sub(f.slots.len());
     let ops = i
         .operands()
         .iter()
         .enumerate()
-        .map(|(k, o)| operand(target, i, k, o))
+        .skip(skip)
+        .map(|(k, o)| operand(target, i, k, o, lossy))
         .collect::<Result<Vec<_>, _>>()?;
-    let mods: Vec<_> = (0..ops.len())
+    let mods: Vec<_> = (skip..skip + ops.len())
         .map(|k| {
             let (neg, abs) = i.signs(k);
             u8::from(neg) | u8::from(abs) << 1
@@ -306,7 +324,7 @@ fn instr_of(target: &'static Target, i: &Instruction) -> Result<Instr, ProgramEr
         .iter()
         .any(|&v| v != 0)
         .then(|| mods.into_boxed_slice());
-    Ok(Instr::new(f, ops, fields(i, f)?, mods))
+    Ok(Instr::new(f, ops, fields(i, f, lossy)?, mods))
 }
 
 /// Inverts rendering of decoded, unscheduled instructions into pinned IR.
@@ -318,6 +336,28 @@ pub fn unrender(
     instructions: &[Instruction],
     schedule: &Schedule,
     interface: &Interface,
+) -> Result<(Program, Rendering), ProgramError> {
+    unrender_with(target, instructions, schedule, interface, false)
+}
+
+/// [`unrender`] for analysis, not rendering: what the IR printer cannot
+/// reproduce is approximated (DPP's `bound_ctrl` and `fi` dropped, a
+/// 16-bit half as its whole VGPR), so the program's defs and uses hold
+/// but rendering it may not give the input back.
+pub fn unrender_lossy(
+    target: &'static Target,
+    instructions: &[Instruction],
+    interface: &Interface,
+) -> Result<(Program, Rendering), ProgramError> {
+    unrender_with(target, instructions, &Schedule::default(), interface, true)
+}
+
+fn unrender_with(
+    target: &'static Target,
+    instructions: &[Instruction],
+    schedule: &Schedule,
+    interface: &Interface,
+    lossy: bool,
 ) -> Result<(Program, Rendering), ProgramError> {
     if interface.wave_size != target.definition().wave {
         return Err(error(
@@ -361,7 +401,7 @@ pub fn unrender(
         while labels.peek().is_some_and(|&t| t <= i.offset) {
             label(labels.next().expect("label"), &mut rows, &mut addresses);
         }
-        let instr = instr_of(target, i)?;
+        let instr = instr_of(target, i, lossy)?;
         let f = instr.form();
         origins.push(Origin {
             row: rows.len(),
@@ -452,7 +492,7 @@ impl Program {
         let mut new_row = vec![0; n];
         let mut at = 0;
         for e in &schedule.entries {
-            let i = instr_of(target, &e.instruction)?;
+            let i = instr_of(target, &e.instruction, false)?;
             if i.ops().iter().any(|o| o.reg().is_some()) {
                 return Err(error(
                     Some(e.instruction.offset),
@@ -535,6 +575,11 @@ impl Program {
 }
 
 impl Rendering {
+    /// Each instruction's IR row and its offset in the input.
+    pub fn rows(&self) -> impl Iterator<Item = (usize, u32)> + '_ {
+        self.origins.iter().map(|o| (o.row, o.offset))
+    }
+
     /// Re-renders IR at its original offsets. The residue stores spelling,
     /// layout and IR-row correspondence, not original operand values.
     pub fn render(&self, program: &Program) -> Result<Vec<Instruction>, ProgramError> {

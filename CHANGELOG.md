@@ -5,6 +5,19 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator: a static hazard check of loaded code (`KernelSpec.hazards()`,
+  `thin_lift::hazard_check`): an instruction whose wait states,
+  `s_wait_alu` counts or VALU op the stream does not provide is a `hazard`
+  finding. On the whole-kernel bundle's 39 LLVM-compiled gfx1201 kernels it
+  finds none. Lifting for analysis takes `v_cmpx_*_e64` with its EXEC
+  operand, DPP `bound_ctrl` / `fi`, 16-bit halves, `ttmp6`, `ttmp8` and the
+  aperture registers.
+- Hazard rules (from that check; `docs/dev/hazard-rules.md`): on gfx1201 an
+  SMEM or buffer instruction commits the SGPR writes in flight (FLAT and
+  LDS do not), so thin places fewer `s_wait_alu`; on gfx942 / gfx950 a
+  `v_dot<N>c` accumulating back to back needs no wait states, and a wide
+  DS store has no store-data hazard.
+
 - Emulator, gfx1201: an illegal dual issue (VOPD) is an `encoding` finding
   at load (`KernelSpec.findings`, `Run.findings`) and an `encoding` error
   when it executes; `launch(checks={"vopd": "run"})` runs it as if legal

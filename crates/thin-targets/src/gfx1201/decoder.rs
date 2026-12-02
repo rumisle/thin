@@ -1915,6 +1915,11 @@ fn short_halves(i: &Instruction) -> Result<u16, Error> {
 /// intentionally expose fewer fields/modifiers than the line encoder.
 /// Preserve the encoder-proved physical shape without changing that DSL
 /// contract or bypassing IR verification.
+/// Whether a v_cmpx instruction's first operand is its EXEC destination.
+pub fn cmpx_names_exec(i: &Instruction) -> bool {
+    matches!(i.operands().first(), Some(Opd::Named(&(name, _, _))) if name.starts_with("exec"))
+}
+
 pub(crate) fn physical_form(i: &Instruction) -> Result<&'static thin_target::Form, Error> {
     use std::sync::Mutex;
     use thin_target::{Field, FieldKind, Form};
@@ -1931,9 +1936,13 @@ pub(crate) fn physical_form(i: &Instruction) -> Result<&'static thin_target::For
         .mnemonic
         .strip_suffix("_e32")
         .or_else(|| i.mnemonic.strip_suffix("_e64"));
+    // A v_cmpx line naming its EXEC destination (as the decoder prints
+    // it) is the IR form that leaves it implicit.
+    let n =
+        i.operands().len() - usize::from(i.mnemonic.starts_with("v_cmpx") && cmpx_names_exec(i));
     let base = target
-        .form(i.mnemonic, i.operands().len(), returning)
-        .or_else(|| stripped.and_then(|s| target.form(s, i.operands().len(), returning)))
+        .form(i.mnemonic, n, returning)
+        .or_else(|| stripped.and_then(|s| target.form(s, n, returning)))
         .ok_or_else(|| {
             Error::Value(format!(
                 "{} with {} operands has no IR form",
@@ -1941,9 +1950,10 @@ pub(crate) fn physical_form(i: &Instruction) -> Result<&'static thin_target::For
                 i.operands().len()
             ))
         })?;
-    let signs = (0..i.operands().len())
-        .filter(|&k| i.signs(k) != (false, false) && !base.slots[k].modifiers)
-        .fold(0u16, |mask, k| mask | 1 << k);
+    let skip = i.operands().len() - n;
+    let signs = (skip..i.operands().len())
+        .filter(|&k| i.signs(k) != (false, false) && !base.slots[k - skip].modifiers)
+        .fold(0u16, |mask, k| mask | 1 << (k - skip));
     let opsel = if base.field("op_sel").is_none() {
         i.modifiers()
             .iter()

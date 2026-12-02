@@ -16,6 +16,7 @@
 //! See docs/dev/lift.md for each step, its law and its typed residue/refusals.
 
 pub mod branches;
+pub mod hazard_check;
 pub mod interface;
 pub mod launch;
 pub mod listing;

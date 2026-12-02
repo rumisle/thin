@@ -41,6 +41,20 @@ fn emu_image_target(image: &[u8]) -> PyResult<&'static str> {
         .map_err(|e| PyValueError::new_err(e.0))
 }
 
+/// The static hazard check of one kernel of an image: its findings
+/// (`hazard`, or `unsupported` when its code cannot be rebuilt).
+#[pyfunction]
+fn emu_hazards<'py>(
+    py: Python<'py>,
+    image: &[u8],
+    kernel: &str,
+) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    let report = thin_lift::hazard_check::check(image, kernel).map_err(load_error)?;
+    (report.findings.iter())
+        .map(|f| super::finding_object(py, f))
+        .collect()
+}
+
 /// One kernel of an image, loaded for launch.
 #[pyfunction]
 #[pyo3(signature = (image, kernel=None, listing=None))]
@@ -292,5 +306,6 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(emu_unbundle, m)?)?;
     m.add_function(wrap_pyfunction!(emu_kernels, m)?)?;
     m.add_function(wrap_pyfunction!(emu_image_target, m)?)?;
+    m.add_function(wrap_pyfunction!(emu_hazards, m)?)?;
     m.add_function(wrap_pyfunction!(emu_load, m)?)
 }

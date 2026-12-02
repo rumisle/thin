@@ -209,6 +209,17 @@ class LaunchSpec:
         """Non-fatal notes of the load."""
         return self._n.notes
 
+    def hazards(self) -> list:
+        """The static hazard check of the kernel's code: its ``thin.emu.Finding``s.
+
+        A ``hazard`` finding is an instruction whose wait states, ``s_wait_alu``
+        counts or VALU op the stream does not provide (the ``s_nop``,
+        ``s_wait_alu`` and ``s_delay_alu`` already there count); an
+        ``unsupported`` one says the code could not be checked. Delay hints
+        are hints, not hazards.
+        """
+        return _native.emu_hazards(self.co.image, self.symbol)
+
     @property
     def findings(self) -> list:
         """The load's findings (``thin.emu.Finding``): an illegal dual issue (``encoding``)."""
