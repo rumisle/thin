@@ -125,14 +125,25 @@ class _Writeback(np.ndarray):
 class Run:
     """A finished launch: its notes, non-fatal findings and the machine's counts.
 
-    ``findings`` lists the non-fatal ``thin.emu.Finding``s: the launch notes
-    (kind ``launch``) and the run's own (as ``global_race_unverified``).
+    ``findings`` lists the non-fatal ``thin.emu.Finding``s: the load's
+    (``encoding``), the launch notes (``launch``) and the run's own (as
+    ``global_race_unverified``).
     """
 
     notes: list = field(default_factory=list)
     stats: dict = field(default_factory=dict)
     reports: dict = field(default_factory=dict)
     findings: list = field(default_factory=list)
+    tainted: bool = False
+    """An illegal dual issue ran as if legal (``checks={"vopd": "run"}``)."""
+
+
+def _vopd_run(checks) -> bool:
+    checks = dict(checks or {})
+    vopd = checks.pop("vopd", "refuse")
+    if checks or vopd not in ("refuse", "run"):
+        raise ValueError(f'checks {checks or {"vopd": vopd}!r}: only {{"vopd": "run" or "refuse"}}')
+    return vopd == "run"
 
 
 def _dims(v, what) -> list:
@@ -198,6 +209,11 @@ class LaunchSpec:
         """Non-fatal notes of the load."""
         return self._n.notes
 
+    @property
+    def findings(self) -> list:
+        """The load's findings (``thin.emu.Finding``): an illegal dual issue (``encoding``)."""
+        return self._n.findings()
+
     def texts(self) -> list[str]:
         """The decoded instructions."""
         return self._n.texts()
@@ -234,11 +250,15 @@ class LaunchSpec:
         dynamic_lds=0,
         heap=0,
         preload_firmware=True,
+        checks=None,
         **sched,
     ) -> Run:
         """Runs the kernel over the whole grid (workgroups) on the emulator.
 
-        Array arguments are copied in and written back in place.
+        Array arguments are copied in and written back in place. ``checks``:
+        ``{"vopd": "run"}`` runs an illegal dual issue as if legal, marking the
+        run ``tainted``, where by default executing one is an ``encoding``
+        error.
         """
         from thin.emu.cluster import _options
 
@@ -254,15 +274,21 @@ class LaunchSpec:
             bytes(blob),
             (grid, block, int(dynamic_lds), int(heap)),
             bool(preload_firmware),
-            _options(**sched),
+            _options(vopd_run=_vopd_run(checks), **sched),
         )
         for back in backs:
             back()
         from thin.emu import Detail, Finding
 
-        findings = [Finding("launch", None, Detail(), n) for n in notes]
+        findings = self.findings + [Finding("launch", None, Detail(), n) for n in notes]
         findings += reports["findings"]
-        return Run(notes=notes, stats=reports["stats"], reports=reports, findings=findings)
+        return Run(
+            notes=notes,
+            stats=reports["stats"],
+            reports=reports,
+            findings=findings,
+            tainted=reports["tainted"],
+        )
 
     def _default_block(self):
         reqd = self.resources["reqd_workgroup_size"]

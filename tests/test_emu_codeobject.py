@@ -385,6 +385,38 @@ def test_a_dual_issue_pair_reads_its_sources_before_it_writes():
     assert list(out[:32]) == [7] * 32 and list(out[32:]) == [9] * 32
 
 
+def test_an_illegal_dual_issue_is_an_encoding_finding_and_refused_when_it_runs():
+    from thin.emu import EmuError
+
+    body = """\
+\ts_load_b64 s[2:3], s[0:1], 0x0
+\tv_mov_b32 v1, 3
+\tv_mov_b32 v2, 4
+\tv_add_nc_u32_e32 v5, v1, v2
+\tv_mov_b32 v6, v2
+\tv_lshlrev_b32_e32 v7, 2, v0
+\ts_wait_kmcnt 0x0
+\tglobal_store_b32 v7, v6, s[2:3]
+\ts_endpgm"""
+    image = bytearray(build("bad_dual", body))
+    plain = bytes([0x01, 0x05, 0x0A, 0x4A, 0x02, 0x03, 0x0C, 0x7E])
+    at = bytes(image).index(plain)
+    # `v_dual_mov_b32 v6, v1 :: v_dual_add_nc_u32 v5, v5, v1`: both SRC0s
+    # (v1, v5) in VGPR bank 1, which RDNA4 ISA 7.8 forbids.
+    image[at : at + 8] = bytes([0x01, 0x01, 0x20, 0xCA, 0x05, 0x03, 0x04, 0x06])
+    k = CodeObject.read(bytes(image)).kernel()
+    (f,) = k.findings
+    assert f.kind == "encoding" and "SRC0" in f.message
+    assert f.site.text.startswith("v_dual_mov_b32")
+    out = np.zeros(32, np.uint32)
+    with pytest.raises(EmuError, match="an illegal dual issue executes") as e:
+        k.launch(grid=1, block=32, args=[out])
+    assert e.value.finding.kind == "encoding"
+    run = k.launch(grid=1, block=32, args=[out], checks={"vopd": "run"})
+    assert run.tainted and run.findings[0].kind == "encoding"
+    assert list(out) == [3] * 32
+
+
 def test_a_float_round_mode_is_refused():
     with pytest.raises(ValueError, match="round mode"):
         CodeObject.read(build("rz", "\ts_endpgm", float_round_mode_32=3)).kernel()

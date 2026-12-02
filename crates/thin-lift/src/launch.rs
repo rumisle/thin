@@ -381,6 +381,8 @@ struct Function {
     start: usize,
     end: usize,
     decoded: Result<Vec<(usize, usize, String)>, String>,
+    /// The illegal dual-issue instructions: (offset, size, text, why).
+    illegal: Vec<(usize, usize, String, String)>,
 }
 
 fn decode_function(
@@ -396,6 +398,7 @@ fn decode_function(
     let mut at = start;
     let mut err = None;
     let mut lenient = Vec::new();
+    let mut illegal = Vec::new();
     while at < end {
         // A dual-issue instruction runs as its two operations: X on its
         // first dword's range, Y on the rest.
@@ -407,6 +410,9 @@ fn decode_function(
                         at - start,
                         v.text
                     ));
+                }
+                if !v.illegal.is_empty() {
+                    illegal.push((at, v.size, v.text.clone(), v.illegal.join("; ")));
                 }
                 // Y first when it reads X's destination (both read
                 // their sources before either writes).
@@ -455,6 +461,7 @@ fn decode_function(
         start,
         end,
         decoded: err.map_or(Ok(out), Err),
+        illegal,
     }
 }
 
@@ -640,6 +647,36 @@ pub fn load_listed(
     if let Some(asm) = listing {
         crate::listing::attach(&mut code, target, base, text, asm)?;
     }
+    // Illegal dual issues: an `encoding` finding at load, and their
+    // instructions, which may not execute.
+    let mut findings = Vec::new();
+    let mut illegal = std::collections::BTreeMap::new();
+    let starts: Vec<u64> = code
+        .pc_layout
+        .as_ref()
+        .map_or_else(Vec::new, |l| l.ranges.iter().map(|r| r.0).collect());
+    for f in &functions {
+        for (off, size, what, why) in &f.illegal {
+            let (lo, hi) = (base + *off as u64, base + (*off + *size) as u64);
+            let first = starts.partition_point(|&s| s < lo);
+            let last = starts.partition_point(|&s| s < hi);
+            for j in first..last {
+                illegal.insert(j, format!("`{what}`: {why}"));
+            }
+            findings.push(thin_emu::Finding {
+                kind: thin_emu::Kind::Encoding,
+                site: Some(thin_emu::Site {
+                    index: first,
+                    offset: Some(lo),
+                    text: what.clone(),
+                    line: code.ins.get(first).map(|i| i.line).filter(|&l| l > 0),
+                    ..thin_emu::Site::default()
+                }),
+                detail: thin_emu::Detail::default(),
+                message: format!("{}+{:#x} `{what}`: {why}", f.name, off - f.start),
+            });
+        }
+    }
     let index_of = |off: usize| {
         code.pc_layout
             .as_ref()
@@ -685,6 +722,8 @@ pub fn load_listed(
         kernarg_align: int(&meta, ".kernarg_segment_align").unwrap_or(8) as u32,
         abi,
         notes,
+        findings,
+        illegal,
     })
 }
 

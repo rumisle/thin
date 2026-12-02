@@ -21,6 +21,8 @@ pub struct Vopd {
     /// Y reads X's destination: both read their sources before either
     /// writes, so run as two operations Y must go first.
     pub y_first: bool,
+    /// Both halves read one VGPR on the SRC0 or the SRC1 port (legal).
+    pub shared_port: bool,
 }
 
 /// Whether the dword at `at` starts a VOPD (encoding bits 31:26 = 0b110010).
@@ -164,8 +166,16 @@ impl Half {
         out
     }
 
-    fn sgprs(&self) -> u32 {
-        u32::from(self.src0_s) + u32::from(self.op == "cndmask_b32")
+    /// The scalar registers it reads (VCC_LO, code 106, for a cndmask).
+    fn sgprs(&self, code: u32) -> Vec<u32> {
+        let mut out = Vec::new();
+        if self.src0_s {
+            out.push(code);
+        }
+        if self.op == "cndmask_b32" {
+            out.push(106);
+        }
+        out
     }
 }
 
@@ -236,14 +246,21 @@ pub fn decode(bytes: &[u8], at: usize) -> Result<Vopd, String> {
     if (x.vdst ^ y.vdst) & 1 == 0 {
         illegal.push("both destinations even or both odd (RDNA4 ISA 7.8)".into());
     }
+    let mut shared_port = false;
     for port in 0..3u8 {
         let a: Vec<u32> = rx.iter().filter(|r| r.1 == port).map(|r| r.0).collect();
         let b: Vec<u32> = ry.iter().filter(|r| r.1 == port).map(|r| r.0).collect();
         for &ra in &a {
             for &rb in &b {
+                // RDNA4 ISA 7.8: "different VGPR banks ... or be the same
+                // VGPR and same sized operand". LLVM's code generator
+                // emits such pairs and gfx1201 runs them (measured: a
+                // Triton layernorm kernel with one gives the emulator's
+                // outputs), though llvm-mc 22's assembler refuses them.
                 let clash = if port == 2 {
                     (ra ^ rb) & 1 == 0
                 } else {
+                    shared_port |= ra == rb;
                     ra != rb && ra % 4 == rb % 4
                 };
                 if clash {
@@ -259,7 +276,13 @@ pub fn decode(bytes: &[u8], at: usize) -> Result<Vopd, String> {
             }
         }
     }
-    let sgprs = x.sgprs() + y.sgprs();
+    // Distinct registers: one both halves read counts once (as LLVM's
+    // constant-bus check counts them).
+    let mut regs = x.sgprs(srcx0);
+    regs.extend(y.sgprs(srcy0));
+    regs.sort_unstable();
+    regs.dedup();
+    let sgprs = regs.len();
     if sgprs > 2 || (sgprs == 2 && literal.is_some()) {
         illegal.push(
             "more than two SGPRs, or an SGPR and a literal beside another SGPR (RDNA4 ISA 7.8)"
@@ -273,6 +296,7 @@ pub fn decode(bytes: &[u8], at: usize) -> Result<Vopd, String> {
         size: if literal.is_some() { 12 } else { 8 },
         illegal,
         y_first: y_reads_x,
+        shared_port,
     })
 }
 

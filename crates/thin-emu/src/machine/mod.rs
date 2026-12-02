@@ -79,6 +79,9 @@ pub struct Reports {
     pub spoll: BTreeMap<(usize, u64), (u64, Pollers)>,
     /// The non-fatal findings, in the order found.
     pub findings: Vec<crate::Finding>,
+    /// An illegal dual issue ran as if legal (`vopd_run`): the results are
+    /// not the hardware's.
+    pub tainted: bool,
 }
 
 /// A workgroup's shared state: its serial, epoch and barrier frontier.

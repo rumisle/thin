@@ -68,6 +68,7 @@ pub(super) fn reports<'py>(py: Python<'py>, r: &Reports) -> PyResult<Bound<'py, 
         .map(|f| super::finding_object(py, f))
         .collect::<PyResult<Vec<_>>>()?;
     d.set_item("findings", findings)?;
+    d.set_item("tainted", r.tainted)?;
     Ok(d)
 }
 
@@ -207,6 +208,7 @@ pub(super) struct HostOptions {
     carry: Vec<(String, Vec<u8>, Vec<i64>)>,
     max_ins: u64,
     lds_strict_ww: bool,
+    vopd_run: bool,
 }
 
 pub(super) fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
@@ -236,6 +238,7 @@ pub(super) fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
         carry: carry.map_err(|e| emu_error(py, e))?,
         max_ins: o.max_ins,
         lds_strict_ww: o.lds_strict_ww,
+        vopd_run: o.vopd_run,
     })
 }
 

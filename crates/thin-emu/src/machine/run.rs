@@ -83,6 +83,10 @@ pub struct Machine {
     /// Where the image's address 0 is in memory (`from_spec`; else 0):
     /// a site's offset is its address less this.
     pub origin: u64,
+    /// The instructions of illegal dual issues, by index: why.
+    pub illegal: BTreeMap<usize, String>,
+    /// Run them as if legal, tainting the run.
+    pub vopd_run: bool,
     /// The reports.
     pub reports: Reports,
     /// The clock the clock reads advance.
@@ -179,6 +183,8 @@ impl Machine {
             mode: 0xF0,
             serial: 0,
             origin: 0,
+            illegal: BTreeMap::new(),
+            vopd_run: false,
         })
     }
 
@@ -215,6 +221,7 @@ impl Machine {
         m.entry = Some((entry, start, r.private));
         m.mode = launch::mode_of(spec.float_mode);
         m.origin = origin;
+        m.illegal.clone_from(&spec.illegal);
         Ok(m)
     }
 
@@ -442,6 +449,16 @@ impl Machine {
                 })
                 .collect();
             w.uniform.push((pc, vals));
+        }
+        if let Some(why) = self.illegal.get(&pc) {
+            if !self.vopd_run {
+                return Err(fault(format!(
+                    "an illegal dual issue executes: {why} (the hardware does not function \
+                     correctly; checks vopd=\"run\" runs it as if legal, tainting the run)"
+                ))
+                .with_kind(crate::Kind::Encoding));
+            }
+            self.reports.tainted = true;
         }
         w.pc += 1;
         w.nins += 1;

@@ -5,6 +5,13 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator, gfx1201: an illegal dual issue (VOPD) is an `encoding` finding
+  at load (`KernelSpec.findings`, `Run.findings`) and an `encoding` error
+  when it executes; `launch(checks={"vopd": "run"})` runs it as if legal
+  and marks the run `tainted`. The legality rules are pinned by a
+  differential test against llvm-mc (`tools/vopd_llvm.py`); SGPRs now
+  count by distinct register, as LLVM counts them.
+
 - Emulator: `Bound.emulate` (the emulated device) runs thin's kernels from
   their code objects, loaded as the runtime loads them (entry state,
   kernarg segment, the whole 3-D grid; a grid in z now runs), with the

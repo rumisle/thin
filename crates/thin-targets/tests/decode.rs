@@ -776,3 +776,62 @@ fn scratch_ops_round_trip() {
         ),
     ]);
 }
+
+/// thin's VOPD rules against llvm-mc's (tools/vopd_llvm.py): an encoding
+/// llvm-mc disassembles is legal to thin exactly when llvm-mc's assembler
+/// accepts its text.
+#[test]
+fn vopd_legality_agrees_with_llvm_mc() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/target/vopd_llvm.json"
+    );
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("the cases")).expect("json");
+    let mut differ = Vec::new();
+    let (mut n, mut unmodelled, mut shared) = (0, 0, 0);
+    for c in doc["cases"].as_array().expect("cases") {
+        let Some(text) = c["text"].as_str() else {
+            continue;
+        };
+        n += 1;
+        let bytes = unhex(c["hex"].as_str().expect("hex"));
+        let llvm_ok = c["llvm_error"].is_null();
+        let thin = thin_targets::dual(T, &bytes, 0).expect("a VOPD");
+        // A pair whose halves each read the other's destination has no
+        // order to run in as two operations: thin refuses it as not
+        // modelled, which says nothing of its legality.
+        if thin
+            .as_ref()
+            .is_err_and(|e| e.contains("each read the other's destination"))
+        {
+            unmodelled += 1;
+            continue;
+        }
+        let thin_ok = thin.as_ref().is_ok_and(|v| v.illegal.is_empty());
+        // One VGPR both halves read on a port: legal by RDNA4 ISA 7.8 ("or
+        // be the same VGPR"), emitted by LLVM's code generator and run on
+        // gfx1201; llvm-mc 22's assembler refuses it.
+        if thin_ok && !llvm_ok && thin.as_ref().is_ok_and(|v| v.shared_port) {
+            shared += 1;
+            continue;
+        }
+        if thin_ok != llvm_ok {
+            differ.push(format!(
+                "{text}: llvm-mc {:?}; thin {:?}",
+                c["llvm_error"].as_str(),
+                thin.map(|v| v.illegal)
+            ));
+        }
+    }
+    assert!(
+        n > 2000 && unmodelled < n / 20 && shared < n / 5,
+        "{n} cases, {unmodelled} not modelled, {shared} sharing a port"
+    );
+    assert!(
+        differ.is_empty(),
+        "{} of {n} differ:\n{}",
+        differ.len(),
+        differ[..differ.len().min(30)].join("\n")
+    );
+}

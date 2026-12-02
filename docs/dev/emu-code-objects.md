@@ -551,7 +551,18 @@ not function if these rules are broken"), each an `encoding` finding:
 The rules match LLVM (`VOPD_VGPR_BANK_MASKS = {1, 3, 3, 1}`: destination
 parity, src0/src1 by VGPR % 4, src2 parity) and are pinned by a differential
 test against `llvm-mc` / LLVM's operand-legality check; every VOPD thin's own
-scheduler emits must pass. An illegal VOPD is a kernel bug, not an emulator
+scheduler emits must pass.
+
+*Implemented.* The differential (`tools/vopd_llvm.py`, 2648 random pairs
+llvm-mc 22 disassembles) agrees except where noted: SGPRs count by distinct
+register (one both halves read, and two cndmasks' VCC, count once); one VGPR
+both halves read on the SRC0 or SRC1 port is legal, as the guide's "or be
+the same VGPR and same sized operand" says, though llvm-mc 22's assembler
+refuses it: LLVM's code generator emits such a pair (a Triton layernorm
+kernel in the whole-kernel bundle) and gfx1201 runs it to the emulator's
+outputs. A pair whose halves each read the other's destination is refused
+at load as not modelled (no order runs it as two operations). The bundle's
+38 LLVM kernels load with no `encoding` finding. An illegal VOPD is a kernel bug, not an emulator
 limit: an `encoding` finding, non-fatal at load (a kernel whose illegal VOPD
 sits on a path not taken still runs) and **fatal when it executes**, since
 hardware "does not function correctly" and continuing would invent

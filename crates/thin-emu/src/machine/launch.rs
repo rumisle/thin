@@ -282,6 +282,11 @@ pub struct LaunchSpec {
     /// Non-fatal notes of the load (unknown metadata keys, undecodable
     /// unreachable code, a preload kernel without a compatibility block).
     pub notes: Vec<String>,
+    /// The load's findings (an illegal dual issue: `encoding`).
+    pub findings: Vec<crate::Finding>,
+    /// The instructions of illegal dual issues, by index: why. Executing
+    /// one is a fatal `encoding` finding.
+    pub illegal: std::collections::BTreeMap<usize, String>,
 }
 
 /// What a launch gives the waves of one workgroup.

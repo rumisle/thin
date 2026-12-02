@@ -115,6 +115,13 @@ impl EmuLaunchSpec {
         self.inner.notes.clone()
     }
 
+    /// The load's findings, as `thin.emu.Finding`s.
+    fn findings<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        (self.inner.findings.iter())
+            .map(|f| super::finding_object(py, f))
+            .collect()
+    }
+
     #[getter]
     fn float_mode(&self) -> u8 {
         self.inner.float_mode

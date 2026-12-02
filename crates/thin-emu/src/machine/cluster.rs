@@ -74,6 +74,9 @@ pub struct Options {
     pub max_ins: u64,
     /// Strict LDS write-write checking (equal-value writes race too).
     pub lds_strict_ww: bool,
+    /// Run an illegal dual issue as if legal (exploration): the run is
+    /// tainted (`Reports.tainted`) instead of refused.
+    pub vopd_run: bool,
 }
 
 impl Default for Options {
@@ -94,6 +97,7 @@ impl Default for Options {
             carry: Vec::new(),
             max_ins: 0,
             lds_strict_ww: false,
+            vopd_run: false,
         }
     }
 }
@@ -294,6 +298,9 @@ impl Cluster {
             let serial = self.serial;
             self.serial += 1;
             let l2 = x as usize % xcds;
+            let vopd_run = self.options.vopd_run;
+            let m = &mut self.machines[r];
+            m.vopd_run |= vopd_run;
             let m = &self.machines[r];
             let waves = match self.dispatches.get(r).and_then(|d| d.get(ranks[r].launch)) {
                 Some(d) if m.entry.is_some() => m.enter_waves(d, (x, y, z), serial, l2),
