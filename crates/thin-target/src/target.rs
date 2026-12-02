@@ -178,6 +178,21 @@ pub trait Hooks: Syntax + Send + Sync {
     fn fnuz_fp8(&self) -> bool {
         false
     }
+    /// Whether a VALU op with a 16-bit result (no op_sel) zeroes the
+    /// destination's high 16 bits rather than keeping them.
+    fn zeroes_high16(&self) -> bool {
+        false
+    }
+    /// The flat apertures `(shared base, private base)` the
+    /// `src_shared_base` / `src_private_base` operands read, each 4 GiB
+    /// long, where the target has those operands.
+    fn apertures(&self) -> Option<(u64, u64)> {
+        None
+    }
+    /// The most work-items a workgroup holds.
+    fn max_workitems(&self) -> u32 {
+        1024
+    }
 }
 
 /// What a target module supplies, from which the target is built.

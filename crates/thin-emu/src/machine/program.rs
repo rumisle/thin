@@ -2,6 +2,8 @@
 //! reader, then the target's decoding map. The emulator has no
 //! reader of its own.
 
+use std::collections::HashMap;
+
 use thin_target::{
     parse_line, read_s, CodeItem, ModValue, OperandKind, Target, Value as LineValue,
 };
@@ -174,6 +176,13 @@ fn decode(
         .then(|| m.to_owned());
     let is_wait = form.is_some_and(|f| f.is_wait()) || kind == "wait";
     let mut fields = Vec::new();
+    let sext: Vec<i128> = (parsed.operands.iter().enumerate())
+        .filter(|(_, o)| o.sext)
+        .map(|(k, _)| k as i128)
+        .collect();
+    if !sext.is_empty() {
+        fields.push(("sdwa_sext".to_owned(), Field::List(sext)));
+    }
     for (key, value) in parsed.modifiers.iter() {
         if is_wait && key == "simm16" {
             continue;
@@ -197,6 +206,38 @@ fn decode(
     })
 }
 
+/// A line's numeric label references (`1f`, `2b`) as their definitions'
+/// names, given how many of each label are defined before it.
+fn numeric_refs(text: &str, defined: &HashMap<String, usize>) -> String {
+    let refs = |t: &str| -> Option<String> {
+        let (num, dir) = t.split_at(t.len().checked_sub(1)?);
+        if num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let c = defined.get(num).copied().unwrap_or(0);
+        match dir {
+            "f" => Some(format!(".Lnum_{num}_{c}")),
+            "b" if c > 0 => Some(format!(".Lnum_{num}_{}", c - 1)),
+            _ => None,
+        }
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut token = String::new();
+    for ch in text.chars().chain(std::iter::once(' ')) {
+        if ch.is_ascii_alphanumeric() {
+            token.push(ch);
+            continue;
+        }
+        if !token.is_empty() {
+            out.push_str(&refs(&token).unwrap_or_else(|| token.clone()));
+            token.clear();
+        }
+        out.push(ch);
+    }
+    out.pop();
+    out
+}
+
 /// Reads a `.s` with `read_s(text, body = true)` and the target's decoding
 /// map.
 pub fn read_program(text: &str, target: &Target) -> Result<Program, EmuError> {
@@ -207,13 +248,23 @@ pub fn read_program(text: &str, target: &Target) -> Result<Program, EmuError> {
         user_sgprs: 2,
         ..Program::default()
     };
+    // GNU numeric local labels (`1:`, referenced `1f` / `1b`, as inline
+    // assembly writes them): the k-th definition of N is `.Lnum_N_k`; at a
+    // point after c definitions, `Nf` is the (c)-th and `Nb` the (c − 1)-th.
+    let mut defined: HashMap<String, usize> = HashMap::new();
     for item in &file.code {
         let n = program.ins.len();
         match item {
             CodeItem::Note { text, line } => program.sections.push((n, text.clone(), *line)),
             CodeItem::Label { name, line } => {
                 program.label_lines.push((n, *line));
-                let name = name.to_owned();
+                let name = if !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) {
+                    let c = defined.entry(name.to_owned()).or_insert(0);
+                    *c += 1;
+                    format!(".Lnum_{name}_{}", *c - 1)
+                } else {
+                    name.to_owned()
+                };
                 match program.labels.iter_mut().find(|(l, _)| *l == name) {
                     Some(entry) => entry.1 = n,
                     None => program.labels.push((name, n)),
@@ -226,11 +277,15 @@ pub fn read_program(text: &str, target: &Target) -> Result<Program, EmuError> {
                 line,
             } => {
                 let raw_line = raw.get(line.saturating_sub(1)).copied().unwrap_or("");
+                let text = numeric_refs(text, &defined);
                 program
                     .ins
-                    .push(decode(target, &facts, text, comment, *line, raw_line)?);
+                    .push(decode(target, &facts, &text, comment, *line, raw_line)?);
             }
         }
+    }
+    if let Some((v, _)) = file.block.get("private_segment_fixed_size") {
+        program.private_bytes = thin_target::int_value(v).unwrap_or(0) as u32;
     }
     if let Some((v, _)) = file.block.get("user_sgpr_count") {
         if let Some(n) = thin_target::int_value(v) {

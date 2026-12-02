@@ -1,0 +1,265 @@
+"""gfx950 (CDNA 4) forms of compiled kernels through thin's reader and emulator:
+LLVM's f32 division, scratch, d16_hi stores, apertures, numeric labels, the
+workgroup limit and the ALU golden cases' reference model."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+LOAD2 = """\
+\ts_load_dwordx4 s[4:7], s[0:1], 0x0
+\ts_load_dwordx2 s[8:9], s[0:1], 0x10
+\tv_lshlrev_b32_e32 v20, 2, v0
+\ts_waitcnt lgkmcnt(0)
+\tglobal_load_dword v18, v20, s[4:5]
+\tglobal_load_dword v19, v20, s[6:7]
+\ts_waitcnt vmcnt(0)
+"""
+
+# LLVM's expansion of an f32 division x / y (clang -O3, gfx950, IEEE
+# denormals), as Volta's float_ops fixture compiles it.
+FDIV = """\
+\tv_div_scale_f32 v1, s[2:3], v19, v19, v18
+\tv_div_scale_f32 v2, vcc, v18, v19, v18
+\tv_rcp_f32_e32 v3, v1
+\tv_fma_f32 v5, -v1, v3, 1.0
+\tv_fma_f32 v3, v5, v3, v3
+\tv_mul_f32_e32 v4, v2, v3
+\tv_fma_f32 v5, -v1, v4, v2
+\tv_fma_f32 v4, v5, v3, v4
+\tv_fma_f32 v5, -v1, v4, v2
+\tv_div_fmas_f32 v4, v5, v3, v4
+\tv_div_fixup_f32 v0, v4, v19, v18
+\tglobal_store_dword v20, v0, s[8:9]
+\ts_endpgm
+"""
+
+
+def _run(text, ins, nv=32, lds=0, waves=1, private=None, strict=False):
+    """Runs `text` on gfx950: `ins` are u32 arrays given as buffers whose
+    addresses fill the kernel arguments in order; returns the buffers."""
+    from thin.emu import Memory, load_kernel
+    from thin.target import targeting
+
+    if private is not None:
+        text += (
+            "\t.section .rodata\n\t.amdhsa_kernel k\n"
+            f"\t\t.amdhsa_private_segment_fixed_size {private}\n"
+            "\t\t.amdhsa_user_sgpr_count 2\n\t\t.amdhsa_user_sgpr_kernarg_segment_ptr 1\n"
+            "\t\t.amdhsa_system_sgpr_workgroup_id_x 1\n\t.end_amdhsa_kernel\n"
+        )
+    with targeting("gfx950"):
+        m = Memory()
+        bufs = []
+        for a in ins:
+            b = m.alloc(f"b{len(bufs)}", max(4 * len(a), 16))
+            b.write(0, np.asarray(a, dtype=np.uint32).tobytes())
+            bufs.append(b)
+        k = m.alloc("k", max(8 * len(bufs), 16), tagged=False)
+        k.write(0, np.array([b.base for b in bufs], dtype=np.uint64).tobytes())
+        mach = load_kernel(text, nv, 0, lds, m).configure(lds_strict_ww=strict)
+        ws = mach.run_wg(k.base, (0, 0, 0), waves)
+        got = [
+            np.frombuffer(b.data, dtype=np.uint32)[: len(a)] for b, a in zip(bufs, ins, strict=True)
+        ]
+        return got, ws
+
+
+def _f32(xs):
+    return np.asarray(xs, dtype=np.float32).view(np.uint32)
+
+
+EXPONENTS = [0, 1, 2, 20, 23, 24, 25, 100, 126, 127, 128, 150, 200, 229, 250, 253, 254, 255]
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_llvms_f32_division_is_the_ieee_quotient(seed):
+    """The guide's div_scale / div_fmas / div_fixup pseudocode, as read in
+    ext.rs, make the whole macro exact: random bits, exponents pushed to the
+    edges (denormals, near overflow, infinities and NaNs) and the specials."""
+    rng = np.random.default_rng(seed)
+    x, y = (rng.integers(0, 2**32, 64, dtype=np.uint64).astype(np.uint32) for _ in "xy")
+    if seed % 2:
+        for v in (x, y):
+            v &= 0x807FFFFF
+            v |= rng.choice(EXPONENTS, 64).astype(np.uint32) << 23
+    if seed == 0:
+        sp = _f32(
+            [
+                0.0,
+                -0.0,
+                np.inf,
+                -np.inf,
+                np.nan,
+                1e-45,
+                -1e-45,
+                1.17549435e-38,
+                3.4028235e38,
+                1.0,
+                -3.0,
+            ]
+        )
+        x[: len(sp) ** 2 // 2] = np.repeat(sp, len(sp))[: len(sp) ** 2 // 2]
+        y[: len(sp) ** 2 // 2] = np.tile(sp, len(sp))[: len(sp) ** 2 // 2]
+    out, _ = _run(LOAD2 + FDIV, [x, y, np.zeros(64, np.uint32)])
+    with np.errstate(all="ignore"):
+        q = x.view(np.float32) / y.view(np.float32)
+    got = out[2]
+    nan = np.isnan(q)
+    bad = [
+        (hex(a), hex(b), hex(g), hex(w))
+        for a, b, g, w in zip(x, y, got, q.view(np.uint32), strict=False)
+        if g != w
+    ]
+    bad = [t for t, n in zip(bad, nan[got != q.view(np.uint32)], strict=False) if not n]
+    assert not bad, bad[:5]
+    assert np.all(np.isnan(got[nan].view(np.float32)))
+
+
+SCRATCH = """\
+\tv_lshlrev_b32_e32 v1, 3, v0
+\tscratch_store_dword off, v0, off offset:4
+\tscratch_store_dword v2, v1, off
+\ts_waitcnt vmcnt(0)
+\tscratch_load_dword v3, off, off offset:4
+\tscratch_load_dword v4, v2, off
+\ts_waitcnt vmcnt(0)
+\tv_add_u32_e32 v5, v3, v4
+\ts_load_dwordx2 s[4:5], s[0:1], 0x0
+\tv_lshlrev_b32_e32 v6, 2, v0
+\ts_waitcnt lgkmcnt(0)
+\tglobal_store_dword v6, v5, s[4:5]
+\ts_endpgm
+"""
+
+
+def test_scratch_is_private_to_each_lane():
+    text = "k:\n\tv_mov_b32_e32 v2, 8\n" + SCRATCH
+    out, _ = _run(text, [np.zeros(64, np.uint32)], private=16)
+    assert list(out[0]) == [9 * i for i in range(64)]
+
+
+def test_scratch_past_the_private_segment_is_a_fault():
+    from thin.emu import EmuError
+
+    text = "k:\n\tv_mov_b32_e32 v2, 16\n" + SCRATCH
+    with pytest.raises(EmuError, match="past its 16-byte private segment"):
+        _run(text, [np.zeros(64, np.uint32)], private=16)
+    with pytest.raises(EmuError, match="no private segment"):
+        _run("k:\n\tv_mov_b32_e32 v2, 8\n" + SCRATCH, [np.zeros(64, np.uint32)], private=0)
+
+
+def test_a_scratch_load_lands_at_its_wait():
+    from thin.emu import RegisterInFlight
+
+    text = (
+        "k:\n\tscratch_store_dword off, v0, off\n\tscratch_load_dword v3, off, off\n"
+        "\tv_mov_b32_e32 v4, v3\n\ts_endpgm\n"
+    )
+    with pytest.raises(RegisterInFlight):
+        _run(text, [], private=4)
+
+
+def test_d16_hi_stores_take_the_high_half():
+    text = """\
+\ts_load_dwordx2 s[4:5], s[0:1], 0x0
+\tv_lshlrev_b32_e32 v1, 2, v0
+\tv_lshlrev_b32_e32 v2, 16, v0
+\tv_or_b32_e32 v2, 0xab, v2
+\tds_write_b16_d16_hi v1, v2 offset:2
+\tds_write_b16 v1, v2
+\ts_waitcnt lgkmcnt(0)
+\tds_read_b32 v3, v1
+\ts_waitcnt lgkmcnt(0)
+\ts_waitcnt lgkmcnt(0)
+\tv_lshlrev_b32_e32 v4, 3, v0
+\ts_waitcnt lgkmcnt(0)
+\tglobal_store_dword v4, v3, s[4:5]
+\tglobal_store_short_d16_hi v4, v2, s[4:5] offset:4
+\tglobal_store_byte_d16_hi v4, v2, s[4:5] offset:6
+\ts_endpgm
+"""
+    zeros = np.full(128, 0xEEEEEEEE, np.uint32)
+    out, _ = _run(text, [zeros], lds=256)
+    got = out[0]
+    i = np.arange(64, dtype=np.uint32)
+    assert np.array_equal(got[0::2], (i << 16) | 0xAB)
+    assert np.array_equal(got[1::2], 0xEE000000 | (i & 0xFF) << 16 | i)
+
+
+def test_src_shared_base_reads_the_aperture():
+    text = """\
+\ts_mov_b64 s[6:7], src_shared_base
+\ts_load_dwordx2 s[4:5], s[0:1], 0x0
+\tv_mov_b32_e32 v1, s7
+\tv_lshlrev_b32_e32 v2, 2, v0
+\ts_waitcnt lgkmcnt(0)
+\tglobal_store_dword v2, v1, s[4:5]
+\ts_endpgm
+"""
+    out, _ = _run(text, [np.zeros(64, np.uint32)])
+    assert set(out[0]) == {0x10000}
+
+
+def test_numeric_local_labels():
+    text = """\
+\ts_mov_b32 s3, 0
+\ts_cmp_eq_u32 s3, 0
+\ts_cbranch_scc1 1f
+\ts_mov_b32 s3, 5
+1:
+\ts_add_u32 s3, s3, 1
+\ts_cmp_lt_u32 s3, 3
+\ts_cbranch_scc1 1b
+\ts_load_dwordx2 s[4:5], s[0:1], 0x0
+\tv_mov_b32_e32 v1, s3
+\tv_lshlrev_b32_e32 v2, 2, v0
+\ts_waitcnt lgkmcnt(0)
+\tglobal_store_dword v2, v1, s[4:5]
+\ts_endpgm
+"""
+    out, _ = _run(text, [np.zeros(64, np.uint32)])
+    assert set(out[0]) == {3}
+
+
+def test_a_spaced_op_sel_list_reads():
+    from thin.emu import read_program
+    from thin.target import targeting
+
+    with targeting("gfx950"):
+        p = read_program("\tv_cvt_pk_fp8_f32 v1, v4, v2 op_sel:[0, 0, 1]\n")
+    assert p.ins[0].mods["op_sel"] == [0, 0, 1]
+
+
+@pytest.mark.parametrize(("target", "waves"), [("gfx950", 17), ("gfx1201", 33)])
+def test_a_workgroup_over_1024_work_items_is_refused(target, waves):
+    from thin.emu import Cluster, EmuError, Memory, load_kernel
+    from thin.target import targeting
+
+    with targeting(target):
+        m = Memory()
+        mach = load_kernel("\ts_endpgm\n", 4, 0, 0, m)
+        with pytest.raises(EmuError, match="holds at most 1024 work-items"):
+            mach.run_wg(0, (0, 0), waves)
+        mach.run_wg(0, (0, 0), waves - 1)
+        k = m.alloc("k", 16, tagged=False)
+        lanes = 64 if target == "gfx950" else 32
+        with pytest.raises(EmuError, match="holds at most 1024 work-items"):
+            Cluster("\ts_endpgm\n", {"wgsize": lanes * waves, "vgpr": 4}, m, [k]).run()
+
+
+def test_the_alu_golden_cases_match_the_reference_model():
+    r = subprocess.run(
+        [sys.executable, "-m", "tools.emu_cdna_reference", "--check"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr

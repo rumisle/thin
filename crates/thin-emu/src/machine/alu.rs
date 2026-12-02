@@ -576,6 +576,9 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
             .ok_or_else(|| fault(format!("{}: operand {k} missing", ins.text)))
     };
 
+    if let Some(done) = super::ext::valu(e, wv, ins, canon)? {
+        return Ok(done);
+    }
     if let Some(op) = binop_int(canon) {
         let (x, y) = (wv.vread(arg(1)?, 0)?, wv.vread(arg(2)?, 0)?);
         for l in 0..w {
@@ -1493,14 +1496,26 @@ fn src64(wv: &Wave, o: &Operand, text: &str) -> Result<([u64; MAX_W], Vec<Lane>)
     let mut v = [0u64; MAX_W];
     let mut t = zeros(w);
     match &o.base {
+        Base::Literal(c, s) if super::ext::inline_f64(*c, s).is_some() => {
+            // CDNA4 / RDNA4 inline float constants at double precision.
+            v[..w].fill(super::ext::inline_f64(*c, s).unwrap_or(0));
+        }
         Base::Literal(c, s) => {
             let hex = s.trim_start_matches('-').starts_with("0x");
+            let inline = s.parse::<i64>().is_ok_and(|k| (-16..=64).contains(&k));
             if !(s.is_empty() || hex || s.parse::<i64>().is_ok()) {
                 return Err(limit(format!(
                     "{text}: the constant {s} of a 64-bit float source is not modelled"
                 )));
             }
-            v[..w].fill(*c as i32 as i64 as u64);
+            // An inline integer is its 64-bit value; a 32-bit literal is an
+            // f64's high dword, the low one zero (CDNA4 6.2.1.1, RDNA4 the
+            // same).
+            v[..w].fill(if inline || s.is_empty() {
+                *c as i32 as i64 as u64
+            } else {
+                u64::from(*c) << 32
+            });
         }
         base => {
             let plain = Operand {
@@ -2550,7 +2565,7 @@ fn salu_inner(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, EmuError> {
             wv.swrite64(&ops[0], old)?;
             wv.scc = wv.exec64() != 0;
         }
-        _ => return Ok(false),
+        _ => return super::ext::salu(wv, ins, canon),
     }
     Ok(true)
 }

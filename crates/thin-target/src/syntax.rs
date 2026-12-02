@@ -170,6 +170,9 @@ pub struct Operand {
     pub neg: bool,
     /// Whether it has absolute value bars.
     pub abs: bool,
+    /// Whether it is written `sext(...)` (an SDWA source sign-extended
+    /// from its selected byte or word).
+    pub sext: bool,
     /// Its value.
     pub value: Option<Value>,
     /// The token as written.
@@ -186,6 +189,7 @@ impl Operand {
             count: 1,
             neg: false,
             abs: false,
+            sext: false,
             value: None,
             text: text.to_owned(),
             name: None,
@@ -260,6 +264,18 @@ fn gpr_idx(t: &str) -> Result<i128, String> {
 
 /// Parses one operand token.
 pub fn parse_operand(syntax: &dyn Syntax, token: &str) -> Result<Operand, String> {
+    if let Some(inner) = token
+        .strip_prefix("sext(")
+        .and_then(|r| r.strip_suffix(')'))
+    {
+        let mut o = parse_operand(syntax, inner)?;
+        if !matches!(o.kind, OperandKind::V | OperandKind::S) {
+            return Err(format!("`{token}`: sext takes a register"));
+        }
+        o.sext = true;
+        o.text = token.to_owned();
+        return Ok(o);
+    }
     let mut t = token;
     let mut neg = false;
     if let Some(rest) = t.strip_prefix('-') {
@@ -523,12 +539,91 @@ fn modifier_value(
     if let Some(v) = syntax.symbol(key, value) {
         return Ok(ModValue::Int(v));
     }
+    if key == "offset" && value.starts_with("swizzle(") {
+        return swizzle(value)
+            .map(ModValue::Int)
+            .ok_or_else(|| format!("{key}:{value}: not a swizzle (in `{line}`)"));
+    }
     if value.starts_with('[') {
         let inner = value.trim_start_matches('[').trim_end_matches(']');
         let items = inner.split(',').map(int_value).collect::<Option<Vec<_>>>();
         return items.map(ModValue::List).ok_or_else(refuse);
     }
     int_value(value).map(ModValue::Int).ok_or_else(refuse)
+}
+
+/// The 16-bit `ds_swizzle_b32` offset of LLVM's `swizzle(...)` macros:
+/// QUAD_PERM (offset[15] = 1, a lane select per 2 bits), the bitmask
+/// mode's BITMASK_PERM, BROADCAST, SWAP and REVERSE (and_mask [4:0],
+/// or_mask [9:5], xor_mask [14:10]), FFT (0xE000 | mask) and ROTATE
+/// (0xC000 | right << 10 | count << 5), as the CDNA4 and RDNA4 guides'
+/// DS_SWIZZLE_B32 decode them.
+fn swizzle(text: &str) -> Option<i128> {
+    let inner = text.strip_prefix("swizzle(")?.strip_suffix(')')?;
+    let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+    let n = |k: usize| parts.get(k).and_then(|p| int_value(p));
+    let bits = |and: i128, or: i128, xor: i128| Some(and | or << 5 | xor << 10);
+    match *parts.first()? {
+        "QUAD_PERM" => {
+            let lanes = (1..5).map(n).collect::<Option<Vec<_>>>()?;
+            if parts.len() != 5 || lanes.iter().any(|l| !(0..4).contains(l)) {
+                return None;
+            }
+            Some(0x8000 | lanes[0] | lanes[1] << 2 | lanes[2] << 4 | lanes[3] << 6)
+        }
+        "BITMASK_PERM" => {
+            let pat = parts.get(1)?.strip_prefix('"')?.strip_suffix('"')?;
+            if pat.len() != 5 || parts.len() != 2 {
+                return None;
+            }
+            let (mut and, mut or, mut xor) = (0, 0, 0);
+            for (i, c) in pat.chars().enumerate() {
+                let bit = 1 << (4 - i);
+                match c {
+                    '0' => {}
+                    '1' => or |= bit,
+                    'p' => and |= bit,
+                    'i' => {
+                        and |= bit;
+                        xor |= bit;
+                    }
+                    _ => return None,
+                }
+            }
+            bits(and, or, xor)
+        }
+        "BROADCAST" => {
+            let (size, lane) = (n(1)?, n(2)?);
+            if !matches!(size, 2 | 4 | 8 | 16 | 32) || !(0..size).contains(&lane) {
+                return None;
+            }
+            bits(0x1F ^ (size - 1), lane, 0)
+        }
+        "SWAP" => {
+            let size = n(1)?;
+            if !matches!(size, 1 | 2 | 4 | 8 | 16) {
+                return None;
+            }
+            bits(0x1F, 0, size)
+        }
+        "REVERSE" => {
+            let size = n(1)?;
+            if !matches!(size, 2 | 4 | 8 | 16 | 32) {
+                return None;
+            }
+            bits(0x1F, 0, size - 1)
+        }
+        "FFT" => {
+            let m = n(1)?;
+            (0..32).contains(&m).then_some(0xE000 | m)
+        }
+        "ROTATE" => {
+            let (dir, count) = (n(1)?, n(2)?);
+            ((0..2).contains(&dir) && (0..32).contains(&count))
+                .then_some(0xC000 | dir << 10 | count << 5)
+        }
+        _ => None,
+    }
 }
 
 /// Whether a token is a modifier when it starts the last piece.
@@ -564,10 +659,26 @@ pub fn parse_line(syntax: &dyn Syntax, text: &str) -> Result<Line, String> {
     for piece in init {
         line.operands.push(parse_operand(syntax, piece)?);
     }
+    let joined: Vec<String>;
     let tokens: Vec<&str> = if last.starts_with("hwreg(") {
         vec![last]
     } else {
-        last.split_whitespace().collect()
+        // A bracketed list may be written with spaces (`op_sel:[0, 0, 1]`,
+        // LLVM's printing of some VOP3 forms): one token.
+        let mut out: Vec<String> = Vec::new();
+        let mut depth = 0i32;
+        for piece in last.split_whitespace() {
+            if depth > 0 {
+                if let Some(prev) = out.last_mut() {
+                    prev.push_str(piece);
+                }
+            } else {
+                out.push(piece.to_owned());
+            }
+            depth += piece.matches('[').count() as i32 - piece.matches(']').count() as i32;
+        }
+        joined = out;
+        joined.iter().map(String::as_str).collect()
     };
     let mut rest = tokens.as_slice();
     if let Some((first, after)) = rest.split_first() {

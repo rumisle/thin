@@ -307,6 +307,7 @@ fn operand(o: &Opd, signs: (bool, bool)) -> Operand {
         count: u32::from(count),
         neg: signs.0,
         abs: signs.1,
+        sext: false,
         value,
         text,
         name,

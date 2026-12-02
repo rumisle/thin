@@ -227,12 +227,26 @@ impl Machine {
                 for l in 0..w {
                     wave.v[l] = (l + w * k) as u32;
                 }
+                wave.private_bytes = self.program.private_bytes;
                 wave.wg = wg;
                 wave.wgx = x;
                 wave.xcd = xcd;
                 wave
             })
             .collect()
+    }
+
+    /// Refuses a workgroup of more work-items than the target holds (the
+    /// launch's fault: the hardware would not dispatch it).
+    pub fn check_workgroup(&self, waves: usize) -> Result<(), EmuError> {
+        let items = waves * self.facts.w;
+        if items > self.facts.max_workitems as usize {
+            return Err(fault(format!(
+                "a workgroup of {waves} waves ({items} work-items): {} holds at most {} work-items",
+                self.facts.name, self.facts.max_workitems
+            )));
+        }
+        Ok(())
     }
 
     /// A fresh LDS for a workgroup.
@@ -554,6 +568,7 @@ impl Machine {
         wg_serial: usize,
         init: Option<Init<'_>>,
     ) -> Result<(Vec<Wave>, Lds), EmuError> {
+        self.check_workgroup(waves)?;
         let mut ws = self.make_waves(kernarg, wgid, waves, wg_serial, 0);
         if let Some(f) = init {
             for w in &mut ws {
@@ -929,7 +944,10 @@ fn semantics(
         }
     } else if canon.starts_with("ds.") {
         memops::ds(e, w, ins, canon)?
-    } else if canon.starts_with("global.") || canon.starts_with("buffer.") {
+    } else if canon.starts_with("global.")
+        || canon.starts_with("buffer.")
+        || canon.starts_with("scratch.")
+    {
         memops::vmem(e, w, ins, canon)?
     } else {
         false

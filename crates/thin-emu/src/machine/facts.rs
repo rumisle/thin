@@ -55,6 +55,12 @@ pub struct Facts {
     pub has_a: bool,
     /// Whether `fp8` / `bf8` ops use FNUZ (`e4m3fnuz` / `e5m2fnuz`).
     pub fnuz_fp8: bool,
+    /// Whether a 16-bit VALU result zeroes the destination's high half.
+    pub zeroes_high16: bool,
+    /// The flat apertures (shared base, private base), where there are.
+    pub apertures: Option<(u64, u64)>,
+    /// The most work-items a workgroup holds.
+    pub max_workitems: u32,
     /// The counter vector-memory stores count on: their own, or the
     /// loads' when one counter counts both.
     pub store_counter: usize,
@@ -200,6 +206,9 @@ impl Facts {
             ns: ns as usize,
             has_a: target.file('a').is_some(),
             fnuz_fp8: hooks.fnuz_fp8(),
+            zeroes_high16: hooks.zeroes_high16(),
+            apertures: hooks.apertures(),
+            max_workitems: hooks.max_workitems(),
             store_counter,
             waits,
             barrier,
@@ -237,6 +246,17 @@ impl Facts {
             "null" => ("null", 0, 1),
             "ttmp7" => ("ttmp7", 0, 1),
             "ttmp9" => ("ttmp9", 0, 1),
+            "src_shared_base" | "src_shared_limit" | "src_private_base" | "src_private_limit"
+                if self.apertures.is_some() =>
+            {
+                let n: &'static str = match name {
+                    "src_shared_base" => "src_shared_base",
+                    "src_shared_limit" => "src_shared_limit",
+                    "src_private_base" => "src_private_base",
+                    _ => "src_private_limit",
+                };
+                (n, 0, 2)
+            }
             _ => return None,
         })
     }

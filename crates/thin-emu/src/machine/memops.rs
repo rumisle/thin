@@ -259,6 +259,68 @@ fn global_addrs(
     Ok(out)
 }
 
+/// The memory addresses of a scratch access (CDNA4 10.5:
+/// `flat_scratch.addr + swizzle(V/SGPR_offset + inst_offset, threadID)`): each lane's private
+/// offset, the VGPR offset (none: `off`) plus the SGPR offset plus the
+/// instruction's, into its own `private_bytes` (the descriptor's
+/// `.amdhsa_private_segment_fixed_size`). The private bytes are a memory
+/// buffer per wave, allocated at its first scratch access; an offset past
+/// the segment is the program's fault.
+fn scratch_addrs(
+    e: &mut Exec<'_>,
+    w: &mut Wave,
+    ins: &Ins,
+    n: u32,
+    vaddr: usize,
+) -> Result<[u64; MAX_W], EmuError> {
+    let ops = &ins.operands;
+    let off = int_field(ins, "offset", 0) as i64;
+    let size = u64::from(w.private_bytes);
+    if size == 0 {
+        return Err(fault(format!(
+            "wave {} {}: a scratch access, with no private segment (.amdhsa_private_segment_fixed_size 0)",
+            w.wid, ins.text
+        )));
+    }
+    let is_off = |o: Option<&Operand>| {
+        o.is_none_or(|o| matches!(&o.base, Base::Reg(f, _, _) if f == "off" || f == "null"))
+    };
+    let v = if is_off(ops.get(vaddr)) {
+        None
+    } else {
+        Some(w.vread(&ops[vaddr], 0)?)
+    };
+    let s = if is_off(ops.get(2)) {
+        0
+    } else {
+        w.sread(&ops[2])? as u32
+    };
+    let base = match w.private_base {
+        Some(b) => b,
+        None => {
+            let name = format!("private wg{} wave{}", w.wg, w.wid);
+            let idx = e
+                .mem
+                .alloc(&name, size * w.w as u64, true, 0, Default::default())?;
+            let b = e.mem.bufs[idx].base;
+            w.private_base = Some(b);
+            b
+        }
+    };
+    let mut out = [0u64; MAX_W];
+    for l in 0..w.w {
+        let o = i64::from(v.as_ref().map_or(0, |v| v.v[l]).wrapping_add(s)) + off;
+        if w.exec >> l & 1 != 0 && (o < 0 || o as u64 + u64::from(n) > size) {
+            return Err(fault(format!(
+                "wave {} {}: lane {l}'s scratch offset {o} (+{n}) is past its {size}-byte private segment",
+                w.wid, ins.text
+            )));
+        }
+        out[l] = base + l as u64 * size + o.max(0) as u64;
+    }
+    Ok(out)
+}
+
 /// A buffer descriptor's (base, num_records) and the per-lane offsets.
 fn buffer_addrs(
     w: &Wave,
@@ -400,6 +462,16 @@ pub fn vmem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bo
             let addrs = global_addrs(w, ins, &ops[0], ops.get(2))?;
             store(e, w, ins, &addrs, n, None, &ops[1])?;
         }
+        // CDNA4 GLOBAL_STORE_SHORT_D16_HI / GLOBAL_STORE_BYTE_D16_HI
+        // (canon `global.store.d16.hi.b16` / `.b8`): the data from bits
+        // 31:16 (RDNA4: GLOBAL_STORE_D16_HI_B16 / _B8).
+        ["global", "store", "d16", "hi", last] | ["global", "store", last, "d16", "hi"] => {
+            let Some((n, _)) = width(last).filter(|(n, _)| *n <= 2) else {
+                return Ok(false);
+            };
+            let addrs = global_addrs(w, ins, &ops[0], ops.get(2))?;
+            store_from(e, w, ins, &addrs, n, None, &ops[1], 2)?;
+        }
         ["buffer", "store", last] => {
             let Some((n, _)) = width(last) else {
                 return Ok(false);
@@ -414,6 +486,18 @@ pub fn vmem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bo
         ["global", "atomic", rest @ ..] => {
             let op = rest.join(".");
             atomic(e, w, ins, &op)?;
+        }
+        ["scratch", op @ ("load" | "store"), last] => {
+            let Some((n, signed)) = width(last) else {
+                return Ok(false);
+            };
+            let store = *op == "store";
+            let addrs = scratch_addrs(e, w, ins, n, usize::from(!store))?;
+            if store {
+                store_from(e, w, ins, &addrs, n, None, &ops[1], 0)?;
+            } else {
+                load(e, w, ins, &addrs, n, signed, None, &ops[0])?;
+            }
         }
         ["buffer", "atomic", "pk", "add", "bf16"] => pk_add_bf16(e, w, ins)?,
         ["global", "wb"] => {
@@ -773,12 +857,44 @@ fn store(
     range: Option<(u64, [u64; MAX_W])>,
     data: &Operand,
 ) -> Result<(), EmuError> {
+    store_from(e, w, ins, addrs, n, range, data, 0)
+}
+
+/// [`store`] of the data from byte `from` of its first dword (2: a d16_hi
+/// store's bits 31:16).
+#[allow(clippy::too_many_arguments)]
+fn store_from(
+    e: &mut Exec<'_>,
+    w: &mut Wave,
+    ins: &Ins,
+    addrs: &[u64],
+    n: u32,
+    range: Option<(u64, [u64; MAX_W])>,
+    data: &Operand,
+    from: u32,
+) -> Result<(), EmuError> {
     let wn = w.w;
     let exec = w.exec;
     let dwords = n.div_ceil(4) as usize;
     let mut srcs: Vec<Src> = Vec::with_capacity(dwords);
     for d in 0..dwords {
         srcs.push(w.vread(data, d as u32)?);
+    }
+    if from > 0 {
+        let s = &mut srcs[0];
+        let t: Vec<_> = (0..wn).map(|l| s.tag(l)).collect();
+        for l in 0..wn {
+            s.v[l] >>= 8 * from;
+        }
+        if s.tagged {
+            let f = from as usize;
+            let tm = s.tags_mut();
+            for l in 0..wn {
+                let mut nt = [0; 4];
+                nt[..4 - f].copy_from_slice(&t[l][f..]);
+                tm[l] = nt;
+            }
+        }
     }
     let elem = n.min(4) as u64;
     let in_range = |l: usize, k: u64| -> bool {
@@ -1288,10 +1404,43 @@ pub fn smem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bo
     Ok(true)
 }
 
+/// The source lane of lane `i` under a `ds_swizzle_b32` offset.
+fn swizzle_lane(offset: u32, i: usize) -> usize {
+    let i = i as u32;
+    let j = if offset >= 0xE000 {
+        let mask = offset & 0x1F;
+        let mut j = (i & 0x1F).reverse_bits() >> 27;
+        j >>= mask.count_ones();
+        j |= i & mask;
+        j | (i & 0x20)
+    } else if offset >= 0xC000 {
+        let mask = offset & 0x1F;
+        let mut rotate = (offset >> 5) & 0x1F;
+        if offset >> 10 & 1 != 0 {
+            rotate = rotate.wrapping_neg();
+        }
+        let j = (i & mask) | (i.wrapping_add(rotate) & !mask);
+        // Within the lane's group of 32 (the guide's `j |= i & 0x20`).
+        (j & 0x1F) | (i & 0x20)
+    } else if offset >> 15 & 1 != 0 {
+        let k = i & 3;
+        (i & !3) + (offset >> (2 * k) & 3)
+    } else {
+        let (and, or, xor) = (offset & 0x1F, (offset >> 5) & 0x1F, (offset >> 10) & 0x1F);
+        ((((i & 0x1F) & and) | or) ^ xor) | (i & 0x20)
+    };
+    j as usize
+}
+
 /// LDS ops. `Ok(false)` when `canon` is none of them.
 #[allow(clippy::too_many_lines)]
 pub fn ds(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, EmuError> {
-    let parts: Vec<&str> = canon.split('.').collect();
+    let mut parts: Vec<&str> = canon.split('.').collect();
+    // CDNA spells the d16_hi stores `ds.store.d16.hi.b16`, RDNA4
+    // `ds.store.b16.d16.hi`: one shape.
+    if let ["ds", "store", "d16", "hi", last] = parts.as_slice() {
+        parts = vec!["ds", "store", last, "d16", "hi"];
+    }
     let ops = &ins.operands;
     let wn = w.w;
     let exec = w.exec;
@@ -1310,6 +1459,24 @@ pub fn ds(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bool
                 if exec >> s & 1 != 0 {
                     out[l] = x.v[s];
                     t[l] = x.tag(s);
+                }
+            }
+            w.vwrite(&ops[0], 0, &out, x.tagged.then_some(t.as_slice()), exec)?;
+            w.seq[2] += 1;
+        }
+        // CDNA4 / RDNA4 DS_SWIZZLE_B32: lanes exchange data within groups
+        // of 32 (FFT, rotate, the 4-lane full mode and the 32-lane bitmask
+        // mode, as the guide's pseudocode); a lane reading an inactive one
+        // gets 0. No LDS byte is touched; it counts on the DS counter.
+        ["ds", "swizzle", "b32"] => {
+            let x = w.vread(&ops[1], 0)?;
+            let mut out = [0u32; MAX_W];
+            let mut t = vec![[0; 4]; wn];
+            for l in 0..wn {
+                let j = swizzle_lane(off as u32, l);
+                if j < wn && exec >> j & 1 != 0 {
+                    out[l] = x.v[j];
+                    t[l] = x.tag(j);
                 }
             }
             w.vwrite(&ops[0], 0, &out, x.tagged.then_some(t.as_slice()), exec)?;
