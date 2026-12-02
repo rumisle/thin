@@ -833,3 +833,37 @@ fn scratch_stores_and_loads_each_lanes_private_memory() {
     .unwrap();
     assert_eq!(x, (100..132).collect::<Vec<u32>>());
 }
+
+#[test]
+fn load_tr_b128_transposes_eight_lane_groups() {
+    // Lane s's eight 16-bit elements are s << 8 | k at x[16 s ..]; after
+    // the load lane l's dword d holds element l % 8 of lanes
+    // 8 (l / 8) + 2d (low half) and + 1 (high half).
+    let x = run_ipc(
+        "v_lshlrev_b32 v1, 8, v0\nv_lshlrev_b32 v20, 4, v0\n\
+         v_or_b32 v2, v1, 0x10000\nv_or_b32 v3, v1, 0x30002\n\
+         v_or_b32 v4, v1, 0x50004\nv_or_b32 v5, v1, 0x70006\n\
+         v_lshl_or_b32 v2, v0, 24, v2\nv_lshl_or_b32 v3, v0, 24, v3\n\
+         v_lshl_or_b32 v4, v0, 24, v4\nv_lshl_or_b32 v5, v0, 24, v5\n\
+         global_store_b128 v20, v[2:5], s[4:5]\ns_wait_storecnt 0\n\
+         v_mov_b32 v21, s4\nv_mov_b32 v22, s5\n\
+         v_add_co_u32 v21, vcc_lo, v21, v20\nv_add_co_ci_u32_e64 v22, null, 0, v22, vcc_lo\n\
+         global_load_tr_b128 v[10:13], v[21:22], off\ns_wait_loadcnt 0\n\
+         global_store_b128 v20, v[10:13], s[4:5] offset:512",
+        256,
+        false,
+    )
+    .unwrap();
+    let elem = |s: u32, k: u32| s << 8 | k;
+    for l in 0..32u32 {
+        for d in 0..4u32 {
+            let s = 8 * (l / 8) + 2 * d;
+            let want = elem(s, l % 8) | elem(s + 1, l % 8) << 16;
+            assert_eq!(
+                x[128 + 4 * l as usize + d as usize],
+                want,
+                "lane {l} dword {d}"
+            );
+        }
+    }
+}

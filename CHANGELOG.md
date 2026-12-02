@@ -29,6 +29,9 @@ versioning; before 1.0 a breaking release raises the minor version.
 - gfx1201: scratch loads and stores (`scratch_load_*` / `scratch_store_*`,
   a VGPR or `off` plus an SGPR or `off` plus the offset) encode, decode
   and run in the emulator against each lane's private memory.
+  `global_load_tr_b128` runs too (wave32): an 8×8 transpose of 16-bit
+  elements in each group of eight lanes, every lane loaded whatever EXEC
+  holds, as measured.
 
 - Emulator, gfx1201: fixes found by running hardware-captured probe
   kernels through the code-object loader (1.37 million cases, every one

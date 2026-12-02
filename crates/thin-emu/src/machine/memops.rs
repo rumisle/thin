@@ -508,6 +508,7 @@ pub fn vmem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bo
             let addrs = global_addrs(w, ins, &ops[0], ops.get(1))?;
             load_lds(e, w, ins, &addrs, n, signed, None)?;
         }
+        ["global", "load", "tr", "b128"] => load_tr_b128(e, w, ins)?,
         ["global", "load", last] => {
             let Some((n, signed)) = width(last) else {
                 return Ok(false);
@@ -797,6 +798,53 @@ fn load(
     e.reports.stats.vmem_load_bytes += count * u64::from(n);
     e.vm_issue(w, false, Vec::new());
     Ok(())
+}
+
+/// RDNA4 GLOBAL_LOAD_TR_B128 (wave32): each lane's 16 bytes, eight 16-bit
+/// elements, transposed within each group of eight lanes: element k of
+/// lane 8g + j goes to lane 8g + k, dword j / 2, half j % 2 (measured on
+/// gfx1201). The hardware ignores EXEC (measured: every lane loads and
+/// is written, EXEC 0 included; the guide calls a partial EXEC undefined).
+fn load_tr_b128(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins) -> Result<(), EmuError> {
+    if w.w != 32 {
+        return Err(limit(format!("{}: wave64 is not modelled", ins.text)));
+    }
+    let ops = &ins.operands;
+    let saved = w.exec;
+    w.exec = 0xFFFF_FFFF;
+    let r = (|| {
+        let addrs = global_addrs(w, ins, &ops[1], ops.get(2))?;
+        load(e, w, ins, &addrs, 16, false, None, &ops[0])?;
+        let src: Vec<Src> = (0..4)
+            .map(|d| w.vread(&ops[0], d))
+            .collect::<Result<_, _>>()?;
+        let tagged = src.iter().any(|s| s.tagged);
+        for d in 0..4usize {
+            let mut out = [0u32; MAX_W];
+            let mut t = vec![[0 as Tag; 4]; 32];
+            for (l, o) in out.iter_mut().enumerate().take(32) {
+                let j = l % 8;
+                for h in 0..2 {
+                    let s = 8 * (l / 8) + 2 * d + h;
+                    let half = (src[j / 2].v[s] >> (16 * (j % 2))) & 0xFFFF;
+                    *o |= half << (16 * h);
+                    let st = src[j / 2].tag(s);
+                    t[l][2 * h] = st[2 * (j % 2)];
+                    t[l][2 * h + 1] = st[2 * (j % 2) + 1];
+                }
+            }
+            w.vwrite(
+                &ops[0],
+                d as u32,
+                &out,
+                tagged.then_some(t.as_slice()),
+                0xFFFF_FFFF,
+            )?;
+        }
+        Ok(())
+    })();
+    w.exec = saved;
+    r
 }
 
 /// A VMEM-to-LDS DMA (`buffer_load_* ... lds` or `global_load_lds_*`):
