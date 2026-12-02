@@ -165,6 +165,11 @@ fn cdna4_new_instructions_and_vop3px2_match_llvm_mc_byte_for_byte() {
         "v_smfmac_f32_32x32x64_bf8_fp8 a[0:15], v[0:3], v[4:11], v12",
         "v_smfmac_i32_16x16x128_i8 a[0:3], v[0:3], v[4:11], v12",
         "v_smfmac_i32_32x32x64_i8 a[0:15], v[0:3], v[4:11], v12",
+        // 32-bit literals of 64-bit operands (CDNA4 6.2.1.1), as compilers emit them
+        "s_mov_b64 s[20:21], 0x200",
+        "s_and_b64 s[4:5], s[6:7], 0xffff0000",
+        "v_mov_b64_e32 v[2:3], 0x7fffffff",
+        "v_cvt_f32_f64_e32 v1, 0x7ff80000",
         // New VALU: bitop3, permlane_swap, scalef32, cvt, dot2_bf16, min/max3, prng, ashr_pk
         "v_bitop3_b32 v0, v1, v2, s4 bitop3:0xa8",
         "v_bitop3_b32 v0, v1, v2, v3 bitop3:17",

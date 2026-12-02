@@ -4,6 +4,7 @@ mod code_object;
 pub(crate) mod decoder;
 mod encoder;
 pub(crate) mod hazards;
+pub mod vopd;
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::OnceLock;
@@ -21,11 +22,13 @@ use thin_target::Row;
 pub const NAME: &str = "gfx1201";
 
 /// The scalar source-space names: (name, number, dwords).
-pub static SPECIALS: [(&str, u32, u32); 13] = [
+pub static SPECIALS: [(&str, u32, u32); 15] = [
     ("vcc", 106, 2),
     ("vcc_lo", 106, 1),
     ("vcc_hi", 107, 1),
+    ("ttmp6", 114, 1),
     ("ttmp7", 115, 1),
+    ("ttmp8", 116, 1),
     ("ttmp9", 117, 1),
     ("null", 124, 1),
     ("m0", 125, 1),
@@ -720,6 +723,11 @@ mod tests {
             ),
             ("v_add_f32 v1, v1, v2", "01050206"),
             ("s_endpgm", "0000b0bf"),
+            // Cache maintenance, as llvm-mc encodes it.
+            ("global_inv scope:SCOPE_SE", "7cc00aee0000040000000000"),
+            ("global_wb scope:SCOPE_DEV", "7c000bee0000080000000000"),
+            ("global_wbinv scope:SCOPE_SYS", "7cc013ee00000c0000000000"),
+            ("global_inv", "7cc00aee0000000000000000"),
         ];
         for (line, hex) in lines {
             let Ok(Encoded::Bytes(bytes)) = target().hooks().encode(line) else {
@@ -727,6 +735,10 @@ mod tests {
             };
             let got: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
             assert_eq!(got, hex, "{line}");
+            let back = crate::decode(NAME, &bytes).unwrap_or_else(|e| panic!("{line}: {e}"));
+            if line.starts_with("global_inv") || line.starts_with("global_wb") {
+                assert_eq!(back[0].to_string(), line, "{line} decodes back");
+            }
         }
     }
 

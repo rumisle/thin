@@ -321,6 +321,69 @@ fn fp8_op_sel_round_trips() {
     }
 }
 
+/// permlane's OPSEL is two flags, `op_sel:[fi, bound_ctrl]`.
+#[test]
+fn permlane_op_sel_round_trips() {
+    agree_with_llvm_mc(&[
+        (
+            "v_permlanex16_b32 v3, v3, s5, s6 op_sel:[1,0]",
+            "03085cd6030b1800",
+        ),
+        (
+            "v_permlane16_b32 v3, v4, s5, s6 op_sel:[0,1]",
+            "03105bd6040b1800",
+        ),
+        (
+            "v_permlane16_b32 v3, v4, s5, s6 op_sel:[1,1]",
+            "03185bd6040b1800",
+        ),
+    ]);
+    let hooks = get(T).unwrap().hooks();
+    assert!(hooks
+        .encode("v_permlane16_b32 v3, v4, s5, s6 op_sel:[1,0,0,0]")
+        .is_err());
+}
+
+/// An unused VOP3 source field holding 128 (the inline constant 0, as
+/// LLVM's code generator writes it): the decoder refuses it (it would not
+/// re-encode as it was); `as_written` gives the bytes thin writes.
+#[test]
+fn an_unused_vop3_source_of_128_is_written_0() {
+    let ours = [0x00, 0x00, 0x44, 0xd4, 0x08, 0x05, 0x02, 0x00];
+    let theirs = [0x00, 0x00, 0x44, 0xd4, 0x08, 0x05, 0x02, 0x02];
+    let e = decode(T, &theirs).unwrap_err();
+    let fixed = thin_targets::as_written(T, &e).expect("only src2 differs");
+    assert_eq!(fixed, ours);
+    // A used source keeps its value: 128 there is the constant 0.
+    let used = decode(T, &[0x01, 0x00, 0x13, 0xd6, 0x02, 0x07, 0x02, 0x02]).unwrap();
+    assert!(used[0].to_string().ends_with(", 0"), "{}", used[0]);
+    // A field other than an unused source is not touched.
+    let other = [0x00, 0x00, 0x44, 0xd4, 0x08, 0x05, 0x02, 0x04];
+    let e = decode(T, &other).unwrap_err();
+    assert_eq!(thin_targets::as_written(T, &e), None);
+}
+
+/// A literal holding an inline constant's value (a linker's resolved
+/// `rel32@hi` of 0): thin writes the inline constant, four bytes shorter.
+#[test]
+fn a_literal_with_an_inline_value_is_written_inline() {
+    // s_add_co_ci_u32 s5, s5, 0x0 with the 0 as a literal (ld.lld's output
+    // for `table@rel32@hi+12`), then as thin writes it.
+    let theirs = [0x05, 0xff, 0x05, 0x82, 0x00, 0x00, 0x00, 0x00];
+    let e = decode(T, &theirs).unwrap_err();
+    let fixed = thin_targets::as_written(T, &e).expect("an inline value");
+    let line = |l: &str| match get(T).unwrap().hooks().encode(l) {
+        Ok(Encoded::Bytes(b)) => b,
+        other => panic!("{l}: {other:?}"),
+    };
+    assert_eq!(fixed, line("s_add_co_ci_u32 s5, s5, 0"));
+    // 1.0 as a literal of a VALU op.
+    let theirs = [0xff, 0x04, 0x02, 0x10, 0x00, 0x00, 0x80, 0x3f];
+    let e = decode(T, &theirs).unwrap_err();
+    let fixed = thin_targets::as_written(T, &e).expect("an inline float");
+    assert_eq!(fixed, line("v_mul_f32_e32 v1, 1.0, v2"));
+}
+
 /// Sign modifiers on VOP3 float sources, the moves and the select (RDNA4
 /// ISA guide).
 #[test]

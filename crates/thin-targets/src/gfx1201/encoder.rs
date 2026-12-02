@@ -619,12 +619,22 @@ fn vop3_operands(word: &mut Word<'_>, present: &[&OpOperand], operands: &[Operan
 /// with FP8 and BF8 Conversions"), each with the OPSEL bits it reads: the
 /// packs write DST[31:16] with OPSEL[3]; the unpacks read SRC0[31:16] with
 /// OPSEL[0].
-pub(super) const OPSEL_OPS: [(&str, u32); 4] = [
+pub(super) const OPSEL_OPS: [(&str, u32); 6] = [
     ("v_cvt_pk_fp8_f32", 0b1000),
     ("v_cvt_pk_bf8_f32", 0b1000),
     ("v_cvt_pk_f32_fp8_e64", 0b0001),
     ("v_cvt_pk_f32_bf8_e64", 0b0001),
+    ("v_permlane16_b32", 0b0011),
+    ("v_permlanex16_b32", 0b0011),
 ];
+
+/// The ops whose OPSEL is not a half select but two flags, written
+/// `op_sel:[fi, bound_ctrl]` (LLVM's spelling): OPSEL[0] is FI (read
+/// inactive source lanes), OPSEL[1] BOUND_CTRL (an inactive source lane
+/// gives 0).
+pub(super) fn opsel_flags(name: &str) -> bool {
+    matches!(name, "v_permlane16_b32" | "v_permlanex16_b32")
+}
 
 /// The OPSEL bits an op takes, none for most.
 pub(super) fn opsel_bits(name: &str) -> u32 {
@@ -645,7 +655,11 @@ fn vop3_opsel(word: &mut Word<'_>, op: &Op, name: &str, line: &Line) -> Refusal 
     let Some(given) = line.modifiers.take("op_sel") else {
         return Ok(());
     };
-    let nsrc = fields(op, &["src0", "src1", "src2"]).len();
+    let nsrc = if opsel_flags(name) {
+        1
+    } else {
+        fields(op, &["src0", "src1", "src2"]).len()
+    };
     let ModValue::List(bits) = given else {
         return Err(format!("op_sel: a list of {} bits", nsrc + 1));
     };
@@ -653,7 +667,11 @@ fn vop3_opsel(word: &mut Word<'_>, op: &Op, name: &str, line: &Line) -> Refusal 
         return Err(format!("op_sel: a list of {} bits", nsrc + 1));
     }
     let value = bits.iter().enumerate().fold(0u32, |v, (j, b)| {
-        let bit = if j == nsrc { 3 } else { j };
+        let bit = if j == nsrc && !opsel_flags(name) {
+            3
+        } else {
+            j
+        };
         v | (*b as u32) << bit
     });
     if value & !allowed != 0 {
@@ -913,6 +931,15 @@ fn dpp(t: &Gfx1201, mnemonic: &str, line: &Line) -> Result<Vec<u8>, String> {
 fn global(word: &mut Word<'_>, op: &Op, mnemonic: &str, line: &Line) -> Refusal {
     let (dst, data) = (op.operand("vdst"), op.operand("vsrc"));
     let ops = &line.operands;
+    // Cache maintenance (`global_inv`, `global_wb`, `global_wbinv`): no
+    // operands, SADDR null, the scope its one field (as llvm-mc writes it).
+    if dst.is_none() && data.is_none() {
+        if !ops.is_empty() {
+            return Err(format!("{mnemonic} takes no operands"));
+        }
+        word.put("saddr", u64::from(NULL_CODE))?;
+        return cache(word, mnemonic, line, None);
+    }
     let (d, addr, v, saddr) = match (dst, data, ops.as_slice()) {
         (Some(_), Some(_), [d, a, v, s]) => (Some(d), a, Some(v), s),
         // A non-returning atomic: the returning form's operands less vdst.

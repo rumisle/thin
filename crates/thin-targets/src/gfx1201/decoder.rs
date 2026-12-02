@@ -19,8 +19,8 @@ use std::sync::OnceLock;
 use thin_target::Error;
 
 use super::encoder::{
-    dwords, opsel_bits, packed_rules, signs_of, soffset_code, BUFFER_OFFSET_MAX, INLINE_FLOATS,
-    LITERAL_CLASSES, SPELLED_OTHERWISE, UNTYPED_FORMAT, VCC_LO,
+    dwords, opsel_bits, opsel_flags, packed_rules, signs_of, soffset_code, BUFFER_OFFSET_MAX,
+    INLINE_FLOATS, LITERAL_CLASSES, SPELLED_OTHERWISE, UNTYPED_FORMAT, VCC_LO,
 };
 use super::{data, Data, DEPCTR, DEPCTR_NONE, HWREG, SCOPE, SPECIALS, TH_BYPASS, TH_SYMBOLS};
 use crate::decode::{label, Decode, DecodeError, Instruction, MVal, Opd, Why};
@@ -1067,13 +1067,18 @@ impl Cx<'_, '_> {
             );
             return Err(self.err(Why::Field, Some("opsel"), what));
         }
-        let nsrc = [SRC0, SRC1, SRC2]
-            .iter()
-            .filter(|&&f| self.info.opd[f].is_some())
-            .count();
+        let flags = opsel_flags(self.info.mnemonic);
+        let nsrc = if flags {
+            1
+        } else {
+            [SRC0, SRC1, SRC2]
+                .iter()
+                .filter(|&&f| self.info.opd[f].is_some())
+                .count()
+        };
         let mut items = [0u8; 4];
         for (j, item) in items.iter_mut().enumerate().take(nsrc + 1) {
-            let bit = if j == nsrc { 3 } else { j };
+            let bit = if j == nsrc && !flags { 3 } else { j };
             *item = (v >> bit & 1) as u8;
         }
         self.ins.modify("op_sel", MVal::List(items, nsrc as u8 + 1));
@@ -1257,11 +1262,17 @@ impl Cx<'_, '_> {
             dst = false;
         }
         if !dst && !data {
-            return Err(self.err(
-                Why::Form,
-                None,
-                "neither a load nor a store: no vdst or vsrc".into(),
-            ));
+            // Cache maintenance (`global_inv`, `global_wb`, `global_wbinv`):
+            // SADDR null, no address, no offset; the scope its one field.
+            let (saddr, vaddr, offset) = (self.take(SADDR), self.take(VADDR), self.take(IOFFSET));
+            if saddr != NULL || vaddr != 0 || offset != 0 {
+                return Err(self.err(
+                    Why::Field,
+                    None,
+                    "a cache-maintenance op with an address".into(),
+                ));
+            }
+            return self.cache(None);
         }
         if dst {
             let d = self.register(VDST, true)?;
@@ -1781,4 +1792,57 @@ pub(crate) fn physical_form(i: &Instruction) -> Result<&'static thin_target::For
             Box::leak(Box::new(form))
         });
     Ok(*form)
+}
+
+/// The bytes thin writes for a refused instruction, when all that kept it
+/// from decoding is a choice of encoding that changes nothing:
+///
+/// - an unused VOP3 source (SRC1 [49:41], SRC2 [58:50]) holding 128, the
+///   inline constant 0, which LLVM's code generator writes where its
+///   assembler and thin write 0;
+/// - a 32-bit literal holding a value an inline constant has (a linker's
+///   resolved `rel32@hi` of 0, say): thin writes the inline constant, four
+///   bytes shorter.
+///
+/// Such bytes do not re-encode as they were, so the decoder itself refuses
+/// them; a loader of foreign code may read them this way (keeping the
+/// instruction's own size for its addresses).
+pub(crate) fn as_written(e: &DecodeError) -> Option<Vec<u8>> {
+    let field = e.field?;
+    let bytes = |bits: u128, n: usize| bits.to_le_bytes()[..n].to_vec();
+    if e.why == Why::Field && e.class.starts_with("VOP3") {
+        let at = match field {
+            "src1" => 41,
+            "src2" => 50,
+            _ => return None,
+        };
+        let m = 0x1FFu128 << at;
+        return ((e.bits & m) >> at == 128).then(|| bytes(e.bits & !m, usize::from(e.len)));
+    }
+    if e.why != Why::Operand || !e.detail.ends_with(": thin writes it inline") {
+        return None;
+    }
+    let d = decoder().ok()?;
+    let class = d.classes.iter().find(|c| c.name == e.class)?;
+    let n = usize::from(class.bytes);
+    if usize::from(e.len) < n + 4 {
+        return None;
+    }
+    let l = (e.bits >> (8 * n)) as u32;
+    let code = if l <= 64 {
+        128 + l
+    } else if let Some(i) = INLINE_FLOATS.iter().position(|x| x.to_bits() == l) {
+        240 + i as u32
+    } else if l == 0x3E22_F983 {
+        248
+    } else {
+        return None;
+    };
+    let mut word = e.bits & ((1u128 << (8 * n)) - 1);
+    for (f, s) in class.slots.iter().enumerate() {
+        if class.srcs >> f & 1 == 1 && s.bits > 0 && get(word, *s) == 255 {
+            word = (word & !mask(*s)) | u128::from(code) << s.lo;
+        }
+    }
+    Some(bytes(word, n))
 }

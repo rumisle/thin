@@ -866,16 +866,14 @@ impl Cx<'_, '_> {
     fn literal(&mut self, f: usize, o: Opnd, width: u32) -> R<Opd> {
         let l = self.literal.expect("a 255 source reads the literal");
         let refuse = |cx: &Self, what: String| Err(cx.err(Why::Operand, Some(NAMES[f]), what));
-        if !o.wide || width != 1 {
-            return refuse(
-                self,
-                format!("literal 0x{l:x}: literals are 32-bit operands only"),
-            );
+        if !(o.wide && width == 1 || (o.b64_fmt || o.f64_fmt) && width == 2) {
+            return refuse(self, format!("literal 0x{l:x}: no literal in this operand"));
         }
+        // A 64-bit operand's literal is 32 bits (CDNA4 6.2.1.1); inline f32
+        // constants are inline only for 32-bit operands.
         if l <= 64
             || (-16..0).contains(&(l as i32))
-            || INLINE_FLOATS.iter().any(|x| x.to_bits() == l)
-            || l == INV_2PI
+            || (width == 1 && (INLINE_FLOATS.iter().any(|x| x.to_bits() == l) || l == INV_2PI))
         {
             return refuse(self, format!("literal 0x{l:x}: thin writes it inline"));
         }

@@ -320,18 +320,24 @@ fn constant(
                     return Ok(248);
                 }
             }
-            if !allow_literal || !wide || width != 1 {
+            let wide64 = (b64_fmt || f64_fmt) && width == 2;
+            if !allow_literal || !(wide && width == 1 || wide64) {
                 return Err(format!("`{text}`: only an inline constant here"));
             }
             if !(-(1i128 << 31)..(1i128 << 32)).contains(v) {
                 return Err(format!("`{text}`: does not fit 32 bits"));
             }
             let bits = *v as u32;
-            if let Some(i) = INLINE_FLOATS.iter().position(|f| f.to_bits() == bits) {
-                return Ok(240 + i as u32);
-            }
-            if bits == INV_2PI {
-                return Ok(248);
+            // A 64-bit operand's literal is 32 bits too (CDNA4 6.2.1.1: an
+            // f64's high dword, an integer zero- or sign-extended); inline
+            // f32 constants are no f64 constants, so only width 1 maps them.
+            if width == 1 {
+                if let Some(i) = INLINE_FLOATS.iter().position(|f| f.to_bits() == bits) {
+                    return Ok(240 + i as u32);
+                }
+                if bits == INV_2PI {
+                    return Ok(248);
+                }
             }
             word.literal(bits)?;
             Ok(255)

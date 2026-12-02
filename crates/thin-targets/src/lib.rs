@@ -36,6 +36,7 @@ pub static MACHINES: [Machine; 3] = [
 mod cdna;
 pub mod decode;
 mod gfx1201;
+pub use gfx1201::vopd;
 mod gfx942;
 mod gfx950;
 mod tables;
@@ -102,6 +103,24 @@ pub fn physical_form(
         gfx950::NAME => gfx950::physical_form(instruction),
         _ => get(name).map(|_| unreachable!("registered target has physical forms")),
     }
+}
+
+/// A dual-issue (VOPD) instruction at `at` on a target that has them, as
+/// its two operations; none when the target has no VOPD or the bytes are
+/// not one.
+pub fn dual(name: &str, bytes: &[u8], at: usize) -> Option<Result<vopd::Vopd, String>> {
+    (name == gfx1201::NAME && vopd::is_vopd(bytes, at)).then(|| vopd::decode(bytes, at))
+}
+
+/// The bytes thin writes for an instruction the decoder refused, when the
+/// target knows the difference changes nothing (on gfx1201: an unused VOP3
+/// source holding the inline 0 rather than 0; a literal holding an inline
+/// constant's value). For loaders of code thin did not write; the decoder
+/// stays strict. The bytes may be shorter than the instruction.
+pub fn as_written(name: &str, e: &decode::DecodeError) -> Option<Vec<u8>> {
+    (name == gfx1201::NAME)
+        .then(|| gfx1201::decoder::as_written(e))
+        .flatten()
 }
 
 /// The decoder of the target of that name, built on first use and shared.
