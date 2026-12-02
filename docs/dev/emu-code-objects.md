@@ -1,6 +1,6 @@
 # Design: running code objects on the emulator
 
-Status: **revision 2, for re-review**; nothing below is implemented yet. Branch `emu-codeobject`.
+Status: **accepted** (revision 2 with the re-review's N1–N8 folded in); implementation in progress. Branch `emu-codeobject`.
 
 Revision 2 folds in the review of revision 1 and four additions: hazard
 checks on loaded code, VOPD legality, a cross-check of the gfx1201 hazard
@@ -27,6 +27,16 @@ to the section that answers it.
 | Low items | target handle, granulated VGPRs, lane linearisation, unenabled-id warning, test-only text entry (4, 5.4, 6.6, 7.1) |
 | Additions | hazard check on loaded code, VOPD legality, hazard-rule cross-check (9); global races in two steps (12) |
 | Plan order | memory first; capture differential and GPU bundle right after the loader; step 3 split (16) |
+| Re-review N1 preload block alignment | aligned `s_load` pieces; 256-byte offset shift in listing and golden data; in step 5a's acceptance (6.4, 16) |
+| N2 WGP mode, scalar loads in base race mode | `global_inv` of scope ≥ SE required on gfx1201 WGP mode; SMEM reads in the shadow (12.1) |
+| N3 "not in the table is refused" | every descriptor bit tabled or refused; metadata keys by allow-list, unknown ones a non-fatal finding (5.5) |
+| N4 whole-`.text` decode | strict for what is reachable from the entry, lazy elsewhere (5.3) |
+| N5 argument tiling | in bounds, non-overlapping, naturally aligned, padding poison (6.2) |
+| N6 hazard check on foreign code | "not checked" where the model has no entry; zero findings on LLVM code is step 6's gate (9.1, 16) |
+| N7 VOPD rules | pinned by a differential test against LLVM; thin's own VOPDs must pass (9.2) |
+| N8 DRF-SC classification | an unclassifiable access is `unsupported`, never treated as plain (12.2) |
+| TTMP8 / TTMP6 | dispatchIndex = packet address [24:0]; TTMP6 poison (5.4) |
+| Open points | settled as the re-review recommends (8, 9.1, 9.2, 12.1, 17) |
 
 ## 1. Goal
 
@@ -142,10 +152,14 @@ thin's own assembler and writer into an image first).
   `R_AMDGPU_ABS64`, `R_AMDGPU_ABS32*`) are applied against the load base and
   the image's own symbols. A relocation against an undefined symbol, or of a
   type not listed, refuses the load (`unsupported`, naming it).
-- **Code.** `.text` is decoded whole: every function symbol and every
-  instruction reachable from the kernel's entry, so calls (`s_swappc_b64`) to
-  device functions outside the kernel's symbol range run. The per-kernel range
-  is kept for diagnostics only.
+- **Code.** Decoding is strict for everything reachable from the kernel's
+  entry (branches and direct calls, transitively), so calls (`s_swappc_b64`)
+  to device functions outside the kernel's symbol range run. Other functions
+  of `.text` are decoded lazily: an undecodable instruction in unreachable
+  code is an informational census entry, and executing an undecoded or
+  load-time-unreachable target (an indirect jump) is an `unsupported` finding
+  at that point. A multi-kernel library object is never refused because of
+  another kernel. The per-kernel range is kept for diagnostics only.
 - **Globals.** `CodeObject.global(name)` reads and writes a data symbol
   (the `hipMemcpyToSymbol` equivalent) before a launch; values persist
   across launches of the same loaded image, as on a device.
@@ -159,8 +173,8 @@ Instructions are decoded by the target's decoder with their image offsets;
 branch and call targets become labels; the shared reader builds a `Program`
 with byte layout. No `llvm-objdump`.
 
-- A refused decode is a load error (offset, bytes, why) — a loader bug or a
-  real gap, never "coverage".
+- A refused decode on reachable code is a load error (offset, bytes, why) —
+  a loader bug or a real gap, never "coverage".
 - **Decoder coverage rule**, enforced by a test: every instruction in the
   emulator's golden data encodes (thin's encoder, or `llvm-mc` in the golden
   generator where the encoder refuses), decodes, prints and reads back to
@@ -203,7 +217,9 @@ skips id SGPRs with architected SGPRs):
 3. **no workgroup-id SGPRs**; `TTMP9` = X;
    `TTMP7` = {Z[15:0], Y[15:0]} when Y or Z is enabled, poisoned otherwise;
    `TTMP8` = {DebugMark = 0, GridYZvalid, waveIDinGroup[4:0],
-   dispatchIndex[24:0]} (LLVM reads the wave id from bits 29:25);
+   dispatchIndex[24:0]}, the dispatch index being the dispatch packet's
+   address bits [24:0] (LLVM reads the wave id from bits 29:25); `TTMP6`
+   poisoned;
 4. `v0` packed as above.
 
 This ends today's SGPR write of workgroup ids on gfx1201 — a behaviour change
@@ -251,7 +267,17 @@ private segment size.
 | `dynamic_shared_pointer` | LDS offset assigned after static LDS with `.pointee_align` | | |
 | `WG_RR_EN`, `FWD_PROGRESS`, `GLG_EN`, `INST_PREF_SIZE`, `MEM_ORDERED` | | | yes |
 | `WGP_MODE` | the scope model's L0 sharing for workgroup-scope acquires (documented assumption: WGP mode on gfx1201) | | |
-| anything not in this table | | refused, naming the bits | |
+| always-present descriptor fields: `GRANULATED_WAVEFRONT_SGPR_COUNT`, `PRIORITY`, rsrc2 bits 13–14, `kernel_code_entry_byte_offset` | entry offset used; the rest recorded | `GRANULATED_LDS_SIZE` ≠ 0 | yes |
+| any other **descriptor bit** | | refused, naming the bits | |
+
+**Metadata keys** are read against an explicit allow-list of known keys, each
+marked modelled or informational (`.sgpr_spill_count`, `.vgpr_spill_count`,
+`.agpr_count`, `.kernarg_segment_align`, `.language*`, `.workgroup_size_hint`,
+`.vec_type_hint`, `.device_enqueue_symbol`, `.uses_dynamic_stack`; per
+argument `.type_name`, `.access`, `.actual_access`, `.is_const`,
+`.is_restrict`, `.is_volatile`, `.pointee_align`, `.address_space`, …). An
+unknown key is a non-fatal finding, not a refusal; only the fields named
+"refused" above refuse a load.
 
 ### 5.6 Arguments and the kernarg segment
 
@@ -315,7 +341,7 @@ checks, refusing a mismatch:
 | `wgsize` | `.max_flat_workgroup_size` |
 | `wgy` | `ENABLE_SGPR_WORKGROUP_ID_Y` |
 | preload dwords | `KERNARG_PRELOAD_SPEC_LENGTH` |
-| args' offsets and sizes | they tile within the kernarg size (metadata has one blob) |
+| args' offsets and sizes | each in bounds of the kernarg size, pairwise non-overlapping, naturally aligned (metadata has one blob); padding is poison |
 
 Argument kinds (`ptr` / `i32` / `u32` / `u64` / `f32`), ranks arrays, divisor
 triples and owned buffers have no metadata counterpart this round; they come
@@ -332,9 +358,14 @@ metron's emulated runs follow through the emulated device.
 
 ### 6.4 Preload compatibility block (CDNA)
 
-thin's CDNA writer, for `preload > 0`, emits first: `s_load` of the preload
+thin's CDNA writer, for `preload > 0`, emits first: loads of the preload
 dwords from the kernarg pointer into their SGPRs, `s_waitcnt lgkmcnt(0)`,
-`s_branch` to byte 256, and padding to 256 bytes; the body follows. With
+`s_branch` to byte 256, and padding to 256 bytes; the body follows. The
+preload SGPRs start at `s2`, and `s_load_dwordx2/x4/x8/x16` need aligned
+destinations, so the loads are split as LLVM's prologue splits them
+(`s_load_dword` / `x2` / `x4` … at aligned destinations, never a naive
+`s_load_dwordx4 s[2:5]`). The block shifts every body offset by 256: the
+listing map and the regenerated golden data account for it. With
 firmware that preloads, execution starts at byte 256 with the SGPRs already
 set; without it, the block loads them. **Effect on real hardware today:** no
 thin kernel on hardware is affected — preload appears only in golden-test
@@ -417,11 +448,12 @@ set `kind` and `detail`; the step loop fills `site` once.
 |---|---|---|
 | `unsupported` | `EmuLimit`; load refusals; sentinel or poisoned runtime-field access | yes |
 | `launch` | launch checks (7.1); preload block warning (non-fatal) | yes / no |
-| `encoding` | VOPD legality (9.2) | no (reported before running) |
+| `encoding` | VOPD legality (9.2): reported at load | no at load; **yes when the illegal instruction executes** |
 | `hazard` | static hazard check (9.1); dynamic check, when on | no |
 | `out_of_bounds` | past a buffer, unmapped, read-only segment, LDS / scratch past size | yes |
 | `lds_race` | as today | yes |
-| `global_race` | 12; today's stale reads served | yes in HB mode, else no |
+| `global_race` | 12: a definite race (no happens-before edge possible), or a race under HB | yes |
+| `global_race_unverified` | 12.1: a cross-workgroup conflict base mode cannot decide ("needs happens-before"), collapsed per instruction pair; today's stale reads served | no |
 | `missing_wait` | `RegisterInFlight`, counter misuse | yes |
 | `uninitialized_read` | poison used where it matters | yes for thin's kernels; non-fatal for external code objects until the false-positive rate on the whole-kernel bundle is measured |
 | `deadlock` | no progress, barrier mismatch | yes |
@@ -453,7 +485,17 @@ checks waits. For a loaded code object:
    `missing_wait` finding, statically.
 
 A function lift cannot rebuild (unknown indirect call, unresolved transfer)
-gets an `unsupported` "not checked" finding — never "hazard-free".
+gets an `unsupported` "not checked" finding — never "hazard-free". The same
+honesty rule holds per instruction: thin's hazard tables were written for the
+instructions thin emits, so an instruction the target's model has no entry
+for (common in LLVM output: MFMA, transcendental and DPP hazards on
+gfx942/gfx950) is "not checked" at that instruction, never a silent pass.
+
+**Oracle and gate.** LLVM inserts its own `s_nop` / `s_delay_alu` /
+`s_wait_alu`, so on the whole-kernel bundle (14.2) and the gfx950 sample the
+expected result is **zero `hazard` findings on LLVM-compiled code**. Each
+finding is either an LLVM bug (worth reporting) or a thin rule error (into the
+9.3 table). This free differential test is step 6's gate.
 **Dynamic check**: the same rules run per wave on the executed trace in the
 emulator (states from the instructions as they issue, real EXEC), which
 catches hazards on paths the static join merges conservatively and confirms
@@ -463,8 +505,11 @@ recent instructions (wait-state windows are a few instructions), beside the
 32 or 64 lane operations of emulating the instruction itself. That is to be
 measured, not assumed: on implementation, the overhead is measured on several
 large kernels (whole-kernel bundle, thin's GEMMs) and recorded here; the
-check is **on by default if the overhead is below about 10 %**, opt-in
-(`checks={"hazards": "dynamic"}`) otherwise.
+check is **on by default if the overhead is below about 10–15 %**, opt-in
+(`checks={"hazards": "dynamic"}`) otherwise. Whatever the default, it is
+always on in the hunt driver's schedules, for the functions or instructions
+the static check marked "not checked" (restricted to them), in the
+whole-kernel bundle runs and in a CI sample of thin's own kernels.
 
 ### 9.2 VOPD legality (gfx1201)
 
@@ -484,8 +529,15 @@ not function if these rules are broken"), each an `encoding` finding:
   and EXEC as data count as one SGPR; `V_CNDMASK_B32`'s VCC counts as one;
 - no DPP; wave32 only.
 
-The emulator also refuses to execute an illegal VOPD (`unsupported`, since
-hardware behaviour is undefined) unless `checks` asks to run it anyway.
+The rules match LLVM (`VOPD_VGPR_BANK_MASKS = {1, 3, 3, 1}`: destination
+parity, src0/src1 by VGPR % 4, src2 parity) and are pinned by a differential
+test against `llvm-mc` / LLVM's operand-legality check; every VOPD thin's own
+scheduler emits must pass. An illegal VOPD is a kernel bug, not an emulator
+limit: an `encoding` finding, non-fatal at load (a kernel whose illegal VOPD
+sits on a path not taken still runs) and **fatal when it executes**, since
+hardware "does not function correctly" and continuing would invent
+semantics. `checks={"vopd": "run"}` executes it as if legal, for exploration,
+and marks the run tainted.
 
 ### 9.3 Cross-check of thin's gfx1201 hazard rules
 
@@ -562,17 +614,37 @@ a lazily paged per-byte shadow (pages created on first access, as for tags).
 
 Per global byte: the last writer (workgroup, wave, epoch, instruction,
 whether atomic) and a reader summary since that write (one reader identity
-plus "more than one" flag per workgroup scope). Within one workgroup, two
-accesses are ordered when a barrier lies between them **and** the earlier
-access had completed before it: a store's store counter (`s_wait_storecnt` /
-`vmcnt` on CDNA), a load's load counter, waited before the barrier. Between
-different workgroups nothing orders accesses in this mode (except kernel
-boundaries). Reported: cross-wave and cross-workgroup write-write and
-read-write conflicts on plain accesses; atomic-atomic pairs never; equal-value
-writes pass by default and are reported in strict mode, as for LDS. Since
-cross-workgroup synchronization through atomics is not modelled here, base
-mode reports cross-workgroup conflicts as non-fatal findings; it is the cheap
-first step and the inside-a-workgroup check.
+plus "more than one" flag per workgroup scope). Scalar loads of global memory
+(`s_load`, `s_buffer_load`) are plain reads in the shadow: the scalar cache is
+not coherent with vector stores, so a cross-wave scalar read needs its own
+invalidate (a classic bug class).
+
+**Inside a workgroup**, a later access is ordered after an earlier one of
+another wave when a barrier lies between them **and** the earlier access had
+completed before it (a store's store counter, `s_wait_storecnt` / `vmcnt` on
+CDNA; a load's load counter; waited before the barrier) **and**, for a read on
+gfx1201 in WGP mode (which thin writes, 5.5), the reading wave executed a
+`global_inv` of scope ≥ SE after the barrier: the waves of one workgroup can
+sit on the two CUs of a WGP, each with its own L0 (AMDGPUUsage, GFX12
+workgroup-scope acquire). CU mode (`WGP_MODE = 0`) does not need it. A scalar
+read likewise needs the scalar-cache invalidate.
+
+**Across workgroups** nothing orders accesses in base mode except kernel and
+rank boundaries, so conflicts are split by certainty with one cheap flag per
+wave epoch ("has issued a release- or acquire-capable operation since the
+epoch began": an atomic or fence sequence of scope ≥ agent):
+
+- if the writer issued no release-capable operation after its access and the
+  other side no acquire-capable operation before its own, no happens-before
+  edge can exist in any interleaving: a **definite race**, a fatal
+  `global_race` even in base mode (this catches unsynchronised overlapping
+  writes from different workgroups: tiling and bounds bugs);
+- otherwise it is undecided ("needs happens-before"): a non-fatal
+  `global_race_unverified`, collapsed per instruction pair, so flag-based
+  communication (thin.lib's cross-workgroup code) does not flood the report.
+
+Atomic-atomic pairs are never reported; equal-value writes pass by default
+and are reported in strict mode, as for LDS.
 
 ### 12.2 Scoped happens-before
 
@@ -597,7 +669,11 @@ Every plain access is checked against the shadow: a conflicting access not
 ordered by happens-before is a fatal `global_race` (reporting both
 instructions and the missing edge — e.g. "the flag read at 0x1c0 is not an
 acquire at agent scope"). Atomics are synchronization accesses outside the
-data set.
+data set. The DRF-SC argument below holds only as far as every access is
+classified: vector and scalar loads and stores, LDS-DMA writes, scratch
+(private, never shared) and FLAT accesses routed to LDS each have their
+class; an access the classifier cannot place is an `unsupported`
+"unclassified access" finding, never treated as plain.
 
 The mapping from instruction bits to (kind, scope) comes from the formal
 gfx1201 memory model's trusted core and its LLVM GFX12 table instantiation;
@@ -717,12 +793,12 @@ over `launch`.
 | 2 | Cluster on `LaunchSpec`, 3-D, `grid_items`, launch checks, runtime structures, sentinels; Python `CodeObject` / `launch` | medium | per-feature assembly kernels written here |
 | 3 | 14.1 capture driver and fixes; 14.2 bundle (ABI dump first) handed to the GPU machine | medium (mismatch volume unknown) | the fixes' golden cases |
 | 4 | Structured findings (8) | low | one minimal kernel per category; message text unchanged |
-| 5a | thin kernels through their code object; manifest cross-checks (6.2); CDNA preload block (6.4) | medium (every emulate path) | whole suite unchanged; preload golden programs, both firmware modes |
-| 6 | Static checks: VOPD (9.2), hazards on loaded code (9.1) static and dynamic, hazard-rule cross-check and fixes (9.3) | medium (lift refusals on shipped code; rule differences) | rule cases; the cross-check table; dynamic-check overhead measured on large kernels, default set by the 10 % rule |
+| 5a | thin kernels through their code object; manifest cross-checks (6.2); CDNA preload block (6.4) | medium (every emulate path) | whole suite unchanged; **acceptance: the preload block uses aligned loads (N1), offsets shifted in listing and golden data, every preload golden program run in both firmware modes** |
+| 6 | Static checks: VOPD (9.2, LLVM differential), hazards on loaded code (9.1) static and dynamic, hazard-rule cross-check and fixes (9.3) | medium (lift refusals on shipped code; rule differences) | **gate: zero `hazard` findings on LLVM-compiled code (bundle, gfx950 sample)**; the cross-check table; dynamic-check overhead measured, default by the 10–15 % rule |
 | 7 | Float mode (10) after the MODE probe results | medium-high (many ops) | oracle cases, probe results |
 | 8 | Same-address rule and report mode (11) | low | b8–b128, global and DS, overlap |
-| 9 | Global races, base (12.1) | low-medium | minimal racy / ordered pairs; thin.lib's cross-workgroup code |
-| 10 | Global races, scoped HB (12.2) | high (mapping, clocks, cost) | litmus-style kernels from the memory model's casebook shapes (written here); thin.lib's xwg/comm code race-free |
+| 9 | Global races, base (12.1) with the WGP-mode and scalar-load rules and the definite / unverified split | low-medium | minimal racy / ordered pairs; thin.lib's cross-workgroup code gives no definite race |
+| 10 | Global races, scoped HB (12.2) — started only after 9 has landed and been used | high (mapping, clocks, cost) | litmus-style kernels from the memory model's casebook shapes (written here); thin.lib's xwg/comm code race-free |
 | 11 | Hunt driver with negative controls (15) | low | detection rate |
 | later | 5b: real `.args`, cooperative launch fix, store format bump, `Kernel.spec` (6.5) | high | separate step |
 
@@ -739,11 +815,12 @@ does); grid in workgroups with optional `grid_items`; preload firmware mode
 default with a no-firmware mode; test-only text entry through the real entry
 builder; WMMA/MFMA keep measured models subject to the MODE probes.
 
-Open, for re-review:
+Settled in re-review:
 
-1. Base global-race mode reports cross-workgroup conflicts as non-fatal;
-   only HB makes them fatal. Acceptable, or should base mode skip them?
-2. An illegal VOPD: refuse to execute by default (proposed), or execute
-   with the finding?
-3. (Settled) The dynamic hazard check is default-on if its measured
-   overhead is below about 10 %, opt-in otherwise; the numbers go in 9.1.
+1. Base mode: definite cross-workgroup races are fatal; undecided ones are
+   the non-fatal `global_race_unverified` (12.1).
+2. Illegal VOPD: `encoding`, non-fatal at load, fatal when executed;
+   `checks={"vopd": "run"}` runs it and taints the run (9.2).
+3. Dynamic hazard check: default-on below about 10–15 % measured overhead,
+   opt-in otherwise; always on in the hunt driver, for "not checked" code,
+   in the bundle runs and a CI sample (9.1).
