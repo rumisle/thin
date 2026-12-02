@@ -249,6 +249,55 @@ pub fn salu(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, EmuError> {
         // (ANDN1: ~S0 & EXEC, ANDN2: S0 & ~EXEC, ORN1: ~S0 | EXEC, ORN2:
         // S0 | ~EXEC, NAND / NOR / XNOR / XOR); D = saveexec; SCC = EXEC !=
         // 0. S_ANDN1_WREXEC_B64 / S_ANDN2_WREXEC_B64: D = the new EXEC.
+        // RDNA4 S_<op>_SAVEEXEC / _WREXEC with the NOT0 / NOT1 spellings
+        // (NOT1 inverts EXEC, the second operand: AND_NOT1 = S0 & ~EXEC,
+        // CDNA's ANDN2), either width.
+        c if (c.contains(".not0.") || c.contains(".not1."))
+            && (c.contains(".saveexec.") || c.contains(".wrexec.")) =>
+        {
+            let x = if c.ends_with("b64") {
+                r64(wv, 1)?
+            } else {
+                r32(wv, 1)? as u64
+            };
+            let old = wv.exec64();
+            let new = match c
+                .split(".saveexec")
+                .next()
+                .unwrap_or("")
+                .split(".wrexec")
+                .next()
+            {
+                Some("s.and.not0") => !x & old,
+                Some("s.and.not1") => x & !old,
+                Some("s.or.not0") => !x | old,
+                Some("s.or.not1") => x | !old,
+                _ => return Ok(false),
+            };
+            let new = if c.ends_with("b32") {
+                new & 0xFFFF_FFFF
+            } else {
+                new
+            };
+            if c.ends_with("b32") {
+                wv.exec = new & wv.all();
+            } else {
+                wv.set_exec64(new);
+            }
+            let now = wv.exec64();
+            let now = if c.ends_with("b32") {
+                now & 0xFFFF_FFFF
+            } else {
+                now
+            };
+            let d = if c.contains(".wrexec.") { now } else { old };
+            if c.ends_with("b32") {
+                wv.swrite(&ops[0], d & 0xFFFF_FFFF)?;
+            } else {
+                wv.swrite64(&ops[0], d)?;
+            }
+            wv.scc = now != 0;
+        }
         c if c.ends_with(".saveexec.b64") || c.ends_with(".wrexec.b64") => {
             let op = c
                 .trim_start_matches("s.")
@@ -883,6 +932,24 @@ pub fn valu(
     let ops = &ins.operands;
     let mut out = [0u32; MAX_W];
     let rd = |wv: &Wave, k: usize| -> Result<Src, EmuError> { wv.vread(arg(ins, k)?, 0) };
+    // RDNA4 V_S_{EXP,LOG,RCP,RSQ,SQRT}_{F32,F16}: the VALU transcendental
+    // of one scalar value into an SGPR (the vector op's result; an F16
+    // result to the low half, the rest 0).
+    if let Some(rest) = canon.strip_prefix("v.s.") {
+        refuse_mods(ins, &["clamp", "omod", "op_sel"])?;
+        let x = wv.sread(arg(ins, 1)?)? as u32;
+        let v = if let Some(op) = rest.strip_suffix(".f32") {
+            super::alu::unary_f32(op, x)
+        } else {
+            rest.strip_suffix(".f16")
+                .map(|op| super::alu::trans16_value(op, x & 0xFFFF))
+        };
+        let Some(v) = v else {
+            return Ok(Some(false));
+        };
+        wv.swrite(&ops[0], u64::from(v))?;
+        return Ok(Some(true));
+    }
     if let Some(base) = canon.strip_suffix(".sdwa") {
         return sdwa(e, wv, ins, base).map(Some);
     }
@@ -890,6 +957,12 @@ pub fn valu(
     let tri: Option<fn(u32, u32, u32) -> u32> = match canon {
         // CDNA4 V_OR3_B32: S0 | S1 | S2.
         "v.or3.b32" => Some(|x, y, z| x | y | z),
+        // RDNA4 V_MINMAX_* = max(min(S0, S1), S2), V_MAXMIN_* =
+        // min(max(S0, S1), S2) (measured on gfx1201: the min first).
+        "v.minmax.i32" => Some(|x, y, z| (x as i32).min(y as i32).max(z as i32) as u32),
+        "v.maxmin.i32" => Some(|x, y, z| (x as i32).max(y as i32).min(z as i32) as u32),
+        "v.minmax.u32" => Some(|x, y, z| x.min(y).max(z)),
+        "v.maxmin.u32" => Some(|x, y, z| x.max(y).min(z)),
         // RDNA4 V_XOR3_B32: S0 ^ S1 ^ S2.
         "v.xor3.b32" => Some(|x, y, z| x ^ y ^ z),
         // CDNA4 V_XAD_U32: (S0 ^ S1) + S2.
@@ -1187,13 +1260,25 @@ pub fn valu(
             }
             write64(wv, &ops[0], &r, exec)?;
         }
-        "v.max.f64" | "v.min.f64" => {
+        // RDNA4 spells them V_MAX_NUM_F64 / V_MIN_NUM_F64.
+        "v.max.f64" | "v.min.f64" | "v.max.num.f64" | "v.min.num.f64" => {
             refuse_mods(ins, &["clamp", "omod"])?;
             let x = rd64(wv, arg(ins, 1)?, Wide::F64, &ins.text)?;
             let y = rd64(wv, arg(ins, 2)?, Wide::F64, &ins.text)?;
             let mut r = [0u64; MAX_W];
             for l in 0..w {
-                r[l] = minmax64(x[l], y[l], canon == "v.max.f64");
+                let max = canon.starts_with("v.max");
+                r[l] = if canon.contains(".num.") {
+                    // maximumNumber / minimumNumber: a NaN operand, quiet
+                    // or signaling, gives the other (measured on gfx1201).
+                    match (num::is_nan64(x[l]), num::is_nan64(y[l])) {
+                        (true, false) => y[l],
+                        (false, true) => x[l],
+                        _ => minmax64(x[l], y[l], max),
+                    }
+                } else {
+                    minmax64(x[l], y[l], max)
+                };
             }
             write64(wv, &ops[0], &r, exec)?;
         }

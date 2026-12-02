@@ -595,6 +595,13 @@ pub fn vmem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bo
                 load(e, w, ins, &addrs, n, signed, None, &ops[0])?;
             }
         }
+        ["flat", "store", "d16", "hi", last] | ["flat", "store", last, "d16", "hi"] => {
+            let Some((n, _)) = width(last).filter(|(n, _)| *n <= 2) else {
+                return Ok(false);
+            };
+            let (addrs, _) = flat_addrs(e, w, ins, &ops[0], n)?;
+            store_from(e, w, ins, &addrs, n, None, &ops[1], 2)?;
+        }
         ["flat", "atomic", rest @ ..] => {
             let vaddr = if ops.len() == 3 { &ops[1] } else { &ops[0] };
             let (_, ap) = flat_addrs(e, w, ins, vaddr, 4)?;
@@ -613,7 +620,9 @@ pub fn vmem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bo
             });
             atomic(e, w, &g, &rest.join("."))?;
         }
-        ["buffer", "atomic", "pk", "add", "bf16"] => pk_add_bf16(e, w, ins)?,
+        ["buffer", "atomic", "pk", "add", "bf16"] => buffer_float_add(e, w, ins, FloatAdd::PkBf16)?,
+        ["buffer", "atomic", "pk", "add", "f16"] => buffer_float_add(e, w, ins, FloatAdd::PkF16)?,
+        ["buffer", "atomic", "add", "f32"] => buffer_float_add(e, w, ins, FloatAdd::F32)?,
         // A write-back reaches the L2 from the rule's code; it counts as
         // a store where the rule says so. An invalidate likewise, as a
         // load; global_wbinv is the two.
@@ -1308,7 +1317,21 @@ fn atomic(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, op: &str) -> Result<(), Emu
     Ok(())
 }
 
-fn pk_add_bf16(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins) -> Result<(), EmuError> {
+/// The float adds of the buffer atomics.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FloatAdd {
+    PkBf16,
+    PkF16,
+    F32,
+}
+
+#[allow(clippy::too_many_lines)]
+fn buffer_float_add(
+    e: &mut Exec<'_>,
+    w: &mut Wave,
+    ins: &Ins,
+    kind: FloatAdd,
+) -> Result<(), EmuError> {
     let wn = w.w;
     let exec = w.exec;
     let ops = &ins.operands;
@@ -1391,6 +1414,27 @@ fn pk_add_bf16(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins) -> Result<(), EmuError
             }
             for l in &lane_ids {
                 let off = lanes[*l].map_or(0, |x| x.1) as usize;
+                if kind == FloatAdd::F32 {
+                    let mt: Vec<Tag> = (0..4)
+                        .map(|k| e.mem.bufs[b].tags.get((off + k) as u64))
+                        .collect();
+                    let mut c = TagCtx {
+                        tables: e.tables,
+                        sum_mode: e.sum_mode,
+                    };
+                    let r = rules::float(
+                        &mut c,
+                        &[[mt[0], mt[1], mt[2], mt[3]]],
+                        &[x.tag(*l)],
+                        false,
+                        true,
+                    )
+                    .map_err(tag_error)?;
+                    for k in 0..4 {
+                        e.mem.bufs[b].tags.set((off + k) as u64, r[0][k]);
+                    }
+                    continue;
+                }
                 for h in 0..2 {
                     let mt = [
                         e.mem.bufs[b].tags.get((off + 2 * h) as u64),
@@ -1419,7 +1463,22 @@ fn pk_add_bf16(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins) -> Result<(), EmuError
             let buf = &mut e.mem.bufs[b];
             let cur = u32::from_le_bytes(buf.data[off..off + 4].try_into().unwrap_or([0; 4]));
             let mut new = 0u32;
+            if kind == FloatAdd::F32 {
+                // The f32 add, NaN as the VALU's (the data's, then
+                // memory's, quieted).
+                new = super::numbers::nan32(f32_of(x.v[*l]) + f32_of(cur), &[x.v[*l], cur]);
+            }
             for h in 0..2 {
+                if kind == FloatAdd::F32 {
+                    break;
+                }
+                if kind == FloatAdd::PkF16 {
+                    let (ah, ch) = ((cur >> (16 * h)) & 0xFFFF, (x.v[*l] >> (16 * h)) & 0xFFFF);
+                    let (a, c) = (super::numbers::f16_value(ah), super::numbers::f16_value(ch));
+                    let v = super::numbers::nan16(super::numbers::f16_one(a + c), &[ch, ah]);
+                    new |= v << (16 * h);
+                    continue;
+                }
                 let (ah, ch) = ((cur >> (16 * h)) & 0xFFFF, (x.v[*l] >> (16 * h)) & 0xFFFF);
                 let r = f32_of(ah << 16) + f32_of(ch << 16);
                 // A NaN (measured on gfx1201): the data's, then memory's,
@@ -1563,9 +1622,7 @@ pub fn smem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bo
             let Base::Reg(f, r, _) = &ops[0].base else {
                 return Err(fault(format!("scalar dest {}", ops[0].spelling())));
             };
-            if f != "s" {
-                return Err(fault(format!("scalar dest {}", ops[0].spelling())));
-            }
+            let (f, r) = (f.clone(), *r);
             for d in 0..(n / 4) as usize {
                 let v = u32::from_le_bytes([
                     data[4 * d],
@@ -1573,9 +1630,19 @@ pub fn smem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bo
                     data[4 * d + 2],
                     data[4 * d + 3],
                 ]);
-                let i = *r as usize + d;
-                if i < w.s.len() {
-                    w.s[i] = v;
+                if f == "s" {
+                    let i = r as usize + d;
+                    if i < w.s.len() {
+                        w.s[i] = v;
+                    }
+                } else {
+                    // A named destination (vcc, its halves): dword by dword.
+                    let one = Operand {
+                        base: Base::Reg(f.clone(), r + d as u32, 1),
+                        neg: false,
+                        abs: false,
+                    };
+                    w.swrite(&one, u64::from(v))?;
                 }
             }
         }

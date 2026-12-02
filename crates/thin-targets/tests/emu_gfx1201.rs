@@ -590,3 +590,155 @@ fn a_wave32_vcc_pair_is_vcc_lo_and_vcc_hi() {
     );
     assert_eq!(x[0], 3);
 }
+
+/// v8's lane-0 value after `line` on v2..v4 = `a`.
+fn vop(line: &str, a: [u32; 3], old8: u32) -> u32 {
+    run(&format!(
+        "v_mov_b32 v2, {:#x}\nv_mov_b32 v3, {:#x}\nv_mov_b32 v4, {:#x}\n\
+         v_mov_b32 v8, {old8:#x}\n{line}\nglobal_store_b32 v9, v8, s[4:5]",
+        a[0], a[1], a[2]
+    ))[0]
+}
+
+#[test]
+fn minmax_takes_the_min_first() {
+    // V_MINMAX_* = max(min(S0, S1), S2), V_MAXMIN_* the other way.
+    let a = [0xacbc_7fef, 0xd0e0_fed5, 0x6ee7_8eb0];
+    assert_eq!(vop("v_minmax_i32 v8, v2, v3, v4", a, 0), 0x6ee7_8eb0);
+    assert_eq!(vop("v_maxmin_i32 v8, v2, v3, v4", a, 0), 0xd0e0_fed5);
+    assert_eq!(vop("v_maxmin_u32 v8, v2, v3, v4", a, 0), 0x6ee7_8eb0);
+    assert_eq!(vop("v_minmax_u32 v8, v2, v3, v4", a, 0), 0xacbc_7fef);
+    let f = [0x09be_1582, 0x3151_d9de, 0xd152_7735];
+    assert_eq!(vop("v_minmax_num_f32 v8, v2, v3, v4", f, 0), 0x09be_1582);
+    assert_eq!(vop("v_maxmin_num_f32 v8, v2, v3, v4", f, 0), 0xd152_7735);
+}
+
+#[test]
+fn min_num_f64_drops_a_signaling_nan() {
+    let x = run("v_mov_b32 v2, 0xa97a3a28\nv_mov_b32 v3, 0x10bc04ef\n\
+         v_mov_b32 v4, 0x6765cb58\nv_mov_b32 v5, 0xfff11c32\n\
+         v_min_num_f64 v[2:3], v[2:3], v[4:5]\nglobal_store_b32 v9, v3, s[4:5]");
+    assert_eq!(x[0], 0x10bc_04ef);
+}
+
+#[test]
+fn vop3_clamp_saturates_integer_subtraction() {
+    let sub = |a, b| vop("v_sub_nc_u32_e64 v8, v2, v3 clamp", [a, b, 0], 0);
+    assert_eq!(sub(0x656e_3789, 0x6c32_d4eb), 0);
+    assert_eq!(sub(0x27ee_62d4, 0x192d_4bb7), 0x0ec1_171d);
+}
+
+#[test]
+fn fma_mixlo_rounds_to_the_low_half() {
+    let line = "v_fma_mixlo_f16 v8, v2, v3, v4 op_sel:[0,1,0] op_sel_hi:[0,1,0]";
+    // 2^-7 · 2048 (f16, the high half) + a tiny f32: 16 = 0x4c00.
+    let a = [0x3c00_0000, 0x6800_8000, 0x8001_8000];
+    assert_eq!(vop(line, a, 0xdead_0002), 0xdead_4c00);
+    // Out of range: -∞.
+    let a = [0xc067_980c, 0xeaa9_c79b, 0xfc6c_c4b1];
+    assert_eq!(vop(line, a, 0x6cd0_d127), 0x6cd0_fc00);
+}
+
+#[test]
+fn fma_mix_neg_negates_the_source() {
+    let line = "v_fma_mix_f32 v8, -v2, v3, v4 op_sel:[0,1,0] op_sel_hi:[0,1,0]";
+    // -(1/128) · 2048 + tiny = -16.
+    let a = [0x3c00_0000, 0x6800_8000, 0x8001_8000];
+    assert_eq!(vop(line, a, 0), 0xc180_0000);
+}
+
+#[test]
+fn pk_shifts_pick_halves_by_op_sel() {
+    let line = "v_pk_lshlrev_b16 v8, v2, v3 op_sel_hi:[0,1]";
+    assert_eq!(vop(line, [0x2b61_632e, 0x46cd_a481, 0], 0), 0x4000_4000);
+    assert_eq!(vop(line, [0x6fca_75a1, 0x7fd8_d685, 0], 0), 0xffb0_ad0a);
+}
+
+#[test]
+fn mul_dx9_zero_gives_zero_for_a_zero_source() {
+    let line = "v_mul_dx9_zero_f32 v8, v2, v3";
+    assert_eq!(vop(line, [0x8000_0000, 0x7f80_0000, 0], 0), 0);
+    assert_eq!(vop(line, [0x7fc0_0000, 0, 0], 0), 0);
+    assert_eq!(vop(line, [0x4000_0000, 0x4040_0000, 0], 0), 0x40c0_0000);
+}
+
+#[test]
+fn sixteen_bit_conversions_keep_the_high_half() {
+    // -2.5 (f16 0xc100) to i16: -2, the high half kept.
+    assert_eq!(
+        vop("v_cvt_i16_f16 v8, v2", [0xc100, 0, 0], 0x1234_0000),
+        0x1234_fffe
+    );
+    assert_eq!(vop("v_cvt_u16_f16 v8, v2", [0xfc00, 0, 0], 0), 0);
+    assert_eq!(
+        vop("v_cvt_f16_i16 v8, v2", [0xfffe, 0, 0], 0x5678_0000),
+        0x5678_c000
+    );
+}
+
+#[test]
+fn scalar_transcendentals_write_an_sgpr() {
+    assert_eq!(
+        scalar("s_mov_b32 s12, 0x0c393a10\nv_s_rcp_f32 s20, s12"),
+        0x72b0_e84e
+    );
+}
+
+#[test]
+fn a_scalar_load_writes_vcc_halves() {
+    // The kernarg's first dword (x's address, low half) into vcc_hi.
+    let x = run("s_load_b32 vcc_hi, s[0:1], 0x0\ns_wait_kmcnt 0\n\
+         s_mov_b32 s6, vcc_hi\ns_sub_co_u32 s20, s6, s4\nv_mov_b32 v1, s20\n\
+         global_store_b32 v9, v1, s[4:5]");
+    assert_eq!(x[0], 0);
+}
+
+#[test]
+fn buffer_float_atomics_add_in_memory() {
+    let add = |op: &str, mem: u32, data: u32| {
+        run(&format!(
+            "v_mov_b32 v1, {mem:#x}\nv_mov_b32 v3, 0\nglobal_store_b32 v3, v1, s[4:5]\n\
+             s_wait_storecnt 0\n\
+             s_mov_b32 s12, s4\ns_and_b32 s13, s5, 0xffff\ns_mov_b32 s14, 4\n\
+             s_mov_b32 s15, 0x30020000\nv_mov_b32 v2, {data:#x}\n\
+             s_mov_b32 exec_lo, 1\n{op} v2, v3, s[12:15], null offen\ns_wait_storecnt 0"
+        ))[0]
+    };
+    // 1.5 + 2.25 = 3.75.
+    assert_eq!(
+        add("buffer_atomic_add_f32", 0x3fc0_0000, 0x4010_0000),
+        0x4070_0000
+    );
+    // Per half: 1 + 1 = 2, 0.5 + -0.5 = +0.
+    assert_eq!(
+        add("buffer_atomic_pk_add_f16", 0x3800_3c00, 0xb800_3c00),
+        0x0000_4000
+    );
+}
+
+#[test]
+fn not_saveexec_inverts_one_side() {
+    // EXEC = 0xff; S0 = 0xf0f: not0 gives ~S0 & EXEC, not1 S0 & ~EXEC; the
+    // destination is the old EXEC.
+    let run_op = |op: &str| {
+        scalar(&format!(
+            "s_mov_b32 exec_lo, 0xff\ns_mov_b32 s12, 0xf0f\n{op} s13, s12\n\
+             s_mov_b32 s20, exec_lo\ns_mov_b32 exec_lo, -1\ns_lshl_b32 s13, s13, 16\n\
+             s_or_b32 s20, s20, s13"
+        ))
+    };
+    assert_eq!(run_op("s_and_not0_saveexec_b32"), 0x00ff_00f0);
+    assert_eq!(run_op("s_and_not1_saveexec_b32"), 0x00ff_0f00);
+}
+
+#[test]
+fn sixteen_bit_integer_ops_keep_the_high_half() {
+    assert_eq!(
+        vop("v_add_nc_u16 v8, v2, v3", [0xffff, 0x0002, 0], 0xabcd_0000),
+        0xabcd_0001
+    );
+    assert_eq!(
+        vop("v_ashrrev_i16 v8, v2, v3", [1, 0x8000, 0], 0x1111_0000),
+        0x1111_c000
+    );
+}

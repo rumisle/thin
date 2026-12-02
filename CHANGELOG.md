@@ -5,6 +5,23 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator, gfx1201: more instructions, each checked against hardware
+  captures (1.5 million cases, all that run matching):
+  `s_and/or_not0/not1_saveexec` and `_wrexec`, `s_icache_inv`,
+  `s_sendmsg` MSG_DEALLOC_VGPRS (other messages are refused), `s_load_*`
+  into vcc and its halves, `v_s_exp/log/rcp/rsq/sqrt_f32/_f16`, the 16-bit
+  integer ops (`v_add/sub_nc_u16/i16`, `v_mul_lo_u16`, `v_min/max_u16/i16`,
+  `v_lshrrev_b16`, `v_ashrrev_i16`), `v_pk_lshlrev/lshrrev_b16`,
+  `v_pk_ashrrev_i16`, `v_cvt_f16_i16/u16` and `v_cvt_i16/u16_f16`,
+  `v_minmax_*` / `v_maxmin_*` (the hardware's order: MINMAX takes the min
+  first), `v_max/min_num_f64` (a signaling NaN gives the other operand),
+  `v_mul_dx9_zero_f32`, `v_fma_mixlo_f16` / `v_fma_mixhi_f16`,
+  `flat_store_d16_hi_b16`, `buffer_atomic_add_f32` and
+  `buffer_atomic_pk_add_f16`, and VOP3 `clamp` on the 32-bit integer adds
+  and subtracts (saturating).
+- gfx1201 encoder and decoder: VOP3 `clamp` on the ops that take it, and
+  the MIX ops' source signs (`-v2`, `|v2|`, held in NEG and NEG_HI).
+
 - Emulator, gfx1201: fixes found by running hardware-captured probe
   kernels through the code-object loader (1.37 million cases, every one
   that runs now matching): `s_cmp_*_f32` / `_f16` compare as IEEE floats

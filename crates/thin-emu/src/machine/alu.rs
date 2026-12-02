@@ -513,6 +513,20 @@ fn shipped_salu(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, EmuError>
     Ok(true)
 }
 
+/// The 32-bit integer adds and subtracts under VOP3 CLMP: the result
+/// saturated to the type's range (RDNA4 ISA guide "clamp"; measured on
+/// gfx1201 for V_SUB_NC_U32: an unsigned borrow gives 0).
+fn clamped_int(name: &str) -> Option<fn(u32, u32) -> u32> {
+    Some(match name {
+        "v.add.u32" => |x, y| x.saturating_add(y),
+        "v.sub.u32" => |x, y| x.saturating_sub(y),
+        "v.subrev.u32" => |x, y| y.saturating_sub(x),
+        "v.add.nc.i32" => |x, y| (x as i32).saturating_add(y as i32) as u32,
+        "v.sub.nc.i32" => |x, y| (x as i32).saturating_sub(y as i32) as u32,
+        _ => return None,
+    })
+}
+
 fn binop_int(name: &str) -> Option<fn(u32, u32) -> u32> {
     Some(match name {
         "v.add.u32" => |x, y| x.wrapping_add(y),
@@ -562,6 +576,24 @@ type FloatOp = (fn(u32, u32) -> u32, bool, bool);
 /// The two-source f32 arithmetic. A NaN by [`num::nan32`] with the operands
 /// in source order, a subtraction's negated one negated (measured: v_sub's
 /// NaN subtrahend and v_subrev's NaN src0 come out sign-flipped).
+/// RDNA4's 16-bit integer VALU ops on the sources' low halves (the
+/// result to the low half, the high half kept): add / sub (no carry),
+/// mul_lo, min / max, and the reversed shifts (amount S0[3:0]).
+fn int16_op(name: &str) -> Option<fn(u32, u32) -> u32> {
+    Some(match name {
+        "v.add.nc.u16" | "v.add.nc.i16" => |x, y| x.wrapping_add(y),
+        "v.sub.nc.u16" | "v.sub.nc.i16" => |x, y| x.wrapping_sub(y),
+        "v.mul.lo.u16" => |x, y| x.wrapping_mul(y),
+        "v.max.u16" => |x, y| x.max(y),
+        "v.min.u16" => |x, y| x.min(y),
+        "v.max.i16" => |x, y| (x as u16 as i16).max(y as u16 as i16) as u16 as u32,
+        "v.min.i16" => |x, y| (x as u16 as i16).min(y as u16 as i16) as u16 as u32,
+        "v.lshrrev.b16" => |x, y| y >> (x & 15),
+        "v.ashrrev.i16" => |x, y| ((y as u16 as i16) >> (x & 15)) as u16 as u32,
+        _ => return None,
+    })
+}
+
 pub(super) fn float2(name: &str) -> Option<FloatOp> {
     const S: u32 = 0x8000_0000;
     Some(match name {
@@ -569,6 +601,19 @@ pub(super) fn float2(name: &str) -> Option<FloatOp> {
         "v.sub.f32" => (|x, y| num::nan32(f(x) - f(y), &[x, y ^ S]), false, true),
         "v.subrev.f32" => (|x, y| num::nan32(f(y) - f(x), &[x ^ S, y]), false, true),
         "v.mul.f32" => (|x, y| num::nan32(f(x) * f(y), &[x, y]), false, false),
+        // RDNA4 V_MUL_DX9_ZERO_F32: +0 when either source is ±0 (the
+        // other ∞ or NaN included), else the product.
+        "v.mul.dx9.zero.f32" => (
+            |x, y| {
+                if x & 0x7FFF_FFFF == 0 || y & 0x7FFF_FFFF == 0 {
+                    0
+                } else {
+                    num::nan32(f(x) * f(y), &[x, y])
+                }
+            },
+            false,
+            false,
+        ),
         _ => return None,
     })
 }
@@ -586,6 +631,38 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
 
     if let Some(done) = super::ext::valu(e, wv, ins, canon)? {
         return Ok(done);
+    }
+    if let Some(op) = int16_op(canon) {
+        if ins.field("op_sel").is_some() || ins.field("clamp").is_some() {
+            return Err(limit(format!(
+                "{}: op_sel and clamp are not modelled",
+                ins.text
+            )));
+        }
+        let (x, y) = (
+            low16(wv, arg(1)?, &ins.text)?,
+            low16(wv, arg(2)?, &ins.text)?,
+        );
+        let old = wv.vread(&ops[0], 0)?;
+        let low = int_rule(e, w, &x, &y, None, false)?;
+        let mut t = zeros(w);
+        for l in 0..w {
+            out[l] = (old.v[l] & 0xFFFF_0000) | (op(x.v[l], y.v[l]) & 0xFFFF);
+            let (r, o) = (low.as_ref().map_or([0; 4], |r| r[l]), old.tag(l));
+            t[l] = [r[0], r[1], o[2], o[3]];
+        }
+        let tagged = low.is_some() || old.tagged;
+        wv.vwrite(&ops[0], 0, &out, tagged.then_some(t.as_slice()), exec)?;
+        return Ok(true);
+    }
+    if let Some(op) = clamped_int(canon).filter(|_| ins.field("clamp").is_some()) {
+        let (x, y) = (wv.vread(arg(1)?, 0)?, wv.vread(arg(2)?, 0)?);
+        for l in 0..w {
+            out[l] = op(x.v[l], y.v[l]);
+        }
+        let t = int_rule(e, w, &x, &y, None, false)?;
+        wv.vwrite(&ops[0], 0, &out, t.as_deref(), exec)?;
+        return Ok(true);
     }
     if let Some(op) = binop_int(canon) {
         let (x, y) = (wv.vread(arg(1)?, 0)?, wv.vread(arg(2)?, 0)?);
@@ -1092,7 +1169,9 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
         "v.exp.f16" | "v.log.f16" | "v.rcp.f16" | "v.sqrt.f16" | "v.rsq.f16" => {
             trans16(e, wv, ins, canon)?;
         }
-        "v.fma.mix.f32" => fma_mix(e, wv, ins)?,
+        "v.fma.mix.f32" => fma_mix(e, wv, ins, None)?,
+        "v.fma.mixlo.f16" => fma_mix(e, wv, ins, Some(0))?,
+        "v.fma.mixhi.f16" => fma_mix(e, wv, ins, Some(1))?,
         "v.mul.f64" | "v.fma.f64" => f64_op(e, wv, ins, canon)?,
         "v.pk.fma.f32" | "v.pk.mul.f32" | "v.pk.add.f32" | "v.pk.mov.b32" => {
             pk_f32_op(e, wv, ins, canon)?;
@@ -1164,7 +1243,8 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
             wv.vwrite(&ops[0], 0, &out, t.as_deref(), exec)?;
         }
         "v.max3.f32" | "v.min3.f32" | "v.med3.f32" | "v.max3.num.f32" | "v.min3.num.f32"
-        | "v.med3.num.f32" | "v.minimum3.f32" | "v.maximum3.f32" => {
+        | "v.med3.num.f32" | "v.minimum3.f32" | "v.maximum3.f32" | "v.minmax.num.f32"
+        | "v.maxmin.num.f32" => {
             let (x, y, z) = (
                 wv.vread(arg(1)?, 0)?,
                 wv.vread(arg(2)?, 0)?,
@@ -1175,6 +1255,9 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
                 out[l] = match canon {
                     "v.minimum3.f32" => minimum(minimum(a, b, false), c, false),
                     "v.maximum3.f32" => minimum(minimum(a, b, true), c, true),
+                    // Measured on gfx1201: MINMAX takes the min first.
+                    "v.minmax.num.f32" => fmax(fmin(a, b), c),
+                    "v.maxmin.num.f32" => fmin(fmax(a, b), c),
                     c3 if c3.starts_with("v.max3") => fmax(fmax(a, b), c),
                     c3 if c3.starts_with("v.min3") => fmin(fmin(a, b), c),
                     _ => med3_num(a, b, c),
@@ -1189,6 +1272,33 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
         // V_PK_MUL_F16 / V_PK_ADD_F16 / V_PK_FMA_F16: each half by the
         // scalar f16 op ([`arith16`], [`fma16`]) on the halves op_sel
         // (low result) and op_sel_hi (high result) pick.
+        // V_PK_{LSHLREV,LSHRREV}_B16 / V_PK_ASHRREV_I16: each half of S1
+        // shifted by S0's half's [3:0], the halves picked by op_sel (low
+        // result) and op_sel_hi (high result).
+        "v.pk.lshlrev.b16" | "v.pk.lshrrev.b16" | "v.pk.ashrrev.i16" => {
+            let (x, y) = (wv.vread(arg(1)?, 0)?, wv.vread(arg(2)?, 0)?);
+            for half in 0..2 {
+                let pick = |k: usize| {
+                    let s = if half == 0 {
+                        list_at(ins, "op_sel", k, 0)
+                    } else {
+                        list_at(ins, "op_sel_hi", k, 1)
+                    };
+                    (s as u32 & 1) * 16
+                };
+                let (sx, sy) = (pick(0), pick(1));
+                for l in 0..w {
+                    let (a, b) = ((x.v[l] >> sx) & 15, (y.v[l] >> sy) & 0xFFFF);
+                    let h = match canon {
+                        "v.pk.lshlrev.b16" => (b << a) & 0xFFFF,
+                        "v.pk.lshrrev.b16" => b >> a,
+                        _ => ((b as u16 as i16) >> a) as u16 as u32,
+                    };
+                    out[l] = super::cvt::put_half(out[l], half, h);
+                }
+            }
+            wv.vwrite(&ops[0], 0, &out, None, exec)?;
+        }
         "v.pk.mul.f16" | "v.pk.add.f16" | "v.pk.fma.f16" => {
             if ins.field("neg_lo").is_some()
                 || ins.field("neg_hi").is_some()
@@ -1566,7 +1676,16 @@ fn trans16(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result<()
 /// binary32 midpoints), its NaN by [`num::fma_nan32`]. Tags: the fused
 /// rule, a source's tags those of the bytes it reads (an f16 half's two
 /// bytes widened).
-fn fma_mix(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins) -> Result<(), EmuError> {
+///
+/// V_FMA_MIXLO_F16 / V_FMA_MIXHI_F16 (`half` Some(0) / Some(1)): the same
+/// fma rounded once to binary16 into the low / high half, the other half
+/// kept; a NaN result is the f32 one's binary16.
+fn fma_mix(
+    e: &mut Exec<'_>,
+    wv: &mut Wave,
+    ins: &Ins,
+    half: Option<usize>,
+) -> Result<(), EmuError> {
     let w = wv.w;
     let ops = &ins.operands;
     if ops.len() != 4 {
@@ -1616,13 +1735,45 @@ fn fma_mix(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins) -> Result<(), EmuError> {
         });
     }
     let mut out = [0u32; MAX_W];
+    let old = match half {
+        Some(_) => Some(wv.vread(&ops[0], 0)?),
+        None => None,
+    };
     for l in 0..w {
         let [a, b, c] = [ins_f32[0][l], ins_f32[1][l], ins_f32[2][l]];
-        out[l] = fma(a, b, c);
+        let r = fma(a, b, c);
+        out[l] = match (half, &old) {
+            (Some(h), Some(old)) => {
+                let v = if num::is_nan32(r) {
+                    num::f16_of_f32(r)
+                } else {
+                    num::f16_one(f64::from(f(a)).mul_add(f64::from(f(b)), f64::from(f(c))))
+                };
+                super::cvt::put_half(old.v[l], h, v)
+            }
+            _ => r,
+        };
     }
     let t = match float_rule(e, w, &tags[0], &tags[1], false, false)? {
         Some(p) => float_rule(e, w, &p, &tags[2], false, true)?,
         None => float_rule(e, w, &zeros(w), &tags[2], false, true)?,
+    };
+    let t = match (half, &old) {
+        (Some(h), Some(old)) => {
+            let any = t.is_some();
+            let r = t.unwrap_or_else(|| zeros(w));
+            (old.tagged || any).then(|| {
+                (0..w)
+                    .map(|l| {
+                        let mut o = old.tag(l);
+                        o[2 * h] = r[l][0];
+                        o[2 * h + 1] = r[l][1];
+                        o
+                    })
+                    .collect::<Vec<Lane>>()
+            })
+        }
+        _ => t,
     };
     let exec = wv.exec;
     wv.vwrite(&ops[0], 0, &out, t.as_deref(), exec)

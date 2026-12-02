@@ -815,6 +815,15 @@ fn semantics(
         let allowed_clamp = omod == "clamp"
             && (ins.canon.starts_with("v.pk.")
                 || ins.canon == "v.dot2.f32.bf16"
+                || ins.canon == "v.dot2.f32.f16"
+                || [
+                    "v.add.u32",
+                    "v.sub.u32",
+                    "v.subrev.u32",
+                    "v.add.nc.i32",
+                    "v.sub.nc.i32",
+                ]
+                .contains(&ins.canon.trim_end_matches(".e64"))
                 || ins.canon.starts_with("v.wmma.i32."));
         if ins.field(omod).is_some() && !allowed_clamp {
             return Err(limit(format!(
@@ -938,6 +947,23 @@ fn semantics(
         // BVH, exports): nothing outstanding.
         "s.wait.samplecnt" | "s.wait.bvhcnt" => {
             return Ok(None);
+        }
+        // The instruction cache holds no value the machine models.
+        "s.icache.inv" => {
+            return Ok(None);
+        }
+        // S_SENDMSG: MSG_DEALLOC_VGPRS (3) releases the wave's VGPRs to
+        // other waves, nothing a later instruction of this wave may read
+        // (the guide: only before s_endpgm); other messages are refused.
+        "s.sendmsg" => {
+            let msg = match ins.operands.first().map(|o| &o.base) {
+                Some(Base::Literal(v, _)) => *v,
+                _ => u32::MAX,
+            };
+            if msg & 0xFF == 3 {
+                return Ok(None);
+            }
+            return Err(limit(format!("{}: message {msg} not modelled", ins.text)));
         }
         "s.getreg.b32" => {
             // The core cycle counter (the clock hooks' halves): a read of

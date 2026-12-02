@@ -5,6 +5,13 @@ use super::wave::{Src, Wave, MAX_W};
 use crate::tags::{src as dword_src, Lane};
 use crate::{Base, Cause, EmuError, Field, Ins, Operand};
 
+fn limit(message: String) -> EmuError {
+    EmuError {
+        cause: Some(Cause::Emulator),
+        message,
+    }
+}
+
 /// The scale exponent 1.0 has.
 const ONE: u32 = 0x3F80_0000;
 
@@ -300,6 +307,38 @@ pub fn cvt(wv: &mut Wave, ins: &Ins, canon: &str, fnuz: bool) -> Result<bool, Em
                 tagged |= old.tagged;
             }
             wv.vwrite(&ops[0], 0, &out, tagged.then_some(t.as_slice()), exec)?;
+        }
+        // RDNA4 V_CVT_F16_I16 / _U16 (one RNE rounding) and V_CVT_I16_F16 /
+        // _U16_F16 (toward zero, saturating, NaN 0): the low halves, the
+        // result to the low half, the high half kept.
+        "f16.i16" | "f16.u16" | "i16.f16" | "u16.f16" => {
+            if ins.field("clamp").is_some() || ins.field("op_sel").is_some() {
+                return Err(limit(format!(
+                    "{}: clamp and op_sel are not modelled",
+                    ins.text
+                )));
+            }
+            let x = wv.vread(arg(1)?, 0)?;
+            let old = wv.vread(&ops[0], 0)?;
+            for l in 0..w {
+                let h = x.v[l] & 0xFFFF;
+                let r = match name {
+                    "f16.i16" => num::f16_one(f64::from(h as u16 as i16)),
+                    "f16.u16" => num::f16_one(f64::from(h)),
+                    _ => {
+                        let v = num::f16_value(h);
+                        if v.is_nan() {
+                            0
+                        } else if name == "i16.f16" {
+                            (v.trunc().clamp(-32768.0, 32767.0) as i16) as u16 as u32
+                        } else {
+                            v.trunc().clamp(0.0, 65535.0) as u32
+                        }
+                    }
+                };
+                out[l] = (old.v[l] & 0xFFFF_0000) | r;
+            }
+            wv.vwrite(&ops[0], 0, &out, None, exec)?;
         }
         "sr.f16.f32" | "sr.bf16.f32" => {
             let bf16 = name == "sr.bf16.f32";
