@@ -157,6 +157,16 @@ impl Instruction {
         self.signs[k] = u8::from(neg) | u8::from(abs) << 1;
     }
 
+    /// Marks operand `k` sign-extended (an SDWA source, `sext(...)`).
+    pub fn sext(&mut self, k: usize) {
+        self.signs[k] |= 4;
+    }
+
+    /// Whether operand `k` is sign-extended.
+    pub fn sexted(&self, k: usize) -> bool {
+        self.signs[k] & 4 != 0
+    }
+
     /// Operand `k`'s sign modifiers: (neg, abs).
     pub fn signs(&self, k: usize) -> (bool, bool) {
         (self.signs[k] & 1 != 0, self.signs[k] & 2 != 0)
@@ -202,7 +212,14 @@ impl Instruction {
         Line {
             mnemonic: self.mnemonic.to_owned(),
             operands: (self.operands().iter().enumerate())
-                .map(|(k, o)| operand(o, self.signs(k)))
+                .map(|(k, o)| {
+                    let mut p = operand(o, self.signs(k));
+                    if self.sexted(k) {
+                        p.sext = true;
+                        p.text = format!("sext({})", p.text);
+                    }
+                    p
+                })
                 .collect(),
             modifiers,
         }
@@ -360,7 +377,13 @@ impl fmt::Display for Instruction {
         }
         for (i, o) in self.operands().iter().enumerate() {
             f.write_str(if i == 0 { " " } else { ", " })?;
-            signed_text(f, o, self.signs(i))?;
+            if self.sexted(i) {
+                f.write_str("sext(")?;
+                signed_text(f, o, self.signs(i))?;
+                f.write_char(')')?;
+            } else {
+                signed_text(f, o, self.signs(i))?;
+            }
         }
         for m in self.modifiers() {
             write!(f, " {}", m.key)?;

@@ -321,6 +321,24 @@ fn constant(
                 }
             }
             let wide64 = (b64_fmt || f64_fmt) && width == 2;
+            let sixteen = !wide && !wide64 && width == 1 && field.bits == 16;
+            if sixteen && allow_literal {
+                // A 16-bit operand (as llvm-mc writes it): its value as a
+                // signed half may be inline; else a literal, a negative one
+                // sign-extended; an f16 inline float's bits are not written.
+                if !(-(1i128 << 15)..1i128 << 16).contains(v) {
+                    return Err(format!("`{text}`: does not fit 16 bits"));
+                }
+                let s16 = if *v >= 0x8000 { *v - 0x10000 } else { *v };
+                if (-16..0).contains(&s16) {
+                    return Ok((192 - s16) as u32);
+                }
+                if field.format == "FMT_NUM_F16" && F16_INLINE.contains(&((*v as u32) & 0xFFFF)) {
+                    return Err(format!("`{text}`: an f16 inline float, not written"));
+                }
+                word.literal(*v as i32 as u32)?;
+                return Ok(255);
+            }
             if !allow_literal || !(wide && width == 1 || wide64) {
                 return Err(format!("`{text}`: only an inline constant here"));
             }
@@ -371,6 +389,11 @@ fn constant(
         _ => Err(format!("`{text}`: operand not taken")),
     }
 }
+
+/// The f16 inline float constants' bits (±0.5, ±1, ±2, ±4, 1/(2π)).
+pub(super) const F16_INLINE: [u32; 9] = [
+    0x3800, 0xB800, 0x3C00, 0xBC00, 0x4000, 0xC000, 0x4400, 0xC400, 0x3118,
+];
 
 fn fields<'a>(op: &'a Op, names: &[&str]) -> Vec<&'a OpOperand> {
     names.iter().filter_map(|n| op.operand(n)).collect()
@@ -427,6 +450,50 @@ fn salu(word: &mut Word<'_>, op: &Op, line: &Line) -> Refusal {
 }
 
 /// `s_setreg_imm32_b32 hwreg(...), imm32` (`SOPK_LIT`).
+/// V_FMAAK_F32 / V_FMAMK_F32 (VOP2_LIT): `d, s0, s1, K` or `d, s0, K, s1`,
+/// K in the class's own literal dword (an integer, its bits, or a float
+/// exactly an f32). The f16 forms (V_MADAK / V_MADMK_F16) are not written.
+fn fma_lit(word: &mut Word<'_>, op: &Op, mnemonic: &str, line: &Line) -> Refusal {
+    count(line, 4)?;
+    if op.operand("src0").is_some_and(|f| f.bits != 32) {
+        return Err(format!(
+            "{mnemonic}: thin writes the f32 FMAAK / FMAMK only"
+        ));
+    }
+    let ops = &line.operands;
+    let (d, a, k, b) = if mnemonic.contains("fmamk") {
+        (&ops[0], &ops[1], &ops[2], &ops[3])
+    } else {
+        (&ops[0], &ops[1], &ops[3], &ops[2])
+    };
+    let kv = match (k.kind, &k.value) {
+        (OperandKind::Int, Some(Value::Int(v))) if (-(1i128 << 31)..1i128 << 32).contains(v) => {
+            *v as u32
+        }
+        (OperandKind::Float, Some(Value::Float(f))) if f64::from(*f as f32) == *f => {
+            (*f as f32).to_bits()
+        }
+        _ => return Err(format!("`{}`: K, a 32-bit constant", k.text)),
+    };
+    let field = |n: &str| op.operand(n).ok_or_else(|| format!("no operand {n}"));
+    word.put("vdst", u64::from(register(d, OperandKind::V, 1)?))?;
+    let c0 = source(word, field("src0")?, a)?;
+    let c1 = register(b, OperandKind::V, 1)?;
+    if word.literal.is_some() || c0 == 255 {
+        return Err(format!("{mnemonic}: a literal source beside K"));
+    }
+    // K takes the one constant bus read (gfx9): no scalar source beside it.
+    if !(c0 >= 256 || (128..=208).contains(&c0) || (240..=248).contains(&c0)) {
+        return Err(format!(
+            "`{}`: a scalar source beside K exceeds the constant bus",
+            a.text
+        ));
+    }
+    word.put("src0", u64::from(c0))?;
+    word.put("vsrc1", u64::from(c1))?;
+    word.put("literal", u64::from(kv))
+}
+
 fn setreg_imm32(word: &mut Word<'_>, line: &Line) -> Refusal {
     count(line, 2)?;
     let (reg, imm) = (&line.operands[0], &line.operands[1]);
@@ -1383,6 +1450,113 @@ fn dpp(t: &CdnaTarget, mnemonic: &str, line: &Line) -> Result<Vec<u8>, String> {
     Ok(word.bytes())
 }
 
+/// SDWA (`VOP1_SDWA`, `VOP2_SDWA`) of the plain shapes `d, s0` and
+/// `d, s0, s1` (CDNA4 13.3.7): a source is a VGPR, or (its S bit set) a
+/// scalar register or inline constant, no literal; neg / abs on a float
+/// source, `sext(...)` on an integer one; clamp; the selections by name,
+/// absent ones DWORD and dst_unused UNUSED_PRESERVE as llvm-mc takes them.
+fn sdwa(t: &CdnaTarget, mnemonic: &str, line: &Line) -> Result<Vec<u8>, String> {
+    let base = mnemonic.strip_suffix("_sdwa").expect("an _sdwa mnemonic");
+    if !t.rows.contains(mnemonic) {
+        return Err(format!("{mnemonic}: not an SDWA form"));
+    }
+    let short_name = format!("{base}_e32");
+    let op = (t.isa.ops.get(&short_name))
+        .filter(|op| matches!(op.class.as_str(), "VOP1" | "VOP2" | "VOPC"))
+        .ok_or_else(|| format!("{mnemonic}: thin writes SDWA for VOP1, VOP2 and VOPC only"))?;
+    let vopc = op.class == "VOPC";
+    let two = op.operand("vsrc1").is_some();
+    let carry = base == "v_cndmask_b32";
+    let plain = vopc
+        || carry
+        || (op.operand("vdst").is_some_and(|f| f.bits <= 32)
+            && op.operand("src0").is_some_and(|f| f.bits <= 32)
+            && op.operands.len() == 2 + usize::from(two));
+    if !plain {
+        return Err(format!(
+            "{mnemonic}: thin writes SDWA for plain VOP1 / VOP2 shapes only"
+        ));
+    }
+    count(line, 2 + usize::from(two) + usize::from(carry))?;
+    if carry && !matches!(line.operands[3].name.as_deref(), Some("vcc")) {
+        return Err(format!(
+            "`{}`: v_cndmask's mask is vcc",
+            line.operands[3].text
+        ));
+    }
+    let class = if vopc {
+        "VOPC_SDWA_SDST".to_owned()
+    } else {
+        format!("{}_SDWA", op.class)
+    };
+    let encoding = (t.isa.encodings.get(&class)).ok_or_else(|| format!("no class {class}"))?;
+    let mut word = Word::new(t.spec.name, &class, encoding, op.opcode)?;
+    word.put("src0", 0xF9)?;
+    let d = &line.operands[0];
+    if d.neg || d.abs || d.sext {
+        return Err(format!("`{}`: no modifier on the destination", d.text));
+    }
+    if !vopc {
+        word.put("vdst", u64::from(register(d, OperandKind::V, 1)?))?;
+    } else if matches!(d.name.as_deref(), Some("vcc")) {
+    } else {
+        word.put("sdst", u64::from(register(d, OperandKind::S, 2)?))?;
+        word.put("sd", 1)?;
+    }
+    let src0 = op.operand("src0").ok_or("no src0")?;
+    for (k, (field, prefix, s)) in [("vsrc0", "src0", "s0"), ("vsrc1", "src1", "s1")]
+        .into_iter()
+        .take(1 + usize::from(two))
+        .enumerate()
+    {
+        let o = &line.operands[k + 1];
+        let fmt = op
+            .operand(if k == 0 { "src0" } else { "vsrc1" })
+            .map_or("", |f| f.format.as_str());
+        let float = is_float_fmt(fmt);
+        if ((o.neg || o.abs) && !float) || (o.sext && float) {
+            return Err(format!(
+                "`{}`: neg / abs on a float source, sext on an integer one",
+                o.text
+            ));
+        }
+        let mut plain = o.clone();
+        (plain.neg, plain.abs, plain.sext) = (false, false, false);
+        let code = source(&mut word, src0, &plain)?;
+        if code == 255 || word.literal.is_some() {
+            return Err(format!("`{}`: no literal in SDWA", o.text));
+        }
+        if code >= 256 {
+            word.put(field, u64::from(code - 256))?;
+        } else {
+            word.put(field, u64::from(code))?;
+            word.put(s, 1)?;
+        }
+        for (on, f) in [(o.neg, "neg"), (o.abs, "abs"), (o.sext, "sext")] {
+            if on {
+                word.put(&format!("{prefix}_{f}"), 1)?;
+            }
+        }
+    }
+    let sel = |key: &str, default: i128, max: i128| -> Result<u64, String> {
+        let v = int_modifier(line, key)?.unwrap_or(default);
+        if !(0..=max).contains(&v) {
+            return Err(format!("{key} {v}: out of range"));
+        }
+        Ok(v as u64)
+    };
+    if !vopc {
+        word.put("dst_sel", sel("dst_sel", 6, 6)?)?;
+        word.put("dst_unused", sel("dst_unused", 2, 2)?)?;
+        word.put("clmp", flag_modifier(line, "clamp")?)?;
+    }
+    word.put("src0_sel", sel("src0_sel", 6, 6)?)?;
+    if two {
+        word.put("src1_sel", sel("src1_sel", 6, 6)?)?;
+    }
+    Ok(word.bytes())
+}
+
 fn dpp_code(line: &Line) -> Result<u32, String> {
     let mut controls = Vec::new();
     if let Some(given) = line.modifiers.take("quad_perm") {
@@ -1757,9 +1931,11 @@ pub(crate) fn encode(t: &CdnaTarget, text: &str) -> Result<Encoded, String> {
     let no_signs = |o: &Operand| Err(format!("`{}`: no neg or abs here", o.text));
     let bytes = if line.mnemonic.ends_with("_dpp") {
         dpp(t, &line.mnemonic, &line)?
+    } else if line.mnemonic.ends_with("_sdwa") {
+        sdwa(t, &line.mnemonic, &line)?
     } else {
         let (name, op) = select(t, &line)?;
-        if op.class.ends_with("_LIT") && name != "s_setreg_imm32_b32" {
+        if op.class.ends_with("_LIT") && name != "s_setreg_imm32_b32" && op.class != "VOP2_LIT" {
             return Err(format!(
                 "{name}: its class {} takes a literal of its own",
                 op.class
@@ -1777,6 +1953,7 @@ pub(crate) fn encode(t: &CdnaTarget, text: &str) -> Result<Encoded, String> {
         match op.class.as_str() {
             "SOP1" | "SOP2" | "SOPC" | "SOPK" => salu(&mut word, op, &line)?,
             "SOPK_LIT" => setreg_imm32(&mut word, &line)?,
+            "VOP2_LIT" => fma_lit(&mut word, op, m, &line)?,
             "SOPP" => {
                 if let Some(branch) = sopp(&mut word, op, &line)? {
                     return unread(&line).map(|()| branch);

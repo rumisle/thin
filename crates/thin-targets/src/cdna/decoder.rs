@@ -16,7 +16,7 @@ use crate::decode::{label, Decode, DecodeError, Instruction, MVal, Opd, Why};
 use crate::tables::{Encoding, Op};
 
 /// The fields the rules read, by name; an index is a field id (`NF <= 64`).
-const NAMES: [&str; 60] = [
+const NAMES: [&str; 69] = [
     "vdst",
     "sdst",
     "src0",
@@ -77,6 +77,15 @@ const NAMES: [&str; 60] = [
     "omod",
     "scale_src0",
     "scale_src1",
+    "dst_sel",
+    "dst_unused",
+    "src0_sel",
+    "src0_sext",
+    "src1_sel",
+    "src1_sext",
+    "s0",
+    "s1",
+    "sd",
 ];
 const NF: usize = NAMES.len();
 const VDST: usize = 0;
@@ -139,6 +148,21 @@ const LITERAL: usize = 56;
 const OMOD: usize = 57;
 const SCALE_SRC0: usize = 58;
 const SCALE_SRC1: usize = 59;
+const DST_SEL: usize = 60;
+const DST_UNUSED: usize = 61;
+const SRC0_SEL: usize = 62;
+const SRC0_SEXT: usize = 63;
+const SRC1_SEL: usize = 64;
+const SRC1_SEXT: usize = 65;
+const S0: usize = 66;
+const S1: usize = 67;
+const SD: usize = 68;
+
+/// SDWA selections and DST_UNUSED as LLVM names them.
+const SEL: [&str; 7] = [
+    "BYTE_0", "BYTE_1", "BYTE_2", "BYTE_3", "WORD_0", "WORD_1", "DWORD",
+];
+const UNUSED: [&str; 3] = ["UNUSED_PAD", "UNUSED_SEXT", "UNUSED_PRESERVE"];
 
 /// `src0` codes that select DPP16 and SDWA.
 const DPP16: u32 = 0xFA;
@@ -189,6 +213,9 @@ enum Xml {
 #[derive(Clone, Copy, Debug)]
 struct Opnd {
     dwords: u8,
+    /// A 16-bit operand (an f16 one: `f16`).
+    sixteen: bool,
+    f16: bool,
     wide: bool,
     f64_fmt: bool,
     b64_fmt: bool,
@@ -209,6 +236,7 @@ enum Rule {
     Flat,
     Mubuf,
     Ds,
+    FmaLit,
     Refused(&'static str),
 }
 
@@ -235,6 +263,7 @@ struct OpInfo {
     shape: Option<&'static [usize]>,
     packed: ([u64; 4], bool, u64, bool),
     dpp: Result<DppForm, &'static str>,
+    sdwa: Result<DppForm, &'static str>,
 }
 
 struct Family {
@@ -316,6 +345,7 @@ fn rule_of(class: &str) -> Rule {
         "FLAT" | "GLOBAL" | "SCRATCH" => Rule::Flat,
         "MUBUF" => Rule::Mubuf,
         "DS" => Rule::Ds,
+        "VOP2_LIT" => Rule::FmaLit,
         c if c.ends_with("_LIT") => Rule::Refused("its class takes a literal of its own"),
         _ => Rule::Refused("thin's encoder has no rule for its class"),
     }
@@ -513,6 +543,8 @@ fn op_info(
         let xml = xml_of(&o.xml_type);
         opd[id] = Some(Opnd {
             dwords: dwords(o) as u8,
+            sixteen: o.bits == 16,
+            f16: o.format == "FMT_NUM_F16",
             wide: is_wide_fmt(&o.format),
             f64_fmt: is_f64_fmt(&o.format),
             b64_fmt: is_b64_fmt(&o.format),
@@ -564,6 +596,34 @@ fn op_info(
         }
         _ => Err("thin's encoder writes DPP16 for VOP1 and VOP2 only"),
     };
+    let sdwa = match (op.class.as_str(), name.strip_suffix("_e32")) {
+        ("VOP1" | "VOP2" | "VOPC", Some(base)) => {
+            let mnemonic = format!("{base}_sdwa");
+            let class = if op.class == "VOPC" {
+                "VOPC_SDWA_SDST".to_owned()
+            } else {
+                format!("{}_SDWA", op.class)
+            };
+            match (rows.contains(mnemonic.as_str()), isa.encodings.get(&class)) {
+                (true, Some(e)) => {
+                    let signs = ["src0", "vsrc1"].map(|f| {
+                        op.operand(f).map_or((false, false), |sf| {
+                            let flt = is_float_fmt(&sf.format);
+                            (flt, flt)
+                        })
+                    });
+                    Ok(DppForm {
+                        mnemonic: leak(mnemonic),
+                        class: class_id[class.as_str()],
+                        base: fresh(e, op.opcode),
+                        signs,
+                    })
+                }
+                _ => Err("no SDWA form in the operand table"),
+            }
+        }
+        _ => Err("thin writes SDWA for VOP1, VOP2 and VOPC only"),
+    };
     let nsrc = ["src0", "src1", "src2"]
         .iter()
         .filter(|&&f| op.operand(f).is_some())
@@ -586,6 +646,7 @@ fn op_info(
         }),
         packed: packed_rules(print, nsrc),
         dpp,
+        sdwa,
     })
 }
 
@@ -866,6 +927,28 @@ impl Cx<'_, '_> {
     fn literal(&mut self, f: usize, o: Opnd, width: u32) -> R<Opd> {
         let l = self.literal.expect("a 255 source reads the literal");
         let refuse = |cx: &Self, what: String| Err(cx.err(Why::Operand, Some(NAMES[f]), what));
+        if o.sixteen && !o.wide && width == 1 {
+            // The encoder's 16-bit literal: a half zero-extended, or a
+            // negative value sign-extended; none it writes inline.
+            let v = if l <= 0xFFFF {
+                i64::from(l)
+            } else if (-(1i32 << 15)..0).contains(&(l as i32)) {
+                i64::from(l as i32)
+            } else {
+                return refuse(self, format!("literal 0x{l:x}: more than 16 bits"));
+            };
+            let s16 = if (0x8000..=0xFFFF).contains(&v) {
+                v - 0x10000
+            } else {
+                v
+            };
+            if (-16..=64).contains(&s16)
+                || (o.f16 && super::encoder::F16_INLINE.contains(&((v as u32) & 0xFFFF)))
+            {
+                return refuse(self, format!("literal 0x{l:x}: thin writes it inline"));
+            }
+            return Ok(Opd::Int(v));
+        }
         if !(o.wide && width == 1 || (o.b64_fmt || o.f64_fmt) && width == 2) {
             return refuse(self, format!("literal 0x{l:x}: no literal in this operand"));
         }
@@ -1574,6 +1657,165 @@ impl Cx<'_, '_> {
         Ok(())
     }
 
+    /// The encoder's `fma_lit`: `d, s0, s1, K` (FMAAK) or `d, s0, K, s1`
+    /// (FMAMK), K the class's literal dword; the f32 forms only, and no
+    /// literal source besides K.
+    fn fma_lit(&mut self) -> R<()> {
+        if !self.opnd(SRC0).wide {
+            return Err(self.err(
+                Why::NotEncoded,
+                None,
+                "thin writes the f32 FMAAK / FMAMK only".into(),
+            ));
+        }
+        let c0 = self.get(SRC0);
+        if c0 == 255 {
+            return Err(self.err(
+                Why::Operand,
+                Some("src0"),
+                "a literal source beside K: thin writes K only".into(),
+            ));
+        }
+        if !(c0 >= 256 || (128..=208).contains(&c0) || (240..=248).contains(&c0)) {
+            return Err(self.err(
+                Why::Operand,
+                Some("src0"),
+                "a scalar source beside K exceeds the constant bus".into(),
+            ));
+        }
+        let d = self.register(VDST, 'v')?;
+        let a = self.source(SRC0)?;
+        let b = self.register(VSRC1, 'v')?;
+        let k = Opd::Int(i64::from(self.take(LITERAL)));
+        let order = if self.info.mnemonic.contains("fmamk") {
+            [d, a, k, b]
+        } else {
+            [d, a, b, k]
+        };
+        for o in order {
+            self.push(o);
+        }
+        Ok(())
+    }
+
+    /// SDWA (`VOP1_SDWA`, `VOP2_SDWA`, `VOPC_SDWA_SDST`) of the shapes
+    /// `d, s0`, `d, s0, s1`, `d, s0, s1, vcc` (v_cndmask) and VOPC's `sdst,
+    /// s0, s1` (VCC unless SD names an SGPR pair): a source is a VGPR, or
+    /// with its S bit a scalar register or inline constant; neg / abs on
+    /// float sources, `sext` on integer ones; clamp; every selection
+    /// printed, as LLVM prints them.
+    fn sdwa(&mut self) -> R<()> {
+        let d = self
+            .info
+            .sdwa
+            .map_err(|why| self.err(Why::NotEncoded, Some("src0"), format!("SDWA: {why}")))?;
+        let vopc = self.class.name == "VOPC";
+        let (two, carry) = match self.info.shape {
+            _ if vopc => (true, false),
+            Some(s) if s == [VDST, SRC0] => (false, false),
+            Some(s) if s == [VDST, SRC0, VSRC1] => (true, false),
+            Some(s)
+                if s == [VDST, SRC0, VSRC1, VCC] && self.info.mnemonic.starts_with("v_cndmask") =>
+            {
+                (true, true)
+            }
+            _ => {
+                return Err(self.err(
+                    Why::NotEncoded,
+                    Some("src0"),
+                    "SDWA: thin writes it for plain VOP1 / VOP2 shapes only".into(),
+                ))
+            }
+        };
+        let src0_opnd = self.opnd(SRC0);
+        self.class = &self.d.classes[d.class as usize];
+        self.base = d.base;
+        self.ins.mnemonic = d.mnemonic;
+        self.take(SRC0);
+        let vcc = || special(self.d.spec.specials, VCC_LO, 2).expect("vcc is named");
+        let vd = if !vopc {
+            self.register(VDST, 'v')?
+        } else if self.take(SD) == 1 {
+            let c = self.take(SDST);
+            self.sreg_of(SDST, c, 2)?
+        } else {
+            vcc()
+        };
+        self.push(vd);
+        let fields = [
+            (VSRC0, S0, SRC0_NEG, SRC0_ABS, SRC0_SEXT, SRC0_SEL),
+            (VSRC1, S1, SRC1_NEG, SRC1_ABS, SRC1_SEXT, SRC1_SEL),
+        ];
+        let mut sels = Vec::new();
+        for (k, &(f, s, neg, abs, sext, sel)) in
+            fields.iter().enumerate().take(1 + usize::from(two))
+        {
+            let o = if self.take(s) == 1 {
+                if self.get(f) == 255 {
+                    return Err(self.err(
+                        Why::Operand,
+                        Some(NAMES[f]),
+                        "no literal in SDWA".into(),
+                    ));
+                }
+                self.source_opnd(f, src0_opnd)?
+            } else {
+                let c = self.take(f);
+                self.vec_or_acc(f, c, false, 1)?
+            };
+            self.push(o);
+            let (n, a, x) = (
+                self.take(neg) == 1,
+                self.take(abs) == 1,
+                self.take(sext) == 1,
+            );
+            let (ok_n, ok_a) = d.signs[k];
+            if (n && !ok_n) || (a && !ok_a) || (x && (ok_n || n || a)) {
+                return Err(self.err(
+                    Why::Field,
+                    Some(NAMES[neg]),
+                    "neg / abs on a float source, sext on an integer one".into(),
+                ));
+            }
+            self.ins.sign(k + 1, n, a);
+            if x {
+                self.ins.sext(k + 1);
+            }
+            sels.push(self.take(sel));
+        }
+        if carry {
+            self.push(vcc());
+        }
+        if self.take(OMOD) != 0 {
+            return Err(self.err(Why::Field, Some("omod"), "thin writes no SDWA omod".into()));
+        }
+        if self.take(CLMP) == 1 {
+            self.ins.modify("clamp", MVal::Flag);
+        }
+        let (dsel, unused) = (self.take(DST_SEL), self.take(DST_UNUSED));
+        if dsel > 6 || unused > 2 || sels.iter().any(|&s| s > 6) {
+            return Err(self.err(
+                Why::Field,
+                Some("dst_sel"),
+                "a selection out of range".into(),
+            ));
+        }
+        if !vopc {
+            self.ins
+                .modify("dst_sel", MVal::Symbol(SEL[dsel as usize], dsel as i32));
+            self.ins.modify(
+                "dst_unused",
+                MVal::Symbol(UNUSED[unused as usize], unused as i32),
+            );
+        }
+        for (k, &s) in sels.iter().enumerate() {
+            let key = if k == 0 { "src0_sel" } else { "src1_sel" };
+            self.ins
+                .modify(key, MVal::Symbol(SEL[s as usize], s as i32));
+        }
+        Ok(())
+    }
+
     fn dpp(&mut self) -> R<()> {
         let d = self
             .info
@@ -1876,6 +2118,8 @@ impl Cx<'_, '_> {
         let rsrc = self.sreg_of(SRSRC, srsrc, 4)?;
         let soff_opnd = Opnd {
             dwords: 1,
+            sixteen: false,
+            f16: false,
             wide: true,
             f64_fmt: false,
             b64_fmt: false,
@@ -2107,11 +2351,8 @@ impl Decoder {
             return Err(cx.err(Why::NotEncoded, None, why.into()));
         }
         if sdwa {
-            return Err(cx.err(
-                Why::NotEncoded,
-                Some("src0"),
-                format!("{}_SDWA: thin's encoder writes no SDWA", class.name),
-            ));
+            cx.sdwa()?;
+            return cx.finish();
         }
         if dpp {
             if info.rule != Rule::Short || class.name == "VOPC" || class.name == "VOP1_SDST" {
@@ -2140,6 +2381,7 @@ impl Decoder {
             Rule::Sopp => cx.sopp()?,
             Rule::Smem => cx.smem()?,
             Rule::Short => cx.short()?,
+            Rule::FmaLit => cx.fma_lit()?,
             Rule::Vop3 => {
                 cx.vop3()?;
                 if info.mnemonic.starts_with("v_permlane") && info.mnemonic.contains("_swap_") {

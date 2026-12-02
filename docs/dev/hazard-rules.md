@@ -14,7 +14,7 @@ found and how it was settled.
 | Sample | Kernels | Instructions checked | `hazard` findings | Not checked |
 |---|---|---|---|---|
 | gfx1201: LLVM-compiled kernels of the whole-kernel bundle | 39 | 5267 | 0 | 0 |
-| gfx950: a sample of HIP kernels | 459 | 287 831 | 1 | 190 (SDWA, `s_set_gpr_idx_on`: the decoder reads neither) |
+| gfx950: a sample of HIP kernels | 459 | 842 937 | 138 | 37 (`s_set_gpr_idx_on`: the decoder does not read it) |
 
 ## Dynamic check
 
@@ -79,6 +79,17 @@ or `crates/thin-lift/tests/hazard_check.rs`.
 | Expert scheduling mode (`WAVE_SCHED_MODE.DEP_MODE` = 2, hwreg 26) | (LLVM's `amdgpu-expert-scheduling-mode`) | not modelled: thin never sets it | with the attribute it writes DEP_MODE 2 at entry and places `depctr_va_vdst` / `depctr_vm_vsrc` waits | models the VA_VDST / VM_VSRC counters | a kernel that may set DEP_MODE 2 (an immediate 2, or a value from a register) is "not checked" by the hazard check rather than passed; the emulator refuses the `s_setreg`; *pinned* |
 
 ## Open
+
+- gfx950, newly checked once SDWA decodes (the sample's 138 findings
+  besides the SrcC one below): 72 a `v_cndmask_b32_e64` writing a VGPR an
+  MFMA reads as SrcC two instructions back across a taken
+  `s_cbranch_execz` (the MFMA's write-after-read on SrcC; how a branch's
+  wait states count is to compare with LLVM), the rest a `v_writelane_b32`
+  reading an SGPR for which thin asks one wait state more than LLVM
+  placed. To settle as the rules above were, before any change.
+- SDWA in the analysis lift: the selections are dropped, so an SDWA write
+  is a whole-register write; one that preserves the other bits also reads
+  its destination, which the check does not see.
 
 - gfx950: an MFMA reading as SrcC exactly the registers the previous MFMA
   wrote, where an older MFMA wrote part of them: LLVM looks at the nearest

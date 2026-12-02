@@ -680,3 +680,61 @@ def test_two_halves_of_one_register_may_load_at_once():
     out = np.array([0xBBBBAAAA, 0], np.uint32)
     co.kernel().launch(grid=1, block=32, args=[out])
     assert out[1] == 0xBBBBAAAA
+
+
+def test_gfx950_fma_literal_and_sixteen_bit_literal_forms_run():
+    # V_FMAMK_F32 fma(S0, K, S1), V_FMAAK_F32 fma(S0, S1, K) with K in the
+    # instruction; a 16-bit op's literal is its low half (LLVM's encodings).
+    body = """\
+\ts_load_dwordx2 s[2:3], s[0:1], 0x0
+\tv_mov_b32 v2, 2.0
+\tv_mov_b32 v3, 1.0
+\tv_fmamk_f32 v4, v2, 0x40400000, v3
+\tv_fmaak_f32 v5, v2, v3, 0x3f000000
+\tv_mov_b32 v6, 3
+\tv_mul_lo_u16_e32 v7, 0xab, v6
+\tv_mov_b32 v1, 0
+\ts_waitcnt lgkmcnt(0)
+\tglobal_store_dwordx4 v1, v[4:7], s[2:3]
+\ts_endpgm"""
+    k = CodeObject.read(build("lit", body, target="gfx950")).kernel()
+    out = np.zeros(4, np.uint32)
+    k.launch(grid=1, block=64, args=[out])
+    assert out[:2].view(np.float32).tolist() == [7.0, 2.5]
+    assert out[3] & 0xFFFF == 0x201
+
+
+def test_gfx950_sdwa_forms_load_and_run():
+    # CDNA4 SDWA: a source select picks a byte / word (zero- or, with sext,
+    # sign-extended); dst_sel places the result, dst_unused pads, extends
+    # or preserves the rest.
+    sel = "dst_sel:BYTE_1 dst_unused:UNUSED_SEXT src0_sel:BYTE_3 src1_sel:WORD_0"
+    body = "\n".join(
+        [
+            "\ts_load_dwordx2 s[2:3], s[0:1], 0x0",
+            "\tv_mov_b32 v2, 0x8180ff7f",
+            "\tv_mov_b32 v3, 0x00010002",
+            "\tv_mov_b32 v4, 0xaaaaaaaa",
+            "\tv_or_b32_sdwa v4, v2, v3 dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE"
+            " src0_sel:BYTE_0 src1_sel:DWORD",
+            "\tv_mov_b32 v5, 0xaaaaaaaa",
+            f"\tv_mul_lo_u16_sdwa v5, sext(v2), v3 {sel}",
+            "\tv_cmp_ne_u32_sdwa vcc, v2, v3 src0_sel:BYTE_1 src1_sel:WORD_1",
+            "\tv_cndmask_b32_e64 v6, 0, 1, vcc",
+            "\tv_mov_b32 v7, 0",
+            "\tv_mov_b32 v1, 0",
+            "\ts_waitcnt lgkmcnt(0)",
+            "\tglobal_store_dwordx4 v1, v[4:7], s[2:3]",
+            "\ts_endpgm",
+        ]
+    )
+    k = CodeObject.read(build("sdwa", body, target="gfx950")).kernel()
+    out = np.zeros(4, np.uint32)
+    k.launch(grid=1, block=64, args=[out])
+    # 0x7f | 0x00010002 = 0x0001007f: its low word into word 1, word 0 kept.
+    assert hex(out[0]) == "0x7faaaa"
+    # sext(0x81) = -127, times 2 = -254 = 0x..ff02: byte 1 = 0x02, the bits
+    # above sign-extend it (0), below padded with zeros.
+    assert hex(out[1]) == hex(0x0200)
+    # byte 1 of v2 (0xff) != word 1 of v3 (0x0001).
+    assert out[2] == 1

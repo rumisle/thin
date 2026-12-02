@@ -19,6 +19,12 @@ versioning; before 1.0 a breaking release raises the minor version.
   the default; `"dynamic"` also watches code the static check could not
   rebuild; `"off"`). Static-clean code costs nothing; `Run.reports` gains
   `hazards_checked`.
+- Decoding, gfx942 / gfx950: `v_fmamk_f32` / `v_fmaak_f32` (K in the
+  instruction; no SGPR beside it, as LLVM enforces the constant bus), 16-bit
+  integer literals, and SDWA for VOP1, VOP2 (with `v_cndmask_b32`) and VOPC,
+  each byte for byte as llvm-mc encodes it; the emulator runs them (SDWA
+  16-bit integer ops added). The gfx950 sample's code now decodes but for
+  `s_set_gpr_idx_on`.
 - Emulator, gfx1201: float modes. A code-object launch runs float ops under
   the wave's MODE round and denormal fields (descriptor FLOAT_MODE,
   `s_setreg` of MODE, `s_round_mode`, `s_denorm_mode`), as measured over

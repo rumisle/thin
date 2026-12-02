@@ -1347,3 +1347,75 @@ fn the_foreign_code_checker_reads_dot_c_and_ds_stores_as_llvm_does() {
         2
     );
 }
+
+/// `lines` encode to llvm-mc's bytes, and those decode and re-encode to them.
+fn agree_with_llvm_mc(lines: &[&str]) {
+    require("llvm-mc");
+    let owned: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
+    let mc = llvm_mc_bytes(&owned);
+    let t = thin_targets::get(ARCH).unwrap();
+    for (line, want) in lines.iter().zip(&mc) {
+        let Ok(Encoded::Bytes(bytes)) = t.hooks().encode(line) else {
+            panic!("{line}: {:?}", t.hooks().encode(line));
+        };
+        assert_eq!(&bytes, want, "{line}");
+        let d = thin_targets::decode(ARCH, &bytes).unwrap_or_else(|e| panic!("{line}: {e}"));
+        let again = thin_targets::encode_one(ARCH, &d[0]).unwrap();
+        assert_eq!(again, bytes, "{line} -> {}", d[0]);
+    }
+}
+
+#[test]
+fn fma_literal_ops_match_llvm_mc_and_round_trip() {
+    agree_with_llvm_mc(&[
+        "v_fmamk_f32 v1, v2, 0x40490fdb, v3",
+        "v_fmaak_f32 v1, v2, v3, 0x40490fdb",
+        "v_fmamk_f32 v1, -1, 0x3f800001, v3",
+        "v_fmaak_f32 v1, 1.0, v3, 0xbf800000",
+    ]);
+    // The f16 forms are refused, not misread; K uses the constant bus, so
+    // no SGPR beside it (llvm-mc refuses it too).
+    let t = thin_targets::get(ARCH).unwrap();
+    assert!(t
+        .hooks()
+        .encode("v_fmamk_f32 v1, s2, 0x3f800001, v3")
+        .is_err());
+    assert!(t.hooks().encode("v_madak_f16 v1, v2, v3, 0x3c00").is_err());
+}
+
+#[test]
+fn sixteen_bit_literals_match_llvm_mc_and_round_trip() {
+    // A 16-bit operand's literal: its low half, the rest zero.
+    agree_with_llvm_mc(&[
+        "v_mul_lo_u16_e32 v0, 0xab, v1",
+        "v_add_u16_e32 v0, 0x1234, v1",
+        "v_add_f16_e32 v0, 0x3e00, v1",
+        "v_add_u16_e32 v0, -17, v1",
+    ]);
+}
+
+#[test]
+fn sdwa_matches_llvm_mc_and_round_trips() {
+    agree_with_llvm_mc(&[
+        "v_or_b32_sdwa v1, v2, v3 dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:BYTE_0 src1_sel:DWORD",
+        "v_and_b32_sdwa v4, v5, v6 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_1 src1_sel:BYTE_3",
+        "v_lshlrev_b32_sdwa v1, v2, v3 dst_sel:BYTE_2 dst_unused:UNUSED_SEXT src0_sel:BYTE_1 src1_sel:WORD_0",
+        "v_mul_lo_u16_sdwa v1, sext(v2), s3 dst_sel:BYTE_1 dst_unused:UNUSED_SEXT src0_sel:WORD_1 src1_sel:BYTE_2",
+        "v_mul_u32_u24_sdwa v1, v2, v3 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:BYTE_0 src1_sel:WORD_0",
+        "v_xor_b32_sdwa v1, 7, v3 dst_sel:WORD_0 dst_unused:UNUSED_PRESERVE src0_sel:DWORD src1_sel:BYTE_1",
+        "v_add_f32_sdwa v1, -v2, |v3| clamp dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0 src1_sel:DWORD",
+        "v_mov_b32_sdwa v1, v2 dst_sel:WORD_0 dst_unused:UNUSED_PAD src0_sel:BYTE_3",
+        "v_or_b32_sdwa v1, v2, v3",
+        "v_cmp_ne_u32_sdwa vcc, v2, v3 src0_sel:WORD_1 src1_sel:DWORD",
+        "v_cmp_ne_u32_sdwa s[8:9], v4, s33 src0_sel:WORD_1 src1_sel:DWORD",
+        "v_cmp_ne_u16_sdwa s[4:5], v4, v6 src0_sel:BYTE_1 src1_sel:WORD_0",
+        "v_cndmask_b32_sdwa v1, v2, v3, vcc dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:DWORD src1_sel:BYTE_0",
+    ]);
+    let t = thin_targets::get(ARCH).unwrap();
+    for refused in [
+        "v_or_b32_sdwa v1, 0x1234, v3 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:DWORD src1_sel:DWORD",
+        "v_or_b32_sdwa v1, -v2, v3 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:DWORD src1_sel:DWORD",
+    ] {
+        assert!(t.hooks().encode(refused).is_err(), "{refused}");
+    }
+}

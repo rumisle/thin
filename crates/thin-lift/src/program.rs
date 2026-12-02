@@ -220,8 +220,16 @@ fn fields(
 ) -> Result<Vec<(FieldId, FieldValue)>, ProgramError> {
     i.modifiers()
         .iter()
-        // A lossy lift drops the DPP flags the IR does not keep.
-        .filter(|m| !(lossy && matches!(m.key, "bound_ctrl" | "fi")))
+        // A lossy lift drops the DPP flags and SDWA selections the IR does
+        // not keep (an SDWA write is then a whole-register write: one that
+        // preserves the other bits also reads the destination, unseen).
+        .filter(|m| {
+            !(lossy
+                && matches!(
+                    m.key,
+                    "bound_ctrl" | "fi" | "dst_sel" | "dst_unused" | "src0_sel" | "src1_sel"
+                ))
+        })
         .map(|m| {
             if m.key == "bound_ctrl" && m.value != MVal::Int(0) {
                 return Err(error(
