@@ -107,3 +107,19 @@ fn the_window_covers_the_furthest_rule() {
         assert!(w >= 64 && w > reach as usize, "{t}: {w} for reach {reach}");
     }
 }
+
+#[test]
+fn code_in_expert_scheduling_mode_is_not_checked() {
+    // DEP_MODE 2 (hwreg 26, WAVE_SCHED_MODE): waits the model does not track.
+    for (set, checked) in [
+        ("s_setreg_imm32_b32 hwreg(26, 0, 2), 2", false),
+        ("s_setreg_b32 hwreg(26, 0, 2), s9", false),
+        ("s_setreg_imm32_b32 hwreg(26, 0, 2), 0", true),
+    ] {
+        let f = findings(&format!("\t{set}\n\tv_mov_b32 v1, 0\n\ts_endpgm"));
+        let unsupported = f.iter().any(|f| {
+            f.kind == thin_emu::Kind::Unsupported && f.message.contains("expert scheduling mode")
+        });
+        assert_eq!(unsupported, !checked, "{set}: {f:?}");
+    }
+}

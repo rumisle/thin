@@ -19,6 +19,11 @@ versioning; before 1.0 a breaking release raises the minor version.
   the default; `"dynamic"` also watches code the static check could not
   rebuild; `"off"`). Static-clean code costs nothing; `Run.reports` gains
   `hazards_checked`.
+- The hazard check calls a gfx1201 kernel that may enter expert scheduling
+  mode (`WAVE_SCHED_MODE.DEP_MODE` 2) "not checked" instead of passing it:
+  that mode's waits are not modelled (`HazardModel::unmodelled`). The
+  permlane-after-`v_cmpx` rule is pinned by tests; the gfx1201 rules'
+  cross-check is in `docs/dev/hazard-rules.md`.
 - The hazard check of foreign code reads three patterns as LLVM does (an
   SMEM or buffer instruction committing the SGPR writes in flight on
   gfx1201; a `v_dot<N>c` accumulating back to back and wide DS stores on

@@ -142,3 +142,43 @@ fn thin_places_the_wait_after_every_memory_kind() {
         );
     }
 }
+
+/// The lines with what `model` places before them.
+fn placed_by(model: &dyn thin_passes::hazards::HazardModel, lines: &[&str]) -> Vec<String> {
+    let t = default_target();
+    let s = asm::snapshot(t, asm::read(t, lines).unwrap());
+    thin_passes::hazards::apply(&s, &thin_passes::hazards::needs(&s, model))
+        .into_iter()
+        .map(|p| asm::spell(&s, &p.0))
+        .collect()
+}
+
+#[test]
+fn a_permlane_right_after_a_cmpx_gets_a_valu_op_between() {
+    // RDNA4 ISA 7.2.8. As LLVM and the formal ISA model read it, a v_nop,
+    // an SALU or an s_wait_alu between them does not separate them (the
+    // sequencer drops v_nop); any other VALU does. thin's code and the
+    // foreign-code checker agree.
+    let t = default_target();
+    let models = [
+        thin_targets::hazards(t.name()).unwrap(),
+        thin_targets::hazards_foreign(t.name()).unwrap(),
+    ];
+    let permlane = "v_permlane16_b32 v3, v4, s5, s6";
+    for m in models {
+        for (between, needs) in [
+            (None, true),
+            (Some("v_nop"), true),
+            (Some("s_mov_b32 s9, 1"), true),
+            (Some("v_mov_b32 v7, v8"), false),
+        ] {
+            let mut lines = vec!["v_cmpx_eq_u32 v1, v2"];
+            lines.extend(between);
+            lines.push(permlane);
+            // The op placed: a copy of the permlane's source, as LLVM's.
+            let got = placed_by(m, &lines);
+            let copy = got.iter().any(|l| l == "v_mov_b32 v4, v4");
+            assert_eq!(copy, needs, "{between:?}: {got:?}");
+        }
+    }
+}

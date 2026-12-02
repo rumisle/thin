@@ -63,6 +63,9 @@ pub fn check(img: &[u8], name: &str) -> Result<Report, LoadError> {
     let model =
         thin_targets::hazards_foreign(target.name()).map_err(|e| LoadError(e.to_string()))?;
     let s = &program.snapshot;
+    if let Some(why) = model.unmodelled(s) {
+        return Ok(not_checked(why));
+    }
     let needs = thin_passes::hazards::needs(s, model);
     let names = target.wait_fields();
     let mut findings = Vec::new();

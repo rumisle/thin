@@ -61,6 +61,23 @@ probe that observes the positive control (other instruction mixes, wave
 occupancy, dependent chains) is to come; until then the rule stays in the
 foreign-code checker only.
 
+## gfx1201 rules against LLVM and the formal ISA model
+
+The design's list of gfx1201 items (emu-code-objects.md 9.3), each read
+against the RDNA4 ISA guide, LLVM 22 (AMDGPUWaitSGPRHazards,
+GCNHazardRecognizer) and the formal ISA model's GFX12 hazard predicate.
+Rows marked *pinned* have tests in `crates/thin-targets/tests/gfx1201_hazards.rs`
+or `crates/thin-lift/tests/hazard_check.rs`.
+
+| Rule | RDNA4 ISA | thin | LLVM 22 | Formal ISA model | Settled |
+|---|---|---|---|---|---|
+| An SGPR an SALU or VALU writes, then an SMEM / buffer instruction, then a read | 5.7 | codegen keeps the wait; the foreign-code checker lets SMEM / buffer commit, not FLAT / global / LDS | SMEM and non-FLAT VMEM commit | SMEM and BUFFER commit, GLOBAL does not | as "Two models" above; the hardware probe saw nothing either way, so codegen stays conservative; *pinned* |
+| `V_PERMLANE*` right after `V_CMPX*` | 7.2.8: "any other VALU opcode may be inserted (e.g. V_NOP)" | a VALU op between; neither `v_nop` nor an SALU nor `s_wait_alu` separates them; the op placed is a copy of the permlane's source | the same: `v_nop` does not expire it ("V_NOP will be discarded by SQ"), it inserts `v_mov_b32 src0, src0` | the same: any VALU separates them, `v_nop` is not one | thin, LLVM and the formal model agree; the guide's "e.g. V_NOP" is the one outlier, and thin does not rely on `v_nop`. No change; *pinned* (both models) |
+| A WMMA reading as A / B (or the index) what the previous WMMA wrote as D | 7.12.1: one `v_nop` or independent VALU | any VALU op between clears it | any VALU between; inserts `v_nop` | not modelled | thin agrees with the guide and LLVM |
+| Four consecutive `ds_nop` clear the tracked SGPR pairs | (LLVM's reading) | yes | yes | yes | agree |
+| VALUs at EXEC = 0 | 3.2.2.1: may be skipped, except those writing SGPRs / VCC and WMMA; a skipped one changes no wave state; `s_delay_alu` counts skipped VALUs | EXEC is not consulted: every VALU counts as issued | the same (static) | a skippable VALU at EXEC = 0 drops only its VGPR accesses, and the model proves its SGPR / PERMLANE and clause checks give the same answer either way; only the expert-mode counters differ | outside expert mode, EXEC = 0 changes nothing in these rules, so thin's EXEC-blind reading is exact. No change |
+| Expert scheduling mode (`WAVE_SCHED_MODE.DEP_MODE` = 2, hwreg 26) | (LLVM's `amdgpu-expert-scheduling-mode`) | not modelled: thin never sets it | with the attribute it writes DEP_MODE 2 at entry and places `depctr_va_vdst` / `depctr_vm_vsrc` waits | models the VA_VDST / VM_VSRC counters | a kernel that may set DEP_MODE 2 (an immediate 2, or a value from a register) is "not checked" by the hazard check rather than passed; the emulator refuses the `s_setreg`; *pinned* |
+
 ## Open
 
 - gfx950: an MFMA reading as SrcC exactly the registers the previous MFMA
@@ -68,6 +85,6 @@ foreign-code checker only.
   overlapping writer only (a full overlap needs nothing for MFMAs of more
   than 2 passes); thin also weighs the older one and asks one more wait
   state. To settle with a hardware case.
-- From the design's list, not yet compared: `V_PERMLANE*` right after
-  `V_CMPX*` (RDNA4 ISA 7.2.8), VALUs under EXEC = 0, expert scheduling
-  mode inputs.
+- gfx1201 `s_clause` legality (the formal ISA model checks the clause
+  length and that a clause holds one instruction class): thin's checker
+  does not check it yet. thin emits no `s_clause`.

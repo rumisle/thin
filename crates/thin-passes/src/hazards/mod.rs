@@ -26,6 +26,13 @@ pub trait HazardModel: Sync {
         let _ = s;
         None
     }
+
+    /// Why the model cannot judge the program (a mode it does not track),
+    /// if it cannot: a check of foreign code then says "not checked".
+    fn unmodelled(&self, s: &Snapshot) -> Option<String> {
+        let _ = s;
+        None
+    }
 }
 
 /// The number of wait fields of a target.

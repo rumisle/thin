@@ -20,6 +20,10 @@ impl HazardModel for Model {
     fn pass(&self, s: &Snapshot) -> Option<Vec<Need>> {
         Some(pass_with(s, false))
     }
+
+    fn unmodelled(&self, s: &Snapshot) -> Option<String> {
+        expert_mode(s)
+    }
 }
 
 /// gfx1201's model for checking foreign code: LLVM's reading
@@ -33,6 +37,48 @@ impl HazardModel for ForeignModel {
     fn pass(&self, s: &Snapshot) -> Option<Vec<Need>> {
         Some(pass_with(s, true))
     }
+
+    fn unmodelled(&self, s: &Snapshot) -> Option<String> {
+        expert_mode(s)
+    }
+}
+
+/// The hwreg id of WAVE_SCHED_MODE (DEP_MODE in bits 1:0).
+const SCHED_MODE: i128 = 26;
+
+/// A write of SCHED_MODE that may set DEP_MODE to 2, expert scheduling
+/// mode: the hardware then leaves VALU VGPR writes against non-VALU
+/// consumers, and memory instructions' VGPR reads against later writes,
+/// to `s_wait_alu depctr_va_vdst` / `depctr_vm_vsrc`, which this model
+/// does not track. An immediate DEP_MODE of 0 (LLVM writes it on exit) is
+/// fine; one from a register may be anything.
+fn expert_mode(s: &Snapshot) -> Option<String> {
+    let int = |o: Option<&thin_ir::Operand>| match o {
+        Some(thin_ir::Operand::Imm(i)) => match i.value {
+            thin_ir::ImmValue::Int(v) => Some(v),
+            thin_ir::ImmValue::Float(_) => None,
+        },
+        _ => None,
+    };
+    s.instrs().iter().find_map(|i| {
+        let op = i.form().op.as_str();
+        if op != "s_setreg_imm32_b32" && op != "s_setreg_b32" {
+            return None;
+        }
+        let code = int(i.ops().first())?;
+        let (id, off, size) = (code & 63, (code >> 6) & 31, ((code >> 11) & 31) + 1);
+        let field = ((1i128 << size) - 1) << off;
+        if id != SCHED_MODE || field & 3 == 0 {
+            return None;
+        }
+        let dep = int(i.ops().get(1)).map(|v| ((v << off) & field) & 3);
+        (dep != Some(0)).then(|| {
+            format!(
+                "`{op}` may set expert scheduling mode (DEP_MODE 2), whose VA_VDST / VM_VSRC \
+                 waits the hazard model does not track"
+            )
+        })
+    })
 }
 
 /// An SGPR range in the scalar source space, and whether it is VCC.

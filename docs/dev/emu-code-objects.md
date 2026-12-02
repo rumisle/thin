@@ -608,6 +608,10 @@ hardware evidence where the formal side has it), and the fixes to thin with
 golden cases. Known items to settle: `GLOBAL_*` (FLAT) not clearing SGPR
 hazards while SMEM / BUFFER do; `V_PERMLANE*` right after `V_CMPX*`
 (§7.2.8); EXEC = 0 VALUs; expert scheduling mode inputs.
+*Settled* in [hazard-rules.md](hazard-rules.md): thin, LLVM and the formal
+model agree on the permlane rule (only the guide's "e.g. V_NOP" differs) and
+on EXEC = 0; code that may enter expert scheduling mode is "not checked";
+no codegen change.
 
 ## 10. Float mode
 
