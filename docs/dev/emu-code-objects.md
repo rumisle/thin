@@ -418,13 +418,21 @@ kernarg, dynamic_lds, packet }`.
 ```python
 from thin import emu
 
-co = emu.CodeObject.read("kernel.hsaco")         # bytes, bundle or .s too
-co.global_("table")[:] = ...                     # data symbols (5.2)
+co = emu.CodeObject.read("kernel.hsaco")  # bytes, bundle or .s too
+co.global_("table")[:] = ...  # data symbols (5.2)
 spec = co.kernel("my_kernel")
-run = spec.launch(grid=(gx, gy, gz), block=(bx, by, bz), args=[x, y, out, n],
-                  dynamic_lds=0, heap=0, grid_items=None, preload_firmware=True,
-                  sched=None, checks=None)
-run.ok, run.findings, run.stats                  # outputs written back in place
+run = spec.launch(
+    grid=(gx, gy, gz),
+    block=(bx, by, bz),
+    args=[x, y, out, n],
+    dynamic_lds=0,
+    heap=0,
+    grid_items=None,
+    preload_firmware=True,
+    sched=None,
+    checks=None,
+)
+run.ok, run.findings, run.stats  # outputs written back in place
 ```
 
 - `global_buffer` args: NumPy arrays, CPU torch tensors (DLPack), GPU
