@@ -2,6 +2,8 @@
 
 - [Tutorials](tutorials/README.md): the way in, from a vector add to a
   tiled matrix multiply on the matrix cores, each part run as written.
+- [Targets](targets.md): the three architectures, their status, and what
+  thin supports on each.
 - [The language reference](lang.md): everything the language does, what
   compilation derives and checks, and the instructions that come out.
 
