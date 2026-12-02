@@ -14,6 +14,10 @@ versioning; before 1.0 a breaking release raises the minor version.
   argument offsets). The emulation of the `.s` text and its encoding check
   are gone. `DeviceFault` and `NotEmulated` from the emulator carry
   `.finding`.
+- CDNA: a kernel that preloads kernarg dwords starts with a compatibility
+  block (aligned loads of the preloaded dwords, a branch to byte 256), so
+  it runs on firmware with and without kernarg preload.
+
 - Emulator: structured findings. Every emulator error carries `.finding`
   (`thin.emu.Finding`: `kind`, `site`, `detail`, `message`): the category
   (`out_of_bounds`, `lds_race`, `missing_wait`, `uninitialized_read`,

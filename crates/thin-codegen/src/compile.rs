@@ -227,7 +227,40 @@ pub fn render_file(b: &Builder, name: &str, body: &[String], f: &Facts) -> Resul
         b.t.hooks()
             .footer(&footer)
             .map_err(|e| Refusal::new("Value", e.to_string()))?;
-    Ok(format!("{header}{}\n{footer}", body.join("\n")))
+    let block = preload_block(f.preload);
+    Ok(format!("{header}{block}{}\n{footer}", body.join("\n")))
+}
+
+/// The preload compatibility block of a kernel that preloads `dwords`
+/// kernarg dwords (CDNA): loads of those dwords from the kernarg pointer
+/// into s2 onward, then a branch to the body at byte 256. Firmware that
+/// preloads starts at byte 256 with the SGPRs set; other firmware runs
+/// the block. The loads are split as LLVM's prologue splits them, each at
+/// a destination its width allows (a pair at an even SGPR, four or more
+/// at a multiple of 4). Empty for a kernel that preloads nothing.
+pub fn preload_block(dwords: u32) -> String {
+    if dwords == 0 {
+        return String::new();
+    }
+    let mut s = String::new();
+    let (mut r, end) = (2u32, 2 + dwords);
+    while r < end {
+        let n = [16u32, 8, 4, 2, 1]
+            .into_iter()
+            .find(|&n| n <= end - r && r % n.min(4) == 0)
+            .unwrap_or(1);
+        let (op, dst) = match n {
+            1 => ("s_load_dword".to_owned(), format!("s{r}")),
+            n => (format!("s_load_dwordx{n}"), format!("s[{r}:{}]", r + n - 1)),
+        };
+        s += &format!(
+            "\t{op} {dst}, s[0:1], {:#x} // preload block: arguments without firmware preload\n",
+            (r - 2) * 4
+        );
+        r += n;
+    }
+    s += "\ts_waitcnt lgkmcnt(0)\n\ts_branch .Lpreloaded\n\t.p2align\t8\n.Lpreloaded:\n";
+    s
 }
 
 /// The final stream as the mix and the delay notes read it.

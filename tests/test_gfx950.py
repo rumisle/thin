@@ -1662,3 +1662,46 @@ def test_gfx950_hw_suite_compiles_and_emulates_cleanly() -> None:
                 assert formats.read(co).target == "gfx950"
     finally:
         thin.use_store(before)
+
+
+def _preloaded_vadd():
+    import dataclasses
+
+    from examples.vadd import build_vadd
+
+    # x, y, z (two dwords each) and n: seven dwords, preloaded as s[2:3],
+    # s[4:7] and s8.
+    return dataclasses.replace(build_vadd(BLOCK=64), symbol="vadd_pre", preload=7)
+
+
+def test_a_preload_kernel_runs_with_and_without_firmware_preload():
+    import thin
+    from thin.emu.codeobject import CodeObject
+    from thin.target import targeting
+
+    with targeting("gfx950"):
+        k = thin.compile(_preloaded_vadd)
+    assert "s_load_dwordx2 s[2:3], s[0:1], 0x0" in k.asm
+    assert "s_load_dwordx4 s[4:7], s[0:1], 0x8" in k.asm
+    assert "s_load_dword s8, s[0:1], 0x18" in k.asm
+    co = CodeObject.read(k.co)
+    spec = co.kernel("vadd_pre")
+    assert not [n for n in spec.notes if "preload" in n]
+    n = 100
+    x = np.arange(n, dtype=np.float32)
+    y = 1.5 * x + 2.0
+    # Firmware that preloads: the emulated device starts at byte 256.
+    out = k(x=x, y=y, z=np.zeros(n, np.float32), n=n).emulate()
+    assert np.array_equal(out["z"], x + y)
+    # Without it, the block loads the arguments (thin's metadata has one
+    # argument: the packed kernarg).
+    import struct
+
+    for firmware in (True, False):
+        bx, by, bz = (co.memory.alloc(f"{v} {firmware}", 4 * n) for v in "xyz")
+        bx.write(0, x)
+        by.write(0, y)
+        blob = struct.pack("<QQQI", bx.base, by.base, bz.base, n)
+        spec.launch(grid=2, block=64, args=[blob], preload_firmware=firmware)
+        z = np.frombuffer(bz.read(0, 4 * n), np.float32)
+        assert np.array_equal(z, x + y), firmware
