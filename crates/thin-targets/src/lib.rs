@@ -54,6 +54,21 @@ pub fn hazards(name: &str) -> Result<&'static dyn thin_passes::hazards::HazardMo
     }
 }
 
+/// The hazard model the checker of foreign (non-thin) code uses: LLVM's
+/// readings where thin's own placement ([`hazards`]) is more
+/// conservative (docs/dev/hazard-rules.md). Never used to place thin's
+/// waits.
+pub fn hazards_foreign(
+    name: &str,
+) -> Result<&'static dyn thin_passes::hazards::HazardModel, Error> {
+    match name {
+        gfx1201::NAME => Ok(&gfx1201::hazards::ForeignModel),
+        gfx942::NAME => Ok(&cdna::hazards::Cdna3ForeignModel),
+        gfx950::NAME => Ok(&cdna::hazards::Cdna4ForeignModel),
+        _ => get(name).map(|_| unreachable!("every registered target has a hazard model")),
+    }
+}
+
 /// The known target names, in the registry's order. The first is
 /// the default.
 pub fn names() -> &'static [&'static str] {

@@ -12,11 +12,11 @@ versioning; before 1.0 a breaking release raises the minor version.
   finds none. Lifting for analysis takes `v_cmpx_*_e64` with its EXEC
   operand, DPP `bound_ctrl` / `fi`, 16-bit halves, `ttmp6`, `ttmp8` and the
   aperture registers.
-- Hazard rules (from that check; `docs/dev/hazard-rules.md`): on gfx1201 an
-  SMEM or buffer instruction commits the SGPR writes in flight (FLAT and
-  LDS do not), so thin places fewer `s_wait_alu`; on gfx942 / gfx950 a
-  `v_dot<N>c` accumulating back to back needs no wait states, and a wide
-  DS store has no store-data hazard.
+- The hazard check of foreign code reads three patterns as LLVM does (an
+  SMEM or buffer instruction committing the SGPR writes in flight on
+  gfx1201; a `v_dot<N>c` accumulating back to back and wide DS stores on
+  gfx942 / gfx950); thin's own code keeps its conservative waits for them,
+  pinned by tests (`docs/dev/hazard-rules.md`).
 
 - Emulator, gfx1201: an illegal dual issue (VOPD) is an `encoding` finding
   at load (`KernelSpec.findings`, `Run.findings`) and an `encoding` error

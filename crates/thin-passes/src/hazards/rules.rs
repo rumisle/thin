@@ -53,6 +53,9 @@ pub enum Dep {
     ReadsAsSrcC,
     /// A use of cur other than its SrcC overlaps prev's defs.
     ReadsNotAsSrcC,
+    /// [`Dep::ReadsNotAsSrcC`], a `v_dot<N>c`'s destination counting as
+    /// its SrcC (the checker of foreign code; LLVM's reading).
+    ReadsNotAsAccumulator,
     /// A use of prev wider than 2 dwords overlaps a def of cur.
     WritesWideData,
 }
@@ -185,16 +188,8 @@ impl<'a> Engine<'a> {
     /// Accumulator read (`SrcC`): operand 0 on a sparse matrix form (`rw`
     /// destination), operand 3 otherwise.
     fn src_c<'i>(&self, i: &'i Instr) -> Option<&'i Reg> {
-        let op = i.form().op.as_str();
-        // A `v_dot<N>c` accumulates into its destination: SrcC is operand 0
-        // (as LLVM's GCNHazardRecognizer reads the tied src2).
-        let dot_c = op.strip_prefix("v_dot").is_some_and(|r| {
-            r.trim_start_matches(|c: char| c.is_ascii_digit())
-                .starts_with('c')
-        });
-        let idx = match self.s.target().hooks().matrix_form(op) {
+        let idx = match self.s.target().hooks().matrix_form(&i.form().op) {
             Some(mf) if mf.sparse => 0,
-            _ if dot_c => 0,
             _ => 3,
         };
         i.ops().get(idx).and_then(Operand::reg)
@@ -228,6 +223,21 @@ impl<'a> Engine<'a> {
                 .iter()
                 .any(|u| u.0 == src_c && src_c.is_some() && hits(u.1)),
             Dep::ReadsNotAsSrcC => uses.iter().any(|u| u.0 != src_c && hits(u.1)),
+            Dep::ReadsNotAsAccumulator => {
+                // A `v_dot<N>c` accumulates into its destination: its SrcC
+                // is operand 0 (LLVM's GCNHazardRecognizer: the tied src2).
+                let op = cur.form().op.as_str();
+                let dot_c = op.strip_prefix("v_dot").is_some_and(|r| {
+                    r.trim_start_matches(|c: char| c.is_ascii_digit())
+                        .starts_with('c')
+                });
+                let acc = if dot_c {
+                    cur.ops().first().and_then(Operand::reg)
+                } else {
+                    src_c
+                };
+                uses.iter().any(|u| u.0 != acc && hits(u.1))
+            }
             Dep::WritesWideData => prev
                 .uses()
                 .filter(|r| r.n > 2)

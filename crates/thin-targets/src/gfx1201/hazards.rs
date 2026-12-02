@@ -11,12 +11,27 @@ use thin_target::{Flags, Kind, Mem, WaitCounts, PHYS};
 
 use super::{DEPCTR, DEPCTR_NONE};
 
-/// gfx1201's hazard model.
+/// gfx1201's hazard model, the one thin places its own code by:
+/// conservative, every memory instruction leaving the SGPR writes in
+/// flight pending.
 pub struct Model;
 
 impl HazardModel for Model {
     fn pass(&self, s: &Snapshot) -> Option<Vec<Need>> {
-        Some(pass(s))
+        Some(pass_with(s, false))
+    }
+}
+
+/// gfx1201's model for checking foreign code: LLVM's reading
+/// (AMDGPUWaitSGPRHazards: "SMEM or VMEM clears hazards", FLAT excepted),
+/// under which an SMEM or buffer instruction commits the SGPR writes in
+/// flight. thin's codegen does not rely on it until hardware probes
+/// confirm it (docs/dev/hazard-rules.md).
+pub struct ForeignModel;
+
+impl HazardModel for ForeignModel {
+    fn pass(&self, s: &Snapshot) -> Option<Vec<Need>> {
+        Some(pass_with(s, true))
     }
 }
 
@@ -71,6 +86,8 @@ struct Sgpr {
     salu: u128,
     valu: u128,
     vcc: u8,
+    /// LLVM's reading: an SMEM or buffer instruction commits the writes.
+    foreign: bool,
 }
 
 /// Waits required before issuing a dependent instruction.
@@ -198,14 +215,11 @@ impl Sgpr {
             Kind::Valu | Kind::Matrix => VALU,
             Kind::Salu | Kind::Branch | Kind::Barrier | Kind::Wait | Kind::Nop => SALU,
             _ => {
-                // An SMEM or a buffer instruction (VMEM other than FLAT,
-                // global and scratch) commits every SALU and VALU SGPR
-                // write in flight, as LLVM's SGPR-hazard pass has it
-                // (AMDGPUWaitSGPRHazards: "SMEM or VMEM clears hazards");
-                // measured on gfx1201: an LLVM-compiled layernorm kernel whose VALU
-                // reads an SGPR an SALU wrote before a buffer load, with no
-                // s_wait_alu, gives the emulator's outputs.
-                if f.kind == Kind::Smem || f.mem == Some(Mem::Buffer) {
+                // Memory instructions commit nothing (thin's placement); the
+                // foreign-code checker follows LLVM, where an SMEM or a
+                // buffer instruction (VMEM other than FLAT, global and
+                // scratch) commits every SALU and VALU SGPR write in flight.
+                if self.foreign && (f.kind == Kind::Smem || f.mem == Some(Mem::Buffer)) {
                     (self.salu, self.valu, self.vcc) = (0, 0, 0);
                 }
                 return Waits::default();
@@ -255,6 +269,7 @@ impl Sgpr {
             salu: a.salu | b.salu,
             valu: a.valu | b.valu,
             vcc: a.vcc | b.vcc,
+            foreign: a.foreign,
         }
     }
 }
@@ -458,8 +473,9 @@ fn hint(valu: &[Vec<Range>], tr: &[Vec<Range>], reads: &[Range]) -> u32 {
     }
 }
 
-/// gfx1201's own pass: one need per instruction.
-pub fn pass(s: &Snapshot) -> Vec<Need> {
+/// gfx1201's own pass: one need per instruction; `foreign`: by
+/// [`ForeignModel`]'s reading.
+pub fn pass_with(s: &Snapshot, foreign: bool) -> Vec<Need> {
     let g = s.cfg(None);
     let instrs = s.instrs();
     let fields = s.target().wait_fields();
@@ -478,8 +494,17 @@ pub fn pass(s: &Snapshot) -> Vec<Need> {
     };
     let entry = solve_forward_all(
         &g,
-        Sgpr::default(),
-        vec![(0, Sgpr::default())],
+        Sgpr {
+            foreign,
+            ..Sgpr::default()
+        },
+        vec![(
+            0,
+            Sgpr {
+                foreign,
+                ..Sgpr::default()
+            },
+        )],
         sgpr_through,
         Sgpr::join,
     );

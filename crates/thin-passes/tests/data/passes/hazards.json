@@ -306,7 +306,7 @@
    "rerun_needs_more": false
   },
   {
-   "name": "buffer memory operation commits the SGPR writes in flight",
+   "name": "buffer memory operation does not commit vector selector state",
    "input": [
     "v_add_co_ci_u32_e64 v25, s38, 2, v14, s38",
     "v_add_co_u32 v27, s38, v15, v25",
@@ -319,6 +319,7 @@
     "+ s_delay_alu 1    ; hazard: instid0(VALU_DEP_1)",
     "v_add_co_u32 v27, s38, v15, v25",
     "buffer_load_b32 v31, off, s[44:47], s48",
+    "+ s_wait_alu depctr_va_sdst(0)",
     "+ s_delay_alu 1    ; hazard: instid0(VALU_DEP_1)",
     "v_add_co_ci_u32_e64 v28, s39, v17, v31, s38",
     "s_endpgm"
@@ -326,7 +327,7 @@
    "rerun_needs_more": false
   },
   {
-   "name": "scalar memory operation commits the SGPR writes in flight",
+   "name": "scalar memory operation does not commit vector selector state",
    "input": [
     "v_add_co_ci_u32_e64 v25, s38, 2, v14, s38",
     "v_add_co_u32 v27, s38, v15, v25",
@@ -339,6 +340,7 @@
     "+ s_delay_alu 1    ; hazard: instid0(VALU_DEP_1)",
     "v_add_co_u32 v27, s38, v15, v25",
     "s_load_b32 s49, s[50:51], 12",
+    "+ s_wait_alu depctr_va_sdst(0)",
     "+ s_delay_alu 1    ; hazard: instid0(VALU_DEP_1)",
     "v_add_co_ci_u32_e64 v28, s39, v17, v18, s38",
     "s_endpgm"

@@ -52,7 +52,10 @@ pub fn check(img: &[u8], name: &str) -> Result<Report, LoadError> {
         Ok(p) => p,
         Err(e) => return Ok(not_checked(format!("its code does not lift: {e}"))),
     };
-    let model = thin_targets::hazards(target.name()).map_err(|e| LoadError(e.to_string()))?;
+    // Foreign code is checked by LLVM's readings, which thin's own placement
+    // (`thin_targets::hazards`) does not rely on.
+    let model =
+        thin_targets::hazards_foreign(target.name()).map_err(|e| LoadError(e.to_string()))?;
     let s = &program.snapshot;
     let needs = thin_passes::hazards::needs(s, model);
     let names = target.wait_fields();

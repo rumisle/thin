@@ -1269,51 +1269,81 @@ fn cdna4_hazard_rules_match_llvm_gfx950_wait_states() {
     }
 }
 
-/// The wait states of each line on gfx950.
-fn states950(lines: &[&str]) -> Vec<u32> {
+/// The wait states of each line on gfx950 by `model`.
+fn states950(model: &dyn thin_passes::hazards::HazardModel, lines: &[&str]) -> Vec<u32> {
     let t = thin_targets::get(ARCH).unwrap();
-    let m = thin_targets::hazards(ARCH).unwrap();
     let snap = thin_test_support::asm::snapshot(t, thin_test_support::asm::read(t, lines).unwrap());
-    thin_passes::hazards::needs(&snap, m)
+    thin_passes::hazards::needs(&snap, model)
         .into_iter()
         .map(|n| n.states)
         .collect()
 }
 
+/// The stream thin's placement makes of `lines` on `target` (its own,
+/// conservative model).
+pub fn placed(target: &str, lines: &[&str]) -> Vec<String> {
+    let t = thin_targets::get(target).unwrap();
+    let m = thin_targets::hazards(target).unwrap();
+    let s = thin_test_support::asm::snapshot(t, thin_test_support::asm::read(t, lines).unwrap());
+    thin_passes::hazards::apply(&s, &thin_passes::hazards::needs(&s, m))
+        .into_iter()
+        .map(|p| thin_test_support::asm::spell(&s, &p.0))
+        .collect()
+}
+
+const DOT_C: [&str; 2] = [
+    "v_dot2c_f32_bf16 v2, v14, v14",
+    "v_dot2c_f32_bf16 v2, v13, v13",
+];
+const DS_STORE: [&str; 2] = ["ds_write_b128 v2, v[4:7]", "v_and_b32 v6, 15, v0"];
+
 #[test]
-fn a_dot_c_accumulating_back_to_back_needs_no_wait_states() {
-    // `v_dot2c` accumulates into its destination: the next one of the same
-    // op reading it as SrcC needs nothing (LLVM: the use is SrcC); reading
-    // it as SrcA does.
-    assert_eq!(
-        states950(&[
-            "v_dot2c_f32_bf16 v2, v14, v14",
-            "v_dot2c_f32_bf16 v2, v13, v13"
-        ]),
-        [0, 0]
-    );
-    assert_eq!(
-        states950(&[
-            "v_dot2c_f32_bf16 v2, v14, v14",
-            "v_dot2c_f32_bf16 v3, v2, v13"
-        ]),
-        [0, 3]
-    );
+fn thin_places_conservatively_after_dot_c_and_wide_ds_stores() {
+    // Pinned: thin's own code keeps these waits until hardware evidence
+    // (docs/dev/hazard-rules.md); gfx942 and gfx950 alike.
+    for target in ["gfx942", ARCH] {
+        let dot: Vec<String> = DOT_C.iter().map(|l| l.replace("bf16", "f16")).collect();
+        let dot: Vec<&str> = dot.iter().map(String::as_str).collect();
+        assert_eq!(
+            placed(target, &dot),
+            [dot[0], "s_nop 2", dot[1]],
+            "{target}"
+        );
+        assert_eq!(
+            placed(target, &DS_STORE),
+            [DS_STORE[0], "s_nop 1", DS_STORE[1]],
+            "{target}"
+        );
+    }
+    assert_eq!(placed(ARCH, &DOT_C), [DOT_C[0], "s_nop 2", DOT_C[1]]);
 }
 
 #[test]
-fn a_wide_ds_store_has_no_store_data_hazard() {
-    // CDNA 4 ISA Table 11 lists buffer and FLAT stores of more than 64
-    // bits, not DS ones.
+fn the_foreign_code_checker_reads_dot_c_and_ds_stores_as_llvm_does() {
+    let foreign = thin_targets::hazards_foreign(ARCH).unwrap();
+    // `v_dot2c` accumulates into its destination: the same op reading it
+    // as SrcC needs nothing (LLVM: the use is SrcC); as SrcA it does.
+    assert_eq!(states950(foreign, &DOT_C), [0, 0]);
     assert_eq!(
-        states950(&["ds_write_b128 v2, v[4:7]", "v_and_b32 v6, 15, v0"]),
-        [0, 0]
+        states950(
+            foreign,
+            &[
+                "v_dot2c_f32_bf16 v2, v14, v14",
+                "v_dot2c_f32_bf16 v3, v2, v13"
+            ]
+        ),
+        [0, 3]
     );
+    // CDNA 4 ISA Table 11 lists buffer and FLAT stores, not DS ones.
+    assert_eq!(states950(foreign, &DS_STORE), [0, 0]);
     assert_eq!(
-        states950(&[
-            "global_store_dwordx4 v2, v[4:7], off",
-            "v_and_b32 v6, 15, v0"
-        ])[1],
+        states950(
+            foreign,
+            &[
+                "global_store_dwordx4 v2, v[4:7], off",
+                "v_and_b32 v6, 15, v0"
+            ]
+        )[1],
         2
     );
 }

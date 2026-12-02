@@ -31,14 +31,37 @@ impl HazardModel for Cdna4Model {
     }
 }
 
+/// The CDNA 3 model the checker of foreign code uses: LLVM's readings
+/// where thin's own placement is more conservative (a `v_dot<N>c`
+/// accumulating back to back; no DS store-data hazard). thin places its
+/// own code by [`Cdna3Model`].
+pub struct Cdna3ForeignModel;
+
+impl HazardModel for Cdna3ForeignModel {
+    fn rules(&self) -> &[Rule] {
+        static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
+        RULES.get_or_init(|| build_cdna_rules(false, true))
+    }
+}
+
+/// The CDNA 4 model of the checker of foreign code ([`Cdna3ForeignModel`]).
+pub struct Cdna4ForeignModel;
+
+impl HazardModel for Cdna4ForeignModel {
+    fn rules(&self) -> &[Rule] {
+        static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
+        RULES.get_or_init(|| build_cdna_rules(true, true))
+    }
+}
+
 pub fn cdna3_rules() -> &'static [Rule] {
     static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
-    RULES.get_or_init(|| build_cdna_rules(false))
+    RULES.get_or_init(|| build_cdna_rules(false, false))
 }
 
 pub fn cdna4_rules() -> &'static [Rule] {
     static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
-    RULES.get_or_init(|| build_cdna_rules(true))
+    RULES.get_or_init(|| build_cdna_rules(true, false))
 }
 
 /// Number of wait-state rules in CDNA 3's hazard table.
@@ -442,7 +465,9 @@ fn dyn_rule(
 /// CDNA 3 / CDNA 4 architectural wait-state rules (AMD Instinct CDNA 3 & CDNA 4
 /// ISA Guides, Chapter 4.5 & Chapter 7.6, cross-checked against LLVM
 /// `GCNHazardRecognizer.cpp` and `SISchedule.td`).
-fn build_cdna_rules(cdna4: bool) -> Vec<Rule> {
+/// `foreign`: the foreign-code checker's readings ([`Cdna3ForeignModel`]);
+/// else the conservative ones thin places its own code by.
+fn build_cdna_rules(cdna4: bool, foreign: bool) -> Vec<Rule> {
     let window = if cdna4 { CDNA4_WINDOW } else { CDNA3_WINDOW };
     let mat_to_valu_or_ab: fn(&Snapshot, &Instr, &Instr) -> u32 = if cdna4 {
         cdna4_mat_to_valu_or_ab
@@ -591,7 +616,11 @@ fn build_cdna_rules(cdna4: bool) -> Vec<Rule> {
         dyn_rule(
             valu(),
             valu(),
-            Dep::ReadsNotAsSrcC,
+            if foreign {
+                Dep::ReadsNotAsAccumulator
+            } else {
+                Dep::ReadsNotAsSrcC
+            },
             3,
             dot_same_non_src_c,
             no_late,
@@ -641,11 +670,17 @@ fn build_cdna_rules(cdna4: bool) -> Vec<Rule> {
             mat_src_c_late,
         ),
         // 13. Wide store (>2 dwords) without SGPR soffset -> VALU overwriting store data: 2 wait states (S_NOP 1).
-        //     Buffer and FLAT (global, scratch) stores only: CDNA 4 ISA Table 11
-        //     lists no DS store, nor does LLVM's createsVALUHazard.
+        //     thin places it after DS stores too (conservative); CDNA 4 ISA
+        //     Table 11 and LLVM's createsVALUHazard list buffer and FLAT
+        //     (global, scratch) stores only, which the foreign-code checker
+        //     follows.
         rule(
             side(
-                &[Kind::Vmem],
+                if foreign {
+                    &[Kind::Vmem]
+                } else {
+                    &[Kind::Vmem, Kind::Ds]
+                },
                 Flags::STORE,
                 Flags::NONE,
                 &[Test::SgprSoffset(false)],
