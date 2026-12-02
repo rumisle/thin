@@ -5,6 +5,11 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator: a buffer costs its bytes. Provenance tags (8 bytes a byte,
+  built eagerly for every tagged buffer) are now paged and created only
+  where a store changes them, and `Buffer.write` reads a NumPy array or
+  any buffer-protocol object in place instead of copying it first: a
+  414 MB tagged buffer went from 4.1 GB to 0.42 GB of added memory.
 - Emulator: two waves writing one LDS byte with no barrier between them is
   a write-write race (it had passed unless the first write was in flight
   at a barrier). A write of the value already there passes; `lds_strict_ww=True`

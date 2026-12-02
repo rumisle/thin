@@ -163,7 +163,7 @@ impl Exec<'_> {
         let b = &self.mem.bufs[buf];
         w.watch.entry(buf).or_insert(b.version);
         let mut data: Vec<u8> = offs.iter().map(|o| b.data[*o as usize]).collect();
-        let mut tags: Vec<Tag> = offs.iter().map(|o| b.tags[*o as usize]).collect();
+        let mut tags: Vec<Tag> = offs.iter().map(|o| b.tags.get(*o)).collect();
         if self.mem.flight.active() {
             let reader = self.wg.serial;
             let current = &self.mem.bufs[buf].data;
@@ -949,7 +949,7 @@ fn store_from(
         let buf = &mut e.mem.bufs[b];
         for k in 0..offs.len() {
             buf.data[offs[k] as usize] = bytes[k];
-            buf.tags[offs[k] as usize] = btags[k];
+            buf.tags.set(offs[k], btags[k]);
         }
         buf.version += 1;
         w.progress += 1;
@@ -1085,7 +1085,7 @@ fn atomic(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, op: &str) -> Result<(), Emu
             let (b, o) = lanes[l].unwrap_or((0, 0));
             !checked.contains(&b)
                 && (x.tag(l).iter().any(|t| rec(*t))
-                    || (0..4).any(|k| rec(e.mem.bufs[b].tags[(o + k) as usize])))
+                    || (0..4).any(|k| rec(e.mem.bufs[b].tags.get(o + k))))
         });
         if any {
             let mut words: Vec<(usize, u64)> = Vec::new();
@@ -1105,7 +1105,7 @@ fn atomic(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, op: &str) -> Result<(), Emu
                 if checked.contains(&b) {
                     continue;
                 }
-                let mt: Lane = std::array::from_fn(|k| e.mem.bufs[b].tags[(o + k as u64) as usize]);
+                let mt: Lane = std::array::from_fn(|k| e.mem.bufs[b].tags.get(o + k as u64));
                 let mut c = TagCtx {
                     tables: e.tables,
                     sum_mode: e.sum_mode,
@@ -1181,7 +1181,7 @@ fn atomic(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, op: &str) -> Result<(), Emu
     if let Some(t) = new_tags {
         for (b, o, lane) in t {
             for k in 0..4 {
-                e.mem.bufs[b].tags[(o + k) as usize] = lane[k as usize];
+                e.mem.bufs[b].tags.set(o + k, lane[k as usize]);
             }
         }
     }
@@ -1261,7 +1261,7 @@ fn pk_add_bf16(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins) -> Result<(), EmuError
         let tagged = t.iter().flatten().any(|v| *v < -1)
             || o.iter()
                 .flatten()
-                .any(|off| e.mem.bufs[b].tags[*off as usize] < -1);
+                .any(|off| e.mem.bufs[b].tags.get(*off) < -1);
         if answer == AtomicAnswer::Scratch && tagged {
             let mut words: Vec<u64> = Vec::new();
             for l in &lane_ids {
@@ -1278,8 +1278,8 @@ fn pk_add_bf16(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins) -> Result<(), EmuError
                 let off = lanes[*l].map_or(0, |x| x.1) as usize;
                 for h in 0..2 {
                     let mt = [
-                        e.mem.bufs[b].tags[off + 2 * h],
-                        e.mem.bufs[b].tags[off + 2 * h + 1],
+                        e.mem.bufs[b].tags.get((off + 2 * h) as u64),
+                        e.mem.bufs[b].tags.get((off + 2 * h + 1) as u64),
                     ];
                     let xt = [x.tag(*l)[2 * h], x.tag(*l)[2 * h + 1]];
                     let mut c = TagCtx {
@@ -1294,8 +1294,8 @@ fn pk_add_bf16(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins) -> Result<(), EmuError
                         true,
                     )
                     .map_err(tag_error)?;
-                    e.mem.bufs[b].tags[off + 2 * h] = r[0][0];
-                    e.mem.bufs[b].tags[off + 2 * h + 1] = r[0][1];
+                    e.mem.bufs[b].tags.set((off + 2 * h) as u64, r[0][0]);
+                    e.mem.bufs[b].tags.set((off + 2 * h + 1) as u64, r[0][1]);
                 }
             }
         }

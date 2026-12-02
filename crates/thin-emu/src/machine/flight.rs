@@ -80,7 +80,7 @@ pub struct Flight {
     pub records: BTreeMap<usize, Record>,
     next: usize,
     /// The last writer record of each byte, per buffer (`NONE`: none).
-    last: Vec<Vec<u32>>,
+    last: Vec<super::paged::Paged<u32>>,
     /// Per reader workgroup, its observation of each producer workgroup.
     pub obs: HashMap<usize, HashMap<usize, Obs>>,
     folded: HashSet<(usize, usize)>,
@@ -110,7 +110,7 @@ pub struct Write<'a> {
     /// The buffer's bytes and tags now (for the previous ones).
     pub data: &'a [u8],
     /// Its tags now.
-    pub tags: &'a [Tag],
+    pub tags: &'a super::paged::Paged<Tag>,
     /// The text.
     pub text: &'a str,
     /// An atomic.
@@ -136,19 +136,28 @@ impl Flight {
     }
 
     fn last_of(&self, buf: usize, b: u64) -> Option<usize> {
-        let id = *self.last.get(buf)?.get(b as usize)?;
+        let id = self.last.get(buf)?.at(b)?;
         (id != NONE).then_some(id as usize)
     }
 
     fn set_last(&mut self, buf: usize, b: u64, id: usize, size: usize) {
+        use super::paged::{Implicit, Paged};
         if self.last.len() <= buf {
-            self.last.resize_with(buf + 1, Vec::new);
+            self.last
+                .resize_with(buf + 1, || Paged::new(0, Implicit::Const(NONE)));
         }
         let per = &mut self.last[buf];
-        if per.len() < size {
-            per.resize(size, NONE);
+        if per.len() < size as u64 {
+            let mut grown = Paged::new(size as u64, Implicit::Const(NONE));
+            for o in 0..per.len() {
+                let v = per.get(o);
+                if v != NONE {
+                    grown.set(o, v);
+                }
+            }
+            *per = grown;
         }
-        per[b as usize] = id as u32;
+        per.set(b, id as u32);
     }
 
     /// Records a write and returns its id.
@@ -177,7 +186,7 @@ impl Flight {
         let mut release = Vec::new();
         for &b in &bytes {
             prev_bytes.push(w.data.get(b as usize).copied().unwrap_or(0));
-            prev_tags.push(w.tags.get(b as usize).copied().unwrap_or(0));
+            prev_tags.push(w.tags.at(b).unwrap_or(0));
             let last = self.last_of(w.buf, b).filter(|l| *l != id);
             before.push(last);
             if let Some(l) = last {
@@ -292,11 +301,11 @@ impl Flight {
         } else {
             let records = &self.records;
             for per in &mut self.last {
-                for id in per.iter_mut() {
+                per.map_stored(|id| {
                     if *id != NONE && !records.contains_key(&(*id as usize)) {
                         *id = NONE;
                     }
-                }
+                });
             }
         }
     }

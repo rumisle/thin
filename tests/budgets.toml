@@ -44,3 +44,10 @@ peak_rss_mb = 2048
 [gfx950-plain]
 seconds = 60
 peak_rss_mb = 2048
+
+# The emulator's memory for a buffer: RSS it adds beyond the caller's own
+# array, as a multiple of the buffer's bytes, plus a fixed slack (a buffer
+# whose tags a kernel never overwrites costs its data, not nine times it).
+[emu-memory]
+added_ratio = 1.05
+slack_mb = 8

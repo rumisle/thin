@@ -20,6 +20,7 @@ pub mod memops;
 pub mod memory;
 pub mod mfma;
 pub mod numbers;
+pub mod paged;
 pub mod pc;
 pub mod pending;
 pub mod program;

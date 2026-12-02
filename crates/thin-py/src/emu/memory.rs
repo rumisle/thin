@@ -87,14 +87,26 @@ impl EmuMemory {
         PyBytes::new(py, &self.inner.read(index, off, n))
     }
 
-    fn write(&mut self, index: usize, off: usize, data: &[u8]) {
-        self.inner.write(index, off, data);
+    /// Writes bytes given as a u8 array (a view of the caller's memory, so
+    /// nothing is copied on the way in).
+    fn write(
+        &mut self,
+        index: usize,
+        off: usize,
+        data: PyReadonlyArrayDyn<'_, u8>,
+    ) -> PyResult<()> {
+        self.inner.write(index, off, input(&data)?);
+        Ok(())
     }
 
     /// A copy of every byte's tag.
     fn tags<'py>(&self, py: Python<'py>, index: usize) -> Bound<'py, PyArray1<i64>> {
-        let t = self.inner.bufs.get(index).map_or(&[][..], |b| &b.tags[..]);
-        PyArray1::from_slice(py, t)
+        let t = self
+            .inner
+            .bufs
+            .get(index)
+            .map_or_else(Vec::new, |b| b.tags.to_vec());
+        PyArray1::from_vec(py, t)
     }
 
     /// Replaces the tags of these offsets.
@@ -107,9 +119,7 @@ impl EmuMemory {
         let (o, t) = (input(&offsets)?, input(&tags)?);
         if let Some(b) = self.inner.bufs.get_mut(index) {
             o.iter().zip(t).for_each(|(off, tag)| {
-                if let Some(slot) = b.tags.get_mut(*off as usize) {
-                    *slot = *tag;
-                }
+                b.tags.set(*off as u64, *tag);
             });
         }
         Ok(())

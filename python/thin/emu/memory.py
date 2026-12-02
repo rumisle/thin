@@ -29,6 +29,20 @@ PENDING = -2
 """The LDS epoch of a DMA not landed."""
 
 
+def _u8_view(data) -> np.ndarray:
+    """The bytes of a buffer-protocol object as a C-contiguous u8 array.
+
+    A contiguous object is viewed, not copied; anything else is copied once.
+    """
+    if isinstance(data, np.ndarray):
+        return np.ascontiguousarray(data).reshape(-1).view(np.uint8)
+    if hasattr(data, "__array__") and not isinstance(data, (bytes, bytearray, memoryview)):
+        return np.ascontiguousarray(np.asarray(data)).reshape(-1).view(np.uint8)
+    return np.frombuffer(
+        memoryview(data).cast("B") if not isinstance(data, bytes) else data, np.uint8
+    )
+
+
 class Buffer:
     """One buffer of a run: a view of the memory's buffer at an index."""
 
@@ -63,8 +77,12 @@ class Buffer:
         return self.mem._native.read(self.index, offset, n)
 
     def write(self, offset: int, data) -> None:
-        """Writes bytes at an offset (its version counts the write)."""
-        self.mem._native.write(self.index, offset, bytes(data))
+        """Writes bytes at an offset (its version counts the write).
+
+        ``data`` is anything with the buffer protocol (bytes, a NumPy array, a
+        memoryview); a contiguous one is read in place, not copied first.
+        """
+        self.mem._native.write(self.index, offset, _u8_view(data))
 
     @property
     def tags(self) -> np.ndarray:

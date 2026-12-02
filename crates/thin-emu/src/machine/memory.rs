@@ -3,8 +3,9 @@
 //! the scope model live beside it.
 
 use super::flight::Flight;
+use super::paged::{Implicit, Paged};
 use super::scope::Scope;
-use crate::tags::{mem_tag, Tag};
+use crate::tags::Tag;
 use crate::{Cause, EmuError};
 
 /// A buffer's metadata the core reads.
@@ -27,8 +28,9 @@ pub struct Buffer {
     pub base: u64,
     /// Its bytes.
     pub data: Vec<u8>,
-    /// One tag per byte (all 0 for an untagged buffer).
-    pub tags: Vec<Tag>,
+    /// One tag per byte (all 0 for an untagged buffer), paged: a page
+    /// exists only where a store changed a tag.
+    pub tags: Paged<Tag>,
     /// Whether its bytes started as their own memory tags.
     pub tagged: bool,
     /// Its metadata.
@@ -127,11 +129,14 @@ impl Memory {
         let (base, next) = placement(self.next, size);
         self.next = next;
         let index = self.bufs.len();
-        let tags = if tagged {
-            (0..size).map(|o| mem_tag(index, o)).collect()
-        } else {
-            vec![0; size as usize]
-        };
+        let tags = Paged::new(
+            size,
+            if tagged {
+                Implicit::MemTag(index)
+            } else {
+                Implicit::Const(0)
+            },
+        );
         self.bufs.push(Buffer {
             name: name.to_owned(),
             base,
@@ -153,7 +158,7 @@ impl Memory {
         if let Some(b) = self.bufs.get_mut(index) {
             b.released = true;
             b.data = Vec::new();
-            b.tags = Vec::new();
+            b.tags = Paged::new(0, Implicit::Const(0));
         }
     }
 
