@@ -20,7 +20,7 @@ use thin_target::Error;
 
 use super::encoder::{
     dwords, opsel_bits, opsel_flags, packed_rules, signs_of, soffset_code, BUFFER_OFFSET_MAX,
-    INLINE_FLOATS, LITERAL_CLASSES, SPELLED_OTHERWISE, UNTYPED_FORMAT, VCC_LO,
+    F16_INLINE, INLINE_FLOATS, LITERAL_CLASSES, SPELLED_OTHERWISE, UNTYPED_FORMAT, VCC_LO,
 };
 use super::{data, Data, DEPCTR, DEPCTR_NONE, HWREG, SCOPE, SPECIALS, TH_BYPASS, TH_SYMBOLS};
 use crate::decode::{label, Decode, DecodeError, Instruction, MVal, Opd, Why};
@@ -180,6 +180,8 @@ struct Opnd {
     dwords: u8,
     sixteen: bool,
     wide: bool,
+    /// A binary16 float source: inline float codes are binary16 values.
+    f16: bool,
     xml: Xml,
 }
 
@@ -193,6 +195,8 @@ enum Rule {
     Vop3,
     Vop3p,
     Global,
+    /// Flat memory: the global layout with SADDR `null` and no operand.
+    Flat,
     Buffer,
     Setreg,
     Ds,
@@ -304,6 +308,7 @@ fn rule_of(class: &str) -> Rule {
         "VOP3" | "VOP3_SDST" | "VOP3SD" => Rule::Vop3,
         "VOP3P" => Rule::Vop3p,
         "VGLOBAL" => Rule::Global,
+        "VFLAT" => Rule::Flat,
         "VBUFFER" => Rule::Buffer,
         "DS" => Rule::Ds,
         c if c.ends_with("_LIT") => Rule::Refused("its class takes a literal of its own"),
@@ -471,6 +476,7 @@ fn op_info(
                 o.format.as_str(),
                 "FMT_NUM_F32" | "FMT_NUM_B32" | "FMT_NUM_U32" | "FMT_NUM_I32"
             ),
+            f16: o.format == "FMT_NUM_F16",
             xml: xml_of(&o.xml_type),
         });
         // A message id in a source field is its raw byte, never a literal.
@@ -771,6 +777,9 @@ impl Cx<'_, '_> {
             193..=208 => Ok(Opd::Int(192 - i64::from(c))),
             240..=247 if o.wide => Ok(Opd::Float(INLINE_FLOATS[c as usize - 240])),
             248 if o.wide && width == 1 => Ok(Opd::Int(0x3E22_F983)),
+            // A binary16 source's inline floats are binary16 values: thin
+            // writes them as their bit patterns.
+            240..=248 if o.f16 && width == 1 => Ok(Opd::Int(i64::from(F16_INLINE[c as usize - 240]))),
             240..=248 => refuse(self, format!("inline float code {c} in a {} operand: thin writes inline floats in 32-bit operands only", self.xml_name(f))),
             255 if barrier => refuse(self, "a literal barrier id".into()),
             255 => self.literal(f, o, width),
@@ -781,6 +790,14 @@ impl Cx<'_, '_> {
     fn literal(&mut self, f: usize, o: Opnd, width: u32) -> R<Opd> {
         let l = self.literal.expect("a 255 source reads the literal");
         let refuse = |cx: &Self, what: String| Err(cx.err(Why::Operand, Some(NAMES[f]), what));
+        if o.sixteen && width == 1 && l <= 0xFFFF {
+            // A 16-bit source reads the literal's low half; thin writes
+            // the half zero-extended (as llvm-mc does).
+            if l <= 64 || (o.f16 && F16_INLINE.contains(&(l as u16))) {
+                return refuse(self, format!("literal 0x{l:x}: thin writes it inline"));
+            }
+            return Ok(Opd::Int(i64::from(l)));
+        }
         if !o.wide || width != 1 {
             return refuse(
                 self,
@@ -1156,19 +1173,14 @@ impl Cx<'_, '_> {
         })
     }
 
-    /// The halves rule: a 16-bit VGPR operand of a short form lies below v128.
-    fn halves(&self, f: usize, o: &Opd) -> R<()> {
+    /// The halves rule (RDNA4 ISA 7.4): a 16-bit VGPR operand of a short
+    /// form is VGPR[6:0], its bit 7 selecting the high half: `vN.h`.
+    fn halves(&self, f: usize, o: Opd) -> Opd {
         let sixteen = self.info.opd[f].is_some_and(|o| o.sixteen);
-        if let (true, Opd::V { n, count }) = (sixteen, o) {
-            if n + count > 128 {
-                return Err(self.err(
-                    Why::Operand,
-                    Some(NAMES[f]),
-                    format!("v{n}: VGPRs from v128 need the e64 form (a 16-bit high half)"),
-                ));
-            }
+        match (sixteen, o) {
+            (true, Opd::V { n, count: 1 }) if n >= 128 => Opd::VHi { n: n - 128 },
+            _ => o,
         }
-        Ok(())
     }
 
     fn short(&mut self) -> R<()> {
@@ -1180,9 +1192,7 @@ impl Cx<'_, '_> {
                 VDST | VSRC1 => self.register(f, true)?,
                 _ => self.source(f)?,
             };
-            if f != VCC {
-                self.halves(f, &o)?;
-            }
+            let o = if f == VCC { o } else { self.halves(f, o) };
             self.push(o);
         }
         Ok(())
@@ -1214,7 +1224,14 @@ impl Cx<'_, '_> {
                         ));
                     }
                     let o = self.reg_of(field, c, true, 1)?;
-                    self.halves(f, &o)?;
+                    // thin writes DPP16 with low halves only.
+                    if let Opd::VHi { n } = self.halves(f, o) {
+                        return Err(self.err(
+                            Why::Operand,
+                            Some(NAMES[f]),
+                            format!("v{n}.h: thin writes DPP16 with low halves only"),
+                        ));
+                    }
                     o
                 }
             };
@@ -1292,6 +1309,37 @@ impl Cx<'_, '_> {
             self.push(v);
         }
         self.push(pair.unwrap_or(Opd::Off));
+        let offset = sext(self.take(IOFFSET), 24);
+        if offset != 0 {
+            self.ins.modify("offset", MVal::Int(offset as i32));
+        }
+        self.cache(Some(dst))
+    }
+
+    /// The encoder's `flat`: SADDR null, the address a VGPR pair.
+    fn flat(&mut self) -> R<()> {
+        let (mut dst, data) = (self.info.opd[VDST].is_some(), self.info.opd[VSRC].is_some());
+        if self.info.cache_kind == 0x300 && self.get(TH) & 1 == 0 {
+            dst = false;
+        }
+        if self.take(SADDR) != NULL {
+            return Err(self.err(
+                Why::Field,
+                Some("saddr"),
+                "a flat op's SADDR is null".into(),
+            ));
+        }
+        if dst {
+            let d = self.register(VDST, true)?;
+            self.push(d);
+        }
+        let vaddr = self.take(VADDR);
+        let addr = self.reg_of(VADDR, vaddr, true, 2)?;
+        self.push(addr);
+        if data {
+            let v = self.register(VSRC, true)?;
+            self.push(v);
+        }
         let offset = sext(self.take(IOFFSET), 24);
         if offset != 0 {
             self.ins.modify("offset", MVal::Int(offset as i32));
@@ -1620,6 +1668,7 @@ impl Decoder {
                 cx.packed()?;
             }
             Rule::Global => cx.global()?,
+            Rule::Flat => cx.flat()?,
             Rule::Buffer => cx.buffer()?,
             Rule::Setreg => cx.setreg_imm32()?,
             Rule::Ds => cx.ds()?,
@@ -1836,7 +1885,8 @@ pub(crate) fn as_written(e: &DecodeError) -> Option<Vec<u8>> {
     } else if l == 0x3E22_F983 {
         248
     } else {
-        return None;
+        // Refused as inline only in a binary16 source.
+        240 + F16_INLINE.iter().position(|&h| u32::from(h) == l)? as u32
     };
     let mut word = e.bits & ((1u128 << (8 * n)) - 1);
     for (f, s) in class.slots.iter().enumerate() {

@@ -9,8 +9,7 @@ use crate::tables::{Encoding, Op, OpOperand};
 type Refusal = Result<(), String>;
 
 /// Mnemonics LLVM spells otherwise on gfx1201.
-pub(super) const SPELLED_OTHERWISE: [&str; 7] = [
-    "v_mov_b16_e32",
+pub(super) const SPELLED_OTHERWISE: [&str; 6] = [
     "v_mov_b16_e64",
     "v_swap_b16_e32",
     "s_waitcnt",
@@ -21,6 +20,12 @@ pub(super) const SPELLED_OTHERWISE: [&str; 7] = [
 
 /// The f32 values with inline codes 240..247, in code order.
 pub(super) const INLINE_FLOATS: [f32; 8] = [0.5, -0.5, 1.0, -1.0, 2.0, -2.0, 4.0, -4.0];
+
+/// The binary16 values of the inline float codes 240..248 (0.5, -0.5, 1,
+/// -1, 2, -2, 4, -4, 1/(2π)) in a binary16 source.
+pub(super) const F16_INLINE: [u16; 9] = [
+    0x3800, 0xB800, 0x3C00, 0xBC00, 0x4000, 0xC000, 0x4400, 0xC400, 0x3118,
+];
 
 /// The bits of 1/(2π) as an f32, the inline constant 248.
 const INV_2PI: u32 = 0x3E22_F983;
@@ -100,6 +105,12 @@ pub(super) fn dwords(o: &OpOperand) -> u32 {
 
 /// A register operand of a file and width.
 fn register(o: &Operand, file: OperandKind, width: u32) -> Result<u32, String> {
+    if o.hi {
+        return Err(format!(
+            "`{}`: a high half only in a short form's 16-bit operand",
+            o.text
+        ));
+    }
     // NULL is a scalar operand of any width.
     if file == OperandKind::S && o.kind == file && o.n == NULL_CODE && o.count == 1 {
         return Ok(NULL_CODE);
@@ -142,6 +153,12 @@ pub(crate) fn scalar_align(width: u32) -> u32 {
 
 /// The source code of an operand for an operand field.
 fn source(word: &mut Word<'_>, field: &OpOperand, o: &Operand) -> Result<u32, String> {
+    if o.hi {
+        return Err(format!(
+            "`{}`: a high half only in a short form's 16-bit operand",
+            o.text
+        ));
+    }
     let (vgprs, sgprs, constants, barrier) = match field.xml_type.as_str() {
         "OPR_SRC" => (true, true, true, false),
         "OPR_SSRC" => (false, true, true, false),
@@ -200,6 +217,18 @@ fn constant(
             }
             if (-16..0).contains(v) {
                 return Ok((192 - v) as u32);
+            }
+            let sixteen = field.bits == 16;
+            if sixteen && width == 1 && (0..=0xFFFF).contains(v) {
+                // A 16-bit source: a binary16 inline float by its bits, else
+                // a literal holding the half zero-extended.
+                if field.format == "FMT_NUM_F16" {
+                    if let Some(i) = F16_INLINE.iter().position(|&h| i128::from(h) == *v) {
+                        return Ok(240 + i as u32);
+                    }
+                }
+                word.literal(*v as u32)?;
+                return Ok(255);
             }
             if !wide || width != 1 {
                 return Err(format!("`{text}`: only an integer -16..64 here"));
@@ -416,13 +445,20 @@ fn fits_shape(op: &Op, mnemonic: &str, ops: &[Operand]) -> bool {
     }
 }
 
-/// The 16-bit halves rule: a 16-bit VGPR operand of a short form lies
-/// below v128.
+/// The 16-bit halves rule (RDNA4 ISA 7.4): a 16-bit VGPR operand of a
+/// short form is VGPR[6:0] with bit 7 selecting the high half (`vN.h`), so
+/// lies below v128; a high half is written only there.
 fn halves(op: &Op, by_field: &[(&str, &Operand)]) -> Refusal {
     for (field, o) in by_field {
         let sixteen = op.operand(field).is_some_and(|f| f.bits == 16);
         if sixteen && o.kind == OperandKind::V && o.n + o.count > 128 {
             return Err(format!("`{}`: VGPRs from v128 need the e64 form", o.text));
+        }
+        if o.hi && !(sixteen && o.kind == OperandKind::V) {
+            return Err(format!(
+                "`{}`: a high half only in a 16-bit operand",
+                o.text
+            ));
         }
     }
     Ok(())
@@ -468,11 +504,18 @@ fn short(word: &mut Word<'_>, op: &Op, mnemonic: &str, line: &Line) -> Refusal {
         let f = op
             .operand(name)
             .ok_or_else(|| format!("no operand {name}"))?;
-        let value = match name {
-            "vdst" if class == "VOP1_SDST" => register(o, OperandKind::S, dwords(f))?,
-            "vdst" | "vsrc1" => register(o, OperandKind::V, dwords(f))?,
-            _ => source(word, f, o)?,
+        let low = Operand {
+            hi: false,
+            ..o.clone()
         };
+        let mut value = match name {
+            "vdst" if class == "VOP1_SDST" => register(&low, OperandKind::S, dwords(f))?,
+            "vdst" | "vsrc1" => register(&low, OperandKind::V, dwords(f))?,
+            _ => source(word, f, &low)?,
+        };
+        if o.hi {
+            value |= 128;
+        }
         word.put(name, u64::from(value))?;
     }
     Ok(())
@@ -967,6 +1010,36 @@ fn global(word: &mut Word<'_>, op: &Op, mnemonic: &str, line: &Line) -> Refusal 
     cache(word, mnemonic, line, Some(d.is_some()))
 }
 
+/// Flat loads, stores and atomics (VFLAT): as the global ops with no SADDR
+/// operand (the field `null`), the address a VGPR pair:
+/// `op [vdst,] v[a:a+1][, vdata] [offset:n] [th:..] [scope:..]`. The
+/// address selects global memory, LDS or the lane's private memory by the
+/// apertures it falls in.
+fn flat(word: &mut Word<'_>, op: &Op, mnemonic: &str, line: &Line) -> Refusal {
+    let (dst, data) = (op.operand("vdst"), op.operand("vsrc"));
+    let ops = &line.operands;
+    let (d, addr, v) = match (dst, data, ops.as_slice()) {
+        (Some(_), Some(_), [d, a, v]) => (Some(d), a, Some(v)),
+        (Some(_), Some(_), [a, v]) if mnemonic.contains("atomic") => (None, a, Some(v)),
+        (Some(_), None, [d, a]) => (Some(d), a, None),
+        (None, Some(_), [a, v]) => (None, a, Some(v)),
+        _ => return Err(format!("{} operands", ops.len())),
+    };
+    if let (Some(d), Some(f)) = (d, dst) {
+        word.put("vdst", u64::from(register(d, OperandKind::V, dwords(f))?))?;
+    }
+    if let (Some(v), Some(f)) = (v, data) {
+        word.put("vsrc", u64::from(register(v, OperandKind::V, dwords(f))?))?;
+    }
+    word.put("saddr", u64::from(NULL_CODE))?;
+    word.put("vaddr", u64::from(register(addr, OperandKind::V, 2)?))?;
+    word.put(
+        "ioffset",
+        offset24(int_modifier(line, "offset")?.unwrap_or(0))?,
+    )?;
+    cache(word, mnemonic, line, Some(d.is_some()))
+}
+
 /// The FORMAT an untyped buffer op carries: 1 (BUF_FMT_8_UNORM), as
 /// llvm-mc writes it. Untyped ops take their data format from the opcode
 /// or the resource, never this field.
@@ -1152,6 +1225,7 @@ pub fn encode(t: &Gfx1201, text: &str) -> Result<Encoded, String> {
                 packed(&mut word, op, m, &line)?;
             }
             "VGLOBAL" => global(&mut word, op, m, &line)?,
+            "VFLAT" => flat(&mut word, op, m, &line)?,
             "VBUFFER" => buffer(&mut word, op, m, &line)?,
             "DS" => ds(&mut word, op, m, &line)?,
             other => return Err(format!("{name}: class {other} is not encoded")),

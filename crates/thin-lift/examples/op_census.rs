@@ -38,6 +38,7 @@ fn shape(i: &Instruction) -> String {
         };
         let kind = match o {
             Opd::V { count, .. } => format!("v{count}"),
+            Opd::VHi { .. } => "v1.h".into(),
             Opd::A { count, .. } => format!("a{count}"),
             Opd::S { count, .. } => format!("s{count}"),
             Opd::Named(&(name, _, _)) => name.to_owned(),

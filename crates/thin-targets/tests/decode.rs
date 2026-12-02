@@ -321,6 +321,77 @@ fn fp8_op_sel_round_trips() {
     }
 }
 
+/// Flat ops: the global layout with SADDR null and no SADDR operand.
+#[test]
+fn flat_ops_round_trip() {
+    agree_with_llvm_mc(&[
+        (
+            "flat_store_b32 v[2:3], v4 scope:SCOPE_SYS",
+            "7c8006ec00000c0202000000",
+        ),
+        (
+            "flat_load_b32 v1, v[2:3] offset:-16",
+            "7c0005ec0100000002f0ffff",
+        ),
+        ("flat_load_b64 v[4:5], v[2:3]", "7c4005ec0400000002000000"),
+        (
+            "flat_atomic_add_u32 v1, v[2:3], v5 th:TH_ATOMIC_RETURN",
+            "7c400dec0100900202000000",
+        ),
+        ("flat_atomic_add_u32 v[2:3], v5", "7c400dec0000800202000000"),
+        (
+            "flat_store_b128 v[2:3], v[4:7] offset:64",
+            "7c4007ec0000000202400000",
+        ),
+    ]);
+}
+
+/// 16-bit sources: a binary16 source's inline floats are binary16 values,
+/// written as their bits; a literal holds the half zero-extended.
+#[test]
+fn sixteen_bit_constants_round_trip() {
+    agree_with_llvm_mc(&[
+        ("v_fma_f16 v4, v2, v2, 0x3800", "040048d60205c203"),
+        (
+            "v_div_fixup_f16 v2, v3, 0xc200, v2",
+            "020054d603ff090400c20000",
+        ),
+        ("v_add_f16_e32 v1, 0x3c00, v2", "f2040264"),
+        ("v_add_f16_e32 v1, 0x1234, v2", "ff04026434120000"),
+        ("v_add_f16_e64 v1, v3, 0xc400", "010032d503ef0100"),
+        ("v_max_num_f16_e32 v1, 0x3118, v2", "f8040262"),
+        ("v_add_nc_u16 v1, 0x1234, v2", "010003d7ff04020034120000"),
+    ]);
+    let hooks = get(T).unwrap().hooks();
+    // A float written as a float in a 16-bit source is refused: its bits
+    // would be read as binary32's.
+    assert!(hooks.encode("v_fma_f16 v4, v2, v2, 0.5").is_err());
+}
+
+/// A short form's 16-bit VGPR operand selects its high half with bit 7:
+/// `vN.h` (llvm-mc -mattr=+real-true16 writes `vN.l` for the low half,
+/// plain `vN` here).
+#[test]
+fn sixteen_bit_halves_round_trip() {
+    agree_with_llvm_mc(&[
+        ("v_mov_b16_e32 v9.h, v9", "0939127f"),
+        ("v_mov_b16_e32 v9, 0", "8038127e"),
+        ("v_mov_b16_e32 v1, v2.h", "8239027e"),
+        ("v_add_f16_e32 v1.h, v2, v3.h", "02070365"),
+        ("v_cvt_f32_f16_e32 v1, v2.h", "8217027e"),
+        ("v_mov_b16_e32 v1.h, 0x1234", "ff38027f34120000"),
+        ("v_mov_b16_e32 v1, s3", "0338027e"),
+    ]);
+    let hooks = get(T).unwrap().hooks();
+    for refused in [
+        "v_add_f32_e32 v1.h, v2, v3",
+        "v_fma_f16 v1.h, v2, v3, v4",
+        "v_mov_b16_e32 v130.h, v1",
+    ] {
+        assert!(hooks.encode(refused).is_err(), "{refused}");
+    }
+}
+
 /// The aperture operands are 64-bit scalar sources.
 #[test]
 fn aperture_operands_round_trip() {

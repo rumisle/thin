@@ -408,8 +408,11 @@ fn decode_function(
                         v.text
                     ));
                 }
-                out.push((at, 4, v.x));
-                out.push((at + 4, v.size - 4, v.y));
+                // Y first when it reads X's destination (both read
+                // their sources before either writes).
+                let (first, second) = if v.y_first { (v.y, v.x) } else { (v.x, v.y) };
+                out.push((at, 4, first));
+                out.push((at + 4, v.size - 4, second));
                 at += v.size;
                 continue;
             }

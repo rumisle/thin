@@ -1,8 +1,9 @@
 //! gfx1201's dual-issue VALU (VOPD, RDNA4 ISA 7.8 and 15.3.7): one 64-bit
 //! instruction (96 with a literal) holding two operations, X and Y. Decoded
 //! here into its two operations as ordinary VALU lines, which the emulator
-//! runs X then Y (exact for a legal pair: X may not overwrite Y's sources),
-//! and checked against the ISA's hard rules.
+//! runs one after the other in an order that reads each one's sources
+//! before the other writes them (as the hardware does), and checked
+//! against the ISA's hard rules.
 
 /// A decoded VOPD.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,6 +18,9 @@ pub struct Vopd {
     pub size: usize,
     /// Each hard rule the pair breaks, as the ISA states it.
     pub illegal: Vec<String>,
+    /// Y reads X's destination: both read their sources before either
+    /// writes, so run as two operations Y must go first.
+    pub y_first: bool,
 }
 
 /// Whether the dword at `at` starts a VOPD (encoding bits 31:26 = 0b110010).
@@ -216,10 +220,17 @@ pub fn decode(bytes: &[u8], at: usize) -> Result<Vopd, String> {
     let mut illegal = Vec::new();
     let rx = x.reads(yop == "mov_b32", false);
     let ry = y.reads(xop == "mov_b32", true);
-    if ry.iter().any(|&(r, _)| r == x.vdst) {
-        illegal.push(format!(
-            "OPX writes v{}, a source of OPY (RDNA4 ISA 7.8: OPX must not overwrite OPY's sources)",
-            x.vdst
+    // RDNA4 ISA 7.8 says OPX must not overwrite OPY's sources, but LLVM
+    // emits such pairs and gfx1201 reads both operations' sources before
+    // either writes (measured: a kernel whose OPY reads OPX's destination
+    // gives the read-first results). Run as two operations, Y goes first;
+    // a pair that also has X read Y's destination has no such order.
+    let y_reads_x = ry.iter().any(|&(r, _)| r == x.vdst);
+    let x_reads_y = rx.iter().any(|&(r, _)| r == y.vdst);
+    if y_reads_x && x_reads_y {
+        return Err(format!(
+            "OPX and OPY each read the other's destination (v{}, v{}): not run as two operations",
+            x.vdst, y.vdst
         ));
     }
     if (x.vdst ^ y.vdst) & 1 == 0 {
@@ -261,6 +272,7 @@ pub fn decode(bytes: &[u8], at: usize) -> Result<Vopd, String> {
         text: format!("{xd} :: {yd}"),
         size: if literal.is_some() { 12 } else { 8 },
         illegal,
+        y_first: y_reads_x,
     })
 }
 
@@ -297,15 +309,15 @@ mod tests {
     }
 
     #[test]
-    fn opx_writing_a_source_of_opy_is_illegal() {
-        // X writes v0, Y reads v0.
+    fn opy_reading_opxs_destination_runs_first() {
+        // X writes v0, Y reads v0: Y must read it before X writes it.
         let b = enc((3, 257, 2, 0), (4, 256, 7, 3));
         let d = decode(&b, 0).unwrap();
-        assert!(
-            d.illegal.iter().any(|m| m.contains("OPX writes v0")),
-            "{:?}",
-            d.illegal
-        );
+        assert!(d.y_first);
+        assert!(d.illegal.is_empty(), "{:?}", d.illegal);
+        // X also reads Y's destination v3: no order runs it.
+        let b = enc((3, 257, 3, 0), (4, 256, 7, 3));
+        assert!(decode(&b, 0).is_err());
     }
 
     #[test]

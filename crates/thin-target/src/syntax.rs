@@ -179,6 +179,9 @@ pub struct Operand {
     pub text: String,
     /// A named register's name, so a reader can tell it from a numbered one.
     pub name: Option<String>,
+    /// `vN.h`: the high 16 bits of one VGPR (a 16-bit operand's high
+    /// half); `vN.l`, the low half, is plain `vN`.
+    pub hi: bool,
 }
 
 impl Operand {
@@ -193,6 +196,7 @@ impl Operand {
             value: None,
             text: text.to_owned(),
             name: None,
+            hi: false,
         }
     }
 
@@ -302,6 +306,20 @@ pub fn parse_operand(syntax: &dyn Syntax, token: &str) -> Result<Operand, String
         abs,
         ..Operand::of(kind, token)
     };
+    // A VGPR's 16-bit half: `vN.h` the high, `vN.l` the low (plain `vN`).
+    if let Some((reg, half)) = t.rsplit_once('.').filter(|(r, h)| {
+        matches!(*h, "h" | "l") && r.starts_with('v') && r[1..].bytes().all(|b| b.is_ascii_digit())
+    }) {
+        let mut o = parse_operand(syntax, reg)?;
+        if o.count != 1 || o.kind != OperandKind::V {
+            return Err(format!("`{token}`: a half of one VGPR"));
+        }
+        o.hi = half == "h";
+        o.neg = neg;
+        o.abs = abs;
+        o.text = token.to_owned();
+        return Ok(o);
+    }
     if let Some((file, a, b)) = reg_text(t) {
         let past = || {
             let last = i64::from(syntax.reg_count(file)) - 1;

@@ -27,6 +27,11 @@ pub enum Opd {
         /// How many.
         count: u16,
     },
+    /// The high 16 bits of VGPR n, `vN.h` (a 16-bit operand's high half).
+    VHi {
+        /// The VGPR.
+        n: u16,
+    },
     /// Numbered SGPRs `s[n: n+count-1]`.
     S {
         /// The first.
@@ -220,6 +225,7 @@ fn int_text(out: &mut impl fmt::Write, v: i64) -> fmt::Result {
 fn opd_text(out: &mut impl fmt::Write, o: &Opd) -> fmt::Result {
     match *o {
         Opd::V { n, count: 1 } => write!(out, "v{n}"),
+        Opd::VHi { n } => write!(out, "v{n}.h"),
         Opd::V { n, count } => write!(out, "v[{n}:{}]", n + count - 1),
         Opd::S { n, count: 1 } => write!(out, "s{n}"),
         Opd::S { n, count } => write!(out, "s[{n}:{}]", n + count - 1),
@@ -268,6 +274,7 @@ fn operand(o: &Opd, signs: (bool, bool)) -> Operand {
     opd_text(&mut bare, o).expect("a String takes any text");
     let (kind, n, count, value, name) = match *o {
         Opd::V { n, count } => (OperandKind::V, n, count, None, None),
+        Opd::VHi { n } => (OperandKind::V, n, 1, None, None),
         Opd::S { n, count } => (OperandKind::S, n, count, None, None),
         Opd::A { n, count } => (OperandKind::A, n, count, None, None),
         Opd::Named(&(name, n, count)) => (
@@ -311,6 +318,7 @@ fn operand(o: &Opd, signs: (bool, bool)) -> Operand {
         value,
         text,
         name,
+        hi: matches!(o, Opd::VHi { .. }),
     }
 }
 

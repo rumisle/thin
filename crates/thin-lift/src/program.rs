@@ -194,6 +194,14 @@ fn operand(target: &Target, i: &Instruction, k: usize, o: &Opd) -> Result<Operan
             text: i.line().operands[k].text.clone().into(),
         }),
         Opd::Label(t) => Operand::Block(thin_targets::decode::label(t).into()),
+        // The IR has no 16-bit register halves yet.
+        Opd::VHi { n } => {
+            return Err(error(
+                Some(i.offset),
+                "16-bit register half",
+                format!("v{n}.h"),
+            ))
+        }
     })
 }
 
