@@ -770,3 +770,43 @@ fn sixty_four_bit_constants_extend_by_type() {
     );
     assert_eq!(x[0], 0x401c_0000);
 }
+
+/// The high dword of `line` on f64 sources v[2:3], v[4:5], v[6:7] (VCC
+/// set), its result in v[10:11].
+fn vop64(line: &str, a: u64, b: u64, c: u64) -> u32 {
+    let mut body = String::from("s_mov_b32 vcc_lo, -1\n");
+    for (r, v) in [(2, a), (4, b), (6, c)] {
+        body += &format!(
+            "v_mov_b32 v{r}, {:#x}\nv_mov_b32 v{}, {:#x}\n",
+            v as u32,
+            r + 1,
+            (v >> 32) as u32
+        );
+    }
+    run(&format!("{body}{line}\nglobal_store_b32 v9, v11, s[4:5]"))[0]
+}
+
+#[test]
+fn div_fmas_f64_scales_before_it_rounds() {
+    // The product overflows f64; scaled by 2^-128 it is in range.
+    let line = "v_div_fmas_f64 v[10:11], v[2:3], v[4:5], v[6:7]";
+    let hi = vop64(
+        line,
+        0x5d20_fd1a_94d2_eae3,
+        0x6459_30cd_e766_30c8,
+        0x37b4_d398_95f4_e86b,
+    );
+    assert_eq!(hi, 0x798a_bf4b);
+}
+
+#[test]
+fn div_scale_and_fixup_f64_follow_the_f32_rules() {
+    // 1 / 0: fixup gives +∞; scale of a zero denominator the default NaN.
+    let fixup = "v_div_fixup_f64 v[10:11], v[2:3], v[4:5], v[6:7]";
+    assert_eq!(vop64(fixup, 0, 0, 0x3ff0_0000_0000_0000), 0x7ff0_0000);
+    let scale = "v_div_scale_f64 v[10:11], vcc_lo, v[2:3], v[4:5], v[6:7]";
+    assert_eq!(vop64(scale, 0, 0, 0x3ff0_0000_0000_0000), 0xfff8_0000);
+    // A tiny numerator (biased exponent <= 53): S0 scaled by 2^128.
+    let x = 0x0010_0000_0000_0000;
+    assert_eq!(vop64(scale, x, 0x3ff0_0000_0000_0000, x), 0x0810_0000);
+}

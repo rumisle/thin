@@ -18,7 +18,9 @@ versioning; before 1.0 a breaking release raises the minor version.
   `v_mul_dx9_zero_f32`, `v_fma_mixlo_f16` / `v_fma_mixhi_f16`,
   `flat_store_d16_hi_b16`, `buffer_atomic_add_f32` and
   `buffer_atomic_pk_add_f16`, and VOP3 `clamp` on the 32-bit integer adds
-  and subtracts (saturating).
+  and subtracts (saturating). `v_div_scale_f64` / `v_div_fmas_f64` /
+  `v_div_fixup_f64` on gfx1201, by the rules measured for their f32 forms
+  at binary64's sizes; `v_div_fmas_f64` scales before its one rounding.
 - gfx1201 encoder and decoder: VOP3 `clamp` on the ops that take it, the
   MIX ops' source signs (`-v2`, `|v2|`, held in NEG and NEG_HI), the
   inline floats in an f64 source (`v_fma_f64 ..., 1.0`), a literal in a

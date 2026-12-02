@@ -602,6 +602,191 @@ pub fn div_scale32_measured(s0: u32, s1: u32, s2: u32) -> (u32, bool) {
     (out, vcc)
 }
 
+/// The biased exponent field of f64 bits.
+fn exp64(u: u64) -> i32 {
+    ((u >> 52) & 0x7FF) as i32
+}
+
+/// `ldexp(x, n)` of f64 bits, one RNE rounding (a NaN quieted).
+fn ldexp64(x: u64, n: i32) -> u64 {
+    let v = f64::from_bits(x);
+    if v.is_nan() {
+        return quiet64(x);
+    }
+    (v * 2f64.powi(n)).to_bits()
+}
+
+/// V_DIV_SCALE_F64 on gfx1201: [`div_scale32_measured`]'s branches at
+/// binary64's sizes (scale 2^128; d >= 768, E(S1) >= 2045, d <= -768,
+/// E(S2) <= 53), checked against hardware captures.
+pub fn div_scale64_measured(s0: u64, s1: u64, s2: u64) -> (u64, bool) {
+    let e = exp64;
+    let mag = |u: u64| u & !(1 << 63);
+    let nan = |u: u64| mag(u) > 0x7FF0_0000_0000_0000;
+    let scale = |u: u64, k: i32| -> u64 {
+        if nan(u) {
+            return quiet64(u);
+        }
+        if k < 0 && e(u) <= -k && mag(u) != 0 {
+            return (u & 1 << 63) | 0x7FF0_0000_0000_0000;
+        }
+        ldexp64(u, k)
+    };
+    let denorm = |u: u64| e(u) == 0 && mag(u) != 0;
+    let d = e(s2) - e(s1);
+    let (mut out, vcc) = if d >= 768 {
+        (if s0 == s1 { scale(s0, 128) } else { s0 }, true)
+    } else if denorm(s1) {
+        (scale(s0, 128), false)
+    } else if e(s1) >= 2045 && d <= -768 {
+        (if s0 == s1 { scale(s0, -128) } else { s0 }, true)
+    } else if e(s1) >= 2045 {
+        (scale(s0, -128), false)
+    } else if d <= -768 {
+        (if s0 == s1 { s0 } else { scale(s0, 128) }, true)
+    } else if e(s2) <= 53 {
+        (scale(s0, 128), false)
+    } else {
+        (s0, false)
+    };
+    if nan(s0) {
+        out = quiet64(s0);
+    }
+    if mag(s1) == 0 || mag(s2) == 0 {
+        out = 0xFFF8_0000_0000_0000;
+    }
+    (out, vcc)
+}
+
+/// V_DIV_FMAS_F64: the fma, scaled where VCC is set by 2^128 when S2 (the
+/// scaled quotient) has a biased exponent above 1023, else 2^-128 (as
+/// [`div_fmas32`]), scaled before its one rounding (measured on gfx1201: an
+/// fma past f64's range comes back in range).
+pub fn div_fmas64(x: u64, y: u64, z: u64, vcc: bool) -> u64 {
+    let (a, b, c) = (f64::from_bits(x), f64::from_bits(y), f64::from_bits(z));
+    let r = num::fma_nan64(a.mul_add(b, c), x, y, z);
+    if !vcc || !(a.is_finite() && b.is_finite() && c.is_finite()) {
+        return r;
+    }
+    let k = if exp64(z) > 1023 { 128 } else { -128 };
+    fma_scaled64(x, y, z, k).unwrap_or_else(|| ldexp64(r, k))
+}
+
+/// `(x · y + z) · 2^k` of finite f64 bits, rounded once to nearest even
+/// (denormals kept, past the range ±∞); `None` for an exactly zero sum,
+/// whose sign the plain fma gives.
+fn fma_scaled64(x: u64, y: u64, z: u64, k: i32) -> Option<u64> {
+    // A finite value as (negative, m, e): m · 2^e.
+    let parts = |u: u64| -> (bool, u128, i32) {
+        let (be, f) = (exp64(u), u128::from(u & ((1 << 52) - 1)));
+        let (m, e) = if be == 0 {
+            (f, -1074)
+        } else {
+            (f | 1 << 52, be - 1075)
+        };
+        (u >> 63 == 1, m, e)
+    };
+    let ((na, ma, ea), (nb, mb, eb), (nc, mc, ec)) = (parts(x), parts(y), parts(z));
+    let (np, mp, ep) = (na != nb, ma * mb, ea + eb);
+    let len = |m: u128| 128 - m.leading_zeros() as i32;
+    // Both on one exponent E, the larger's top bit at 125 (the product
+    // has at most 106 bits, so the smaller loses bits only far below).
+    let top = |m: u128, e: i32| if m == 0 { i32::MIN } else { e + len(m) };
+    let t = top(mp, ep).max(top(mc, ec));
+    if t == i32::MIN {
+        return None;
+    }
+    let big_e = t - 125;
+    let align = |m: u128, e: i32| -> (u128, bool) {
+        let sh = e - big_e;
+        if m == 0 {
+            (0, false)
+        } else if sh >= 0 {
+            (m << sh, false)
+        } else if -sh >= 128 {
+            (0, true)
+        } else {
+            (m >> -sh, m & ((1u128 << -sh) - 1) != 0)
+        }
+    };
+    let ((p, sp), (q, sq)) = (align(mp, ep), align(mc, ec));
+    let (neg, sum, sticky) = if np == nc {
+        (np, p + q, sp || sq)
+    } else {
+        // The truncated one is the smaller: big − (small + δ) =
+        // (big − small − 1) + (1 − δ).
+        let (bn, bm, sm) = if p >= q { (np, p, q) } else { (nc, q, p) };
+        let ls = sp || sq;
+        (bn, bm - sm - u128::from(ls), ls)
+    };
+    if sum == 0 && !sticky {
+        return None;
+    }
+    // sum · 2^(E + k), rounded: the result's lowest bit at lsb.
+    let e0 = big_e + k;
+    let hi = e0 + len(sum) - 1;
+    let lsb = (hi - 52).max(-1074);
+    let drop = lsb - e0;
+    let mut m = if drop <= 0 {
+        sum << -drop
+    } else if drop >= 127 {
+        // The sum has at most 127 bits: below half the lowest bit, 0.
+        0
+    } else {
+        let q = sum >> drop;
+        let rem = sum & ((1u128 << drop) - 1);
+        let half = 1u128 << (drop - 1);
+        let up = rem > half || (rem == half && (sticky || q & 1 == 1));
+        q + u128::from(up)
+    };
+    let mut lsb = lsb;
+    if m >> 53 != 0 {
+        m >>= 1;
+        lsb += 1;
+    }
+    let sign = u64::from(neg) << 63;
+    if m < 1 << 52 {
+        return Some(sign | m as u64);
+    }
+    let be = lsb + 1075;
+    if be > 2046 {
+        return Some(sign | 0x7FF0_0000_0000_0000);
+    }
+    Some(sign | (be as u64) << 52 | (m as u64 & ((1 << 52) - 1)))
+}
+
+/// V_DIV_FIXUP_F64 (the guide's, as [`div_fixup32`]).
+pub fn div_fixup64(s0: u64, s1: u64, s2: u64) -> u64 {
+    let sign = (s1 ^ s2) & 1 << 63;
+    let (d, n) = (f64::from_bits(s1), f64::from_bits(s2));
+    let inf = 0x7FF0_0000_0000_0000;
+    if n.is_nan() {
+        return quiet64(s2);
+    }
+    if d.is_nan() {
+        return quiet64(s1);
+    }
+    if (d == 0.0 && n == 0.0) || (d.is_infinite() && n.is_infinite()) {
+        return 0xFFF8_0000_0000_0000;
+    }
+    if d == 0.0 || n.is_infinite() {
+        return sign | inf;
+    }
+    if d.is_infinite() || n == 0.0 {
+        return sign;
+    }
+    if exp64(s2) - exp64(s1) < -1075 {
+        return sign;
+    }
+    if exp64(s1) == 2047 {
+        return sign | inf;
+    }
+    if f64::from_bits(s0).is_nan() {
+        return sign | inf;
+    }
+    sign | (s0 & !(1 << 63))
+}
+
 /// CDNA4 V_DIV_SCALE_F32 for one lane: (D, VCC bit). The guide's
 /// pseudocode assigns D only in some branches; elsewhere D is S0 (the
 /// value to scale passes through), the reading LLVM's division expansion
@@ -1181,6 +1366,34 @@ pub fn valu(
             }
             wv.vwrite(&ops[0], 0, &out, None, exec)?;
             wv.swrite64(&ops[1], m)?;
+        }
+        "v.div.scale.f64" | "v.div.fmas.f64" | "v.div.fixup.f64"
+            if e.facts.div_scale_by_exponents =>
+        {
+            refuse_mods(ins, &["clamp", "omod"])?;
+            let k0 = usize::from(canon == "v.div.scale.f64") + 1;
+            let x = rd64(wv, arg(ins, k0)?, Wide::F64, &ins.text)?;
+            let y = rd64(wv, arg(ins, k0 + 1)?, Wide::F64, &ins.text)?;
+            let z = rd64(wv, arg(ins, k0 + 2)?, Wide::F64, &ins.text)?;
+            let (vcc, mut m) = (wv.vcc, 0u64);
+            let mut r = [0u64; MAX_W];
+            for l in 0..w {
+                r[l] = match canon {
+                    "v.div.scale.f64" => {
+                        let (d, v) = div_scale64_measured(x[l], y[l], z[l]);
+                        if v && exec >> l & 1 != 0 {
+                            m |= 1 << l;
+                        }
+                        d
+                    }
+                    "v.div.fmas.f64" => div_fmas64(x[l], y[l], z[l], vcc >> l & 1 != 0),
+                    _ => div_fixup64(x[l], y[l], z[l]),
+                };
+            }
+            write64(wv, &ops[0], &r, exec)?;
+            if canon == "v.div.scale.f64" {
+                wv.swrite64(&ops[1], m)?;
+            }
         }
         "v.div.fmas.f32" => {
             refuse_mods(ins, &["clamp", "omod"])?;
