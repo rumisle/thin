@@ -454,10 +454,17 @@ checks waits. For a loaded code object:
 
 A function lift cannot rebuild (unknown indirect call, unresolved transfer)
 gets an `unsupported` "not checked" finding — never "hazard-free".
-**Dynamic option** (`checks={"hazards": "dynamic"}`): the same rules run per
-wave on the executed trace in the emulator (states from the instructions as
-they issue, real EXEC), which catches hazards on paths the static join merges
-conservatively and confirms static findings on a real path.
+**Dynamic check**: the same rules run per wave on the executed trace in the
+emulator (states from the instructions as they issue, real EXEC), which
+catches hazards on paths the static join merges conservatively and confirms
+static findings on a real path. Its cost should be small: a per-wave,
+per-instruction check of register defs and uses against a short ring of
+recent instructions (wait-state windows are a few instructions), beside the
+32 or 64 lane operations of emulating the instruction itself. That is to be
+measured, not assumed: on implementation, the overhead is measured on several
+large kernels (whole-kernel bundle, thin's GEMMs) and recorded here; the
+check is **on by default if the overhead is below about 10 %**, opt-in
+(`checks={"hazards": "dynamic"}`) otherwise.
 
 ### 9.2 VOPD legality (gfx1201)
 
@@ -711,7 +718,7 @@ over `launch`.
 | 3 | 14.1 capture driver and fixes; 14.2 bundle (ABI dump first) handed to the GPU machine | medium (mismatch volume unknown) | the fixes' golden cases |
 | 4 | Structured findings (8) | low | one minimal kernel per category; message text unchanged |
 | 5a | thin kernels through their code object; manifest cross-checks (6.2); CDNA preload block (6.4) | medium (every emulate path) | whole suite unchanged; preload golden programs, both firmware modes |
-| 6 | Static checks: VOPD (9.2), hazards on loaded code (9.1), hazard-rule cross-check and fixes (9.3) | medium (lift refusals on shipped code; rule differences) | rule cases; the cross-check table |
+| 6 | Static checks: VOPD (9.2), hazards on loaded code (9.1) static and dynamic, hazard-rule cross-check and fixes (9.3) | medium (lift refusals on shipped code; rule differences) | rule cases; the cross-check table; dynamic-check overhead measured on large kernels, default set by the 10 % rule |
 | 7 | Float mode (10) after the MODE probe results | medium-high (many ops) | oracle cases, probe results |
 | 8 | Same-address rule and report mode (11) | low | b8–b128, global and DS, overlap |
 | 9 | Global races, base (12.1) | low-medium | minimal racy / ordered pairs; thin.lib's cross-workgroup code |
@@ -738,4 +745,5 @@ Open, for re-review:
    only HB makes them fatal. Acceptable, or should base mode skip them?
 2. An illegal VOPD: refuse to execute by default (proposed), or execute
    with the finding?
-3. The dynamic hazard check: opt-in only (proposed), given its cost.
+3. (Settled) The dynamic hazard check is default-on if its measured
+   overhead is below about 10 %, opt-in otherwise; the numbers go in 9.1.
