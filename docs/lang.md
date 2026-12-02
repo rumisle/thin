@@ -2142,7 +2142,10 @@ kernel's behaviour would depend on something the hardware does not fix:
   undone by the launch's end;
 - an LDS read of bytes another wave wrote since the last barrier, and an
   LDS write over bytes another wave's read or write still in flight
-  touches: races, at the instruction, with both waves named;
+  touches, and an LDS write of bytes another wave wrote since the last
+  barrier with a different value (two atomics excepted;
+  `thin.emu`'s `lds_strict_ww=True` reports equal values too): races,
+  at the instruction, with both waves named;
 - a claim ([10.2](#102-claims)) that does not hold;
 - an access to another rank's memory without the scope its policy
   requires;

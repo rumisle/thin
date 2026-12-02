@@ -720,8 +720,20 @@ fn load_lds(
             (0..lds_written).map(move |k| (a + k) as u32)
         })
         .collect();
-    e.lds
-        .check_write(w.wid, e.epoch, pc, &lds_bytes, false, e.texts, &ins.text)?;
+    let lds_vals: Vec<u8> = active(exec, wn)
+        .flat_map(|l| (0..lds_written as usize).map(move |k| (l, k)))
+        .map(|(l, k)| (vals[k / 4][l] >> (8 * (k % 4))) as u8)
+        .collect();
+    e.lds.check_write(
+        w.wid,
+        e.epoch,
+        pc,
+        &lds_bytes,
+        Some(&lds_vals),
+        false,
+        e.texts,
+        &ins.text,
+    )?;
     for l in active(exec, wn) {
         let base_j = (m0_base + (l as u64) * lds_stride) as usize;
         for d in 0..lds_dwords {
@@ -1622,8 +1634,26 @@ pub fn ds(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bool
                         .chain((0..u64::from(n)).map(move |k| (a1 + k) as u32))
                 })
                 .collect();
-            e.lds
-                .check_write(w.wid, e.epoch, pc, &bytes, false, e.texts, &ins.text)?;
+            let vals: Vec<u8> = active(exec, wn)
+                .flat_map(|l| {
+                    let (s0, s1) = (&srcs0, &srcs1);
+                    (0..n as usize)
+                        .map(move |k| (s0[k / 4].v[l] >> (8 * (k % 4))) as u8)
+                        .chain(
+                            (0..n as usize).map(move |k| (s1[k / 4].v[l] >> (8 * (k % 4))) as u8),
+                        )
+                })
+                .collect();
+            e.lds.check_write(
+                w.wid,
+                e.epoch,
+                pc,
+                &bytes,
+                Some(&vals),
+                false,
+                e.texts,
+                &ins.text,
+            )?;
             for l in active(exec, wn) {
                 for (base_addr, srcs) in [(addrs0[l], &srcs0), (addrs1[l], &srcs1)] {
                     for k in 0..n as usize {
@@ -1672,8 +1702,25 @@ pub fn ds(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bool
                     (0..u64::from(n)).map(move |k| (a + k) as u32)
                 })
                 .collect();
-            e.lds
-                .check_write(w.wid, e.epoch, pc, &bytes, false, e.texts, &ins.text)?;
+            let vals: Vec<u8> = active(exec, wn)
+                .flat_map(|l| {
+                    let s = &srcs;
+                    (0..n as usize).map(move |k| {
+                        let b = k + from;
+                        (s[b / 4].v[l] >> (8 * (b % 4))) as u8
+                    })
+                })
+                .collect();
+            e.lds.check_write(
+                w.wid,
+                e.epoch,
+                pc,
+                &bytes,
+                Some(&vals),
+                false,
+                e.texts,
+                &ins.text,
+            )?;
             for l in active(exec, wn) {
                 for k in 0..n as usize {
                     let (j, b) = (addrs[l] as usize + k, k + from);
@@ -1727,7 +1774,7 @@ pub fn ds(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bool
                 e.lds.unwritten.push((pc, fresh as u64));
             }
             e.lds
-                .check_write(w.wid, e.epoch, pc, &bytes, true, e.texts, &ins.text)?;
+                .check_write(w.wid, e.epoch, pc, &bytes, None, true, e.texts, &ins.text)?;
             let mut old = [0u32; MAX_W];
             for (l, addr) in &words {
                 let cur =

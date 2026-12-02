@@ -82,6 +82,9 @@ pub struct Machine {
     pub ipc_policy: bool,
     /// The rank.
     pub rank: usize,
+    /// Strict LDS write-write checking: every pair of plain writes of two
+    /// waves to one byte in one epoch is a race, equal values too.
+    pub lds_strict_ww: bool,
     /// The reports.
     pub reports: Reports,
     /// The clock the clock reads advance.
@@ -162,6 +165,7 @@ impl Machine {
             sum_records: false,
             ipc_policy: true,
             rank: 0,
+            lds_strict_ww: false,
             reports: Reports::default(),
             clock: 0,
             spin_at,
@@ -233,7 +237,9 @@ impl Machine {
 
     /// A fresh LDS for a workgroup.
     pub fn new_lds(&self, waves: usize) -> Lds {
-        Lds::new(self.lds_bytes, waves)
+        let mut lds = Lds::new(self.lds_bytes, waves);
+        lds.strict_ww = self.lds_strict_ww;
+        lds
     }
 
     fn exec<'a>(

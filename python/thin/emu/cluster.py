@@ -94,6 +94,7 @@ class Cluster:
         lds_carry=None,
         max_ins=0,
         target=None,
+        lds_strict_ww=False,
     ):
         """A cluster; `man` = {wgsize, vgpr, agpr, lds}; kernargs[r] one buffer or a list."""
         from thin.emu import _target
@@ -115,6 +116,7 @@ class Cluster:
             "hog_stall": hog_stall,
             "carry": carry,
             "max_ins": max_ins,
+            "lds_strict_ww": lds_strict_ww,
         }
         counts = (man["vgpr"], man.get("agpr", 0), man.get("lds", 0), man["wgsize"])
         launches = [_launches(k) for k in kernargs]

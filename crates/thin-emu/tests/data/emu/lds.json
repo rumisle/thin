@@ -1,5 +1,5 @@
 {
- "notation": "Two waves of one workgroup, 32 lanes each (lane l of either wave addresses the dword at LDS byte 4 l, so both waves touch the same 128 bytes; '@256' adds 256). A script is a list of: 'barrier' (the workgroup barrier), 'fence' (a barrier that is an LDS fence), [w, ops] (ops run by wave w only), ['all', ops] (by both). The core runs each wave to its next barrier in wave order, so between two barriers wave 0's ops run before wave 1's. Ops: read (a 4-byte LDS read), write (a 4-byte LDS write of 7), atomic (a 4-byte LDS add of 7), wait_ds / wait_ds(1) (the ds counter's wait with count 0 / 1), wait_vm (the load counter's wait, count 0), smem (a scalar load), end (the wave ends), store (the wave stores the dword it read to global memory; 'stored' gives the first 8 dwords), fence_sole / barrier_sole (a wave stops at that barrier alone). After the script every wave waits for all its counters and ends. error: the expected message with instruction texts replaced by op names (wording informative; the facts - which wave, which byte, which ops - required), or null.",
+ "notation": "Two waves of one workgroup, 32 lanes each (lane l of either wave addresses the dword at LDS byte 4 l, so both waves touch the same 128 bytes; '@256' adds 256). A script is a list of: 'barrier' (the workgroup barrier), 'fence' (a barrier that is an LDS fence), [w, ops] (ops run by wave w only), ['all', ops] (by both). The core runs each wave to its next barrier in wave order, so between two barriers wave 0's ops run before wave 1's. Ops: read (a 4-byte LDS read), write (a 4-byte LDS write of 7), write8 (the same of 8), atomic (a 4-byte LDS add of 7), wait_ds / wait_ds(1) (the ds counter's wait with count 0 / 1), wait_vm (the load counter's wait, count 0), smem (a scalar load), end (the wave ends), store (the wave stores the dword it read to global memory; 'stored' gives the first 8 dwords), fence_sole / barrier_sole (a wave stops at that barrier alone). strict: true checks with strict write-write checking (equal-value writes race too). After the script every wave waits for all its counters and ends. error: the expected message with instruction texts replaced by op names (wording informative; the facts - which wave, which byte, which ops - required), or null.",
  "cases": [
   {
    "name": "a read in flight at the barrier, a write after it",
@@ -410,6 +410,297 @@
      1,
      [
       "write",
+      "wait_ds"
+     ]
+    ],
+    "barrier"
+   ],
+   "error": null
+  },
+  {
+   "name": "two waves writing different values to the same bytes in one epoch",
+   "script": [
+    [
+     0,
+     [
+      "write",
+      "wait_ds"
+     ]
+    ],
+    [
+     1,
+     [
+      "write8",
+      "wait_ds"
+     ]
+    ],
+    "barrier"
+   ],
+   "error": "wave 1 write8: writes LDS byte 0 (0x08 over 0x07) that wave 0's `write` wrote, since the last barrier (none between the two writes): the two writes may land in either order (a WAW race)"
+  },
+  {
+   "name": "the same, both writes in flight",
+   "script": [
+    [
+     0,
+     [
+      "write"
+     ]
+    ],
+    [
+     1,
+     [
+      "write8"
+     ]
+    ],
+    "barrier"
+   ],
+   "error": "wave 1 write8: writes LDS byte 0 (0x08 over 0x07) that wave 0's `write` wrote, since the last barrier (none between the two writes): the two writes may land in either order (a WAW race)"
+  },
+  {
+   "name": "the same, then every wave reads the bytes",
+   "script": [
+    [
+     0,
+     [
+      "write",
+      "wait_ds"
+     ]
+    ],
+    [
+     1,
+     [
+      "write8",
+      "wait_ds"
+     ]
+    ],
+    "barrier",
+    [
+     "all",
+     [
+      "read",
+      "wait_ds"
+     ]
+    ]
+   ],
+   "error": "wave 1 write8: writes LDS byte 0 (0x08 over 0x07) that wave 0's `write` wrote, since the last barrier (none between the two writes): the two writes may land in either order (a WAW race)"
+  },
+  {
+   "name": "the fix: a barrier between the writes",
+   "script": [
+    [
+     0,
+     [
+      "write",
+      "wait_ds"
+     ]
+    ],
+    "barrier",
+    [
+     1,
+     [
+      "write8",
+      "wait_ds"
+     ]
+    ],
+    "barrier",
+    [
+     "all",
+     [
+      "read",
+      "wait_ds"
+     ]
+    ]
+   ],
+   "error": null
+  },
+  {
+   "name": "two waves writing the same bytes in one epoch, strict",
+   "strict": true,
+   "script": [
+    [
+     0,
+     [
+      "write",
+      "wait_ds"
+     ]
+    ],
+    [
+     1,
+     [
+      "write",
+      "wait_ds"
+     ]
+    ],
+    "barrier"
+   ],
+   "error": "wave 1 write: writes LDS byte 0 (0x07 over 0x07) that wave 0's `write` wrote, since the last barrier (none between the two writes): the two writes may land in either order (a WAW race)"
+  },
+  {
+   "name": "a barrier between equal writes, strict",
+   "strict": true,
+   "script": [
+    [
+     0,
+     [
+      "write",
+      "wait_ds"
+     ]
+    ],
+    "barrier",
+    [
+     1,
+     [
+      "write",
+      "wait_ds"
+     ]
+    ],
+    "barrier"
+   ],
+   "error": null
+  },
+  {
+   "name": "a write in flight at a barrier, covered after it, overwritten by another wave with another value, then read",
+   "script": [
+    [
+     0,
+     [
+      "write8"
+     ]
+    ],
+    "barrier",
+    [
+     0,
+     [
+      "wait_ds"
+     ]
+    ],
+    [
+     1,
+     [
+      "write",
+      "wait_ds"
+     ]
+    ],
+    "barrier",
+    [
+     "all",
+     [
+      "read",
+      "wait_ds"
+     ]
+    ]
+   ],
+   "error": "wave 0 read: reads LDS byte 0, which wave 0's `write8` and wave 1's later write both wrote, the first in flight at a barrier between them (a barrier waits for no LDS op; waited for only after it, or not yet): the two writes may land in either order"
+  },
+  {
+   "name": "the same, strict",
+   "strict": true,
+   "script": [
+    [
+     0,
+     [
+      "write8"
+     ]
+    ],
+    "barrier",
+    [
+     0,
+     [
+      "wait_ds"
+     ]
+    ],
+    [
+     1,
+     [
+      "write",
+      "wait_ds"
+     ]
+    ],
+    "barrier",
+    [
+     "all",
+     [
+      "read",
+      "wait_ds"
+     ]
+    ]
+   ],
+   "error": "wave 0 read: reads LDS byte 0, which wave 0's `write8` and wave 1's later write both wrote, the first in flight at a barrier between them (a barrier waits for no LDS op; waited for only after it, or not yet): the two writes may land in either order"
+  },
+  {
+   "name": "an atomic over another wave's write in one epoch",
+   "script": [
+    [
+     0,
+     [
+      "write",
+      "wait_ds"
+     ]
+    ],
+    [
+     1,
+     [
+      "atomic",
+      "wait_ds"
+     ]
+    ],
+    "barrier"
+   ],
+   "error": "wave 1 atomic: writes LDS byte 0 that wave 0's `write` wrote, since the last barrier (none between the two writes): the two writes may land in either order (a WAW race)"
+  },
+  {
+   "name": "a write over another wave's atomic in one epoch",
+   "script": [
+    [
+     0,
+     [
+      "atomic",
+      "wait_ds"
+     ]
+    ],
+    [
+     1,
+     [
+      "write",
+      "wait_ds"
+     ]
+    ],
+    "barrier"
+   ],
+   "error": "wave 1 write: writes LDS byte 0 that wave 0's `atomic` wrote, since the last barrier (none between the two writes): the two writes may land in either order (a WAW race)"
+  },
+  {
+   "name": "two waves' atomics in one epoch",
+   "strict": true,
+   "script": [
+    [
+     0,
+     [
+      "atomic",
+      "wait_ds"
+     ]
+    ],
+    [
+     1,
+     [
+      "atomic",
+      "wait_ds"
+     ]
+    ],
+    "barrier"
+   ],
+   "error": null
+  },
+  {
+   "name": "a wave rewriting its own bytes with another value",
+   "strict": true,
+   "script": [
+    [
+     0,
+     [
+      "write",
+      "write8",
       "wait_ds"
      ]
     ],

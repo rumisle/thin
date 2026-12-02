@@ -15,7 +15,12 @@ undefined values use poison so an accidental dependency can be diagnosed.
 Global buffers retain byte identity, allocation bounds and initialization.
 Loads can remain in flight until the appropriate counter wait; premature
 register access is a fault. LDS is workgroup-local and tracks conflicting
-accesses and barriers. Scope checks require policy bits when IPC memory is
+accesses and barriers: per byte its last writer, the epoch (barriers
+passed) of that write, uncovered reads and writes, so a write of another
+wave's bytes in the same epoch is a write-write race unless it stores the
+value already there (strict mode, `lds_strict_ww`, reports that too) or
+both are atomics. A write in flight at a barrier and covered after it is
+reported where the byte is next read, as before. Scope checks require policy bits when IPC memory is
 used. Rank clusters model cooperating kernels and their progress; lack of
 progress is reported as deadlock rather than silently completing.
 

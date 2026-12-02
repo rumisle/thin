@@ -65,6 +65,12 @@ pub struct Lds {
     pub wrace: Vec<i32>,
     /// Its wave.
     pub wrwho: Vec<i8>,
+    /// The last write was an atomic.
+    pub watomic: Vec<bool>,
+    /// Report every pair of plain writes of two waves to one byte in one
+    /// epoch, even when the second writes the value already there (by
+    /// default such equal-value writes are benign and pass).
+    pub strict_ww: bool,
     /// Per wave, its ops in flight.
     pub waves: Vec<WaveOps>,
     /// Bytes read that the workgroup had not written, per instruction.
@@ -108,6 +114,8 @@ impl Lds {
             wcpc: vec![-1; size],
             wrace: vec![-1; size],
             wrwho: vec![-1; size],
+            watomic: vec![false; size],
+            strict_ww: false,
             waves: vec![WaveOps::default(); waves],
             unwritten: Vec::new(),
         }
@@ -186,7 +194,10 @@ impl Lds {
     }
 
     /// The write rules of for wave `w` in epoch `e`; marks late and
-    /// pending bytes.
+    /// pending bytes. `vals` are the bytes a plain write stores, in the
+    /// order of `bytes` (`None` for an atomic, whose result depends on
+    /// the order): with them a write of the value already there over
+    /// another wave's write of the same epoch passes, unless `strict_ww`.
     #[allow(clippy::too_many_arguments)]
     pub fn check_write(
         &mut self,
@@ -194,12 +205,13 @@ impl Lds {
         e: i64,
         pc: usize,
         bytes: &[u32],
+        vals: Option<&[u8]>,
         atomic: bool,
         texts: Texts<'_>,
         wtext: &str,
     ) -> Result<(), EmuError> {
         let me = 1u32 << w;
-        for &j in bytes {
+        for (i, &j) in bytes.iter().enumerate() {
             let j = j as usize;
             let others = self.rmask[j] & !me;
             let covered = if self.rcov_ep[j] == e {
@@ -247,6 +259,30 @@ impl Lds {
                     )));
                 }
             }
+            // Two waves' writes in one epoch, no barrier between them.
+            // One in flight at a barrier and covered after it (`wcx`) is
+            // the late pair below, reported where the byte is read.
+            if a >= 0 && a as usize != w && self.epoch[j] == e && self.wcx[j] == 0 {
+                let theirs_atomic = if self.wq[j] >= 0 {
+                    self.wq[j] & 1 == 1
+                } else {
+                    self.watomic[j]
+                };
+                let new = vals.and_then(|v| v.get(i).copied());
+                let equal = !atomic && !theirs_atomic && new == Some(self.data[j]);
+                if !(atomic && theirs_atomic) && (self.strict_ww || !equal) {
+                    let what = match new {
+                        Some(v) if !theirs_atomic => {
+                            format!(" ({v:#04x} over {:#04x})", self.data[j])
+                        }
+                        _ => String::new(),
+                    };
+                    return Err(fault(format!(
+                        "wave {w} {wtext}: writes LDS byte {j}{what} that wave {a}'s `{}` wrote, since the last barrier (none between the two writes): the two writes may land in either order (a WAW race)",
+                        text(texts, self.wcpc[j])
+                    )));
+                }
+            }
         }
         for &j in bytes {
             let j = j as usize;
@@ -262,6 +298,7 @@ impl Lds {
                 self.wrwho[j] = -1;
             }
             self.writer[j] = w as i8;
+            self.watomic[j] = atomic;
             self.wcx[j] = 0;
             self.wcpc[j] = pc as i32;
         }

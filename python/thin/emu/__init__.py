@@ -404,9 +404,16 @@ class Machine:
         """U of: the program's user SGPR count."""
         return self._native.user_sgprs()
 
-    def configure(self, sum_records=False, ipc_policy=True, rank=0, trace=False) -> Machine:
-        """Sets sum mode, the IPC policy, the rank and tracing; returns the machine."""
-        self._native.configure(sum_records, ipc_policy, rank, trace)
+    def configure(
+        self, sum_records=False, ipc_policy=True, rank=0, trace=False, lds_strict_ww=False
+    ) -> Machine:
+        """Sets sum mode, the IPC policy, the rank and tracing; returns the machine.
+
+        `lds_strict_ww`: two waves' plain writes to one LDS byte with no
+        barrier between them race even when the second writes the value
+        already there (by default such equal-value writes pass).
+        """
+        self._native.configure(sum_records, ipc_policy, rank, trace, lds_strict_ww)
         return self
 
     def run_wg(self, kernarg, wgid, waves):
