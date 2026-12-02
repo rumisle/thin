@@ -103,6 +103,50 @@ entries carry `provisional = True`:
   LDS and leave the 4th dword untouched (manual §9.1.9); and LDS models the
   160 KB (`163,840` B), 64-bank geometry.
 
+### gfx950 instructions of compiled kernels
+
+The `gfx950` reader and machine also take the forms LLVM and hand-written
+HIP / Triton kernels emit that the DSL itself does not: the SOP family with
+signed overflow in SCC (`s_add_i32`, `s_sub_i32`, `s_addk_i32`,
+`s_cmpk_*`), `s_bfe_*`, `s_ashr_i64`, the remaining `*_saveexec_b64` /
+`*_wrexec_b64`, 16-bit VOP2 ops (the high half zeroed, as on all gfx9),
+SDWA (`src*_sel`, `sext()`, `dst_sel`, `dst_unused`; the BYTE selects the
+manual marks reserved take their GFX9 meaning), `ds_swizzle_b32` with the
+`swizzle(...)` macros, `v_mad_u64_u32` / `v_mad_i64_i32`, `v_lshl_add_u64`,
+`v_mov_b64`, the f64 conversions, adds, min / max, compares and classes,
+`v_div_scale_f32` / `v_div_fmas_f32` / `v_div_fixup_f32`, scratch
+(`scratch_*`, a lazily allocated per-lane buffer of
+`.amdhsa_private_segment_fixed_size` bytes; past it is a fault),
+`src_shared_base` / `src_private_base` (the apertures amdkfd programs on
+GFX9: `1 << 48` and `2 << 48`), GNU numeric labels (`1:`, `1b`, `1f`) and
+`*_d16_hi` stores. Each follows the CDNA4 ISA guide's pseudocode
+(chapter 12); `crates/thin-emu/tests/data/emu/cdna.json` holds their
+golden cases, computed by an independent model
+(`tools/emu_cdna_reference.py`, exact rational rounding). A workgroup over
+1024 work-items is refused on every target.
+
+Where the guide is unclear or cannot be right, thin's reading is
+provisional (no gfx950 silicon has checked it):
+
+- The division macro. `V_DIV_FMAS_F32` scales by `2^32` in the guide,
+  which cannot undo `V_DIV_SCALE_F32`'s `2^64`; thin scales by `2^64` where
+  S2's exponent is above 127 and `2^-64` otherwise (the correction the
+  tinygrad project measured on RDNA 3), rounding the scaled fma once.
+  `1.0 / S1 == DENORM.f64` in `V_DIV_SCALE_F32` is read as the reciprocal
+  below f32's normal range, and that branch with a denormal quotient
+  scales the denominator by `2^-64` (the guide's `2^64` overflows it). D
+  is S0 where the pseudocode assigns nothing; `NAN.f32` is `0x7FC00000`.
+  `V_DIV_FIXUP_F32` gives UNDERFLOW as ±0, OVERFLOW as ±∞ and turns a NaN
+  quotient into ±∞ (measured on RDNA 3). With these readings LLVM's f32
+  division is the IEEE quotient on every input tested (random bits,
+  denormals, near-overflow, specials).
+- `v_rcp_f64`, `v_sqrt_f64`: correctly rounded; `v_rsq_f64`: `1 / sqrt`
+  with two roundings. The guide promises only about 2^29 ulp accuracy.
+- Writing MODE's FP_DENORM field (`s_setreg_imm32_b32`) is accepted and
+  ignored: denormals are never flushed. Any other `s_setreg` is refused.
+- `v_mov_b64` with a 32-bit literal zero-extends it (an f64 source takes
+  it as the high dword, CDNA4 §6.2.1.1).
+
 ## Provenance
 
 A byte can be untagged, identify a byte of a global allocation, or refer to an
