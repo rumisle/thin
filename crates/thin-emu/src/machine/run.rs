@@ -227,6 +227,7 @@ impl Machine {
                 for l in 0..w {
                     wave.v[l] = (l + w * k) as u32;
                 }
+                wave.private_bytes = self.program.private_bytes;
                 wave.wg = wg;
                 wave.wgx = x;
                 wave.xcd = xcd;
@@ -943,7 +944,10 @@ fn semantics(
         }
     } else if canon.starts_with("ds.") {
         memops::ds(e, w, ins, canon)?
-    } else if canon.starts_with("global.") || canon.starts_with("buffer.") {
+    } else if canon.starts_with("global.")
+        || canon.starts_with("buffer.")
+        || canon.starts_with("scratch.")
+    {
         memops::vmem(e, w, ins, canon)?
     } else {
         false

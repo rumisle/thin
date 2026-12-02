@@ -279,6 +279,9 @@ pub struct Program {
     /// (index of the next instruction, line) of each label item, for the
     /// claims' label rule; empty for a program not read off a `.s`.
     pub label_lines: Vec<(usize, usize)>,
+    /// The descriptor's private (scratch) bytes per work-item
+    /// (`.amdhsa_private_segment_fixed_size`); 0 when absent.
+    pub private_bytes: u32,
 }
 
 /// Reads a `.s` with `read_s(text, body = true)` and the target's decoding

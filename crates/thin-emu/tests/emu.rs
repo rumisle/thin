@@ -1097,8 +1097,97 @@ fn wmma_case(case: &Case<'_>) -> Result<(), String> {
     Ok(())
 }
 
+/// `cdna.json`: lines of assembly through the case's target's reader, run
+/// on one wave of 64 lanes (lane l holds lane l mod n's values).
+fn cdna_case(case: &Case<'_>) -> Result<(), String> {
+    let c = case.value;
+    let target =
+        thin_targets::get(c["target"].as_str().unwrap_or("")).map_err(|e| e.to_string())?;
+    let mut text = String::new();
+    for l in c["text"].as_array().into_iter().flatten() {
+        text += "\t";
+        text += l.as_str().unwrap_or("");
+        text += "\n";
+    }
+    let program = thin_emu::read_program(&text, target).map_err(|e| e.message)?;
+    let n = program.ins.len();
+    let mut m = Machine::new(program, Facts::of(target), 32, 0, 65536).map_err(|e| e.message)?;
+    let mut mem = Memory::default();
+    let mut tables = thin_emu::Tables::default();
+    let mut w = m.make_waves(0, (0, 0), 1, 0, 0).remove(0);
+    let reg = |k: &str| k.parse::<usize>().unwrap_or(0);
+    for (k, v) in c["v"].as_object().into_iter().flatten() {
+        let vals = if v.is_array() {
+            lanes16(v)
+        } else {
+            vec![hex(v)]
+        };
+        for l in 0..64 {
+            w.v[reg(k) * 64 + l] = vals[l % vals.len()];
+        }
+    }
+    for (k, v) in c["s"].as_object().into_iter().flatten() {
+        w.s[reg(k)] = hex(v);
+    }
+    if let Some(v) = c.get("vcc") {
+        w.vcc = hex64(v);
+    }
+    if let Some(v) = c.get("exec") {
+        w.exec = hex64(v);
+    }
+    w.scc = c["scc"].as_u64().unwrap_or(0) != 0;
+    let mut lds = m.new_lds(1);
+    let mut wg = WgState::default();
+    let mut got = Ok(());
+    for _ in 0..n {
+        if let Err(e) = m.step(&mut w, &mut mem, &mut tables, &mut lds, &mut wg) {
+            got = Err(e.message);
+            break;
+        }
+    }
+    if let Some(want) = c["error"].as_str() {
+        return match got {
+            Err(e) if e.contains(want) => Ok(()),
+            other => Err(format!("want an error with `{want}`, got {other:?}")),
+        };
+    }
+    got?;
+    for (k, want) in c["out"].as_object().into_iter().flatten() {
+        match k.as_str() {
+            "vcc" => expect_eq(
+                ("vcc", format!("{:#018x}", w.vcc)),
+                ("vcc", want.as_str().unwrap_or("").to_owned()),
+            )?,
+            "exec" => expect_eq(
+                ("exec", format!("{:#018x}", w.exec)),
+                ("exec", want.as_str().unwrap_or("").to_owned()),
+            )?,
+            "scc" => expect_eq(
+                ("scc", u64::from(w.scc)),
+                ("scc", want.as_u64().unwrap_or(0)),
+            )?,
+            r if r.starts_with('v') => {
+                let want = lanes16(want);
+                let r = reg(&r[1..]);
+                let got: Vec<u32> = (0..64).map(|l| w.v[r * 64 + l]).collect();
+                let want: Vec<u32> = (0..64).map(|l| want[l % want.len()]).collect();
+                expect_eq((k.as_str(), got), (k.as_str(), want))?;
+            }
+            r => {
+                let got = w.s[reg(&r[1..])];
+                expect_eq(
+                    (k.as_str(), format!("{got:#010x}")),
+                    (k.as_str(), want.as_str().unwrap_or("").to_owned()),
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn main() {
     let mut suite = Suite::new("emu");
+    suite.section("cdna.json", "cases", cdna_case);
     suite.section("reading.json", "cases", reading_case);
     suite.section("claims.json", "cases", claims_case);
     suite.section("alu.json", "vector", vector_case);

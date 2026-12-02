@@ -13,6 +13,15 @@ versioning; before 1.0 a breaking release raises the minor version.
   (`Machine.run_wg`, `Cluster`); the hardware would not dispatch it.
 - Emulator: `s_movk_i32` sign-extends its 16-bit immediate (`0xe800` is
   -6144); it had zero-extended a hex immediate.
+- Emulator, gfx950: runs the instructions LLVM-compiled kernels use beyond
+  the DSL's: signed SOP arithmetic with overflow in SCC, 16-bit
+  VOP2, SDWA, `ds_swizzle_b32`, 64-bit multiply-adds, f64 conversions,
+  compares and min / max, LLVM's f32 division macro, scratch,
+  `src_shared_base` / `src_private_base`, numeric labels and `*_d16_hi`
+  stores (docs/dev/emulator.md lists them and the provisional readings).
+- Emulator: f64 compares (`v_cmp_*_f64`) compared the low dwords as
+  integers; a 32-bit literal f64 source is the value's high dword (it was
+  sign-extended); inline float constants of an f64 source are f64 values.
 
 - Emulator, gfx1201 WMMA: a negative accumulator below one grid unit adds
   -1 grid unit when the step's grid is at or below D's smallest normal

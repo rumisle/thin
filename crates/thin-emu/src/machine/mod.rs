@@ -12,6 +12,7 @@ pub mod claims;
 pub mod cluster;
 pub mod cvt;
 pub mod dot;
+pub mod ext;
 pub mod facts;
 pub mod flight;
 pub mod lds;

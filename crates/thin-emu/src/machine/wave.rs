@@ -148,6 +148,14 @@ pub struct Wave {
     pub parked: Option<Vec<(usize, u64)>>,
     /// The round-counter SGPRs of a parked bounded poll.
     pub spin_regs: Vec<u32>,
+    /// Private (scratch) bytes per lane, from the program.
+    pub private_bytes: u32,
+    /// The memory address of lane 0's private bytes once a scratch access
+    /// allocated them (lane l's at `l * private_bytes` past it).
+    pub private_base: Option<u64>,
+    /// The flat apertures `(shared base, private base)` the target's
+    /// `src_*_base` / `src_*_limit` operands read.
+    pub apertures: Option<(u64, u64)>,
 }
 
 fn fault(message: String) -> EmuError {
@@ -210,7 +218,24 @@ impl Wave {
             watch: BTreeMap::new(),
             parked: None,
             spin_regs: Vec::new(),
+            private_bytes: 0,
+            private_base: None,
+            apertures: facts.apertures,
         }
+    }
+
+    /// The value of a flat-aperture operand (`src_shared_base` ..
+    /// `src_private_limit`): a base, or its limit `base | 0xFFFFFFFF` (each
+    /// aperture is 4 GiB).
+    fn aperture(&self, name: &str) -> Option<u64> {
+        let (shared, private) = self.apertures?;
+        Some(match name {
+            "src_shared_base" => shared,
+            "src_shared_limit" => shared | 0xFFFF_FFFF,
+            "src_private_base" => private,
+            "src_private_limit" => private | 0xFFFF_FFFF,
+            _ => return None,
+        })
     }
 
     /// The lane mask of every lane.
@@ -339,6 +364,13 @@ impl Wave {
                 "null" => 0,
                 "ttmp7" => u64::from(self.ttmp7),
                 "ttmp9" => u64::from(self.ttmp9),
+                a if a.starts_with("src_") => {
+                    let v = self
+                        .aperture(a)
+                        .ok_or_else(|| fault(format!("scalar read of {a}")))?;
+                    // One dword of the 64-bit value: its low half.
+                    v & 0xFFFF_FFFF
+                }
                 "off" => return Err(fault("scalar read of off".to_owned())),
                 other => return Err(fault(format!("scalar read of {}", reg_name(other, *r, *n)))),
             },
@@ -374,6 +406,7 @@ impl Wave {
             Base::Reg(f, r, _) if f == "vcc" && self.hi(*r) => Err(not_mask()),
             Base::Reg(f, _, _) if f == "vcc" => Ok(self.vcc),
             Base::Reg(f, _, _) if f == "null" => Ok(0),
+            Base::Reg(f, _, _) if self.aperture(f).is_some() => Ok(self.aperture(f).unwrap_or(0)),
             Base::Reg(f, r, n) => Err(fault(format!(
                 "64-bit scalar read of {}",
                 reg_name(f, *r, *n)
@@ -480,7 +513,7 @@ impl Wave {
                 s
             }
             Base::Reg(f, r, n) => {
-                let v = if *n >= 2 && (f == "s" || f == "exec" || f == "vcc") {
+                let v = if *n >= 2 && (f == "s" || f == "exec" || f == "vcc" || f.starts_with("src_")) {
                     let wide = self.sread64(o)?;
                     (wide >> (32 * (d & 1))) as u32
                 } else {

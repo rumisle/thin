@@ -117,6 +117,7 @@ pub fn program_of(json: &str, w: usize) -> Result<Program, EmuError> {
         sections,
         user_sgprs: v.get("user_sgprs").and_then(|u| u.as_u64()).unwrap_or(2) as u32,
         label_lines: Vec::new(),
+        private_bytes: v.get("private_bytes").and_then(|u| u.as_u64()).unwrap_or(0) as u32,
         workgroup_ids: v
             .get("workgroup_ids")
             .filter(|ids| !ids.is_null())

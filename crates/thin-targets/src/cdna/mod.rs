@@ -23,7 +23,7 @@ static WAITCNT_FIELDS: [&str; 3] = ["vmcnt", "expcnt", "lgkmcnt"];
 
 /// Shared scalar source-space names across CDNA 3 and CDNA 4: `(name, number, dwords)`.
 /// Note: `null` (`125`) is reserved on CDNA (`124` is `m0`).
-pub static COMMON_SPECIALS: [(&str, u32, u32); 12] = [
+pub static COMMON_SPECIALS: [(&str, u32, u32); 16] = [
     ("vcc", 106, 2),
     ("vcc_lo", 106, 1),
     ("vcc_hi", 107, 1),
@@ -36,6 +36,11 @@ pub static COMMON_SPECIALS: [(&str, u32, u32); 12] = [
     ("scc", 253, 1),
     ("vccz", 251, 1),
     ("execz", 252, 1),
+    // CDNA4 Table 23: the memory aperture operands (64-bit sources).
+    ("src_shared_base", 235, 2),
+    ("src_shared_limit", 236, 2),
+    ("src_private_base", 237, 2),
+    ("src_private_limit", 238, 2),
 ];
 
 /// Common `hwreg(...)` names and IDs shared across CDNA 3 and CDNA 4.
@@ -783,8 +788,29 @@ impl Syntax for CdnaTarget {
         (mnemonic == "s_waitcnt").then(|| vec![("vmcnt", 63), ("expcnt", 7), ("lgkmcnt", 15)])
     }
 
-    fn symbol(&self, _modifier: &str, _name: &str) -> Option<i128> {
-        None
+    // SDWA selections (CDNA4 ISA, the SDWA microcode format: SEL 0-3
+    // BYTE_0-3, 4-5 WORD_0-1, 6 DWORD; DST_UNUSED 0 UNUSED_PAD, 1
+    // UNUSED_SEXT, 2 UNUSED_PRESERVE).
+    fn symbol(&self, modifier: &str, name: &str) -> Option<i128> {
+        match modifier {
+            "dst_sel" | "src0_sel" | "src1_sel" => Some(match name {
+                "BYTE_0" => 0,
+                "BYTE_1" => 1,
+                "BYTE_2" => 2,
+                "BYTE_3" => 3,
+                "WORD_0" => 4,
+                "WORD_1" => 5,
+                "DWORD" => 6,
+                _ => return None,
+            }),
+            "dst_unused" => Some(match name {
+                "UNUSED_PAD" => 0,
+                "UNUSED_SEXT" => 1,
+                "UNUSED_PRESERVE" => 2,
+                _ => return None,
+            }),
+            _ => None,
+        }
     }
 }
 
@@ -839,6 +865,21 @@ impl Hooks for CdnaTarget {
 
     fn fnuz_fp8(&self) -> bool {
         self.spec.fnuz_fp8
+    }
+
+    // GFX9 VOP1/VOP2 16-bit results zero D[31:16]. The CDNA 3/4 guides
+    // give only `D0.u16 = ...` (V_ADD_U16, V_ASHRREV_I16, ...); LLVM's
+    // `GCNSubtarget::zeroesHigh16BitsOfDest` says GFX9 zeroes, GFX10+
+    // keeps. Not yet measured on CDNA hardware.
+    fn zeroes_high16(&self) -> bool {
+        true
+    }
+
+    // The shared and private apertures are the runtime's (SH_MEM_BASES),
+    // not the ISA's: these are Linux amdkfd's GFX9 bases
+    // (`kfd_flat_memory.c`, MAKE_LDS_APP_BASE_V9 / MAKE_SCRATCH_APP_BASE_V9).
+    fn apertures(&self) -> Option<(u64, u64)> {
+        Some((1 << 48, 2 << 48))
     }
 
     fn matrix_form(&self, mnemonic: &str) -> Option<MatrixForm> {
