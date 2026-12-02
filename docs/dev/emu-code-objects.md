@@ -1,474 +1,741 @@
 # Design: running code objects on the emulator
 
-Status: **draft for review**; nothing below is implemented yet. Branch `emu-codeobject`.
+Status: **revision 2, for re-review**; nothing below is implemented yet. Branch `emu-codeobject`.
+
+Revision 2 folds in the review of revision 1 and four additions: hazard
+checks on loaded code, VOPD legality, a cross-check of the gfx1201 hazard
+rules, and global-memory race detection. Section 0 maps every review finding
+to the section that answers it.
+
+## 0. Changes since revision 1
+
+| Finding | Answer |
+|---|---|
+| H1 `kernel.verify()` reads the manifest and pins `sha256(co)` | the manifest stays complete and beside the code object; thin's code-object bytes do not change (6.1, 6.3) |
+| H2 real `.args` breaks the cooperative launch | no real `.args` for thin's kernels this round; deferred to a separate step together with the launch fix and a store-format bump (6.5) |
+| H3 metadata cannot carry `kind`, ranks, divisor, owned, block size | the manifest keeps them; the loader cross-checks only what both sides hold (6.2) |
+| H4 thin's CDNA preload kernels lack the 256-byte compatibility block | the writer emits it; the loader warns on a preload kernel whose first 256 bytes do not branch past themselves; firmware and no-firmware modes (5.4, 6.4) |
+| H5 data segments, relocations, callees | the image is mapped as a loader maps it; globals by symbol; anything unmodelled is `unsupported` (5.2) |
+| H6 gfx1201 entry state, and today's workgroup-id SGPR bug | TTMP7/8/9 and workgroup info per RDNA4 §3.5.3.4; no id SGPRs on gfx12; poisoning; grid limits (5.4) |
+| M1 refuse list | table of modelled / refused / benign per descriptor and metadata field (5.5) |
+| M2 hidden arguments | sentinel regions, ABI sizes, version keying, kernarg built before preload, packet group size, `grid_items` (5.6, 7.1) |
+| M3 float-mode scope | rewritten against the RDNA4 ISA; integer softfloat core; the existing exact oracle reused (10) |
+| M4 memory budget | restated as emulator-added RSS; page dirty bits for the read-only check; flight model included (13) |
+| M5 validation | capture numbers corrected; ABI-dump kernel; schedule agreement; negative controls; mismatch tracing; coverage report; matrix corpora (14, 15) |
+| M6 `uninitialized_read` false positives | rounded, poisoned kernarg tail; non-fatal for external code until measured (5.6, 8) |
+| M7 embedding changes identity | dropped (6.3) |
+| Low items | target handle, granulated VGPRs, lane linearisation, unenabled-id warning, test-only text entry (4, 5.4, 6.6, 7.1) |
+| Additions | hazard check on loaded code, VOPD legality, hazard-rule cross-check (9); global races in two steps (12) |
+| Plan order | memory first; capture differential and GPU bundle right after the loader; step 3 split (16) |
 
 ## 1. Goal
 
 Any AMDHSA code object — one thin compiled, or one another compiler produced —
-runs on thin's emulator through **one** loading path. The code object is the
-single source of truth for code, resources, entry state and argument layout;
-everything that launches a kernel (`thin.compile` → `Kernel`, `bind` / `Bound`,
-`emulate`, the GPU run, `thin.check`, metron) reads the same `LaunchSpec`
-derived from it. Along the way:
+runs on thin's emulator through **one** loading path, with the code object as
+the single source of truth for code, resources, entry state and argument
+layout. For thin's own kernels the manifest keeps the facts the code object
+cannot hold, and every fact both carry is cross-checked. Along the way:
 
-- every finding is structured (category, where, who, what memory), and
-  "the emulator does not model this" is never confused with a kernel bug;
+- every finding is structured, and "the emulator does not model this" is never
+  confused with a kernel bug;
+- loaded code is checked statically for hazards and encoding legality;
+- races are found in global memory as well as LDS;
 - the descriptor's float mode and runtime MODE changes take effect;
-- several lanes of one store writing the same bytes follow measured hardware;
+- same-address lanes in one store follow measured hardware;
 - buffer memory stops costing nine times the buffer;
-- the instruction semantics are checked against a large set of hardware
-  captures, and whole compiled kernels against the GPU;
-- a small driver runs a code object over all workgroups, shapes and schedules
-  and reports findings.
+- the semantics are checked against hardware captures and whole kernels
+  against the GPU;
+- a driver runs a code object over workgroups, shapes and schedules.
 
-## 2. What exists today (from reading the tree)
+## 2. What exists today
 
 | Piece | Where | State |
 |---|---|---|
-| ELF reader, many kernels | `thin-lift::object` | sections, symbols, per-kernel code ranges, descriptors, metadata maps |
-| Entry interface | `thin-lift::interface` | args (offset/size/kind), user SGPR layout, workgroup-id enables, work-item-id mode, LDS, wave size, private segment; silently ignores descriptor bits it does not name (private segment buffer, flat scratch init, kernarg preload) |
-| Decoder | `thin-targets` (`decode`, `decoder`) | table-driven from the ISA XML, round-trip exact; used by lift and tests only. A local sample of 37 compiled gfx950 kernels (17 411 instructions) decodes except 11 instructions: 64-bit-operand literals |
-| Emulator input | `thin_emu::read_program(text)` | assembly text only; entry state partly from `.amdhsa_*` lines (user SGPR count, workgroup ids, kernarg SGPR, private size) |
-| Emulated device | `runtime/emulated.py` | has the code object, but emulates the `.s` after checking that it encodes to the code object's `.text`; refuses blocks that are not one row of whole waves and grids with z > 1 |
-| Cluster | `machine/cluster.rs`, `emu/cluster.py` | whole grid in x, y (z dropped), ranks, scheduling knobs; resources from a hand-passed `{wgsize, vgpr, agpr, lds}` |
-| One-workgroup API | `load_kernel` / `Machine.run_wg` | 1-D work-item ids, full waves, kernarg pointer in `s[0:1]` unless the text says otherwise |
-| thin's metadata | codegen | `.args` is one opaque `by_value` blob of `kernarg_size` bytes; the real argument table lives only in the manifest line at the end of the `.s` |
-| Manifest | `codegen/manifest.rs` | symbol, kernarg_bytes, lds, wgsize, wgy, vgpr, agpr, sgpr, args (+ lo/hi/owned/library/mem/ranks/divisor/multiple), build, resident, mix, notes, grid, phases, max_grid, needs |
-| Errors | `EmuError {cause, message}` | six causes; where/who/what only inside the message text (~216 construction sites) |
-| Float mode | — | none: f32/f64 arithmetic is round-to-nearest-even with denormals kept; `s_setreg` of MODE.FP_DENORM accepted and ignored |
-| Same-address lanes | `memops.rs` | lanes are applied in ascending order (so the highest lane wins) by accident, not by rule; nothing reports it |
-| Memory | `memory.rs` | per buffer `data: Vec<u8>` plus `tags: Vec<i64>`, one tag per byte, built eagerly for a tagged buffer (the default). A 414 MB buffer costs 4.1 GB RSS tagged, 0.85 GB untagged (the second copy is the host's `tobytes()`) |
-
-So the parts are mostly there; what is missing is the type that ties them
-together, the entry state a real dispatch gives, and moving thin's own path
-onto it.
+| ELF reader, many kernels | `thin-lift::object` | sections, symbols, per-kernel code ranges, descriptors, metadata; no segment mapping, no relocations |
+| Entry interface | `thin-lift::interface` | args, user SGPR layout, id enables, work-item-id mode, LDS, wave size, private segment; skips the private-segment-buffer, flat-scratch-init and preload bits without a word |
+| Decoder | `thin-targets` | table-driven, round-trip exact; used by lift and tests only. A local sample of 37 compiled gfx950 kernels (17 411 instructions) decodes except 11: 64-bit-operand literals |
+| Emulator input | `thin_emu::read_program(text)` | text only; some entry state from `.amdhsa_*` lines |
+| Entry state | `machine/run.rs::make_waves` | writes enabled workgroup ids into SGPRs after the user SGPRs **on every target**, gfx1201 included, where hardware does not (thin's gfx1201 kernels read `ttmp9` / `ttmp7`, so they are unaffected; an LLVM kernel with workgroup info enabled would read x where it expects the info word); 1-D ids; full waves |
+| Emulated device | `runtime/emulated.py` | emulates the `.s` after checking it encodes to the code object's `.text`; one-row blocks of whole waves; no z |
+| Cluster | `machine/cluster.rs` | grid x, y; ranks and scheduling knobs; resources passed by hand |
+| thin's metadata | codegen | `.args` is one opaque `by_value` blob of the kernarg size — the cooperative launch depends on that (H2); `amdhsa.version [1, 2]` beside `.amdhsa_code_object_version 6` |
+| Preload (CDNA) | `cdna/code_object.rs`, `thin-dsl` entry | preload length up to 16, no compatibility block; used only by golden tests, never by a shipped or hardware-tested kernel |
+| Errors | `EmuError {cause, message}` | six causes; context only in text (~216 sites) |
+| Float mode | — | RNE, denormals kept; `s_setreg` MODE.FP_DENORM accepted and ignored |
+| Same-address lanes | `memops.rs` | ascending lane order, so the highest lane wins by accident |
+| Memory | `memory.rs` | `data` plus one `i64` tag per byte, eager for tagged buffers (the default): a 414 MB buffer costs 4.1 GB RSS tagged, 0.85 GB untagged |
+| Cross-workgroup memory | `flight.rs`, `scope.rs` | flight model (flag-first, data-late adversary, records with frontiers and kept previous bytes; stale reads are warnings), scope model for IPC buffers; no per-byte race shadow |
 
 ## 3. Overview
 
 ```
- .co / .hsaco / offload bundle ──► thin-lift::launch::load ─┐
- .s (assembled by thin's assembler) ─► code object ─────────┤
- thin.compile (code object + embedded manifest) ────────────┤
-                                                            ▼
-                                     LaunchSpec  (thin-emu type, plain data)
-                                     ├ code: Program (decoded; byte offsets; listing lines if any)
-                                     ├ resources: vgpr, agpr, sgpr, lds, private, wave size, entry offset
-                                     ├ entry: user SGPRs, system SGPRs, work-item id packing, preload
-                                     ├ float mode
-                                     ├ args: metadata table (+ thin extras when the manifest is present)
-                                     └ target
-                                                            │
-          ┌─────────────────────────┬───────────────────────┼──────────────────┐
-          ▼                         ▼                       ▼                  ▼
-   Bound.emulate / thin.check   GPU run (HIP)        thin.emu.launch     bug-finding driver
-   (EmulatedDevice → Cluster)   (pack explicit args) (Cluster, 3-D)      (launch × shapes × schedules)
+ .co / .hsaco / offload bundle ─┐
+ .s (thin's assembler) ─────────┼─► thin-lift::launch::load ─► LaunchSpec (plain data, thin-emu type)
+ thin.compile: co (+ .s, manifest beside it) ┘                   ├ image: segments, symbols, relocations applied
+                                                                 ├ code: Program, all functions of .text, byte layout
+                                                                 ├ resources, entry state, float mode
+                                                                 ├ args (metadata), extras (manifest, thin only)
+                                                                 └ target handle
+              ┌───────────────────┬──────────────────┬────────────────────┬─────────────────┐
+              ▼                   ▼                  ▼                    ▼                 ▼
+   static checks (9)     Bound.emulate / check   GPU run (unchanged    thin.emu.launch   hunt driver (15)
+   hazards, VOPD         (EmulatedDevice →       packing this round)   (Cluster, 3-D)
+                          Cluster)
 ```
 
 ## 4. `LaunchSpec`
 
-A plain Rust value in `thin-emu` (`thin_emu::launch`), so the emulator stays
-free of decoding and of target names; `thin-lift` builds it. Python sees it as
-an immutable `thin.emu.LaunchSpec`.
+A plain value in `thin-emu` (`thin_emu::launch`); `thin-lift` builds it; Python
+sees an immutable `thin.emu.LaunchSpec`.
 
 ```rust
 pub struct LaunchSpec {
-    pub target: &'static str,
+    pub target: TargetRef,             // the facts/hooks handle, not a name in emulator code
     pub symbol: String,
-    pub code: Program,                 // decoded, with byte offsets (PC layout) and listing lines
-    pub entry_offset: u32,             // first byte executed (preload skips 256, see 5.3)
+    pub image: Image,                  // loaded segments (5.2)
+    pub code: Program,                 // decoded, every function, byte layout, listing lines if any
+    pub entry_offset: u64,             // in the image; preload firmware mode adds 256 (5.4)
     pub resources: Resources,
     pub entry: EntryState,
     pub float_mode: FloatMode,
-    pub args: Vec<Arg>,
-    pub kernarg_size: u32,
-    pub kernarg_align: u32,
-    pub extras: Option<Extras>,        // thin's manifest fields metadata cannot hold
+    pub args: Vec<Arg>,                // the metadata table
+    pub kernarg_size: u32, pub kernarg_align: u32,
+    pub abi: Abi,                      // amdhsa.version: v4 / v5 / v6 hidden-argument rules
+    pub extras: Option<Extras>,        // thin's manifest, when the kernel is thin's
 }
-pub struct Resources { vgpr: u32, agpr: u32, sgpr: u32, lds_static: u32, private_static: u32,
-                       dynamic_stack: bool, wave: u32, max_flat_workgroup_size: u32 }
+pub struct Resources { vgpr: u32 /* granulated, what hardware allocates */, vgpr_meta: u32,
+                       agpr: u32, accum_offset: Option<u32>, sgpr: u32, lds_static: u32,
+                       private_static: u32, dynamic_stack: bool, wave: u32,
+                       max_flat_workgroup_size: u32, reqd_workgroup_size: Option<[u32; 3]>,
+                       uniform_work_group_size: bool }
 pub struct EntryState { user: Vec<UserSgpr>, user_count: u32, preload: Option<Preload>,
                         workgroup_ids: [bool; 3], workgroup_info: bool,
-                        private_wave_offset: bool, workitem_ids: u8 /* 0,1,2 */ }
-pub struct Arg { name: Option<String>, offset: u32, size: u32, align: u32,
-                 kind: ArgKind /* by_value, global_buffer, dynamic_shared_pointer, hidden(H) */,
-                 type_name: Option<String>, access: Option<Access>, address_space: Option<Space> }
+                        private_wave_offset: bool, workitem_ids: u8 }
 ```
 
-`Program` keeps only code and labels; the entry fields now on `Program`
-(`user_sgprs`, `workgroup_ids`, `kernarg_sgpr`, `private_bytes`) move into
-`EntryState`, and `Machine::new` takes the `LaunchSpec`.
+The entry fields on `Program` today (`user_sgprs`, `workgroup_ids`,
+`kernarg_sgpr`, `private_bytes`) move into `EntryState`; `Machine::new` takes
+the spec.
 
 ## 5. The loader
 
 ### 5.1 Inputs
 
-- **ELF code object** (`.co`, `.hsaco`): `thin-lift::object::read`, any number
-  of kernels; a kernel is chosen by symbol (with or without `.kd`), or the only
-  one.
-- **Clang offload bundle** (`__CLANG_OFFLOAD_BUNDLE__`): unbundled natively,
-  the entry for the requested target taken (the corpus examples already do
-  this; it moves into the library).
-- **`.s` with `.amdhsa_kernel` and `.amdgpu_metadata`**: assembled by thin's
-  own assembler and code-object writer into an image, then loaded like any
-  other. No path executes text directly in production.
+ELF code objects (any number of kernels, chosen by symbol with or without
+`.kd`), clang offload bundles (unbundled natively for the requested target),
+and `.s` files with `.amdhsa_kernel` / `.amdgpu_metadata` (assembled by
+thin's own assembler and writer into an image first).
 
-### 5.2 Code
+### 5.2 The image, as a loader maps it
 
-The kernel's bytes are decoded by the target's decoder, each instruction keeps
-its byte offset, branch targets become labels, and the result goes through the
-shared reader into a `Program` with byte layout (so `s_getpc`, `s_setpc`,
-`s_swappc` and branches are exact). No `llvm-objdump`.
+- **Segments.** Every `PT_LOAD` segment is mapped at one base in emulator
+  memory, with its file bytes, its zero fill (`.bss`) and its protection:
+  read-only segments (`.text`, `.rodata`, the descriptors) refuse stores as
+  `out_of_bounds`-class faults naming the segment; `.data` / `.bss` are
+  writable. The image is one region whose addresses are the load base plus
+  the ELF virtual address, so PC-relative addressing is exact.
+- **PC.** `s_getpc_b64` returns the image address of the next instruction;
+  `s_setpc` / `s_swappc` jump to image addresses. A jump into data, or past
+  the image, is a fault; a jump to an address inside `.text` that is not an
+  instruction boundary is a fault too.
+- **Relocations.** Dynamic relocations (`R_AMDGPU_RELATIVE64`,
+  `R_AMDGPU_ABS64`, `R_AMDGPU_ABS32*`) are applied against the load base and
+  the image's own symbols. A relocation against an undefined symbol, or of a
+  type not listed, refuses the load (`unsupported`, naming it).
+- **Code.** `.text` is decoded whole: every function symbol and every
+  instruction reachable from the kernel's entry, so calls (`s_swappc_b64`) to
+  device functions outside the kernel's symbol range run. The per-kernel range
+  is kept for diagnostics only.
+- **Globals.** `CodeObject.global(name)` reads and writes a data symbol
+  (the `hipMemcpyToSymbol` equivalent) before a launch; values persist
+  across launches of the same loaded image, as on a device.
+- **Unmodelled content** (TLS, `.init_array`, an `R_AMDGPU_REL*` the loader
+  cannot apply, a `hostcall` symbol) refuses the load as `unsupported`; a
+  kernel never meets such content as an out-of-bounds finding.
 
-- A refused decode is a load error naming the offset, bytes and why
-  (category `unsupported`). Padding after `s_endpgm` (`s_code_end`, zeros) is
-  not code.
-- **Decoder coverage.** Every form the emulator executes must decode. The
-  known gap is 64-bit-operand literals (`v_mov_b64`, `v_lshl_add_u64`,
-  `s_*_b64` with a literal). The rule is enforced by a test, not a list:
-  every instruction of the emulator's golden data (`alu.json`, `cdna.json`,
-  `lds.json`, …) is encoded (thin's encoder, or `llvm-mc` in the golden
-  generator where thin's encoder refuses a form) and must decode, print and
-  read back to the same canonical instruction. A census over a local corpus
-  of compiled kernels (not committed) tracks what else turns up.
-- **Listing.** When the image carries thin's manifest, the code object writer
-  also embeds the listing map (byte offset → `.s` line and comment), so
-  diagnostics keep citing `.s line N` and the author's comments. Without it,
-  diagnostics cite the byte offset and the decoded text.
+### 5.3 Code
 
-### 5.3 Entry state, per the descriptor
+Instructions are decoded by the target's decoder with their image offsets;
+branch and call targets become labels; the shared reader builds a `Program`
+with byte layout. No `llvm-objdump`.
 
-The machine builds each wave from `EntryState`, in hardware order. The
-targets' rules come from hooks, not from names in the emulator.
+- A refused decode is a load error (offset, bytes, why) — a loader bug or a
+  real gap, never "coverage".
+- **Decoder coverage rule**, enforced by a test: every instruction in the
+  emulator's golden data encodes (thin's encoder, or `llvm-mc` in the golden
+  generator where the encoder refuses), decodes, prints and reads back to
+  the same canonical instruction. The known gap, 64-bit-operand literals,
+  is closed first.
+- **Listing.** For thin's kernels the store's `.s` is assembled once with
+  layout; that gives byte offset → `.s` line and comment, so diagnostics keep
+  citing `.s line N`. Nothing is added to the code object.
 
-| Item | Source | gfx1201 | gfx942 / gfx950 |
+### 5.4 Entry state
+
+Work-items are linearised as flat = x + y·bx + z·bx·by; wave k holds flat ids
+[kW, (k+1)W). The last wave's lanes past the block are off in EXEC. Per
+target (hooks, not names):
+
+**gfx942, gfx950** (AMDGPUUsage, "Initial Kernel Execution State"):
+
+1. user SGPRs in ABI order from `kernel_code_properties`: private segment
+   buffer (4), dispatch ptr (2), queue ptr (2), kernarg ptr (2), dispatch id
+   (2), flat scratch init (2), private segment size (1) — the first and the
+   flat-scratch init are refused (architected flat scratch);
+2. kernarg preload: `KERNARG_PRELOAD_SPEC_LENGTH` dwords from
+   `KERNARG_PRELOAD_SPEC_OFFSET`, copied from the fully built kernarg
+   (explicit and hidden arguments, 5.6);
+3. the enabled workgroup ids x, y, z;
+4. workgroup info, if enabled:
+   `{first_wavefront, 14'b0, ordered_append_term[10:0], size_in_waves[5:0]}`,
+   the ordered-append bits poisoned (not modelled);
+5. the private segment wave offset, if enabled;
+6. `v0` = x | y << 10 | z << 20 for the components the descriptor enables;
+   unenabled components are 0.
+
+**gfx1201** (RDNA4 ISA §3.5.3.4 "CS SGPR Load"; LLVM `allocateSystemSGPRs`
+skips id SGPRs with architected SGPRs):
+
+1. user SGPRs as above (same refusals);
+2. workgroup info directly after them, if enabled:
+   `{14'h0, ordered_append_term[11:0], work_group_size_in_waves[5:0]}`,
+   ordered-append poisoned;
+3. **no workgroup-id SGPRs**; `TTMP9` = X;
+   `TTMP7` = {Z[15:0], Y[15:0]} when Y or Z is enabled, poisoned otherwise;
+   `TTMP8` = {DebugMark = 0, GridYZvalid, waveIDinGroup[4:0],
+   dispatchIndex[24:0]} (LLVM reads the wave id from bits 29:25);
+4. `v0` packed as above.
+
+This ends today's SGPR write of workgroup ids on gfx1201 — a behaviour change
+with its own test, landed after a check that no thin gfx1201 kernel or golden
+program reads `s[user_count]` (thin's DSL reads `ttmp9` / `ttmp7`).
+
+**Preload firmware mode.** By default the emulator follows firmware with
+preload support: execution starts 256 bytes past the entry. With
+`preload_firmware=False` it starts at the entry and preloads nothing, as old
+firmware does. A correct kernel gives the same result in both, so each
+preload kernel is run both ways as a free differential test. A kernel whose
+descriptor asks for preload but whose first 256 bytes do not end in a branch
+past them gets a `launch` warning. Provisional until checked on gfx942
+hardware.
+
+**Runtime structures** are real buffers: a 64-byte AQL dispatch packet
+(dimensions, workgroup size, grid size in work-items, private segment size,
+group segment size = static + dynamic LDS, kernel object, kernarg address),
+a queue (`amd_queue_t`, only meaningful fields written, the rest poisoned so
+a use is an `unsupported` finding naming the field), the dispatch id, and the
+private segment size.
+
+### 5.5 Descriptor and metadata fields
+
+| Field | Modelled | Refused | Benign, recorded |
 |---|---|---|---|
-| User SGPRs | `kernel_code_properties` bits, in ABI order: private segment buffer (4), dispatch ptr (2), queue ptr (2), kernarg ptr (2), dispatch id (2), flat scratch init (2), private segment size (1) | private segment buffer and flat scratch init refused (architected flat scratch) | same |
-| Kernarg preload | descriptor `kernarg_preload` length/offset | none | the dwords after the user SGPRs; execution starts 256 bytes past the entry (the firmware's skip of the compatibility prologue), **provisional** |
-| Workgroup ids | rsrc2 enables x, y, z; workgroup info | architected: `ttmp9` = x, `ttmp7` = y \| z << 16 | SGPRs after the user SGPRs, enabled ones only |
-| Private wave offset | rsrc2 `ENABLE_PRIVATE_SEGMENT` | architected flat scratch: none | same |
-| Work-item ids | rsrc2 `ENABLE_VGPR_WORKITEM_ID` (0, 1, 2) | packed in `v0`: x \| y << 10 \| z << 20 | packed in `v0` (gfx90a and later) |
-| EXEC | block size | lanes past the block's last work-item off in the last wave | same |
-| MODE | rsrc1 `FLOAT_MODE`, `DX10_CLAMP`, `IEEE_MODE` (where the target has them) | see 9 | see 9 |
+| user SGPR enables, count | values per 5.4 | private segment buffer, flat scratch init; `USER_SGPR_COUNT` below the enabled values + preload, or above 16 | |
+| workgroup ids, info, work-item ids | per 5.4 | | |
+| preload length/offset (CDNA) | per 5.4 | on gfx1201 | |
+| `FLOAT_MODE` (rounding, denormals) | per 10 | | |
+| `FP16_OVFL` | per 10 | | |
+| `IEEE_MODE`, `DX10_CLAMP` (CDNA) | IEEE = 1, clamp = 1 | either 0, until modelled | |
+| FP exception enables (rsrc2 24–30) | | ≠ 0 | |
+| `PRIV`, `DEBUG_MODE`, `BULKY`, `CDBG_USER` | | ≠ 0 | |
+| `ENABLE_DYNAMIC_VGPR` (gfx120x) | | 1 | |
+| wave size | 32 on gfx1201, 64 on CDNA | wave64 on gfx1201 | |
+| `TG_SPLIT` | | 1 | |
+| `ACCUM_OFFSET` (gfx90a+) | the unified VGPR/AGPR file split; a VGPR index at or past it is a fault | | |
+| VGPRs | the granulated count is the file size | metadata `.vgpr_count` above it | |
+| private segment, dynamic stack | static size; dynamic stack with a launch-given size | dynamic stack without one | |
+| `kernarg_size`, group / private segment sizes, wave size: descriptor vs metadata | | disagreement (except a 0 descriptor `kernarg_size` from older objects) | |
+| `.reqd_workgroup_size` | launch check | block ≠ it | |
+| `.uniform_work_group_size: 1` | launch check | a non-uniform launch | |
+| arg kinds `image`, `sampler`, `pipe`, `queue` | | any | |
+| `dynamic_shared_pointer` | LDS offset assigned after static LDS with `.pointee_align` | | |
+| `WG_RR_EN`, `FWD_PROGRESS`, `GLG_EN`, `INST_PREF_SIZE`, `MEM_ORDERED` | | | yes |
+| `WGP_MODE` | the scope model's L0 sharing for workgroup-scope acquires (documented assumption: WGP mode on gfx1201) | | |
+| anything not in this table | | refused, naming the bits | |
 
-The runtime structures pointed to are real emulator buffers, so a kernel
-reading them works and a kernel reading past them faults:
+### 5.6 Arguments and the kernarg segment
 
-- **dispatch packet** (64 bytes, AQL layout): header, setup (dimensions),
-  workgroup size x/y/z, grid size x/y/z in work-items, private and group
-  segment sizes, kernel object, kernarg address; completion signal 0;
-- **queue** (`amd_queue_t`): only fields with a meaning here are written; the
-  rest is poison, so a read of them is an `unsupported` finding naming the
-  field, never a silent zero;
-- **dispatch id**: the launch's serial; **private segment size**: as given.
+The table is the metadata's `.args`. The ABI is keyed by `amdhsa.version`:
+code-object v4 has no block-count / group-size / remainder arguments and
+reads `blockDim` from the dispatch packet; v5 and v6 add the hidden table.
 
-Descriptor bits the loader does not model (for example a dynamic stack
-without a size, or a flat-scratch-init request on these targets) refuse the
-load with `unsupported`; nothing is silently ignored. Interface reading in
-`thin-lift::interface` gains the bits it skips today.
+| Hidden kind | ABI size | Filled with |
+|---|---|---|
+| `block_count_{x,y,z}` | 4 | workgroups per dimension |
+| `group_size_{x,y,z}` | 2 | block size per dimension |
+| `remainder_{x,y,z}` | 2 | work-items of the partial last workgroup; 0 unless `grid_items=` (7.1) |
+| `grid_dims` | 2 | dimensions used |
+| `global_offset_{x,y,z}` | 8 | 0 |
+| `dynamic_lds_size` | 4 | the launch's dynamic LDS |
+| `private_base`, `shared_base` | 4 | aperture high dwords |
+| `queue_ptr` | 8 | the queue buffer |
+| `heap_v1` | 8 | a heap buffer when `heap=` bytes are given; else a sentinel region |
+| `printf_buffer`, `hostcall_buffer`, `multigrid_sync_arg`, `default_queue`, `completion_action` | 8 | a distinct sentinel region each: any access is an `unsupported` finding naming the argument |
+| `none`, `tool_correlation_id` | as declared | 0 |
 
-### 5.4 Arguments
+A hidden argument whose `.size` is not the ABI size, or an unknown kind,
+refuses the load. The kernarg buffer is allocated rounded up to 16 bytes plus
+a readable, poisoned tail, as the runtime does, so widened scalar loads over
+padding read poison instead of faulting. The whole segment (explicit and
+hidden) is written before preload copies from it.
 
-The table is the metadata's `.args`, in order, with `.offset`, `.size`,
-alignment (from `.offset` and the kernarg alignment), `.value_kind`,
-`.type_name`, `.address_space`, `.access` / `.actual_access`. Hidden
-arguments are filled by the launch from its geometry; the user never passes
-them:
+## 6. thin's own kernels this round
 
-| `value_kind` | Filled with |
+### 6.1 What stays
+
+- `codegen` keeps writing the complete manifest (symbol, kernarg_bytes, lds,
+  wgsize, wgy, vgpr, agpr, sgpr, args with offset / bytes / kind and all
+  extras, build, resident, mix, notes, grid, phases, max_grid, needs, and the
+  verify branches' `lds_epochs` when they land). `Kernel.manifest` is the same
+  complete record.
+- The manifest stays where it is: the last line of the stored `.s`, beside the
+  code object; the store format is unchanged.
+- **thin's code-object bytes do not change** (`sha256(co)` stays), with one
+  exception: preload kernels gain the compatibility block (6.4). No shipped
+  kernel uses preload; only golden-test programs change.
+
+The unmerged verify branches read, from the manifest: `symbol`,
+`args[*].offset`, `.bytes`, `.kind`, `.lo`, `.hi`, `.multiple`, `.owned`,
+`wgy`, `wgsize`, `max_grid`, `kernarg_bytes`, `lds`, `lds_epochs`; and bind
+verdicts to `sha256(co)`. All of these stay exactly as they are, so their
+reads keep working with no change on either side; this design does not
+depend on those branches.
+
+### 6.2 Cross-checks
+
+When the loader builds a spec from a thin code object with its manifest, it
+checks, refusing a mismatch:
+
+| Manifest | Code object |
 |---|---|
-| `hidden_block_count_{x,y,z}` | workgroups per dimension |
-| `hidden_group_size_{x,y,z}` | block size per dimension |
-| `hidden_remainder_{x,y,z}` | work-items in the partial last workgroup (0 when uniform) |
-| `hidden_grid_dims` | dimensions used |
-| `hidden_global_offset_{x,y,z}` | 0 |
-| `hidden_dynamic_lds_size` | the launch's dynamic LDS bytes |
-| `hidden_heap_v1` | a device-heap buffer when asked for (`heap=` bytes), else null; a use of null faults |
-| `hidden_queue_ptr` | the queue buffer above |
-| `hidden_private_base`, `hidden_shared_base` | the target's aperture high dwords |
-| `hidden_printf_buffer`, `hidden_hostcall_buffer`, `hidden_multigrid_sync_arg`, `hidden_default_queue`, `hidden_completion_action` | null; a use is `unsupported` (printf, host calls and device enqueue are not modelled) |
-| `hidden_none`, `hidden_tool_correlation_id` | 0 |
-| anything else | load refused, naming the kind |
+| `symbol` | kernel symbol |
+| `kernarg_bytes` | descriptor and metadata kernarg size |
+| `lds` | `group_segment_fixed_size` |
+| `vgpr`, `agpr`, `sgpr` | metadata counts (and `vgpr` ≤ granulated count) |
+| `wgsize` | `.max_flat_workgroup_size` |
+| `wgy` | `ENABLE_SGPR_WORKGROUP_ID_Y` |
+| preload dwords | `KERNARG_PRELOAD_SPEC_LENGTH` |
+| args' offsets and sizes | they tile within the kernarg size (metadata has one blob) |
 
-On the GPU, the HIP runtime fills hidden arguments itself, so the same
-packer writes only the explicit ones there.
+Argument kinds (`ptr` / `i32` / `u32` / `u64` / `f32`), ranks arrays, divisor
+triples and owned buffers have no metadata counterpart this round; they come
+from the manifest.
 
-## 6. thin's own kernels on the same path
+### 6.3 Path
 
-1. **Real metadata.** Codegen writes the argument table into `.args`:
-   `global_buffer` (with `.address_space: global`) for `ptr`, `by_value` with
-   the size for scalars, names, offsets. The opaque blob goes. Real
-   metadata also helps HIP tooling.
-2. **The manifest shrinks** to what metadata cannot say:
-   per-argument `lo`, `hi`, `divisor`, `multiple`, `owned`, `library`,
-   `mem`, `ranks`; and `build`, `resident`, `mix`, `notes`, `grid`,
-   `max_grid`, `phases`, `needs`, `wgy`. `symbol`, `kernarg_bytes`, `lds`,
-   `wgsize`, `vgpr`, `agpr`, `sgpr` and the arguments' `offset` / `bytes` /
-   `kind` come from the code object. While a manifest still carries one of
-   them (old store entries), the loader cross-checks it and refuses a
-   mismatch.
-3. **One artifact.** The manifest record and the listing map are embedded in
-   the code object as a non-allocated section (`.thin.manifest`), which
-   loaders ignore. `thin.compile` keeps the `.s` in the store as the listing
-   for humans; the code object alone is enough to launch. `Kernel` gains
-   `spec` (the `LaunchSpec`), and `Kernel.manifest` reads the embedded record.
-4. **Every consumer reads the spec.** `bind` / `Bound.kernarg` packs from
-   `spec.args` (extras supply ranges and ownership); `EmulatedDevice.load`
-   takes the spec (no more text emulation or `.s`-to-`.text` check);
-   `gpu.run` packs the same way; `thin.check` and metron's emulated runs
-   use the emulated device, so they follow. The emulated device's limits disappear: any block shape, 3-D
-   grids.
-5. **Test programs.** The emulator's unit and golden tests write short
-   instruction sequences without descriptors. They keep a text entry,
-   `LaunchSpec::from_text(text, resources)`, which yields the same type
-   (code read by the shared reader, resources and entry state from the
-   caller or defaults). It is a test and authoring convenience: nothing that
-   launches a compiled kernel uses it. This is a deliberate deviation from
-   "every program is a code object": forcing every three-line test through
-   the encoder would tie emulator tests to encoder coverage and to `.amdhsa`
-   boilerplate, for no gain in fidelity.
+`EmulatedDevice.load` builds the spec from the code object (+ manifest) and
+runs it; the `.s`-to-`.text` encoding check and the emulation of text go. Its
+block and grid limits go with them. `bind` / `Bound.kernarg` and `gpu.run`
+keep packing from the manifest records (unchanged), so the GPU launch path,
+cooperative launch included, is untouched this round. `thin.check` and
+metron's emulated runs follow through the emulated device.
+
+### 6.4 Preload compatibility block (CDNA)
+
+thin's CDNA writer, for `preload > 0`, emits first: `s_load` of the preload
+dwords from the kernarg pointer into their SGPRs, `s_waitcnt lgkmcnt(0)`,
+`s_branch` to byte 256, and padding to 256 bytes; the body follows. With
+firmware that preloads, execution starts at byte 256 with the SGPRs already
+set; without it, the block loads them. **Effect on real hardware today:** no
+thin kernel on hardware is affected — preload appears only in golden-test
+programs (`tools/golden/dsl_memory.py`, `passes_programs.py`), never in
+`thin.lib`, the examples, metron or a hardware test. On firmware with
+preload support those programs would start in the middle of their body; with
+the block they are correct either way.
+
+### 6.5 Deferred to a separate, later step
+
+Real `.args` metadata for thin's kernels (with `.type_name` spellings parsed
+back strictly, ranks / divisor / owned mapping, `.reqd_workgroup_size`,
+`.language` revisited, `amdhsa.version` reconciled), the cooperative launch
+passing one pointer per argument with a GPU test, a store-format bump
+coordinated with the verify branches' `FORMAT = 3`, and `Kernel.spec`
+replacing manifest reads where it helps. Not in this round.
+
+### 6.6 Test programs
+
+The emulator's unit and golden tests keep a text entry,
+`LaunchSpec::_from_text(text, resources)` (test-only: underscore in Python,
+`#[doc(hidden)]` in Rust). It builds a synthetic descriptor with thin's writer
+defaults and runs **the same** descriptor → `EntryState` builder, so tests
+exercise the real entry path. `load_kernel`, `load_program`, `Machine.run_wg`
+and `Cluster(text, man, ...)` stay public as test conveniences on top of it.
 
 ## 7. One launch API
 
 ### 7.1 Rust
 
-`Cluster::new(spec: &LaunchSpec, launches: Vec<Launch>, options)` with
+`Cluster::new(spec: &LaunchSpec, launches: Vec<Launch>, options)`,
+`Launch { rank, grid: [u32; 3], block: [u32; 3], grid_items: Option<[u32; 3]>,
+kernarg, dynamic_lds, packet }`.
 
-```rust
-pub struct Launch { rank: usize, grid: [u32; 3], block: [u32; 3], kernarg: u64,
-                    dynamic_lds: u32, packet: u64 /* the dispatch packet buffer */ }
-```
-
-- The whole 3-D grid runs; dispatch order over (x, y, z), the existing order
-  knobs (`order`, `skew`, `speed`, `jitter`, `wave_jitter`, `quantum`,
-  `resident`, `wg_speed`, `lockstep`, `hog`, `lds_carry`, `max_ins`,
-  `stall_rounds`) unchanged; ranks unchanged.
-- Launch checks before anything runs: block ≤ the target's 1024 work-items
-  and ≤ `max_flat_workgroup_size`, static + dynamic LDS ≤ the target's LDS,
-  VGPRs / AGPRs / SGPRs within the target, kernarg size. Each is a `launch`
-  finding.
-- `Machine::run_wg` stays as the engine underneath (and for Rust unit tests);
-  the one-workgroup case is `Cluster` with a 1×1×1 grid.
+- The whole 3-D grid runs, in (x, y, z) dispatch order; every scheduling
+  knob kept; ranks kept. `Machine::run_wg` remains the engine.
+- `grid` counts workgroups (HIP's and `Bound`'s convention). `grid_items`
+  (HSA's work-item count) is accepted for non-uniform launches; it sets the
+  remainders and the partial last workgroups, and is refused for a
+  `.uniform_work_group_size: 1` kernel.
+- Launch checks, each a `launch` finding: block ≤ 1024 work-items and
+  ≤ `.max_flat_workgroup_size`, = `.reqd_workgroup_size` when present; static
+  + dynamic LDS ≤ the target's; registers within the target; grid × block
+  < 2³² per dimension (the packet's u32 `grid_size`); on gfx1201 grid y and
+  z ≤ 65535 (16 bits in TTMP7). Non-fatal: a 2-D/3-D block on a kernel that
+  enables fewer work-item id components.
 
 ### 7.2 Python
 
 ```python
 from thin import emu
 
-co = emu.CodeObject.read("kernel.hsaco")         # or bytes, a bundle, or a .s
-spec = co.kernel("my_kernel")                    # LaunchSpec: .args, .resources, .entry, ...
-run = spec.launch(
-    grid=(gx, gy, gz),                           # workgroups, as HIP counts them
-    block=(bx, by, bz),
-    args=[x, y, out, n],                         # or {name: value}
-    dynamic_lds=0, heap=0,
-    sched=None,                                  # the Cluster knobs, as a dict
-    checks=None,                                 # lds_strict_ww, same_address="report", ...
-)
-run.ok, run.findings, run.stats                  # out arrays are written back in place
+co = emu.CodeObject.read("kernel.hsaco")         # bytes, bundle or .s too
+co.global_("table")[:] = ...                     # data symbols (5.2)
+spec = co.kernel("my_kernel")
+run = spec.launch(grid=(gx, gy, gz), block=(bx, by, bz), args=[x, y, out, n],
+                  dynamic_lds=0, heap=0, grid_items=None, preload_firmware=True,
+                  sched=None, checks=None)
+run.ok, run.findings, run.stats                  # outputs written back in place
 ```
 
-- **Arguments.** `global_buffer`: a NumPy array, a CPU torch tensor (through
-  `__array__` / DLPack), a GPU tensor (copied to the host and back), `bytes`,
-  or an int byte size for a zeroed scratch buffer. `by_value`: NumPy scalars
-  pack by their own dtype; a Python `int` by the size with range checks; a
-  Python `float` only into 4 or 8 bytes; `bytes` for structs. Every mismatch
-  with the table is a `LaunchError` naming the argument.
-- **Aliasing.** Arrays that are views of one allocation (NumPy base, torch
-  storage) share one emulator buffer, with their offsets; separate arrays get
-  separate buffers (out-of-bounds stays exact).
-- **Write-back.** Every writable array argument is written back after the
-  run; a read-only one is checked to be unchanged when the metadata says
-  `read_only`.
-- **Copies.** Host bytes go in through the buffer protocol without a second
-  copy (today `tobytes()` doubles the footprint).
-- `load_kernel`, `load_program` and `Machine.run_wg` remain as thin wrappers
-  over `launch` with a text spec for the existing tests, and are documented
-  as such. `Cluster(text, man, ...)` likewise builds a text spec.
+- `global_buffer` args: NumPy arrays, CPU torch tensors (DLPack), GPU
+  tensors (copied to the host and back), `bytes`, or a byte count (zeroed).
+  `by_value`: NumPy scalars by dtype; `int` by size with range checks;
+  `float` into 4 or 8 bytes; `bytes` for structs. Mismatches are
+  `LaunchError`s naming the argument.
+- Views of one allocation share one emulator buffer at their offsets.
+- Host bytes go in through the buffer protocol, without `tobytes()`.
+- Write-back: arrays whose buffer pages were stored to are written back
+  (page dirty bits, 13); a `read_only` argument (metadata `.access` /
+  `.actual_access`) with a dirty page is a finding.
 
 ## 8. Structured findings
 
-`EmuError` becomes `{ kind, site, detail, message }`; Python's exception
-classes stay (so callers keep working) and every error carries `.finding`.
-`Run.findings` also lists non-fatal ones (stale reads, bank conflicts,
-reports from `checks`).
+`EmuError` becomes `{kind, site, detail, message}`; the Python classes stay,
+each carrying `.finding`; `Run.findings` also lists non-fatal ones. Origins
+set `kind` and `detail`; the step loop fills `site` once.
 
-| Category | Today | Fatal |
+| Category | Source | Fatal |
 |---|---|---|
-| `unsupported` | `EmuLimit`, decode or read refusal, unmodelled runtime field | yes |
-| `launch` | workgroup over the limit, LDS or registers over the target, bad args | yes |
-| `out_of_bounds` | access past a buffer, unmapped address, LDS / scratch past its size | yes |
-| `lds_race` | RAW / WAR / WAW across waves without a barrier | yes |
-| `global_race` | a read the flight model served stale; scope-model refusals | no / yes (scope) |
-| `missing_wait` | `RegisterInFlight` and wait-counter misuse | yes |
-| `uninitialized_read` | a poison value used where it matters | yes |
+| `unsupported` | `EmuLimit`; load refusals; sentinel or poisoned runtime-field access | yes |
+| `launch` | launch checks (7.1); preload block warning (non-fatal) | yes / no |
+| `encoding` | VOPD legality (9.2) | no (reported before running) |
+| `hazard` | static hazard check (9.1); dynamic check, when on | no |
+| `out_of_bounds` | past a buffer, unmapped, read-only segment, LDS / scratch past size | yes |
+| `lds_race` | as today | yes |
+| `global_race` | 12; today's stale reads served | yes in HB mode, else no |
+| `missing_wait` | `RegisterInFlight`, counter misuse | yes |
+| `uninitialized_read` | poison used where it matters | yes for thin's kernels; non-fatal for external code objects until the false-positive rate on the whole-kernel bundle is measured |
 | `deadlock` | no progress, barrier mismatch | yes |
-| `limit` | `max_ins` or the stall budget reached (a budget, not a bug) | yes |
-| `same_address_store` | report mode only (10) | no |
-| `ipc_policy` | as today | yes |
+| `limit` | `max_ins`, stall budget | yes |
+| `same_address_store` | report mode (11) | no |
+| `ipc_policy`, `scope` | as today | yes |
 
-`site`: byte offset, instruction index, text, listing line, rank, launch,
-workgroup (x, y, z), wave, lanes. `detail`: address, buffer (name, index,
-offset), bytes, and for races the other party (wave, offset, workgroup).
-Construction stays cheap: origins set `kind` and `detail`; the step loop
-fills `site` once, on the way out. The ~216 sites are mostly
-`limit(...)` (→ `unsupported`) and a handful of memory, LDS and wait sites
-that get `detail`.
+`site`: image offset, instruction index, text, listing line, rank, launch,
+workgroup (x, y, z), wave, lanes. `detail`: address, buffer or segment
+(name, index, offset), bytes, and for races the other party.
 
-## 9. Float mode
+## 9. Static checks on loaded code
 
-Per wave, `MODE` holds `FP_ROUND` (f32; f16/f64), `FP_DENORM` (f32; f16/f64)
-and, where the target has them, `DX10_CLAMP` and `IEEE`. It is initialised
-from rsrc1 and changed by `s_setreg_b32` / `s_setreg_imm32_b32` on MODE
-(`s_getreg` reads it), `s_round_mode` and `s_denorm_mode` (gfx1201).
+### 9.1 Hazards
 
-- **One rounding core.** Every float result goes through
-  `round(exact, format, mode)`, where `exact` is an unevaluated sum
-  (`hi + lo`) that is exact for add, sub and mul (TwoSum / TwoProduct),
-  exact for f32 fma (the product is exact in f64), and carries the sign of
-  the remainder for div and sqrt; f64 fma uses 128-bit integer arithmetic.
-  The f32 division work (`round_pair32`) already does the nearest-even
-  case; the core generalises it to the four rounding modes.
-- **Denormals.** Input flush (`FP_DENORM` bit 0 clear: denormal sources read
-  as signed zero) and output flush (bit 1 clear: a denormal result becomes
-  signed zero, after rounding) per format pair. Ops the ISA exempts keep their
-  own rules: the transcendental unit already flushes as measured; moves,
-  conversions to integers, `v_cmp_class`, min/max in IEEE mode per the
-  manual's tables.
-- **Scope.** All VALU float ops that round (VOP1/2/3/3P, f16/f32/f64,
-  packed), conversions between float formats. WMMA and MFMA keep their
-  measured models (the ISA says they ignore MODE; their tests pin that).
-- **Validation.** The f32/f64 cases from an independent exact-rational
-  rounding oracle for all four rounding modes × four denormal modes, and a
-  hardware probe set run under every mode (11.2).
+thin's per-target hazard model already decides, for a program in IR form,
+what each instruction needs (`thin_passes::hazards::needs`) and whether a
+program needs nothing more (`hazards::clear`); the independent wait checker
+checks waits. For a loaded code object:
 
-## 10. Same-address lanes in one store
+1. `thin-lift` rebuilds the decoded functions into an IR program over
+   physical registers (`program::unrender`), with control flow from branches
+   and resolved calls;
+2. the hazard engine runs over it path-aware (it joins states over the CFG,
+   as in compilation); every instruction whose need is not met by the
+   `s_nop` / `s_wait_alu` / `s_delay_alu` already in the stream is a `hazard`
+   finding (instruction, rule, the producer, the states missing);
+3. the independent wait checker runs too; a missing wait it proves is a
+   `missing_wait` finding, statically.
+
+A function lift cannot rebuild (unknown indirect call, unresolved transfer)
+gets an `unsupported` "not checked" finding — never "hazard-free".
+**Dynamic option** (`checks={"hazards": "dynamic"}`): the same rules run per
+wave on the executed trace in the emulator (states from the instructions as
+they issue, real EXEC), which catches hazards on paths the static join merges
+conservatively and confirms static findings on a real path.
+
+### 9.2 VOPD legality (gfx1201)
+
+Checked after decode, per RDNA4 ISA §7.8 (hard rules: "the instruction does
+not function if these rules are broken"), each an `encoding` finding:
+
+- OPX must not overwrite a source of OPY (OPY may overwrite OPX's sources);
+- destination VGPRs: one even, one odd (the encoding forces it; checked for
+  text input);
+- SRC0X / SRC0Y in different VGPR banks (VGPR % 4) unless the same VGPR and
+  size; likewise VSRC1X / VSRC1Y; with the exceptions: `FMAMK`'s S1 uses the
+  SRC2 port, and `V_MOV_B32` as OPY uses SRC2 when OPX is also a mov;
+- when both operations use SRC2 (`FMAMK` second input, `FMAC` and
+  `DOT2ACC_*` destination), one SRC2 even and one odd;
+- operand classes: VSRC1 a VGPR; at most one SGPR per operation, at most two
+  SGPRs in the pair, or one SGPR and one literal, or one shared literal; SCC
+  and EXEC as data count as one SGPR; `V_CNDMASK_B32`'s VCC counts as one;
+- no DPP; wave32 only.
+
+The emulator also refuses to execute an illegal VOPD (`unsupported`, since
+hardware behaviour is undefined) unless `checks` asks to run it anyway.
+
+### 9.3 Cross-check of thin's gfx1201 hazard rules
+
+thin's `thin-targets/src/gfx1201/hazards.rs` (the `s_wait_alu` SGPR
+hazards, the VALU hazards, delay hints; no wait-state rules) is compared rule
+by rule with the reviewed hazard registry of the formal ISA model (its
+GFX12 hazard predicate, already differentially tested against LLVM's
+`amdgpu-wait-sgpr-hazards` pass, and the proof checker's hazard
+assumptions). Deliverable: a table in `docs/dev/` listing every rule on
+either side, each difference resolved with an RDNA4 ISA citation (and
+hardware evidence where the formal side has it), and the fixes to thin with
+golden cases. Known items to settle: `GLOBAL_*` (FLAT) not clearing SGPR
+hazards while SMEM / BUFFER do; `V_PERMLANE*` right after `V_CMPX*`
+(§7.2.8); EXEC = 0 VALUs; expert scheduling mode inputs.
+
+## 10. Float mode
+
+Per wave, `MODE` holds `FP_ROUND` and `FP_DENORM` (f32; f16/f64),
+`FP16_OVFL`, and where the target has them `DX10_CLAMP` and `IEEE`;
+initialised from rsrc1, changed by `s_setreg*` on MODE, `s_round_mode`,
+`s_denorm_mode` (gfx1201); `s_getreg` reads it.
+
+- **Rounding core.** An integer softfloat core (sign, exponent, wide
+  significand, sticky bit) rounds every result for all formats and the four
+  modes, so subnormal products and residuals are exact (TwoSum / TwoProduct
+  are not, below the normal range). f64 fma's 128-bit path is the model.
+- **In MODE scope** (per RDNA4 ISA §7.2.4, §13.2 and the MODE table): VALU
+  float arithmetic (VOP1/2/3/3P, f16/f32/f64, packed); float↔float and
+  int→float conversions (`v_cvt_f32_u32` above 2²⁴ rounds per MODE); compares
+  other than `_class` (input flush only); min / max (input control only);
+  SALU float ops on gfx1201 (`s_add_f32`, `s_fmac_f32`, `s_cvt_*`) once
+  emulated; **LDS float atomics on gfx1201**: DS `ADD_F32`, `PK_ADD_F16/BF16`
+  flush inputs and outputs per MODE, DS float min/max and compare-swap use the
+  input control only, the 64-bit LDS adder never flushes; round mode never
+  applies to LDS or memory atomics.
+- **Out of MODE scope**: global and FLAT-routed atomics; `OMOD` ≠ 0 flushes
+  output denormals regardless of MODE (and −0 × OMOD = +0); always-flush ops
+  (`FMA_DX9_ZERO_F32`, `CUBE*`, `EXP_F32`, `LOG_F32`, `RCP_F32`,
+  `RCP_IFLAG_F32`, `RSQ_F32`, `SQRT_F32`, `COS_F32`) keep their measured
+  approximations, whose behaviour under non-RNE modes comes from probes, not
+  the core; `DOT2_F16_F16`, `DOT2_BF16_BF16` always RNE, the latter flushing
+  all denormals; FP8/BF8 conversions (SR variants and saturation as
+  specified), `pk_bf16` conversions stated per op.
+- **FP16_OVFL**: overflowed f16 results clamp to ±MAX.
+- **Tininess**: whether a result that rounds up to the smallest normal is
+  flushed is settled by a probe, not assumed.
+- **WMMA / MFMA** keep their measured models; the probe set runs gfx1201
+  WMMA/SWMMAC under each `FP_DENORM` setting, and any dependence found is
+  modelled. gfx942/gfx950 MFMA: provisional, out of scope.
+- **Oracle**: the existing independent exact-rational float oracle (all four
+  rounding × four denormal modes, min/max, `FP16_OVFL`) supplies the
+  golden cases; f64 cases within 2⁻¹⁰⁰⁰ of zero are included on purpose.
+- thin's kernels are unaffected: the writer sets denorm 3 / round 0, which is
+  what the emulator does today.
+
+## 11. Same-address lanes in one store
 
 Measured on gfx1201: when several active lanes of one `global_store_b*` or
-`ds_store_b*` (b8 to b128) write the same bytes, each byte takes the value of
-the highest active lane that writes it; there is no tearing, the result is
-deterministic, and overlapping (not just equal) addresses follow the same
-rule per byte, aligned or not. The emulator makes this a rule rather than an
-accident of loop order:
+`ds_store_b*` (b8–b128) write the same bytes, each byte takes the highest
+active lane's value; no tearing, deterministic, and overlapping addresses
+follow the same rule per byte, aligned or not. The emulator makes it a rule:
+plain, DMA-to-LDS and scratch stores resolve per byte to the highest active
+lane, also when the store lands later from the flight queue; atomics apply
+every lane. `checks={"same_address": "report"}` adds a non-fatal
+`same_address_store` finding where lanes write different values. gfx942 and
+gfx950 use the same rule, provisional.
 
-- stores (plain, DMA-to-LDS writes, scratch) resolve per byte to the highest
-  active lane, including when the store lands later from the flight queue;
-  atomics are unaffected (every lane's operation is applied);
-- `checks={"same_address": "report"}` adds a `same_address_store` finding
-  (instruction, the bytes, the lanes, their values) where lanes write
-  different values; equal values are not reported;
-- the LDS race check keeps treating one instruction as one access;
-- gfx942 and gfx950 (wave64) use the same rule, marked provisional.
+## 12. Global-memory races
 
-## 11. Memory footprint
+Off by default (cost); `checks={"global_races": "base" | "hb"}`. Both share
+a lazily paged per-byte shadow (pages created on first access, as for tags).
 
-Measured: a 414 MB buffer costs 4.1 GB RSS when tagged (the default) and
-0.85 GB untagged. The cause is the representation, not the kernel: one `i64`
-provenance tag per byte, computed eagerly; plus a host-side copy on write.
+### 12.1 Base: barrier epochs within a workgroup
 
-- **Tags become paged and lazy**: per buffer, 4 KiB pages of tags, absent
-  until a store writes a tag different from the page's implicit one (the
-  buffer's own identity tags `mem_tag(index, offset)` for a tagged buffer,
-  zero for an untagged one). Reads of an absent page compute the implicit
-  tag. Provenance behaviour is unchanged; memory becomes `data` plus the
-  pages actually overwritten with foreign tags.
-- **No second host copy** (7.2).
-- Target: a tagged 414 MB buffer under 0.5 GB RSS; a budget test in
-  `tests/budgets.toml` holds it.
+Per global byte: the last writer (workgroup, wave, epoch, instruction,
+whether atomic) and a reader summary since that write (one reader identity
+plus "more than one" flag per workgroup scope). Within one workgroup, two
+accesses are ordered when a barrier lies between them **and** the earlier
+access had completed before it: a store's store counter (`s_wait_storecnt` /
+`vmcnt` on CDNA), a load's load counter, waited before the barrier. Between
+different workgroups nothing orders accesses in this mode (except kernel
+boundaries). Reported: cross-wave and cross-workgroup write-write and
+read-write conflicts on plain accesses; atomic-atomic pairs never; equal-value
+writes pass by default and are reported in strict mode, as for LDS. Since
+cross-workgroup synchronization through atomics is not modelled here, base
+mode reports cross-workgroup conflicts as non-fatal findings; it is the cheap
+first step and the inside-a-workgroup check.
 
-## 12. Validation
+### 12.2 Scoped happens-before
 
-### 12.1 Instruction semantics against hardware captures (gfx1201)
+Vector clocks per wave (FastTrack-style epochs on the shadow: a write epoch
+and a read epoch or read clock per byte). Synchronization edges:
 
-About 500 000 hardware cases captured on an RX 9070 XT, each from a small
-probe kernel: inputs loaded into registers, one instruction, outputs stored.
-The probe code objects come with the captures. A driver (kept outside the
-thin tree, with the captures) loads each probe code object through the new
-loader, runs every case with its inputs, and compares the outputs bit for
-bit. This tests the loader, decoder and semantics together.
+- **barriers**: as in 12.1, within the workgroup;
+- **release / acquire**: classified from the instruction stream per the
+  AMDGPU memory model code sequences — on gfx1201, a release at scope S is a
+  `global_wb scope:S` (where required) plus `s_wait_storecnt 0` /
+  `s_wait_loadcnt 0` before a store or atomic carrying scope S; an acquire is
+  an atomic or load at scope S followed by its counter wait and
+  `global_inv scope:S`; on CDNA the corresponding `buffer_wbl2` / `buffer_inv`
+  with `sc0`/`sc1`/`nt` bits; fences as the same sequences without the access;
+- **reads-from on synchronization locations**: an acquire reading a value
+  written by a release joins the releaser's clock into the acquirer's, if the
+  scopes include both (workgroup scope: same workgroup; agent scope: the
+  device; system: all ranks);
+- **kernel boundaries** and the cluster's rank launch order.
 
-- Every mismatch is fixed in thin, or, where the capture shows hardware
-  behaviour that differs from the manual, adopted with a golden case
-  ("measured on gfx1201"); a remaining deviation is documented in
-  `docs/dev/emulator.md` with the instruction and the case.
-- Instructions thin does not emulate are counted separately (coverage), not
-  as mismatches.
+Every plain access is checked against the shadow: a conflicting access not
+ordered by happens-before is a fatal `global_race` (reporting both
+instructions and the missing edge — e.g. "the flag read at 0x1c0 is not an
+acquire at agent scope"). Atomics are synchronization accesses outside the
+data set.
 
-### 12.2 Whole kernels against the GPU (gfx1201)
+The mapping from instruction bits to (kind, scope) comes from the formal
+gfx1201 memory model's trusted core and its LLVM GFX12 table instantiation;
+CDNA from AMDGPUUsage's GFX942 tables, provisional. **Why this is enough:**
+by the DRF-SC theorem of that model, a run with no race under scoped
+happens-before has only sequentially consistent behaviour, so the emulator
+need not simulate weak memory for race-free runs, and for racy runs it
+reports the race. **Limit:** only the synchronization order observed in this
+run is checked; another interleaving may read from a different release and
+expose a race this run did not. The hunt driver's schedules address that in
+part. The existing flight model (flag-first adversary) remains as a separate
+`stale_reads` mode and is folded into HB where they overlap.
 
-A bundle of gfx1201 kernels compiled by other compilers (clang's HIP front
-end and a tile-language compiler)
-with fixed inputs and a runner script for the GPU machine. It covers:
-1-D with a ragged tail; 2-D and 3-D grids and blocks (work-item packing,
-hidden arguments, `blockDim` / `gridDim` reads through the dispatch packet);
-partial waves (block 48, 100); static and dynamic LDS with barriers
-(reduction, transpose, scan); global atomics with an order-independent result;
-softmax, layer norm (division), matmul (WMMA); a kernel compiled with
-denormal flushing and one that switches MODE at run time; scratch spills.
-Plus a float-mode probe set: each rounding float op under all 16 MODE
-settings on edge inputs.
+## 13. Memory footprint
 
-The runner writes outputs; locally each kernel runs on the emulator with the
-same inputs and the outputs are compared bit for bit (atomics by result).
-Mismatches are fixed or documented as in 12.1.
+Measured: tags eager at 8 bytes a byte; untagged data lazily zeroed until
+written; a write adds the data plus a transient `tobytes()` copy.
 
-### 12.3 gfx942 and gfx950
+- Tags become lazy 4 KiB pages: absent until a store writes a tag different
+  from the page's implicit one (`mem_tag(index, offset)` for a tagged buffer,
+  zero otherwise); reads of absent pages compute it.
+- No `tobytes()`: host bytes via the buffer protocol.
+- One dirty bit per 4 KiB page (write-back and the read-only check, with no
+  snapshot copy).
+- The flight model's kept previous bytes are bounded and counted in the same
+  budget; the race shadow (12) has its own, opt-in budget.
+- **Budget** (a test in `tests/budgets.toml`): emulator-added RSS ≤ 1.05 ×
+  buffer bytes + overwritten tag pages, measured on a tagged 414 MB buffer
+  written once and read by a kernel; the caller's own array is not counted.
 
-The loader, entry state and launch are target-generic and tested on thin's
-own gfx942/gfx950 kernels and on synthetic code objects; semantics there stay
-as tested today, provisional where they are now. No hardware claims.
+## 14. Validation
 
-## 13. Bug-finding driver
+### 14.1 Hardware captures (gfx1201)
 
-`thin.emu.hunt(spec, shapes, make_args, schedules=("default",), checks=...)`:
+1 617 469 cases over 358 instructions, captured on an RX 9070 XT, each from a
+probe kernel (inputs into registers, one instruction, outputs stored); probe
+code objects come with the captures. Mostly ALU kinds (`vgen`, `sgen`,
+`valu*`, `salu*`, `sopc`, `vopc`, …), plus single-wave data-path probes of
+some loads, stores and atomics; all at the default MODE; none covers ordering,
+waits, barriers or WMMA. A driver kept outside the thin tree loads each probe
+code object through the new loader and compares every case bit for bit.
 
-- **shapes**: launch geometries plus scalar arguments. Built-ins derive
-  typical and boundary shapes from the block and the argument ranges (one
-  work-item, a partial wave, one wave, wave ± 1, block ± 1, a partial last
-  workgroup, the largest grid the caller allows); external shapes come from a
-  JSON launch file (grid, block, scalars, array sizes and fills), for
-  example counterexample launches produced elsewhere;
-- **make_args(shape)**: the caller's array factory, or the launch file's
-  declarations (dtype, shape, fill: random / zeros / a pattern);
-- **schedules**: named Cluster knob sets (default, reverse order, jittered
-  waves, one resident workgroup, …);
-- **output**: the findings of every run, deduplicated by
-  (category, offset, other party), each with the shapes and schedules that
-  hit it, as data (`list[Finding]`) and as JSON lines.
+- The input generator is pinned; a regeneration mismatch aborts loudly.
+- Each mismatch is emitted as a ready-to-commit golden case with its class
+  (NaN payload, signed zero, denormal, rounding, other); fixed in thin, or
+  adopted as measured behaviour, or documented as a deviation.
+- A decode failure is a loader bug, not coverage.
 
-It is a loop over `launch`; it adds no semantics.
+### 14.2 Whole kernels and the runtime ABI against the GPU (gfx1201)
 
-## 14. Plan
+A bundle for the GPU machine: code objects, inputs, a runner, and sources
+with build scripts. Contents:
 
-| Step | Content | Tests |
-|---|---|---|
-| 1 | `LaunchSpec` type; loader (object, bundle, `.s`), decode to `Program`, entry state, arg table, refusals; interface reads every descriptor bit | synthetic code objects from thin's writer for each descriptor feature; decode round trip over the golden data |
-| 2 | Cluster on `LaunchSpec`, 3-D grids and blocks, launch checks, runtime structures, hidden args; Python `CodeObject` / `launch`; arg packing, aliasing, write-back | per-feature kernels written in assembly here (dispatch packet reads, packed ids, partial waves, preload on gfx950) |
-| 3 | thin's metadata and manifest; embedded manifest and listing; `Kernel.spec`; bind, emulate, GPU run, check, metron on the spec; text spec for tests | the whole suite unchanged in behaviour; golden data regenerated where metadata text changes |
-| 4 | Structured findings | each category produced by a minimal kernel; message text unchanged |
-| 5 | Float mode | oracle cases (all modes), MODE-switching kernels |
-| 6 | Same-address rule and report mode; lazy tags; no-copy writes | rule cases for b8–b128, global and DS, overlap; RSS budget test |
-| 7 | Validation 12.1, fixes; bundle 12.2 handed over; fixes after the GPU results | the fixes' golden cases |
-| 8 | Driver | shapes, dedup, JSON |
+- **ABI-dump kernel** (hand-written assembly): stores every initial SGPR up
+  to user count + 4, `v0` per lane, TTMP6–9, `s_getreg MODE`, EXEC, every
+  hidden argument and the 64-byte dispatch packet; run over a matrix of
+  descriptors (each user-SGPR enable, workgroup info, X / XY / XYZ ids) and
+  geometries (1-, 2-, 3-D; partial waves; blocks 48 and 100; grid y > 1 with
+  only X enabled). The emulator must match bit for bit wherever hardware
+  defines the value. This settles the entry state (5.4) and HIP's
+  `hidden_grid_dims` empirically.
+- **Compiled kernels** (clang's HIP front end and a tile-language compiler):
+  ragged 1-D; 2-D / 3-D grids and blocks; partial waves; static and dynamic
+  LDS with barriers (reduction, transpose, scan); global atomics with an
+  order-independent result; softmax, layer norm (division), matmul (WMMA);
+  `__constant__` tables and a non-inlined device function (5.2); scratch
+  spills; one compiled with denormal flushing and one switching MODE at run
+  time.
+- **MODE probes**: each rounding float op, the LDS float atomics and
+  WMMA/SWMMAC under all 16 MODE settings on edge inputs.
 
-Each step lands as its own commits with the suite, clippy, fmt and ruff
-green. Merging to main is fast-forward only.
+Locally every kernel runs on the emulator with the same inputs; outputs are
+compared bit for bit (atomic results by value). Plus:
 
-## 15. Deviations from the brief and open questions
+- **Schedule agreement**: every race-free kernel runs under every named
+  schedule with identical outputs and no findings.
+- **Mismatch tracing**: for each differing output byte, the image offset,
+  wave and lane of its last writer (from provenance), and whether that
+  instruction and its producers are covered by 14.1 — "`v_…` at 0x1a4,
+  uncovered" instead of "kernel X differs".
+- **Coverage report** with each run: the emulator's gfx1201 opcodes against
+  captures ∪ golden ∪ whole kernels; the uncovered list published.
+- **Matrix corpora** (the WMMA/SWMMAC hardware corpora already used by thin's
+  tests) also run through the new loader and entry path.
 
-1. **Text programs** keep a text-to-`LaunchSpec` entry for tests (6.5).
-2. **Loader placement**: `LaunchSpec` lives in `thin-emu` (plain data), the
-   loader in `thin-lift` (it already owns object and interface reading and
-   depends on the decoder); `thin-py` gains a dependency on `thin-lift`.
-   Alternative: a new crate `thin-load`. Preference: `thin-lift`.
-3. **Manifest storage**: embedded section in the code object, so one file is
-   the whole kernel. Alternative: keep it as a store member next to the code
-   object, keyed by its hash.
-4. **Grid units**: workgroups, as `Bound` and HIP count them (the HSA packet
-   counts work-items; the dispatch packet written for the kernel does).
-5. **Kernarg preload on gfx950** follows the documented firmware behaviour
-   (start 256 bytes in); provisional without silicon.
-6. **"verify()"** is read as `thin.check` (operation checks); there is no
-   other verify entry point on the launch path.
-7. Float mode covers VALU float ops and conversions; WMMA / MFMA keep their
-   measured models. Whether any matrix op honours `FP_DENORM` on gfx1201 is
-   left to the hardware probes.
+### 14.3 gfx942 and gfx950
+
+Loader, entry state and launch are target-generic, tested on thin's own
+kernels and on synthetic code objects; semantics stay as tested today,
+provisional where they are now.
+
+## 15. Hunt driver
+
+`thin.emu.hunt(spec, shapes, make_args, schedules=..., checks=...)`: a loop
+over `launch`.
+
+- **shapes**: geometries plus scalar arguments; built-ins (one work-item, a
+  partial wave, wave ± 1, block ± 1, a partial last workgroup through
+  `grid_items`, the largest grid allowed); external shapes from a JSON launch
+  file (grid, block, scalars, array declarations and fills).
+- **schedules**: named knob sets (default, reverse, jittered waves, one
+  resident workgroup, skewed ranks, …).
+- **output**: findings deduplicated by (category, offset, other party), each
+  with the shapes and schedules that hit it; `list[Finding]` and JSON lines.
+- **Negative controls**: mutants of the bundle's kernels (an `s_barrier`
+  dropped, an `s_wait_*` dropped or weakened, a bound shifted by one, a
+  release or acquire removed) run through the driver; the detection rate is
+  reported with every driver change. Agreement alone says nothing about its
+  power.
+
+## 16. Plan
+
+| # | Step | Risk | Tests |
+|---|---|---|---|
+| 0 | Memory: lazy tag pages, no `tobytes()`, dirty bits (13) | low | RSS budget test |
+| 1 | `LaunchSpec`; loader: image mapping, relocations, all functions, globals by symbol (5.2); decode incl. 64-bit literals (5.3); entry state per target incl. the gfx1201 fix (5.4); refusal table (5.5); args and hidden args (5.6) | medium | synthetic code objects from thin's writer per descriptor feature; decode round trip over golden data; the gfx12 id change with its own test |
+| 2 | Cluster on `LaunchSpec`, 3-D, `grid_items`, launch checks, runtime structures, sentinels; Python `CodeObject` / `launch` | medium | per-feature assembly kernels written here |
+| 3 | 14.1 capture driver and fixes; 14.2 bundle (ABI dump first) handed to the GPU machine | medium (mismatch volume unknown) | the fixes' golden cases |
+| 4 | Structured findings (8) | low | one minimal kernel per category; message text unchanged |
+| 5a | thin kernels through their code object; manifest cross-checks (6.2); CDNA preload block (6.4) | medium (every emulate path) | whole suite unchanged; preload golden programs, both firmware modes |
+| 6 | Static checks: VOPD (9.2), hazards on loaded code (9.1), hazard-rule cross-check and fixes (9.3) | medium (lift refusals on shipped code; rule differences) | rule cases; the cross-check table |
+| 7 | Float mode (10) after the MODE probe results | medium-high (many ops) | oracle cases, probe results |
+| 8 | Same-address rule and report mode (11) | low | b8–b128, global and DS, overlap |
+| 9 | Global races, base (12.1) | low-medium | minimal racy / ordered pairs; thin.lib's cross-workgroup code |
+| 10 | Global races, scoped HB (12.2) | high (mapping, clocks, cost) | litmus-style kernels from the memory model's casebook shapes (written here); thin.lib's xwg/comm code race-free |
+| 11 | Hunt driver with negative controls (15) | low | detection rate |
+| later | 5b: real `.args`, cooperative launch fix, store format bump, `Kernel.spec` (6.5) | high | separate step |
+
+Each step lands as its own commits with suite, clippy, fmt and ruff green.
+The GPU round trip (step 3) runs in parallel with steps 4–6. Merging to main is
+fast-forward only.
+
+## 17. Decisions and open points
+
+Decided: manifest complete and beside the code object, code-object bytes
+unchanged (except preload kernels); no real `.args` this round; loader in
+`thin-lift` (`thin-py` gains that dependency, as the verify branch also
+does); grid in workgroups with optional `grid_items`; preload firmware mode
+default with a no-firmware mode; test-only text entry through the real entry
+builder; WMMA/MFMA keep measured models subject to the MODE probes.
+
+Open, for re-review:
+
+1. Base global-race mode reports cross-workgroup conflicts as non-fatal;
+   only HB makes them fatal. Acceptable, or should base mode skip them?
+2. An illegal VOPD: refuse to execute by default (proposed), or execute
+   with the finding?
+3. The dynamic hazard check: opt-in only (proposed), given its cost.
