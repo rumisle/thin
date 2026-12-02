@@ -590,7 +590,7 @@ def _scalar_cases():
     _case(
         "s_setreg MODE FP_ROUND refused",
         "s_setreg_imm32_b32 hwreg(HW_REG_MODE, 0, 2), 1",
-        error="only the MODE register's FP_DENORM field is modelled",
+        error="FP_ROUND 0x1: only round to nearest even is modelled",
     )
     _case(
         "src_shared_base and limit",

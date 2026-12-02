@@ -80,6 +80,63 @@ pub fn salu(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, EmuError> {
     let r32 = |wv: &Wave, k: usize| -> Result<u32, EmuError> { Ok(wv.sread(arg(ins, k)?)? as u32) };
     let r64 = |wv: &Wave, k: usize| -> Result<u64, EmuError> { wv.sread64(arg(ins, k)?) };
     match canon {
+        // RDNA4 S_ADD_NC_U64 / S_SUB_NC_U64 / S_MUL_U64: D.u64 = S0 op S1,
+        // SCC unchanged.
+        "s.add.nc.u64" | "s.sub.nc.u64" | "s.mul.u64" => {
+            let (x, y) = (r64(wv, 1)?, r64(wv, 2)?);
+            let v = match canon {
+                "s.add.nc.u64" => x.wrapping_add(y),
+                "s.sub.nc.u64" => x.wrapping_sub(y),
+                _ => x.wrapping_mul(y),
+            };
+            wv.swrite64(&ops[0], v)?;
+        }
+        // RDNA4 SALU float ops (16.1-16.5): the VALU ops' arithmetic on one
+        // value, SCC unchanged.
+        "s.add.f32" | "s.sub.f32" | "s.mul.f32" => {
+            let (x, y) = (r32(wv, 1)?, r32(wv, 2)?);
+            let (op, _, _) =
+                super::alu::float2(&format!("v{}", &canon[1..])).expect("a float op the VALU has");
+            wv.swrite(&ops[0], u64::from(op(x, y)))?;
+        }
+        "s.max.num.f32" | "s.min.num.f32" => {
+            let (x, y) = (r32(wv, 1)?, r32(wv, 2)?);
+            let v = if canon.starts_with("s.max") {
+                super::alu::fmax(x, y)
+            } else {
+                super::alu::fmin(x, y)
+            };
+            wv.swrite(&ops[0], u64::from(v))?;
+        }
+        "s.fmac.f32" => {
+            let (x, y, d) = (r32(wv, 1)?, r32(wv, 2)?, r32(wv, 0)?);
+            wv.swrite(&ops[0], u64::from(super::alu::fma(x, y, d)))?;
+        }
+        "s.fmaak.f32" | "s.fmamk.f32" => {
+            let (a, b, c) = (r32(wv, 1)?, r32(wv, 2)?, r32(wv, 3)?);
+            // FMAAK `D, S0, S1, K`: S0 * S1 + K; FMAMK `D, S0, K, S1`:
+            // S0 * K + S1. Both the product of the first two operands.
+            wv.swrite(&ops[0], u64::from(super::alu::fma(a, b, c)))?;
+        }
+        "s.cvt.f32.i32" | "s.cvt.f32.u32" | "s.cvt.i32.f32" | "s.cvt.u32.f32" | "s.cvt.f16.f32"
+        | "s.cvt.f32.f16" | "s.cvt.hi.f32.f16" => {
+            let x = r32(wv, 1)?;
+            let v = match canon {
+                "s.cvt.f32.i32" => ((x as i32) as f32).to_bits(),
+                "s.cvt.f32.u32" => (x as f32).to_bits(),
+                "s.cvt.i32.f32" => num::i32_of_f32(x),
+                "s.cvt.u32.f32" => num::u32_of_f32(x),
+                "s.cvt.f16.f32" => num::f16_of_f32(x),
+                "s.cvt.f32.f16" => num::f32_of_f16(x & 0xFFFF),
+                _ => num::f32_of_f16(x >> 16),
+            };
+            wv.swrite(&ops[0], u64::from(v))?;
+        }
+        c @ ("s.ceil.f32" | "s.floor.f32" | "s.trunc.f32" | "s.rndne.f32") => {
+            let x = r32(wv, 1)?;
+            let v = super::alu::unary_f32(&c[2..c.len() - 4], x).expect("a rounding op");
+            wv.swrite(&ops[0], u64::from(v))?;
+        }
         // CDNA4 S_ADD_I32: tmp = S0 + S1; SCC = signed overflow
         // (S0[31] == S1[31] && S0[31] != tmp[31]). gfx1201 spells it
         // s_add_co_i32.
@@ -217,24 +274,35 @@ pub fn salu(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, EmuError> {
             wv.swrite64(&ops[0], d)?;
             wv.scc = now != 0;
         }
-        // CDNA4 S_SETREG_IMM32_B32 into HW_REG_MODE: the machine models
-        // round to nearest even with denormals kept, so a write of the
-        // FP_DENORM field (MODE[7:4]) is taken and has no effect: kernels
-        // compiled with f32 denormal flushing (.amdhsa_float_denorm_mode_32
-        // 0) toggle it around divisions. That flushing is not modelled
-        // (results are computed with denormals kept); any other MODE
-        // field, or another register, is refused.
-        "s.setreg.imm32.b32" => {
+        // S_SETREG(_IMM32)_B32 into HW_REG_MODE: the machine models round
+        // to nearest even with denormals kept. The value lands in the
+        // wave's MODE (S_GETREG reads it back). A write of FP_DENORM
+        // (MODE[7:4]) has no effect on the arithmetic: kernels compiled with
+        // f32 denormal flushing toggle it around divisions, and that
+        // flushing is not modelled (results keep denormals). FP_ROUND
+        // (MODE[3:0]) may be written with round to nearest even (0) only;
+        // any other field, or another register, is refused.
+        "s.setreg.imm32.b32" | "s.setreg.b32" => {
             let code = r32(wv, 0)?;
+            let value = r32(wv, 1)?;
             let (id, off, size) = (code & 63, (code >> 6) & 31, ((code >> 11) & 31) + 1);
-            let field = mask64(size) << off;
+            let field = (mask64(size) << off) as u32;
+            let new = (wv.mode & !field) | ((value << off) & field);
             const MODE: u32 = 1;
-            if id != MODE || field & !0xF0 != 0 {
+            if id != MODE || field & !0xFF != 0 {
                 return Err(limit(format!(
-                    "{}: only the MODE register's FP_DENORM field is modelled",
+                    "{}: only the MODE register's FP_ROUND and FP_DENORM fields are modelled",
                     ins.text
                 )));
             }
+            if new & 0xF != 0 {
+                return Err(limit(format!(
+                    "{}: FP_ROUND {:#x}: only round to nearest even is modelled",
+                    ins.text,
+                    new & 0xF
+                )));
+            }
+            wv.mode = new;
         }
         _ => return Ok(false),
     }
@@ -756,6 +824,8 @@ pub fn valu(
     let tri: Option<fn(u32, u32, u32) -> u32> = match canon {
         // CDNA4 V_OR3_B32: S0 | S1 | S2.
         "v.or3.b32" => Some(|x, y, z| x | y | z),
+        // RDNA4 V_XOR3_B32: S0 ^ S1 ^ S2.
+        "v.xor3.b32" => Some(|x, y, z| x ^ y ^ z),
         // CDNA4 V_XAD_U32: (S0 ^ S1) + S2.
         "v.xad.u32" => Some(|x, y, z| (x ^ y).wrapping_add(z)),
         // CDNA4 V_BFI_B32: (S0 & S1) | (~S0 & S2).
@@ -893,9 +963,10 @@ pub fn valu(
         // CDNA4 V_MAD_U64_U32: {D1.u1, D0.u64} = 65'U(S0.u32) * 65'U(S1.u32)
         // + 65'U(S2.u64); V_MAD_I64_I32 the same signed. D1 is a lane mask
         // (the VOP3B SDST), 0 in inactive lanes.
-        "v.mad.u64.u32" | "v.mad.i64.i32" => {
+        // RDNA4 spells them V_MAD_CO_U64_U32 / V_MAD_CO_I64_I32, the same.
+        "v.mad.u64.u32" | "v.mad.i64.i32" | "v.mad.co.u64.u32" | "v.mad.co.i64.i32" => {
             refuse_mods(ins, &["clamp"])?;
-            let signed = canon == "v.mad.i64.i32";
+            let signed = canon.contains("i64");
             let (x, y) = (rd(wv, 2)?, rd(wv, 3)?);
             let kind = if signed { Wide::I64 } else { Wide::U64 };
             let z = rd64(wv, arg(ins, 4)?, kind, &ins.text)?;

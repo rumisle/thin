@@ -15,6 +15,7 @@ pub mod dot;
 pub mod ext;
 pub mod facts;
 pub mod flight;
+pub mod launch;
 pub mod lds;
 pub mod memops;
 pub mod memory;

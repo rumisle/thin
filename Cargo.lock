@@ -583,6 +583,7 @@ dependencies = [
  "thin-emu",
  "thin-formats",
  "thin-ir",
+ "thin-lift",
  "thin-target",
  "thin-targets",
 ]

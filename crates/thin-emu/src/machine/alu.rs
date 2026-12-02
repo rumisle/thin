@@ -175,6 +175,14 @@ fn dot2_bf16(x: u32, y: u32, z: u32) -> u32 {
     super::dot::step(&[x, x >> 16], &[y, y >> 16], z, Step::new(BF16, BF16, F32))
 }
 
+/// `v_dot2_f32_f16`: as [`dot2_bf16`] with binary16 inputs, one step of
+/// the dot unit the f16 WMMAs use (provisional: the unit is measured on
+/// the WMMAs and v_dot2_f32_bf16, not on this op).
+fn dot2_f16(x: u32, y: u32, z: u32) -> u32 {
+    use super::dot::{Step, F16, F32};
+    super::dot::step(&[x, x >> 16], &[y, y >> 16], z, Step::new(F16, F16, F32))
+}
+
 fn ldexp(x: u32, e: u32) -> u32 {
     let e = (e as i32).clamp(-400, 400);
     let v = f64::from(f(x)) * 2f64.powi(e);
@@ -203,7 +211,7 @@ fn rint_even(a: f32) -> f32 {
 /// A unary f32 op: a NaN source propagates quieted, an invalid one the
 /// default NaN ([`num::nan32`]). exp, log, rcp, sqrt and rsq are gfx1201's
 /// transcendental unit, bit for bit ([`super::trans32`]).
-fn unary_f32(name: &str, x: u32) -> Option<u32> {
+pub(super) fn unary_f32(name: &str, x: u32) -> Option<u32> {
     use super::trans32 as t;
     let a = f(x);
     let r = match name {
@@ -554,7 +562,7 @@ type FloatOp = (fn(u32, u32) -> u32, bool, bool);
 /// The two-source f32 arithmetic. A NaN by [`num::nan32`] with the operands
 /// in source order, a subtraction's negated one negated (measured: v_sub's
 /// NaN subtrahend and v_subrev's NaN src0 come out sign-flipped).
-fn float2(name: &str) -> Option<FloatOp> {
+pub(super) fn float2(name: &str) -> Option<FloatOp> {
     const S: u32 = 0x8000_0000;
     Some(match name {
         "v.add.f32" => (|x, y| num::nan32(f(x) + f(y), &[x, y]), false, true),
@@ -1060,7 +1068,8 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
             }
             wv.vwrite(&ops[0], 0, &out, old.tagged.then_some(t.as_slice()), exec)?;
         }
-        "v.lshlrev.b16" | "v.max.num.f16" | "v.pack.b32.f16" => half16(e, wv, ins, canon)?,
+        "v.lshlrev.b16" | "v.max.num.f16" | "v.pack.b32.f16" | "v.add.f16" | "v.sub.f16"
+        | "v.subrev.f16" | "v.mul.f16" | "v.fma.f16" => half16(e, wv, ins, canon)?,
         "v.exp.f16" | "v.log.f16" | "v.rcp.f16" | "v.sqrt.f16" | "v.rsq.f16" => {
             trans16(e, wv, ins, canon)?;
         }
@@ -1077,19 +1086,19 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
                 return Ok(false);
             }
         }
-        "v.fma.f32" | "v.fmac.f32" | "v.dot2.f32.bf16" | "v.dot2c.f32.bf16" => {
+        "v.fma.f32" | "v.fmac.f32" | "v.dot2.f32.bf16" | "v.dot2c.f32.bf16" | "v.dot2.f32.f16" => {
             let is_dot2c = canon == "v.dot2c.f32.bf16";
             let (x, y) = if is_dot2c {
                 (dot2c_src(wv, arg(1)?)?, dot2c_src(wv, arg(2)?)?)
             } else {
                 (wv.vread(arg(1)?, 0)?, wv.vread(arg(2)?, 0)?)
             };
-            let z = if canon == "v.fma.f32" || canon == "v.dot2.f32.bf16" {
+            let z = if matches!(canon, "v.fma.f32" | "v.dot2.f32.bf16" | "v.dot2.f32.f16") {
                 wv.vread(arg(3)?, 0)?
             } else {
                 wv.vread(&ops[0], 0)?
             };
-            let (xm, ym, clamp) = if canon == "v.dot2.f32.bf16" {
+            let (xm, ym, clamp) = if matches!(canon, "v.dot2.f32.bf16" | "v.dot2.f32.f16") {
                 let m = |i: usize| {
                     (if list_at(ins, "neg_lo", i, 0) & 1 != 0 {
                         0x0000_8000
@@ -1110,7 +1119,9 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
                 (0, 0, false)
             };
             for l in 0..w {
-                let mut r = if canon.contains("dot2") {
+                let mut r = if canon == "v.dot2.f32.f16" {
+                    dot2_f16(x.v[l] ^ xm, y.v[l] ^ ym, z.v[l])
+                } else if canon.contains("dot2") {
                     dot2_bf16(x.v[l] ^ xm, y.v[l] ^ ym, z.v[l])
                 } else {
                     fma(x.v[l], y.v[l], z.v[l])
@@ -1156,34 +1167,56 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
             };
             wv.vwrite(&ops[0], 0, &out, t.as_deref(), exec)?;
         }
-        "v.pk.mul.f16" => {
-            if ins.field("neg_lo").is_some() || ins.field("neg_hi").is_some() {
-                return Err(limit(format!("{}: neg_lo / neg_hi not modelled", ins.text)));
+        // V_PK_MUL_F16 / V_PK_ADD_F16 / V_PK_FMA_F16: each half by the
+        // scalar f16 op ([`arith16`], [`fma16`]) on the halves op_sel
+        // (low result) and op_sel_hi (high result) pick.
+        "v.pk.mul.f16" | "v.pk.add.f16" | "v.pk.fma.f16" => {
+            if ins.field("neg_lo").is_some()
+                || ins.field("neg_hi").is_some()
+                || ins.field("clamp").is_some()
+            {
+                return Err(limit(format!(
+                    "{}: neg_lo / neg_hi / clamp not modelled",
+                    ins.text
+                )));
             }
+            let fma = canon == "v.pk.fma.f16";
             let (x, y) = (wv.vread(arg(1)?, 0)?, wv.vread(arg(2)?, 0)?);
+            let z = if fma {
+                Some(wv.vread(arg(3)?, 0)?)
+            } else {
+                None
+            };
             let mut t = zeros(w);
             let mut any = false;
             for half in 0..2 {
-                let (sx, sy) = if half == 0 {
-                    (
-                        list_at(ins, "op_sel", 0, 0) as usize & 1,
-                        list_at(ins, "op_sel", 1, 0) as usize & 1,
-                    )
-                } else {
-                    (
-                        list_at(ins, "op_sel_hi", 0, 1) as usize & 1,
-                        list_at(ins, "op_sel_hi", 1, 1) as usize & 1,
-                    )
+                let pick = |k: usize| {
+                    let s = if half == 0 {
+                        list_at(ins, "op_sel", k, 0)
+                    } else {
+                        list_at(ins, "op_sel_hi", k, 1)
+                    };
+                    s as usize & 1
                 };
+                let (sx, sy, sz) = (pick(0), pick(1), pick(2));
                 for l in 0..w {
                     let (xh, yh) = (x.v[l] >> (16 * sx) & 0xFFFF, y.v[l] >> (16 * sy) & 0xFFFF);
-                    let (a, b) = (num::f16_value(xh), num::f16_value(yh));
-                    let h = num::nan16(num::f16_one(a * b), &[xh, yh]);
+                    let h = match &z {
+                        Some(z) => fma16(xh, yh, z.v[l] >> (16 * sz) & 0xFFFF),
+                        None if canon == "v.pk.add.f16" => arith16("v.add.f16", xh, yh),
+                        None => arith16("v.mul.f16", xh, yh),
+                    };
                     out[l] = (out[l] & !(0xFFFF << (16 * half))) | (h << (16 * half));
                 }
                 let xt: Vec<Lane> = (0..w).map(|l| widen16(&x.tag(l), sx)).collect();
                 let yt: Vec<Lane> = (0..w).map(|l| widen16(&y.tag(l), sy)).collect();
-                if let Some(r) = float_rule(e, w, &xt, &yt, false, false)? {
+                let add = canon == "v.pk.add.f16";
+                let mut r = float_rule(e, w, &xt, &yt, false, add)?;
+                if let Some(z) = &z {
+                    let zt: Vec<Lane> = (0..w).map(|l| widen16(&z.tag(l), sz)).collect();
+                    r = float_rule(e, w, &r.unwrap_or_else(|| zeros(w)), &zt, false, true)?;
+                }
+                if let Some(r) = r {
                     any = true;
                     for l in 0..w {
                         t[l][2 * half] = r[l][0];
@@ -1291,6 +1324,32 @@ fn fmax16(x: u32, y: u32) -> u32 {
     }
 }
 
+/// RDNA4 V_ADD_F16 / V_SUB_F16 / V_SUBREV_F16 / V_MUL_F16 on binary16
+/// values: the exact result (exact in binary64: sums and products of two
+/// binary16 values fit its significand) rounded once to binary16 with
+/// round to nearest even, denormals kept; a NaN source quieted
+/// (`cvtToQuietNAN`), an invalid operation the default NaN.
+fn arith16(canon: &str, x: u32, y: u32) -> u32 {
+    let (a, b) = (num::f16_value(x), num::f16_value(y));
+    let (r, ops) = match canon {
+        "v.add.f16" => (a + b, [x, y]),
+        "v.sub.f16" => (a - b, [x, y ^ 0x8000]),
+        "v.subrev.f16" => (b - a, [x ^ 0x8000, y]),
+        _ => (a * b, [x, y]),
+    };
+    num::nan16(num::f16_one(r), &ops)
+}
+
+/// RDNA4 V_FMA_F16: `S0 * S1 + S2` with one rounding to binary16 (round
+/// to nearest even, denormals kept). The product is exact in binary64;
+/// the sum is exact there unless the product is far below an ulp of S2,
+/// and then rounding it in binary64 cannot reach a binary16 tie, so the
+/// binary16 rounding of the binary64 sum is the single rounding.
+fn fma16(x: u32, y: u32, z: u32) -> u32 {
+    let r = num::f16_value(x) * num::f16_value(y) + num::f16_value(z);
+    num::nan16(num::f16_one(r), &[x, y, z])
+}
+
 /// The 16-bit ops of shipped kernels: RDNA4 ISA guide V_LSHLREV_B16
 /// (`D0.u16 = S1.u16 << S0[3:0]`), V_MAX_NUM_F16 ([`fmax16`]) and
 /// V_PACK_B32_F16 (`D0[31:16] = S1.f16; D0[15:0] = S0.f16`). The
@@ -1311,13 +1370,29 @@ fn half16(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result<(),
             ins.text, e.facts.name
         )));
     }
-    if ops.len() != 3 {
-        return Err(fault(format!("{}: three operands", ins.text)));
+    let fma = canon == "v.fma.f16";
+    if ops.len() != 3 + usize::from(fma) {
+        return Err(fault(format!(
+            "{}: {} operands",
+            ins.text,
+            3 + usize::from(fma)
+        )));
+    }
+    if ins.field("clamp").is_some() || ins.field("omod").is_some() {
+        return Err(limit(format!(
+            "{}: clamp and omod are not modelled",
+            ins.text
+        )));
     }
     let (x, y) = (
         low16(wv, &ops[1], &ins.text)?,
         low16(wv, &ops[2], &ins.text)?,
     );
+    let z = if fma {
+        Some(low16(wv, &ops[3], &ins.text)?)
+    } else {
+        None
+    };
     let exec = wv.exec;
     let mut out = [0u32; MAX_W];
     if canon == "v.pack.b32.f16" {
@@ -1344,10 +1419,30 @@ fn half16(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result<(),
         int_rule(e, w, &y, &amount, Some(bytes), true)?
     } else {
         for l in 0..w {
-            out[l] = fmax16(x.v[l], y.v[l]);
+            let (a, b) = (x.v[l], y.v[l]);
+            out[l] = match canon {
+                "v.max.num.f16" => fmax16(a, b),
+                "v.fma.f16" => {
+                    let c = z.as_ref().map_or(0, |z| z.v[l]);
+                    fma16(a, b, c)
+                }
+                _ => arith16(canon, a, b),
+            };
         }
         let wide = |s: &Src| -> Vec<Lane> { (0..w).map(|l| widen16(&s.tag(l), 0)).collect() };
-        float_rule(e, w, &wide(&x), &wide(&y), true, false)?
+        let (stat, add) = match canon {
+            "v.max.num.f16" => (true, false),
+            "v.mul.f16" | "v.fma.f16" => (false, false),
+            _ => (false, true),
+        };
+        let xy = float_rule(e, w, &wide(&x), &wide(&y), stat, add)?;
+        match &z {
+            Some(z) => {
+                let p = xy.unwrap_or_else(|| zeros(w));
+                float_rule(e, w, &p, &wide(z), false, true)?
+            }
+            None => xy,
+        }
     };
     let mut t = zeros(w);
     for l in 0..w {

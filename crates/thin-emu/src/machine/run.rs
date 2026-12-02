@@ -8,6 +8,7 @@ use std::hash::{Hash, Hasher};
 
 use super::claims::{self, Claims};
 use super::facts::{role, Facts, Ids};
+use super::launch::{self, Dispatch, EntryState, LaunchSpec};
 use super::lds::Lds;
 use super::memory::Memory;
 use super::wave::Wave;
@@ -95,6 +96,12 @@ pub struct Machine {
     pub trace: bool,
     /// The last LDS a workgroup left.
     pub lds_last: Option<(Vec<u8>, Vec<i64>)>,
+    /// A code object's entry: its entry state, the instruction a wave
+    /// starts at, and the private bytes per work-item. None for a text
+    /// program (the historical entry of `make_waves`).
+    pub entry: Option<(EntryState, usize, u32)>,
+    /// The MODE register at dispatch (the descriptor's float mode).
+    pub mode: u32,
     serial: u64,
 }
 
@@ -171,8 +178,73 @@ impl Machine {
             spin_at,
             trace: false,
             lds_last: None,
+            entry: None,
+            mode: 0xF0,
             serial: 0,
         })
+    }
+
+    /// A machine over a launch spec whose image's virtual address 0 is at
+    /// `origin` in memory, with `dynamic_lds` bytes past the static LDS.
+    /// `firmware`: the preload firmware mode (a preload kernel starts 256
+    /// bytes past its entry, its SGPRs preloaded).
+    pub fn from_spec(
+        spec: &LaunchSpec,
+        facts: Facts,
+        origin: u64,
+        dynamic_lds: u32,
+        firmware: bool,
+    ) -> Result<Machine, EmuError> {
+        let mut program = spec.code.clone();
+        if let Some(l) = &mut program.pc_layout {
+            for r in &mut l.ranges {
+                *r = (r.0 + origin, r.1 + origin);
+            }
+            l.end += origin;
+        }
+        let r = &spec.resources;
+        let lds = r.lds as usize + dynamic_lds as usize;
+        let mut m = Machine::new(program, facts, r.vgpr as usize, r.agpr as usize, lds)?;
+        let mut entry = spec.entry_state.clone();
+        let start = match (firmware, spec.entry_state.preload, spec.preload_entry) {
+            (true, Some(_), Some(at)) => at,
+            (false, Some(_), _) => {
+                entry.preload = None;
+                spec.entry
+            }
+            _ => spec.entry,
+        };
+        m.entry = Some((entry, start, r.private));
+        m.mode = launch::mode_of(spec.float_mode);
+        Ok(m)
+    }
+
+    /// The waves of a workgroup at dispatch, from the code object's entry
+    /// state (`from_spec`).
+    pub fn enter_waves(
+        &self,
+        d: &Dispatch,
+        wgid: impl Into<crate::WorkgroupId>,
+        wg: usize,
+        xcd: usize,
+    ) -> Vec<Wave> {
+        let [x, y, z] = wgid.into().0;
+        let (e, start, private) = self.entry.as_ref().expect("a machine from a launch spec");
+        let waves = (d.items() as usize).div_ceil(self.facts.w).max(1);
+        (0..waves)
+            .map(|k| {
+                let mut wave = Wave::new(k, &self.facts, self.nv.max(1), self.na);
+                let ttmp = self.facts.ids == Ids::Ttmp;
+                launch::enter(&mut wave, e, d, [x, y, z], k, waves, ttmp, *private);
+                wave.mode = self.mode;
+                wave.pc = *start;
+                wave.private_bytes = *private;
+                wave.wg = wg;
+                wave.wgx = x;
+                wave.xcd = xcd;
+                wave
+            })
+            .collect()
     }
 
     /// The waves of a workgroup at dispatch.
@@ -575,6 +647,42 @@ impl Machine {
                 f(w);
             }
         }
+        self.run_group(ws, mem, tables, wg_serial)
+    }
+
+    /// Runs one workgroup of a launch-spec machine (`from_spec`) on the
+    /// single-machine runner.
+    pub fn run_dispatch(
+        &mut self,
+        mem: &mut Memory,
+        tables: &mut Tables,
+        d: &Dispatch,
+        wgid: impl Into<crate::WorkgroupId>,
+        wg_serial: usize,
+    ) -> Result<(Vec<Wave>, Lds), EmuError> {
+        let waves = (d.items() as usize).div_ceil(self.facts.w).max(1);
+        if d.items() as usize > self.facts.max_workitems as usize {
+            return Err(fault(format!(
+                "a workgroup of {} work-items: {} holds at most {}",
+                d.items(),
+                self.facts.name,
+                self.facts.max_workitems
+            )));
+        }
+        let ws = self.enter_waves(d, wgid, wg_serial, 0);
+        debug_assert_eq!(ws.len(), waves);
+        self.run_group(ws, mem, tables, wg_serial)
+    }
+
+    /// Runs a workgroup's waves to their end.
+    fn run_group(
+        &mut self,
+        mut ws: Vec<Wave>,
+        mem: &mut Memory,
+        tables: &mut Tables,
+        wg_serial: usize,
+    ) -> Result<(Vec<Wave>, Lds), EmuError> {
+        let waves = ws.len();
         let mut lds = self.new_lds(waves);
         let mut wg = WgState {
             serial: wg_serial,
@@ -737,6 +845,36 @@ fn semantics(
             _ => Err(fault(format!("{}: no label", ins.text))),
         }
     };
+    // RDNA4's combined waits (S_WAIT_LOADCNT_DSCNT, S_WAIT_STORECNT_DSCNT):
+    // the first count in SIMM16[13:8], DScnt in SIMM16[5:0]; each acts as
+    // its own wait would.
+    if let Some(first) = canon
+        .strip_prefix("s.wait.")
+        .and_then(|c| c.strip_suffix(".dscnt"))
+        .filter(|c| matches!(*c, "loadcnt" | "storecnt"))
+    {
+        let v = match ins.operands.first().map(|o| &o.base) {
+            Some(Base::Literal(v, _)) => u64::from(*v),
+            _ => alu::int_field(ins, "simm16", 0) as u64,
+        };
+        for (name, n) in [(first, v >> 8 & 63), ("dscnt", v & 63)] {
+            let Some(wt) = (e.facts.waits.iter()).find(|x| x.canon == format!("s.wait.{name}"))
+            else {
+                return Err(limit(format!(
+                    "{}: no {name} wait on this target",
+                    ins.text
+                )));
+            };
+            for (_, roles) in &wt.counts.clone() {
+                for &r in roles {
+                    wait(e, w, r, n);
+                    let issued = w.seq[r];
+                    super::pending::retire(w, r, n, issued);
+                }
+            }
+        }
+        return Ok(None);
+    }
     if let Some(wt) = e.facts.waits.iter().find(|x| x.canon == canon) {
         // A wait: each count retires its counters' ops past it; scalar
         // memory is unordered, so only a count of 0 retires it.
@@ -789,19 +927,30 @@ fn semantics(
             return Ok(None);
         }
         c if e.facts.no_ops.iter().any(|n| n == c) => return Ok(None),
-        "v.nop" | "s.nop" | "s.sleep" | "s.setprio" | "s.wait.idle" | "s.wait.expcnt" => {
+        // s_clause groups the memory instructions after it for issue: no
+        // effect on what they do.
+        "v.nop" | "s.nop" | "s.sleep" | "s.setprio" | "s.wait.idle" | "s.wait.expcnt"
+        | "s.clause" => {
+            return Ok(None);
+        }
+        // Waits on counters of ops the machine does not run (image samples,
+        // BVH, exports): nothing outstanding.
+        "s.wait.samplecnt" | "s.wait.bvhcnt" => {
             return Ok(None);
         }
         "s.getreg.b32" => {
             // The core cycle counter (the clock hooks' halves): a read of
             // the low half moves it on, as a clock read does; the high half
-            // reads it as it is. No other hardware register is modelled.
+            // reads it as it is. MODE reads the wave's; no other hardware
+            // register is modelled.
             let imm = match ins.operands.get(1).map(|o| &o.base) {
                 Some(Base::Literal(v, _)) => *v,
                 _ => 0,
             };
             let (id, off, size) = (imm & 63, (imm >> 6) & 31, ((imm >> 11) & 31) + 1);
+            const MODE: u32 = 1;
             let v = match e.facts.clocks.cycles {
+                _ if id == MODE => w.mode,
                 Some((lo, _)) if id == lo => {
                     *e.clock += 100;
                     *e.clock as u32

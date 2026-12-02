@@ -129,6 +129,9 @@ fn main() {
                     }
                     Err(e) => {
                         undecoded += 1;
+                        if std::env::var_os("CENSUS_WHY").is_some() {
+                            eprintln!("undecoded: {}: {}", e.mnemonic.unwrap_or(e.class), e.detail);
+                        }
                         at += e.size.map_or(4, usize::from);
                     }
                 }

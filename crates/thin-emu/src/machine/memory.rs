@@ -17,6 +17,13 @@ pub struct Meta {
     pub cached: bool,
     /// Bypasses the L2.
     pub uncached: bool,
+    /// Byte ranges stores may not change (a code object's read-only
+    /// segments).
+    pub readonly: Vec<(u64, u64)>,
+    /// A stand-in for a runtime service the emulator does not provide
+    /// (printf, host calls, the queue structure): any access is an
+    /// `unsupported` finding naming it.
+    pub sentinel: Option<String>,
 }
 
 /// One buffer.
@@ -220,9 +227,21 @@ impl Memory {
             let dir = if store { "to" } else { "from" };
             return Err(fault(format!("{what} {dir} unmapped address {addr:#x}")));
         };
+        if let Some(s) = &self.bufs[i].meta.sentinel {
+            return Err(EmuError {
+                cause: Some(Cause::Emulator),
+                message: format!("{what} of {s}, which the emulator does not provide"),
+            });
+        }
         if off + n > self.bufs[i].size() {
             return Err(fault(format!(
                 "{what} past the end of {}",
+                self.bufs[i].name
+            )));
+        }
+        if store && (self.bufs[i].meta.readonly.iter()).any(|&(lo, hi)| off < hi && off + n > lo) {
+            return Err(fault(format!(
+                "store to a read-only segment of {} (offset {off:#x})",
                 self.bufs[i].name
             )));
         }

@@ -37,7 +37,7 @@ pub enum Carry {
     Launch,
     /// A given (data, tags) every time.
     Fill(Vec<u8>, Vec<i64>),
-    /// Zeros, and every workgroup's final LDS kept by (x, y).
+    /// Zeros, and every workgroup's final LDS kept by (x, y, z).
     Record,
 }
 
@@ -139,22 +139,29 @@ pub struct Staged {
 struct Live {
     x: u32,
     y: u32,
+    z: u32,
     waves: Vec<Wave>,
     lds: Lds,
     wg: WgState,
     l2: usize,
 }
 
+/// A workgroup's id, (x, y, z).
+type WgId = (u32, u32, u32);
+
+/// Each finished workgroup's final LDS (data, tags), by its id.
+type ByWg = BTreeMap<WgId, (Vec<u8>, Vec<i64>)>;
+
 /// One rank's run state.
 struct Rank {
     launch: usize,
-    queue: VecDeque<(u32, u32)>,
+    queue: VecDeque<WgId>,
     live: Vec<Live>,
     skew: u64,
     started: bool,
     done: bool,
-    by: BTreeMap<(u32, u32), (Vec<u8>, Vec<i64>)>,
-    prev_by: BTreeMap<(u32, u32), (Vec<u8>, Vec<i64>)>,
+    by: ByWg,
+    prev_by: ByWg,
 }
 
 /// Several ranks' launches over one memory.
@@ -163,10 +170,14 @@ pub struct Cluster {
     pub machines: Vec<Machine>,
     /// Per rank, its launches' kernarg addresses in order.
     pub launches: Vec<Vec<u64>>,
-    /// The grid (x, y).
-    pub grid: (u32, u32),
-    /// Waves per workgroup.
+    /// The grid (x, y, z), in workgroups.
+    pub grid: [u32; 3],
+    /// Waves per workgroup (a text program's; a launch spec's come from
+    /// its dispatch's block).
     pub waves: usize,
+    /// Per rank and launch, the dispatch of a launch-spec machine
+    /// (`Machine::from_spec`); empty for text programs.
+    pub dispatches: Vec<Vec<super::launch::Dispatch>>,
     /// The options.
     pub options: Options,
     /// The checker, shared by the ranks.
@@ -197,8 +208,9 @@ impl Cluster {
         Cluster {
             machines,
             launches,
-            grid,
+            grid: [grid.0, grid.1, 1],
             waves,
+            dispatches: Vec::new(),
             options,
             checker: Box::new(Plain),
             staged: BTreeMap::new(),
@@ -207,9 +219,10 @@ impl Cluster {
         }
     }
 
-    fn order(&self, r: usize) -> VecDeque<(u32, u32)> {
-        let mut ids: Vec<(u32, u32)> = (0..self.grid.1)
-            .flat_map(|y| (0..self.grid.0).map(move |x| (x, y)))
+    fn order(&self, r: usize) -> VecDeque<(u32, u32, u32)> {
+        let [gx, gy, gz] = self.grid;
+        let mut ids: Vec<(u32, u32, u32)> = (0..gz)
+            .flat_map(|z| (0..gy).flat_map(move |y| (0..gx).map(move |x| (x, y, z))))
             .collect();
         match self.options.order.get(r).or(self.options.order.first()) {
             Some(Order::Reverse) => ids.reverse(),
@@ -274,19 +287,23 @@ impl Cluster {
                 let idx = ranks[r]
                     .queue
                     .iter()
-                    .position(|(x, _)| room(*x, &ranks[r].live));
+                    .position(|(x, _, _)| room(*x, &ranks[r].live));
                 idx.and_then(|i| ranks[r].queue.remove(i))
             } else {
                 ranks[r].queue.pop_front()
             };
-            let Some((x, y)) = pick else { break };
+            let Some((x, y, z)) = pick else { break };
             let kernarg = self.launches[r].get(ranks[r].launch).copied().unwrap_or(0);
             let serial = self.serial;
             self.serial += 1;
             let l2 = x as usize % xcds;
             let m = &self.machines[r];
-            let waves = m.make_waves(kernarg, (x, y), self.waves, serial, l2);
-            let mut lds = m.new_lds(self.waves);
+            let waves = match self.dispatches.get(r).and_then(|d| d.get(ranks[r].launch)) {
+                Some(d) if m.entry.is_some() => m.enter_waves(d, (x, y, z), serial, l2),
+                _ => m.make_waves(kernarg, (x, y, z), self.waves, serial, l2),
+            };
+            let nwaves = waves.len();
+            let mut lds = m.new_lds(nwaves);
             lds.strict_ww |= self.options.lds_strict_ww;
             let size = lds.size();
             let fill = |lds: &mut Lds, d: &(Vec<u8>, Vec<i64>)| {
@@ -301,17 +318,18 @@ impl Cluster {
                     }
                 }
                 Carry::Launch => {
-                    if let Some(d) = ranks[r].prev_by.get(&(x, y)).or(m.lds_last.as_ref()) {
+                    if let Some(d) = ranks[r].prev_by.get(&(x, y, z)).or(m.lds_last.as_ref()) {
                         fill(&mut lds, d);
                     }
                 }
                 Carry::Fill(d, t) => fill(&mut lds, &(d, t)),
                 Carry::Record | Carry::None => {}
             }
-            let marks = vec![-1; self.waves];
+            let marks = vec![-1; nwaves];
             ranks[r].live.push(Live {
                 x,
                 y,
+                z,
                 waves,
                 lds,
                 wg: WgState {
@@ -346,8 +364,16 @@ impl Cluster {
     /// Runs every rank; the machines keep their reports.
     #[allow(clippy::too_many_lines)]
     pub fn run(&mut self, mem: &mut Memory, tables: &mut Tables) -> Result<(), EmuError> {
-        for m in &self.machines {
-            m.check_workgroup(self.waves)?;
+        for (r, m) in self.machines.iter().enumerate() {
+            match self.dispatches.get(r) {
+                Some(ds) if m.entry.is_some() => {
+                    for d in ds {
+                        let waves = (d.items() as usize).div_ceil(m.facts.w).max(1);
+                        m.check_workgroup(waves)?;
+                    }
+                }
+                _ => m.check_workgroup(self.waves)?,
+            }
         }
         let n = self.machines.len();
         let per_rank = self.machines.first().map_or(1, |m| m.facts.xcds.max(1));
@@ -471,7 +497,7 @@ impl Cluster {
                         let last = (l.lds.data, l.lds.tags);
                         if !matches!(carry, Carry::Fill(..)) {
                             if matches!(carry, Carry::Launch | Carry::Record) {
-                                ranks[r].by.insert((l.x, l.y), last.clone());
+                                ranks[r].by.insert((l.x, l.y, l.z), last.clone());
                             }
                             self.machines[r].lds_last = Some(last);
                         }

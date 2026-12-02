@@ -61,6 +61,10 @@ pub struct Facts {
     pub apertures: Option<(u64, u64)>,
     /// The most work-items a workgroup holds.
     pub max_workitems: u32,
+    /// The most LDS bytes a workgroup holds.
+    pub lds_max: u32,
+    /// VGPRs (architected and accumulation together) a wave may hold.
+    pub vgprs_max: u32,
     /// The counter vector-memory stores count on: their own, or the
     /// loads' when one counter counts both.
     pub store_counter: usize,
@@ -209,6 +213,9 @@ impl Facts {
             zeroes_high16: hooks.zeroes_high16(),
             apertures: hooks.apertures(),
             max_workitems: hooks.max_workitems(),
+            lds_max: def.lds_max,
+            vgprs_max: target.file('v').map_or(0, |f| f.size)
+                + target.file('a').map_or(0, |f| f.size),
             store_counter,
             waits,
             barrier,
@@ -246,6 +253,8 @@ impl Facts {
             "null" => ("null", 0, 1),
             "ttmp7" => ("ttmp7", 0, 1),
             "ttmp9" => ("ttmp9", 0, 1),
+            "ttmp8" => ("ttmp8", 0, 1),
+            "ttmp6" => ("ttmp6", 0, 1),
             "src_shared_base" | "src_shared_limit" | "src_private_base" | "src_private_limit"
                 if self.apertures.is_some() =>
             {

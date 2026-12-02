@@ -1,0 +1,328 @@
+"""Code objects on the emulator: load any AMDHSA code object and launch its kernels.
+
+>>> co = CodeObject.read("kernel.hsaco")  # doctest: +SKIP
+>>> run = co.kernel("vadd").launch(grid=4, block=256, args=[x, y, z, n])  # doctest: +SKIP
+
+The code object is the source of truth: the code is decoded from its bytes,
+the resources and the wave state at dispatch come from its kernel descriptor,
+the argument table from its metadata. Hidden arguments are filled from the
+launch's geometry. See docs/dev/emu-code-objects.md.
+"""
+
+from __future__ import annotations
+
+import os
+import struct
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from thin import _native
+
+__all__ = ["CodeObject", "LaunchSpec", "Run"]
+
+
+def _image(data, target):
+    if isinstance(data, (str, os.PathLike)):
+        path = os.fspath(data)
+        with open(path, "rb") as f:
+            raw = f.read()
+        if path.endswith(".s"):
+            from thin import codegen
+
+            return codegen.code_object(raw.decode())
+    else:
+        raw = bytes(data)
+    if raw.lstrip()[:1] in (b"\t", b".") and b".amdhsa_kernel" in raw:
+        from thin import codegen
+
+        return codegen.code_object(raw.decode())
+    if raw.startswith((b"__CLANG_OFFLOAD_BUNDLE__", b"CCOB")):
+        if target is None:
+            from thin.target import target as active
+
+            target = active().name
+        return _native.emu_unbundle(raw, target)
+    return raw
+
+
+class CodeObject:
+    """A loaded code object: its kernels and one emulated device memory.
+
+    Data symbols (`global_`) and the kernels' launches share the memory, as
+    they share a device: a value written to a global persists across
+    launches of this code object.
+    """
+
+    def __init__(self, image: bytes):
+        from thin.emu import Memory
+
+        self.image = image
+        self.target = _native.emu_image_target(image)
+        self.memory = Memory()
+        self._origin = None
+        self._specs: dict = {}
+
+    @classmethod
+    def read(cls, data, target=None) -> CodeObject:
+        """A code object from a path (`.co`, `.hsaco`, `.s`), bytes or a bundle."""
+        return cls(_image(data, target))
+
+    @property
+    def kernels(self) -> list[str]:
+        """The kernels' symbols."""
+        return _native.emu_kernels(self.image)
+
+    def kernel(self, name: str | None = None) -> LaunchSpec:
+        """The named kernel (or the only one), loaded for launch."""
+        key = name
+        if key not in self._specs:
+            self._specs[key] = LaunchSpec(self, _native.emu_load(self.image, name))
+        return self._specs[key]
+
+    def _placed(self, native) -> int:
+        if self._origin is None:
+            self._image_buf, self._origin = native.place(self.memory._native, "code object")
+        return self._origin
+
+    def global_(self, name: str) -> np.ndarray:
+        """A writable byte view of a data symbol (``hipMemcpyToSymbol``)."""
+        from thin.emu.memory import Buffer
+
+        spec = self.kernel(self.kernels[0])
+        for n, vaddr, size in spec._n.globals:
+            if n == name:
+                origin = self._placed(spec._n)
+                buf = Buffer(self.memory, self._image_buf, {})
+                off = origin + vaddr - buf.base
+                data = np.frombuffer(bytearray(buf.read(off, size)), np.uint8)
+                return _Writeback(data, buf, off)
+        raise KeyError(f"no data symbol {name}")
+
+
+class _Writeback(np.ndarray):
+    """A byte array that writes itself back to the emulator on assignment.
+
+    Its views do too: `g.view(np.uint32)[3] = 7`.
+    """
+
+    def __new__(cls, data, buf, off):
+        obj = np.asarray(data).view(cls)
+        obj._back = (buf, off, np.asarray(data))
+        return obj
+
+    def __array_finalize__(self, obj):
+        self._back = getattr(obj, "_back", None)
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        if self._back is not None:
+            buf, off, whole = self._back
+            buf.write(off, whole)
+
+
+@dataclass
+class Run:
+    """A finished launch: its notes and the machine's counts."""
+
+    notes: list = field(default_factory=list)
+    stats: dict = field(default_factory=dict)
+    reports: dict = field(default_factory=dict)
+
+
+def _dims(v, what) -> list:
+    if isinstance(v, int):
+        v = (v,)
+    v = list(v)
+    if not 1 <= len(v) <= 3 or not all(isinstance(x, int) and x >= 1 for x in v):
+        raise ValueError(f"{what} {v!r}: one to three positive ints")
+    return v + [1] * (3 - len(v))
+
+
+def _as_array(v):
+    """(numpy array, write back) of a buffer argument."""
+    if isinstance(v, np.ndarray):
+        return v, None
+    if type(v).__module__.startswith("torch"):
+        if v.device.type == "cpu":
+            return v.detach().numpy(), None
+        host = v.detach().cpu().numpy()
+        return host, lambda h, t=v: t.copy_(type(v).__new__(type(v)).new_tensor(h))
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        return np.frombuffer(bytearray(v), np.uint8), None
+    if hasattr(v, "__array__"):
+        return np.asarray(v), None
+    raise TypeError(f"a buffer argument: an array, a tensor, bytes or a byte count, not {v!r}")
+
+
+def _root(a: np.ndarray):
+    while isinstance(a.base, np.ndarray):
+        a = a.base
+    return a.base if a.base is not None else a
+
+
+class LaunchSpec:
+    """A kernel loaded for launch (its decoded code, resources, entry state, arguments)."""
+
+    def __init__(self, co: CodeObject, native):
+        self.co, self._n = co, native
+
+    @property
+    def symbol(self) -> str:
+        """The kernel's symbol."""
+        return self._n.symbol
+
+    @property
+    def args(self) -> list[dict]:
+        """The metadata's argument table."""
+        keys = ("name", "offset", "size", "kind", "type_name", "read_only")
+        return [dict(zip(keys, a, strict=True)) for a in self._n.args]
+
+    @property
+    def resources(self) -> dict:
+        """VGPRs, AGPRs, LDS, private bytes, wave size and workgroup-size limits."""
+        return self._n.resources
+
+    @property
+    def entry(self) -> dict:
+        """The wave state at dispatch the descriptor asks for."""
+        return self._n.entry
+
+    @property
+    def notes(self) -> list[str]:
+        """Non-fatal notes of the load."""
+        return self._n.notes
+
+    def texts(self) -> list[str]:
+        """The decoded instructions."""
+        return self._n.texts()
+
+    def _explicit(self, values) -> tuple[bytes, list]:
+        explicit = [a for a in self.args if not a["kind"].startswith("hidden")]
+        if isinstance(values, dict):
+            missing = [a["name"] for a in explicit if a["name"] not in values]
+            if missing:
+                raise TypeError(f"{self.symbol}: no value for {missing}")
+            values = [values[a["name"]] for a in explicit]
+        values = list(values)
+        if len(values) != len(explicit):
+            raise TypeError(
+                f"{self.symbol}: {len(values)} arguments for {len(explicit)} "
+                f"({[a['name'] for a in explicit]})"
+            )
+        blob = bytearray(self._n.kernarg_size)
+        buffers = []
+        for a, v in zip(explicit, values, strict=True):
+            if a["kind"] == "global_buffer":
+                buffers.append((a, v))
+                continue
+            if a["kind"] != "by_value":
+                raise TypeError(f"{self.symbol}: argument {a['name']}: {a['kind']} not passable")
+            blob[a["offset"] : a["offset"] + a["size"]] = _by_value(self.symbol, a, v)
+        return blob, buffers
+
+    def launch(
+        self,
+        grid=1,
+        block=None,
+        args=(),
+        dynamic_lds=0,
+        heap=0,
+        preload_firmware=True,
+        **sched,
+    ) -> Run:
+        """Runs the kernel over the whole grid (workgroups) on the emulator.
+
+        Array arguments are copied in and written back in place.
+        """
+        from thin.emu.cluster import _options
+
+        grid = _dims(grid, "grid")
+        block = _dims(block if block is not None else self._default_block(), "block")
+        blob, buffers = self._explicit(args)
+        mem = self.co.memory
+        origin = self.co._placed(self._n)
+        backs = _place_buffers(self.symbol, mem, blob, buffers)
+        reports, notes = self._n.launch(
+            mem._native,
+            origin,
+            bytes(blob),
+            (grid, block, int(dynamic_lds), int(heap)),
+            bool(preload_firmware),
+            _options(**sched),
+        )
+        for back in backs:
+            back()
+        return Run(notes=notes, stats=reports["stats"], reports=reports)
+
+    def _default_block(self):
+        reqd = self.resources["reqd_workgroup_size"]
+        if reqd:
+            return tuple(reqd)
+        raise TypeError(f"{self.symbol}: give block= (the kernel requires no block size)")
+
+
+def _by_value(symbol, a, v) -> bytes:
+    size, name = a["size"], a["name"]
+    if isinstance(v, (bytes, bytearray)):
+        if len(v) != size:
+            raise TypeError(f"{symbol}: argument {name}: {len(v)} bytes, not {size}")
+        return bytes(v)
+    if isinstance(v, np.generic):
+        b = v.tobytes()
+        if len(b) != size:
+            raise TypeError(f"{symbol}: argument {name}: a {v.dtype} for {size} bytes")
+        return b
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise TypeError(f"{symbol}: argument {name}: an int, a float, a NumPy scalar or bytes")
+    if isinstance(v, float):
+        if size not in (4, 8):
+            raise TypeError(f"{symbol}: argument {name}: a float into {size} bytes")
+        return struct.pack("<f" if size == 4 else "<d", v)
+    lo, hi = -(1 << (8 * size - 1)), (1 << (8 * size)) - 1
+    if not lo <= v <= hi:
+        raise TypeError(f"{symbol}: argument {name} = {v}: does not fit {size} bytes")
+    return (v % (1 << (8 * size))).to_bytes(size, "little")
+
+
+def _place_buffers(symbol, mem, blob, buffers) -> list:
+    """Allocates the buffer arguments (views of one allocation share one buffer)."""
+    groups: dict = {}
+    order = []
+    for a, v in buffers:
+        if isinstance(v, int) and not isinstance(v, bool):
+            arr, back = np.zeros(v, np.uint8), None
+        else:
+            arr, back = _as_array(v)
+        start = arr.__array_interface__["data"][0]
+        key = id(_root(arr)) if isinstance(v, np.ndarray) or back else id(arr)
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append((a, arr, start, back, v))
+    backs = []
+    for key in order:
+        members = groups[key]
+        lo = min(m[2] for m in members)
+        hi = max(m[2] + m[1].nbytes for m in members)
+        name = "+".join(str(m[0]["name"]) for m in members)
+        buf = mem.alloc(name, max(hi - lo, 16))
+        for a, arr, start, _, _ in members:
+            buf.write(start - lo, np.ascontiguousarray(arr))
+            ptr = buf.base + (start - lo)
+            blob[a["offset"] : a["offset"] + 8] = ptr.to_bytes(8, "little")
+        backs.append(_writer(buf, members, lo))
+    return backs
+
+
+def _writer(buf, members, lo):
+    def back():
+        for _, arr, start, host_back, original in members:
+            data = np.frombuffer(buf.read(start - lo, arr.nbytes), np.uint8)
+            if arr.flags.writeable and arr.flags.c_contiguous:
+                arr.reshape(-1).view(np.uint8)[:] = data
+            if host_back is not None:
+                host_back(arr)
+            del original
+
+    return back

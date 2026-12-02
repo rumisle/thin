@@ -1,0 +1,220 @@
+//! Code objects for launch: loading (thin-lift) and running (thin-emu)
+//! as host values.
+
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+
+use super::memory::EmuMemory;
+use super::run::{options, reports, HostOptions};
+use super::{emu_error, tables};
+use thin_emu::machine::launch::{self, ArgKind, Geometry, LaunchSpec, UserValue};
+
+/// A kernel loaded for launch.
+#[pyclass(module = "thin._native", frozen)]
+struct EmuLaunchSpec {
+    inner: LaunchSpec,
+    target: &'static str,
+}
+
+fn load_error(e: thin_lift::launch::LoadError) -> PyErr {
+    PyValueError::new_err(e.0)
+}
+
+/// The ELF image of a code object or of an offload bundle's entry.
+#[pyfunction]
+fn emu_unbundle(bytes: &[u8], target: &str) -> PyResult<Vec<u8>> {
+    thin_lift::launch::unbundle(bytes, target).map_err(load_error)
+}
+
+/// The kernels of an image (symbols with a descriptor).
+#[pyfunction]
+fn emu_kernels(image: &[u8]) -> PyResult<Vec<String>> {
+    thin_lift::launch::kernels(image).map_err(load_error)
+}
+
+/// The target an image is for.
+#[pyfunction]
+fn emu_image_target(image: &[u8]) -> PyResult<&'static str> {
+    thin_lift::object::read(image)
+        .map(|o| o.target)
+        .map_err(|e| PyValueError::new_err(e.0))
+}
+
+/// One kernel of an image, loaded for launch.
+#[pyfunction]
+#[pyo3(signature = (image, kernel=None))]
+fn emu_load(image: &[u8], kernel: Option<&str>) -> PyResult<EmuLaunchSpec> {
+    let target = thin_lift::object::read(image)
+        .map(|o| o.target)
+        .map_err(|e| PyValueError::new_err(e.0))?;
+    let inner = thin_lift::launch::load(image, kernel).map_err(load_error)?;
+    Ok(EmuLaunchSpec { inner, target })
+}
+
+fn kind_name(k: &ArgKind) -> String {
+    match k {
+        ArgKind::ByValue => "by_value".into(),
+        ArgKind::GlobalBuffer => "global_buffer".into(),
+        ArgKind::DynamicSharedPointer(_) => "dynamic_shared_pointer".into(),
+        ArgKind::Hidden(h) => format!("hidden:{h:?}"),
+    }
+}
+
+fn user_name(v: UserValue) -> &'static str {
+    match v {
+        UserValue::DispatchPtr => "dispatch_ptr",
+        UserValue::QueuePtr => "queue_ptr",
+        UserValue::KernargPtr => "kernarg_ptr",
+        UserValue::DispatchId => "dispatch_id",
+        UserValue::PrivateSegmentSize => "private_segment_size",
+    }
+}
+
+/// An argument as (name, offset, size, kind, type name, read only).
+type ArgRow = (Option<String>, u32, u32, String, Option<String>, bool);
+
+#[pymethods]
+impl EmuLaunchSpec {
+    #[getter]
+    fn symbol(&self) -> &str {
+        &self.inner.symbol
+    }
+
+    #[getter]
+    fn target(&self) -> &'static str {
+        self.target
+    }
+
+    #[getter]
+    fn kernarg_size(&self) -> u32 {
+        self.inner.kernarg_size
+    }
+
+    #[getter]
+    fn abi(&self) -> (u32, u32) {
+        self.inner.abi
+    }
+
+    #[getter]
+    fn notes(&self) -> Vec<String> {
+        self.inner.notes.clone()
+    }
+
+    #[getter]
+    fn float_mode(&self) -> u8 {
+        self.inner.float_mode
+    }
+
+    #[getter]
+    fn args(&self) -> Vec<ArgRow> {
+        (self.inner.args.iter())
+            .map(|a| {
+                let k = kind_name(&a.kind);
+                (
+                    a.name.clone(),
+                    a.offset,
+                    a.size,
+                    k,
+                    a.type_name.clone(),
+                    a.read_only,
+                )
+            })
+            .collect()
+    }
+
+    #[getter]
+    fn globals(&self) -> Vec<(String, u64, u64)> {
+        self.inner.image.globals.clone()
+    }
+
+    #[getter]
+    fn resources<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let r = &self.inner.resources;
+        let d = PyDict::new(py);
+        d.set_item("vgpr", r.vgpr)?;
+        d.set_item("agpr", r.agpr)?;
+        d.set_item("vgpr_meta", r.vgpr_meta)?;
+        d.set_item("lds", r.lds)?;
+        d.set_item("private", r.private)?;
+        d.set_item("wave", r.wave)?;
+        d.set_item("max_flat_workgroup_size", r.max_flat_workgroup_size)?;
+        d.set_item("reqd_workgroup_size", r.reqd_workgroup_size)?;
+        d.set_item("uniform_work_group_size", r.uniform_work_group_size)?;
+        Ok(d)
+    }
+
+    #[getter]
+    fn entry<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let e = &self.inner.entry_state;
+        let d = PyDict::new(py);
+        let user: Vec<(u32, &str)> = e.user.iter().map(|&(f, v)| (f, user_name(v))).collect();
+        d.set_item("user", user)?;
+        d.set_item("user_count", e.user_count)?;
+        d.set_item("preload", e.preload.map(|p| (p.offset, p.length)))?;
+        d.set_item("workgroup_ids", e.workgroup_ids)?;
+        d.set_item("workgroup_info", e.workgroup_info)?;
+        d.set_item("private_wave_offset", e.private_wave_offset)?;
+        d.set_item("workitem_ids", e.workitem_ids)?;
+        Ok(d)
+    }
+
+    /// The decoded instructions' texts.
+    fn texts(&self) -> Vec<String> {
+        self.inner.code.ins.iter().map(|i| i.text.clone()).collect()
+    }
+
+    /// Places the image in a memory; returns (its buffer, the address of
+    /// virtual address 0).
+    fn place(&self, py: Python<'_>, mem: &mut EmuMemory, name: &str) -> PyResult<(usize, u64)> {
+        (self.inner.image)
+            .place(&mut mem.inner, name)
+            .map_err(|e| emu_error(py, e))
+    }
+
+    /// Runs one launch over the whole grid; returns (reports, notes).
+    #[allow(clippy::too_many_arguments)]
+    fn launch<'py>(
+        &self,
+        py: Python<'py>,
+        mem: &mut EmuMemory,
+        origin: u64,
+        explicit: &[u8],
+        geometry: ([u32; 3], [u32; 3], u32, u64),
+        firmware: bool,
+        opts: HostOptions,
+    ) -> PyResult<(Bound<'py, PyDict>, Vec<String>)> {
+        let t = thin_targets::get(self.target).map_err(|e| crate::target::target_error(py, e))?;
+        let (grid, block, dynamic_lds, heap) = geometry;
+        let g = Geometry {
+            grid,
+            block,
+            dynamic_lds,
+            heap,
+        };
+        let o = options(py, opts)?;
+        let facts = thin_emu::api::facts(t);
+        let r = launch::run(
+            &self.inner,
+            facts,
+            &mut mem.inner,
+            &mut tables(),
+            origin,
+            explicit,
+            &g,
+            o,
+            firmware,
+        );
+        let (m, prepared) = r.map_err(|e| emu_error(py, e))?;
+        Ok((reports(py, &m.reports)?, prepared.notes))
+    }
+}
+
+/// Adds this module's classes and functions.
+pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<EmuLaunchSpec>()?;
+    m.add_function(wrap_pyfunction!(emu_unbundle, m)?)?;
+    m.add_function(wrap_pyfunction!(emu_kernels, m)?)?;
+    m.add_function(wrap_pyfunction!(emu_image_target, m)?)?;
+    m.add_function(wrap_pyfunction!(emu_load, m)?)
+}

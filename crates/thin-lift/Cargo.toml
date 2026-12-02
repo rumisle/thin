@@ -16,11 +16,11 @@ thin-passes.workspace = true
 thin-formats.workspace = true
 thin-target.workspace = true
 thin-targets.workspace = true
+thin-emu.workspace = true
 
 [lints]
 workspace = true
 
 [dev-dependencies]
 thin-codegen.workspace = true
-thin-emu.workspace = true
 serde_json.workspace = true

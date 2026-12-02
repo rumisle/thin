@@ -500,29 +500,30 @@ pub fn vmem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bo
             }
         }
         ["buffer", "atomic", "pk", "add", "bf16"] => pk_add_bf16(e, w, ins)?,
-        ["global", "wb"] => {
-            // A write-back reaches the L2 from the rule's code; it counts
-            // as a store where the rule says so.
+        // A write-back reaches the L2 from the rule's code; it counts as
+        // a store where the rule says so. An invalidate likewise, as a
+        // load; global_wbinv is the two.
+        ["global", op @ ("wb" | "inv" | "wbinv")] => {
             let rule = e.facts.scope;
-            if rule.maintenance_counted {
-                e.vm_issue(w, true, Vec::new());
-            }
             let code = rule.code_of(&field_value(ins));
-            let l2 = rule.writeback_l2.is_none_or(|from| code >= from);
             let site = e.site(w);
-            if let (true, Some(s)) = (l2, &mut e.mem.scope) {
-                s.writeback(site);
+            if *op != "inv" {
+                if rule.maintenance_counted {
+                    e.vm_issue(w, true, Vec::new());
+                }
+                let l2 = rule.writeback_l2.is_none_or(|from| code >= from);
+                if let (true, Some(s)) = (l2, &mut e.mem.scope) {
+                    s.writeback(site);
+                }
             }
-        }
-        ["global", "inv"] => {
-            let rule = e.facts.scope;
-            if rule.maintenance_counted {
-                e.vm_issue(w, false, Vec::new());
-            }
-            let l2 = rule.code_of(&field_value(ins)) >= rule.invalidate_l2;
-            let site = e.site(w);
-            if let (true, Some(s)) = (l2, &mut e.mem.scope) {
-                s.invalidate(site);
+            if *op != "wb" {
+                if rule.maintenance_counted {
+                    e.vm_issue(w, false, Vec::new());
+                }
+                let l2 = code >= rule.invalidate_l2;
+                if let (true, Some(s)) = (l2, &mut e.mem.scope) {
+                    s.invalidate(site);
+                }
             }
         }
         _ => return Ok(false),

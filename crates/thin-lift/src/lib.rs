@@ -17,6 +17,7 @@
 
 pub mod branches;
 pub mod interface;
+pub mod launch;
 pub mod object;
 pub mod schedule;
 

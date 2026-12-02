@@ -38,6 +38,47 @@ def _carry(mode) -> tuple:
     )
 
 
+def _options(
+    resident=0,
+    quantum=64,
+    skew=None,
+    jitter=None,
+    wave_jitter=None,
+    stall_rounds=200,
+    speed=None,
+    wg_speed=None,
+    order=None,
+    lockstep=False,
+    hog=None,
+    hog_stall=2000,
+    lds_seed=None,
+    lds_carry=None,
+    max_ins=0,
+    lds_strict_ww=False,
+):
+    """The cluster's scheduling options, normalised for the native side."""
+    carry = [_carry(c) for c in (lds_carry or [lds_seed] * bool(lds_seed))]
+    return _Options(
+        {
+            "resident": _per_rank(resident),
+            "quantum": quantum,
+            "order": _order(order),
+            "skew": _per_rank(skew),
+            "speed": _per_rank(speed, float),
+            "wg_speed": {int(k): float(v) for k, v in (wg_speed or {}).items()},
+            "jitter": jitter,
+            "wave_jitter": wave_jitter,
+            "stall_rounds": stall_rounds,
+            "lockstep": lockstep,
+            "hog": None if hog is None else list(hog),
+            "hog_stall": hog_stall,
+            "carry": carry,
+            "max_ins": max_ins,
+            "lds_strict_ww": lds_strict_ww,
+        }
+    )
+
+
 class RankMachine:
     """One rank's machine after a run: its reports."""
 

@@ -2,6 +2,7 @@
 //! numbers, memory, machines and clusters. The GEMM checker's binding is
 //! `emu_tags`.
 
+mod launch;
 mod memory;
 mod numbers;
 mod program;
@@ -72,5 +73,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     program::register(m)?;
     numbers::register(m)?;
     memory::register(m)?;
+    launch::register(m)?;
     run::register(m)
 }

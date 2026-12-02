@@ -51,6 +51,55 @@ pub struct Kernel {
     pub metadata: Option<Value>,
 }
 
+/// A loadable segment (`PT_LOAD`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Segment {
+    /// p_vaddr.
+    pub vaddr: u64,
+    /// p_offset.
+    pub offset: u64,
+    /// p_filesz.
+    pub file_size: u64,
+    /// p_memsz (past the file bytes: zeros).
+    pub mem_size: u64,
+    /// p_flags: 1 execute, 2 write, 4 read.
+    pub flags: u32,
+}
+
+/// A symbol of the image (`.symtab` and `.dynsym`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Symbol {
+    /// Its name.
+    pub name: String,
+    /// st_info's type (1 object, 2 function, ...).
+    pub kind: u8,
+    /// st_info's binding (0 local, 1 global, 2 weak).
+    pub binding: u8,
+    /// Its section index (0: undefined).
+    pub section: u16,
+    /// Its value (a virtual address for a defined symbol).
+    pub value: u64,
+    /// Its size.
+    pub size: u64,
+}
+
+/// A dynamic relocation (`SHT_RELA`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Relocation {
+    /// The virtual address it patches.
+    pub at: u64,
+    /// The relocation type (`R_AMDGPU_*`).
+    pub kind: u32,
+    /// The symbol it names, by index into the table it links (0: none).
+    pub symbol: u32,
+    /// The symbol's value, when defined, and whether it is defined.
+    pub symbol_value: Option<u64>,
+    /// The symbol's name.
+    pub symbol_name: String,
+    /// The addend.
+    pub addend: i64,
+}
+
 /// A code object's sections, kernels and metadata note.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Object {
@@ -66,9 +115,18 @@ pub struct Object {
     pub metadata: Option<Value>,
     /// Every metadata note in section/note order, including extension fields.
     pub metadata_notes: Vec<Value>,
+    /// The loadable segments, in header order.
+    pub segments: Vec<Segment>,
+    /// Every symbol of `.symtab` and `.dynsym`.
+    pub symbols: Vec<Symbol>,
+    /// The dynamic relocations.
+    pub relocations: Vec<Relocation>,
 }
 
 const SHT_SYMTAB: u32 = 2;
+const SHT_RELA: u32 = 4;
+const SHT_DYNSYM: u32 = 11;
+const PT_LOAD: u32 = 1;
 const SHT_NOTE: u32 = 7;
 const SHF_EXECINSTR: u64 = 4;
 const STT_OBJECT: u8 = 1;
@@ -108,16 +166,16 @@ impl Image<'_> {
 }
 
 /// A symbol: (name, info, section index, value, size).
-type Symbol = (String, u8, u16, u64, u64);
+type RawSymbol = (String, u8, u16, u64, u64);
 
 fn symbols(
     img: &Image<'_>,
     sections: &[Section],
     links: &[u32],
-) -> Result<Vec<Symbol>, ObjectError> {
+) -> Result<Vec<RawSymbol>, ObjectError> {
     let mut out = Vec::new();
     for (i, s) in sections.iter().enumerate() {
-        if s.kind != SHT_SYMTAB {
+        if s.kind != SHT_SYMTAB && s.kind != SHT_DYNSYM {
             continue;
         }
         let strtab = sections
@@ -170,6 +228,73 @@ fn str_of<'v>(v: &'v Value, key: &str) -> Option<&'v str> {
         Some(Value::Str(s)) => Some(s),
         _ => None,
     }
+}
+
+/// The program headers' loadable segments.
+fn segments(img: &Image<'_>) -> Result<Vec<Segment>, ObjectError> {
+    let phoff = img.u64(0x20, "e_phoff")? as usize;
+    let (phentsize, phnum) = (
+        img.u16(0x36, "e_phentsize")? as usize,
+        img.u16(0x38, "e_phnum")? as usize,
+    );
+    let mut out = Vec::new();
+    for i in 0..phnum {
+        let h = phoff + i * phentsize;
+        if img.u32(h, "a program header")? != PT_LOAD {
+            continue;
+        }
+        out.push(Segment {
+            flags: img.u32(h + 4, "a program header")?,
+            offset: img.u64(h + 8, "a program header")?,
+            vaddr: img.u64(h + 0x10, "a program header")?,
+            file_size: img.u64(h + 0x20, "a program header")?,
+            mem_size: img.u64(h + 0x28, "a program header")?,
+        });
+    }
+    Ok(out)
+}
+
+/// The `SHT_RELA` sections' entries, their symbols resolved through the
+/// tables the sections link.
+fn relocations(
+    img: &Image<'_>,
+    sections: &[Section],
+    links: &[u32],
+) -> Result<Vec<Relocation>, ObjectError> {
+    let mut out = Vec::new();
+    for (i, s) in sections.iter().enumerate() {
+        if s.kind != SHT_RELA {
+            continue;
+        }
+        let table = sections.get(links[i] as usize);
+        let strtab = table
+            .and_then(|t| sections.get(links[sections.iter().position(|x| x == t)?] as usize))
+            .map(|t| t.offset as usize);
+        for at in (s.offset as usize..(s.offset + s.size) as usize).step_by(24) {
+            let info = img.u64(at + 8, "a relocation")?;
+            let symbol = (info >> 32) as u32;
+            let (mut symbol_value, mut symbol_name) = (None, String::new());
+            if symbol != 0 {
+                if let (Some(t), Some(strtab)) = (table, strtab) {
+                    let e = t.offset as usize + symbol as usize * 24;
+                    symbol_name = img.cstr(strtab + img.u32(e, "a symbol")? as usize);
+                    let shndx = img.u16(e + 6, "a symbol")?;
+                    if shndx != 0 {
+                        symbol_value = Some(img.u64(e + 8, "a symbol")?);
+                    }
+                }
+            }
+            out.push(Relocation {
+                at: img.u64(at, "a relocation")?,
+                kind: info as u32,
+                symbol,
+                symbol_value,
+                symbol_name,
+                addend: img.u64(at + 16, "a relocation")? as i64,
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// Reads an ELF64 AMDGPU image.
@@ -304,9 +429,23 @@ pub fn read(img: &[u8]) -> Result<Object, ObjectError> {
             .min();
         k.metadata = first.map(|&at| entries[at].clone());
     }
+    let symbols = syms
+        .iter()
+        .map(|(name, info, section, value, size)| Symbol {
+            name: name.clone(),
+            kind: info & 0xF,
+            binding: info >> 4,
+            section: *section,
+            value: *value,
+            size: *size,
+        })
+        .collect();
     Ok(Object {
         e_flags,
         target,
+        segments: segments(&image)?,
+        relocations: relocations(&image, &sections, &links)?,
+        symbols,
         sections,
         kernels,
         metadata: meta,

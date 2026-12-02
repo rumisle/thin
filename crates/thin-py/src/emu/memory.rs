@@ -41,6 +41,7 @@ impl EmuMemory {
             ipc,
             cached,
             uncached,
+            ..Meta::default()
         };
         self.inner
             .alloc(name, size, tagged, fill, meta)

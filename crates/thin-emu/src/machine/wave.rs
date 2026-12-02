@@ -112,6 +112,13 @@ pub struct Wave {
     pub ttmp7: u32,
     /// ttmp9 (where a target puts workgroup id x).
     pub ttmp9: u32,
+    /// ttmp8 (gfx12: grid-YZ valid, wave id in group, dispatch index).
+    pub ttmp8: u32,
+    /// ttmp6 (gfx12: poison at dispatch).
+    pub ttmp6: u32,
+    /// The MODE hardware register: FP_ROUND [3:0], FP_DENORM [7:4] (the
+    /// descriptor's FLOAT_MODE at dispatch).
+    pub mode: u32,
     /// The next instruction's index.
     pub pc: usize,
     /// Ended.
@@ -200,6 +207,9 @@ impl Wave {
             scc: false,
             ttmp7: POISON,
             ttmp9: POISON,
+            ttmp8: POISON,
+            ttmp6: POISON,
+            mode: 0xF0,
             pc: 0,
             done: false,
             at_barrier: false,
@@ -364,6 +374,8 @@ impl Wave {
                 "null" => 0,
                 "ttmp7" => u64::from(self.ttmp7),
                 "ttmp9" => u64::from(self.ttmp9),
+                "ttmp8" => u64::from(self.ttmp8),
+                "ttmp6" => u64::from(self.ttmp6),
                 a if a.starts_with("src_") => {
                     let v = self
                         .aperture(a)

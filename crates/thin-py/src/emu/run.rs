@@ -45,7 +45,7 @@ fn machine(
 }
 
 /// A machine's reports as a dict: stats, banks, vmw, ldsu.
-fn reports<'py>(py: Python<'py>, r: &Reports) -> PyResult<Bound<'py, PyDict>> {
+pub(super) fn reports<'py>(py: Python<'py>, r: &Reports) -> PyResult<Bound<'py, PyDict>> {
     let s = &r.stats;
     let d = PyDict::new(py);
     let stats = [
@@ -187,7 +187,7 @@ struct EmuCluster {
 
 /// The cluster's options as host values, normalised by the caller.
 #[derive(FromPyObject)]
-struct HostOptions {
+pub(super) struct HostOptions {
     resident: Vec<usize>,
     quantum: u64,
     order: Vec<String>,
@@ -205,7 +205,7 @@ struct HostOptions {
     lds_strict_ww: bool,
 }
 
-fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
+pub(super) fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
     let order = o
         .order
         .iter()
