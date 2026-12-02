@@ -2284,9 +2284,15 @@ fn salu_inner(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, EmuError> {
     }
     let scc = u32::from(wv.scc);
     match canon {
-        "s.mov.b32" | "s.movk.i32" => {
+        "s.mov.b32" => {
             let v = wv.sread(get(1)?)?;
             wv.swrite(&ops[0], v)?;
+        }
+        // S_MOVK_I32: D = signext(SIMM16); LLVM prints the immediate as
+        // 16-bit hex (`0xe800` is -6144).
+        "s.movk.i32" => {
+            let v = r32(wv, 1)?;
+            wv.swrite(&ops[0], u64::from(i32::from(v as u16 as i16) as u32))?;
         }
         "s.mov.b64" => {
             let v = r64(wv, 1)?;

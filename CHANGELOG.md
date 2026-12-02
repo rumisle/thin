@@ -9,6 +9,8 @@ versioning; before 1.0 a breaking release raises the minor version.
   a write-write race (it had passed unless the first write was in flight
   at a barrier). A write of the value already there passes; `lds_strict_ww=True`
   (`Machine.configure`, `Cluster`) reports it too. Two atomics still pass.
+- Emulator: `s_movk_i32` sign-extends its 16-bit immediate (`0xe800` is
+  -6144); it had zero-extended a hex immediate.
 
 - Emulator, gfx1201 WMMA: a negative accumulator below one grid unit adds
   -1 grid unit when the step's grid is at or below D's smallest normal
