@@ -250,6 +250,7 @@ impl Machine {
                 launch::enter(&mut wave, e, d, [x, y, z], k, waves, ttmp, *private);
                 wave.mode = self.mode;
                 wave.mode_strict = true;
+                wave.float_mode = self.facts.float_mode;
                 wave.pc = *start;
                 wave.private_bytes = *private;
                 wave.wg = wg;
@@ -888,9 +889,31 @@ fn wrap(err: EmuError, wid: usize, pc: usize, ins: &Ins) -> EmuError {
 }
 
 /// The semantics of one instruction: `Some(target)` for a taken
-/// branch.
-#[allow(clippy::too_many_lines)]
+/// branch. A code-object launch on a target whose MODE is modelled runs
+/// float ops under the wave's round and denormal modes (fmode).
 fn semantics(
+    e: &mut Exec<'_>,
+    w: &mut Wave,
+    ins: &Ins,
+    labels: &[(String, usize)],
+    pc_layout: Option<&super::pc::Layout>,
+) -> Result<Option<usize>, EmuError> {
+    if !(w.float_mode && w.mode & 0xFF != 0xF0) {
+        return semantics_of(e, w, ins, labels, pc_layout);
+    }
+    let canon = ins.canon.trim_end_matches(".e64").trim_end_matches(".e32");
+    let plan = super::fmode::prepare(w, ins, canon)?;
+    let r = semantics_of(e, w, ins, labels, pc_layout);
+    w.read_flush = None;
+    let r = r?;
+    if let Some(p) = plan {
+        super::fmode::finish(p, w, ins)?;
+    }
+    Ok(r)
+}
+
+#[allow(clippy::too_many_lines)]
+fn semantics_of(
     e: &mut Exec<'_>,
     w: &mut Wave,
     ins: &Ins,

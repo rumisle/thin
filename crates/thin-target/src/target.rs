@@ -183,6 +183,12 @@ pub trait Hooks: Syntax + Send + Sync {
     fn zeroes_high16(&self) -> bool {
         false
     }
+    /// Whether the MODE register's round and denormal fields (MODE[7:0])
+    /// have the measured layout the emulator models (f32 round [1:0],
+    /// f16/f64 round [3:2], f32 denormals [5:4], f16/f64 denormals [7:6]).
+    fn float_mode(&self) -> bool {
+        false
+    }
     /// Whether V_DIV_SCALE_F32 decides by exponents, as measured on the
     /// hardware, rather than by the guide's exact quotient tests.
     fn div_scale_by_exponents(&self) -> bool {

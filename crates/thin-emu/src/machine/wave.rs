@@ -122,6 +122,12 @@ pub struct Wave {
     /// A write of MODE that the machine does not model is refused rather
     /// than taken without effect (a code-object launch).
     pub mode_strict: bool,
+    /// While an op whose only MODE effect is its input flush runs: the
+    /// format whose denormals vector reads return as signed zeros.
+    pub read_flush: Option<super::fmode::Fmt>,
+    /// MODE's round and denormal fields are modelled (a code-object launch
+    /// on a target with the measured layout): float ops follow them.
+    pub float_mode: bool,
     /// The next instruction's index.
     pub pc: usize,
     /// Ended.
@@ -218,6 +224,8 @@ impl Wave {
             ttmp6: POISON,
             mode: 0xF0,
             mode_strict: false,
+            read_flush: None,
+            float_mode: false,
             pc: 0,
             done: false,
             at_barrier: false,
@@ -582,6 +590,19 @@ impl Wave {
         if o.neg {
             for v in &mut src.v[..w] {
                 *v ^= 0x8000_0000;
+            }
+        }
+        // MODE's input flush for an op it touches only so (fmode).
+        if let Some(f) = self.read_flush {
+            use super::fmode::{F16, F32};
+            for v in &mut src.v[..w] {
+                if f == F32 {
+                    *v = F32.flush(u64::from(*v), true) as u32;
+                } else if f == F16 {
+                    let lo = F16.flush(u64::from(*v & 0xFFFF), true) as u32;
+                    let hi = F16.flush(u64::from(*v >> 16), true) as u32;
+                    *v = lo | hi << 16;
+                }
             }
         }
         Ok(src)

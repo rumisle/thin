@@ -2260,12 +2260,21 @@ pub fn ds(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bool
             e.lds
                 .check_write(w.wid, e.epoch, pc, &bytes, None, true, e.texts, &ins.text)?;
             let mut old = [0u32; MAX_W];
+            // MODE's f32 denormal field (fmode) flushes the LDS adder's
+            // inputs and result (measured on gfx1201); its round mode does
+            // not apply.
+            let fm = super::fmode::f32_fields(w.mode);
+            let (fi, fo) = (w.float_mode && fm.flush_in, w.float_mode && fm.flush_out);
+            let fl = |u: u32, on: bool| super::fmode::F32.flush(u64::from(u), on) as u32;
             for (l, addr) in &words {
                 let cur =
                     u32::from_le_bytes(e.lds.data[*addr..*addr + 4].try_into().unwrap_or([0; 4]));
                 let v = x.v[*l];
                 let new = match (*op, ty) {
-                    ("add", "f32") => nan32(f32_of(cur) + f32_of(v), &[v, cur]),
+                    ("add", "f32") => {
+                        let (c, d) = (fl(cur, fi), fl(v, fi));
+                        fl(nan32(f32_of(c) + f32_of(d), &[d, c]), fo)
+                    }
                     ("add", _) => cur.wrapping_add(v),
                     ("or", _) => cur | v,
                     ("max", "u32") => cur.max(v),

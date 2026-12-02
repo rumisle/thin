@@ -653,6 +653,38 @@ initialised from rsrc1, changed by `s_setreg*` on MODE, `s_round_mode`,
 - thin's kernels are unaffected: the writer sets denorm 3 / round 0, which is
   what the emulator does today.
 
+*Implemented on gfx1201* (`thin_emu::machine::fmode`, a code-object launch
+on a target whose `Hooks::float_mode()` says its MODE layout is measured).
+The descriptor's FLOAT_MODE, `s_setreg*` of MODE[7:0], `s_round_mode` and
+`s_denorm_mode` set the wave's MODE. Measured over every MODE[7:0] on a
+gfx1201 GPU (a probe of 33 VALU ops, the f16 WMMA and LDS and global f32
+atomic adds, 256 lanes of special and random values per mode; the emulator
+now gives the GPU's bits for all of them) and confirmed by the 24
+denormal-flush instruction captures:
+
+- one rounding from the exact value in the op's mode (f32 ops by MODE[1:0];
+  f16 and f64 by MODE[3:2]; a conversion by its result's format);
+- input flush by the source format's field, output flush by the result's;
+- **tininess after rounding at full precision with an unbounded exponent**:
+  a result the denormal grid rounds up to the smallest normal is flushed;
+  one just below the smallest normal that rounds to it at full precision is
+  kept;
+- an exact zero sum is −0 only toward −∞; a NaN follows the machine's NaN
+  rules on the flushed sources (an fma's invalid product, a flushed
+  denormal times ∞ included, gives the default NaN even with a NaN addend);
+- `v_rcp/rsq/sqrt/exp/log_f32` keep their approximations, inputs and output
+  flushed by MODE, no round mode; `v_dot2_f32_f16` and the f16 WMMA do not
+  depend on MODE; `ds_add_f32` flushes inputs and result by the f32 field
+  and never applies the round mode; global float atomics ignore MODE.
+
+The rounding core is an integer significand (u128, an addend wholly below
+the result's precision kept as a sticky bit); with MODE at its default the
+machine's own arithmetic runs unchanged. A float op whose MODE effect is not
+modelled yet, under a MODE that touches its formats, is an `EmuLimit`;
+`fma_mix` f16 results, f64 compares and min / max, DPP / SDWA / clamp forms
+are among them. Golden cases: `tests/data/emu/float_mode_gfx1201.json`
+(26 modes × 32 lanes of the GPU's results), `tests/test_emu_float_mode.py`.
+
 ## 11. Same-address lanes in one store
 
 Measured on gfx1201: when several active lanes of one `global_store_b*` or

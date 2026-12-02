@@ -417,14 +417,22 @@ def test_an_illegal_dual_issue_is_an_encoding_finding_and_refused_when_it_runs()
     assert list(out) == [3] * 32
 
 
-def test_a_float_round_mode_is_refused():
+def test_a_float_round_mode_is_refused_where_mode_is_not_modelled():
     with pytest.raises(ValueError, match="round mode"):
-        CodeObject.read(build("rz", "\ts_endpgm", float_round_mode_32=3)).kernel()
+        CodeObject.read(build("rz", "\ts_endpgm", target="gfx950", float_round_mode_32=3)).kernel()
+    with pytest.raises(ValueError, match="denormal flushing"):
+        CodeObject.read(
+            build("ftz", "\ts_endpgm", target="gfx950", float_denorm_mode_32=0)
+        ).kernel()
 
 
-def test_a_denorm_mode_that_flushes_is_refused():
-    with pytest.raises(ValueError, match="denormal flushing is not modelled"):
-        CodeObject.read(build("ftz", "\ts_endpgm", float_denorm_mode_32=0)).kernel()
+def test_a_denorm_mode_that_flushes_loads_where_mode_is_modelled():
+    # gfx1201's MODE is modelled (tests/test_emu_float_mode.py); MODE reads
+    # back the descriptor's denorm field.
+    co = CodeObject.read(build("mode", MODE.format(denorm="0x3"), float_denorm_mode_32=0))
+    out = np.zeros(2, np.uint32)
+    co.kernel().launch(grid=1, block=32, args=[out])
+    assert list(out) == [0xC0, 0x30]
 
 
 MODE = """\
@@ -447,10 +455,11 @@ def test_the_mode_register_reads_back_the_descriptors_float_mode():
     assert list(out) == [0xF0, 0xF0]  # MODE's other bits read 0, as measured
 
 
-def test_a_mode_write_that_flushes_denormals_is_refused():
+def test_a_mode_write_that_flushes_denormals_is_taken():
     co = CodeObject.read(build("mode", MODE.format(denorm="0x3")))
-    with pytest.raises(Exception, match="denormal flushing is not modelled"):
-        co.kernel().launch(grid=1, block=32, args=[np.zeros(2, np.uint32)])
+    out = np.zeros(2, np.uint32)
+    co.kernel().launch(grid=1, block=32, args=[out])
+    assert list(out) == [0xF0, 0x30]
 
 
 def test_data_symbols_and_relocations_are_placed_with_the_image():

@@ -73,6 +73,9 @@ pub struct Facts {
     pub fnuz_fp8: bool,
     /// Whether a 16-bit VALU result zeroes the destination's high half.
     pub zeroes_high16: bool,
+    /// Whether MODE's round and denormal fields are modelled (a measured
+    /// layout): float ops of a code-object launch follow them.
+    pub float_mode: bool,
     /// V_DIV_SCALE_F32 by exponents (measured on gfx1201).
     pub div_scale_by_exponents: bool,
     /// The f64 transcendentals are the hardware's approximation, not
@@ -247,6 +250,7 @@ impl Facts {
             has_a: target.file('a').is_some(),
             fnuz_fp8: hooks.fnuz_fp8(),
             zeroes_high16: hooks.zeroes_high16(),
+            float_mode: hooks.float_mode(),
             div_scale_by_exponents: hooks.div_scale_by_exponents(),
             f64_trans_approximate: hooks.f64_trans_approximate(),
             apertures: hooks.apertures(),

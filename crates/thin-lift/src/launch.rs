@@ -106,7 +106,13 @@ fn bits(v: u32, lo: u32, n: u32) -> u32 {
 
 /// Every descriptor bit modelled, refused or recorded (the table of
 /// docs/dev/emu-code-objects.md 5.5). `cdna`: a gfx9-family target.
-fn check_descriptor(d: &[u8; 64], cdna: bool, notes: &mut Vec<String>) -> Result<(), LoadError> {
+/// `float_mode`: the target's MODE round and denormal fields are modelled.
+fn check_descriptor(
+    d: &[u8; 64],
+    cdna: bool,
+    float_mode: bool,
+    notes: &mut Vec<String>,
+) -> Result<(), LoadError> {
     let rsrc1 = word(d, 48);
     let rsrc2 = word(d, 52);
     let rsrc3 = word(d, 44);
@@ -136,10 +142,10 @@ fn check_descriptor(d: &[u8; 64], cdna: bool, notes: &mut Vec<String>) -> Result
     if rsrc1 >> 26 & 1 != 0 {
         return refuse("COMPUTE_PGM_RSRC1.FP16_OVFL = 1 is not modelled yet");
     }
-    if bits(rsrc1, 12, 4) != 0 {
+    if bits(rsrc1, 12, 4) != 0 && !float_mode {
         return refuse("a float round mode other than round-to-nearest-even is not modelled yet");
     }
-    if bits(rsrc1, 16, 4) != 0xF {
+    if bits(rsrc1, 16, 4) != 0xF && !float_mode {
         return refuse(format!(
             "float denorm mode {:#x}: denormal flushing is not modelled yet",
             bits(rsrc1, 16, 4)
@@ -614,7 +620,7 @@ pub fn load_listed(
         .ok_or_else(|| LoadError(format!("{}: no metadata entry", k.name)))?;
     let cdna = target.file('a').is_some();
     let mut notes = Vec::new();
-    check_descriptor(&desc, cdna, &mut notes)?;
+    check_descriptor(&desc, cdna, target.hooks().float_mode(), &mut notes)?;
     for key in keys(&meta) {
         if !KERNEL_KEYS.contains(&key) {
             notes.push(format!("unknown kernel metadata key {key}"));

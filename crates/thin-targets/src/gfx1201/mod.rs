@@ -468,6 +468,12 @@ impl Hooks for Gfx1201 {
         true
     }
 
+    // Measured over every MODE[7:0] (the float-mode probe): the round and
+    // denormal fields as the emulator's fmode models them.
+    fn float_mode(&self) -> bool {
+        true
+    }
+
     // Measured: v_rcp_f64 and v_sqrt_f64 differ from the correctly
     // rounded value in the low bits for most inputs.
     fn f64_trans_approximate(&self) -> bool {

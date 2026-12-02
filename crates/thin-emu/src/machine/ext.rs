@@ -317,7 +317,9 @@ pub fn salu(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, EmuError> {
             wv.swrite64(&ops[0], d)?;
             wv.scc = now != 0;
         }
-        // S_SETREG(_IMM32)_B32 into HW_REG_MODE: the machine models round
+        // S_SETREG(_IMM32)_B32 into HW_REG_MODE: on a target whose MODE is
+        // modelled (fmode), a code-object launch takes FP_ROUND and
+        // FP_DENORM as written. Otherwise the machine models round
         // to nearest even with denormals kept. The value lands in the
         // wave's MODE (S_GETREG reads it back). A write of FP_DENORM
         // (MODE[7:4]) has no effect on the arithmetic: kernels compiled with
@@ -326,6 +328,24 @@ pub fn salu(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, EmuError> {
         // code-object launch such a write is refused instead. FP_ROUND
         // (MODE[3:0]) may be written with round to nearest even (0) only;
         // any other field, or another register, is refused.
+        // RDNA4 S_ROUND_MODE / S_DENORM_MODE: MODE[3:0] / MODE[7:4] =
+        // SIMM16[3:0], taken where MODE is modelled (fmode); elsewhere only
+        // a write that changes nothing.
+        "s.round.mode" | "s.denorm.mode" => {
+            let v = r32(wv, 0)? & 0xF;
+            let new = if canon == "s.round.mode" {
+                (wv.mode & !0xF) | v
+            } else {
+                (wv.mode & !0xF0) | v << 4
+            };
+            if !wv.float_mode && new != wv.mode {
+                return Err(limit(format!(
+                    "{}: only round to nearest even with denormals kept is modelled on this target",
+                    ins.text
+                )));
+            }
+            wv.mode = new;
+        }
         "s.setreg.imm32.b32" | "s.setreg.b32" => {
             let code = r32(wv, 0)?;
             let value = r32(wv, 1)?;
@@ -338,6 +358,11 @@ pub fn salu(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, EmuError> {
                     "{}: only the MODE register's FP_ROUND and FP_DENORM fields are modelled",
                     ins.text
                 )));
+            }
+            if wv.float_mode {
+                // Every round and denormal mode (fmode).
+                wv.mode = new;
+                return Ok(true);
             }
             if wv.mode_strict && new & 0xF0 != 0xF0 {
                 return Err(limit(format!(

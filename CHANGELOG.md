@@ -19,6 +19,14 @@ versioning; before 1.0 a breaking release raises the minor version.
   the default; `"dynamic"` also watches code the static check could not
   rebuild; `"off"`). Static-clean code costs nothing; `Run.reports` gains
   `hazards_checked`.
+- Emulator, gfx1201: float modes. A code-object launch runs float ops under
+  the wave's MODE round and denormal fields (descriptor FLOAT_MODE,
+  `s_setreg` of MODE, `s_round_mode`, `s_denorm_mode`), as measured over
+  every MODE[7:0] on a gfx1201 GPU: directed rounding, input and output
+  flush per format, tininess after rounding at full precision, LDS f32 add
+  flushing. Kernels compiled with denormal flushing now load and run; a
+  float op whose mode effect is not modelled is an `EmuLimit` under a mode
+  that touches it.
 - The hazard check calls a gfx1201 kernel that may enter expert scheduling
   mode (`WAVE_SCHED_MODE.DEP_MODE` 2) "not checked" instead of passing it:
   that mode's waits are not modelled (`HazardModel::unmodelled`). The
