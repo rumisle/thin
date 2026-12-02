@@ -12,27 +12,23 @@ use super::wave::{Src, VmOp, Wave, MAX_W};
 use super::{Exec, POISON};
 use crate::tags::rules::{self, Ctx as TagCtx};
 use crate::tags::{AtomicAnswer, Lane, StoreCall, Tag};
-use crate::{Base, Cause, EmuError, Field, Ins, Operand};
+use crate::{Base, Cause, EmuError, Field, Ins, Kind, Operand};
 
 fn fault(message: String) -> EmuError {
-    EmuError {
-        cause: Some(Cause::Fault),
-        message,
-    }
+    EmuError::new(Some(Cause::Fault), message)
+}
+
+/// An access out of bounds (cause `fault`, kind `out_of_bounds`).
+fn oob(message: String) -> EmuError {
+    fault(message).with_kind(Kind::OutOfBounds)
 }
 
 fn limit(message: String) -> EmuError {
-    EmuError {
-        cause: Some(Cause::Emulator),
-        message,
-    }
+    EmuError::new(Some(Cause::Emulator), message)
 }
 
 fn ipc_error(message: String) -> EmuError {
-    EmuError {
-        cause: Some(Cause::Ipc),
-        message,
-    }
+    EmuError::new(Some(Cause::Ipc), message)
 }
 
 fn active(exec: u64, w: usize) -> impl Iterator<Item = usize> {
@@ -185,6 +181,30 @@ impl Exec<'_> {
                     "wave {} of WG {} (rank {}) `{}` read {}[{first}] stale: wave {} of WG {} (rank {})'s `{}` was not waited for ({counter}; and a barrier, from another wave) before its workgroup's `{observed}`, which this workgroup observed - the flag may be performed first, the data late",
                     w.wid, w.wgx, self.rank, ins.text, self.mem.bufs[buf].name, r.who.wave, r.who.wgx, r.who.rank, r.text
                 );
+                self.reports.findings.push(crate::Finding {
+                    kind: Kind::GlobalRaceUnverified,
+                    site: Some(crate::Site {
+                        index: self.pc,
+                        offset: None,
+                        text: ins.text.clone(),
+                        line: (ins.line > 0).then_some(ins.line),
+                        rank: self.rank,
+                        workgroup: w.wgid,
+                        wave: w.wid,
+                        lanes: None,
+                    }),
+                    detail: crate::Detail {
+                        address: None,
+                        buffer: Some(self.mem.bufs[buf].name.clone()),
+                        offset: Some(first),
+                        bytes: Some(served.bytes.len() as u64),
+                        other: Some(format!(
+                            "wave {} of WG {} (rank {}) `{}`",
+                            r.who.wave, r.who.wgx, r.who.rank, r.text
+                        )),
+                    },
+                    message: msg.clone(),
+                });
                 self.mem.flight.events.push(msg);
                 w.progress += 1;
             }
@@ -335,7 +355,7 @@ fn private_addrs(
     for l in 0..w.w {
         let o = offs[l];
         if w.exec >> l & 1 != 0 && (o < 0 || o as u64 + u64::from(n) > size) {
-            return Err(fault(format!(
+            return Err(oob(format!(
                 "wave {} {}: lane {l}'s private offset {o} (+{n}) is past its {size}-byte private segment",
                 w.wid, ins.text
             )));
@@ -463,7 +483,8 @@ fn buffer_addrs(
             return Err(fault(format!(
                 "wave {} {}: {which} holds a register no instruction wrote (on the GPU: what the last kernel left)",
                 w.wid, ins.text
-            )));
+            ))
+            .with_kind(Kind::UninitializedRead));
         }
     }
     let base = u64::from(d[0]) | u64::from(d[1] & 0xFFFF) << 32;
@@ -871,7 +892,8 @@ fn load_lds(
         return Err(fault(format!(
             "wave {} {}: m0 holds a register no instruction wrote (on the GPU: what the last kernel left)",
             w.wid, ins.text
-        )));
+        ))
+            .with_kind(Kind::UninitializedRead));
     }
     let m0_base = u64::from(w.m0);
     if exec != 0 && m0_base % 4 != 0 {
@@ -887,7 +909,7 @@ fn load_lds(
     for l in active(exec, wn) {
         let dst = m0_base + (l as u64) * lds_stride;
         if dst + lds_written > lds_size {
-            return Err(fault(format!(
+            return Err(oob(format!(
                 "wave {} {}: LDS write out of range (max {}, LDS {})",
                 w.wid,
                 ins.text,
@@ -1619,7 +1641,7 @@ pub fn smem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bo
                 let v = if o >= 0 && o as u64 + 4 <= u64::from(d2) {
                     let a = base.wrapping_add(o as u64);
                     let Some((b, boff)) = e.mem.resolve(a) else {
-                        return Err(fault(format!("load from unmapped address {a:#x}")));
+                        return Err(oob(format!("load from unmapped address {a:#x}")));
                     };
                     if boff + 4 > e.mem.bufs[b].size() {
                         return Err(fault(format!(
@@ -1648,7 +1670,7 @@ pub fn smem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bo
             };
             let a = addr(w)?;
             let Some((b, off)) = e.mem.resolve(a) else {
-                return Err(fault(format!("load from unmapped address {a:#x}")));
+                return Err(oob(format!("load from unmapped address {a:#x}")));
             };
             e.check_ipc(ins, &[b], Some(false))?;
             let size = e.mem.bufs[b].size();
@@ -1797,7 +1819,7 @@ pub fn ds(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bool
                 addrs1[l] = u64::from(a.v[l]) + off1;
                 for sub in [addrs0[l], addrs1[l]] {
                     if sub + u64::from(n) > size {
-                        return Err(fault(format!(
+                        return Err(oob(format!(
                             "wave {} {}: LDS read out of range (max {})",
                             w.wid, ins.text, size
                         )));
@@ -1887,7 +1909,7 @@ pub fn ds(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bool
                     )));
                 }
                 if addrs[l] + u64::from(lds_bytes) > size {
-                    return Err(fault(format!(
+                    return Err(oob(format!(
                         "wave {} {}: LDS read out of range (max {})",
                         w.wid, ins.text, size
                     )));
@@ -1993,7 +2015,7 @@ pub fn ds(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bool
             for l in active(exec, wn) {
                 addrs[l] = u64::from(a.v[l]) + off;
                 if addrs[l] + u64::from(n) > size {
-                    return Err(fault(format!(
+                    return Err(oob(format!(
                         "wave {} {}: LDS read out of range (max {})",
                         w.wid, ins.text, size
                     )));
@@ -2076,7 +2098,7 @@ pub fn ds(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bool
                 addrs1[l] = u64::from(a.v[l]) + off1;
                 for sub in [addrs0[l], addrs1[l]] {
                     if sub + u64::from(n) > size {
-                        return Err(fault(format!(
+                        return Err(oob(format!(
                             "wave {} {}: LDS write out of range (max {}, LDS {})",
                             w.wid,
                             ins.text,
@@ -2148,7 +2170,7 @@ pub fn ds(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bool
             for l in active(exec, wn) {
                 addrs[l] = u64::from(a.v[l]) + off;
                 if addrs[l] + u64::from(n) > size {
-                    return Err(fault(format!(
+                    return Err(oob(format!(
                         "wave {} {}: LDS write out of range (max {}, LDS {})",
                         w.wid,
                         ins.text,

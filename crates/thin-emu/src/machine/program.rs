@@ -42,10 +42,7 @@ pub fn py_repr(s: &str) -> String {
 }
 
 fn reading_error(message: impl Into<String>) -> EmuError {
-    EmuError {
-        cause: None,
-        message: message.into(),
-    }
+    EmuError::new(None, message.into())
 }
 
 /// The lines of a text as Python's `splitlines(keepends=True)` gives them.

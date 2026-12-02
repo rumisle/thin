@@ -195,6 +195,20 @@ no modeled wave making progress, `IpcPolicy` an access lacking the
 required policy, `RegisterInFlight` an access before an asynchronous
 load has retired.
 
+Each of these carries `.finding`, a `thin.emu.Finding`: `kind` (one of
+`unsupported`, `launch`, `out_of_bounds`, `lds_race`, `missing_wait`,
+`uninitialized_read`, `deadlock`, `limit`, `ipc_policy`, `scope`, `fault`,
+and, from the checks that report them, `encoding`, `hazard`, `global_race`,
+`global_race_unverified`, `same_address_store`), `site` (the instruction's
+index, its byte offset in the code object, text, listing line, and the rank,
+workgroup and wave running it; none outside an instruction), `detail` (the
+address, buffer, offset, bytes and, for a race, the other party, as far as
+the origin knows) and `message`, the exception's text unchanged. The class
+stays the cause's; `kind` refines it (a stalled run is a `Deadlock` of kind
+`limit`). A code-object launch's `Run.findings` lists the non-fatal
+findings: launch notes and the stale reads the flight model served
+(`global_race_unverified`).
+
 Assembly-reading errors remain value errors rather than runtime kernel faults.
 PC instructions require assembler byte layout; literal-extension words are not
 instruction boundaries. Alignment gaps advance to the next decoded row, and

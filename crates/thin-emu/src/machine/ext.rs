@@ -12,17 +12,11 @@ use super::Exec;
 use crate::{Base, Cause, EmuError, Field, Ins, Operand};
 
 fn fault(message: String) -> EmuError {
-    EmuError {
-        cause: Some(Cause::Fault),
-        message,
-    }
+    EmuError::new(Some(Cause::Fault), message)
 }
 
 fn limit(message: String) -> EmuError {
-    EmuError {
-        cause: Some(Cause::Emulator),
-        message,
-    }
+    EmuError::new(Some(Cause::Emulator), message)
 }
 
 fn arg(ins: &Ins, k: usize) -> Result<&Operand, EmuError> {

@@ -6,10 +6,7 @@ use crate::tags::{src as dword_src, Lane};
 use crate::{Base, Cause, EmuError, Field, Ins, Operand};
 
 fn limit(message: String) -> EmuError {
-    EmuError {
-        cause: Some(Cause::Emulator),
-        message,
-    }
+    EmuError::new(Some(Cause::Emulator), message)
 }
 
 /// The scale exponent 1.0 has.
@@ -221,9 +218,11 @@ pub fn cvt(wv: &mut Wave, ins: &Ins, canon: &str, fnuz: bool) -> Result<bool, Em
     let ops = &ins.operands;
     let exec = wv.exec;
     let arg = |k: usize| {
-        ops.get(k).ok_or_else(|| EmuError {
-            cause: Some(Cause::Fault),
-            message: format!("{}: operand {k} missing", ins.text),
+        ops.get(k).ok_or_else(|| {
+            EmuError::new(
+                Some(Cause::Fault),
+                format!("{}: operand {k} missing", ins.text),
+            )
         })
     };
     let mut out = [0u32; MAX_W];
@@ -425,9 +424,11 @@ fn cvt_scalef32(wv: &mut Wave, ins: &Ins, rest: &str, fnuz: bool) -> Result<bool
     let ops = &ins.operands;
     let exec = wv.exec;
     let arg = |k: usize| {
-        ops.get(k).ok_or_else(|| EmuError {
-            cause: Some(Cause::Fault),
-            message: format!("{}: operand {k} missing", ins.text),
+        ops.get(k).ok_or_else(|| {
+            EmuError::new(
+                Some(Cause::Fault),
+                format!("{}: operand {k} missing", ins.text),
+            )
         })
     };
     let hw = hw_opsel(ins);

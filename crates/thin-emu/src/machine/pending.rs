@@ -238,13 +238,10 @@ pub fn check(w: &Wave, ins: &Ins) -> Result<(), EmuError> {
     let Some((file, reg, p)) = hits.into_iter().min_by_key(|h| (h.0, h.1)) else {
         return Ok(());
     };
-    Err(EmuError {
-        cause: Some(Cause::InFlight),
-        message: format!(
+    Err(EmuError::new(Some(Cause::InFlight), format!(
             "{}: {file}{reg} is still being loaded by `{}` (instruction {}): a wait must retire it first",
             ins.text, p.text, p.pc
-        ),
-    })
+        )))
 }
 
 /// Records a pending write: the op has run (its registers written), so

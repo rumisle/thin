@@ -24,6 +24,7 @@ __all__ = [
     "Deadlock",
     "EmuError",
     "EmuLimit",
+    "Finding",
     "Hooks",
     "Imm",
     "Ins",
@@ -54,10 +55,74 @@ TIMEOUTS = 64
 """Bounded-poll time-outs in a row that are a deadlock."""
 
 
+@dataclass(frozen=True)
+class Site:
+    """Where a finding happened: the instruction and the wave running it."""
+
+    index: int
+    """The instruction's index in the program."""
+    offset: int | None
+    """Its byte offset in the code, for a program with a byte layout."""
+    text: str
+    """The instruction's text."""
+    line: int | None
+    """Its listing line, when read off a ``.s``."""
+    rank: int
+    workgroup: tuple[int, int, int]
+    wave: int
+    """The wave in its workgroup."""
+    lanes: int | None
+    """The lanes involved, when known (bit l: lane l)."""
+
+
+@dataclass(frozen=True)
+class Detail:
+    """What a finding touched, as far as its origin knows."""
+
+    address: int | None = None
+    buffer: str | None = None
+    """The buffer or segment's name."""
+    offset: int | None = None
+    """The byte offset in it."""
+    bytes: int | None = None
+    other: str | None = None
+    """For a race, the other party."""
+
+
+@dataclass(frozen=True)
+class Finding:
+    """A structured finding: an error's (``EmuError.finding``) or a non-fatal one.
+
+    Non-fatal findings are a launch's ``Run.findings``.
+
+    ``kind`` is one of ``unsupported``, ``launch``, ``encoding``, ``hazard``,
+    ``out_of_bounds``, ``lds_race``, ``global_race``, ``global_race_unverified``,
+    ``missing_wait``, ``uninitialized_read``, ``deadlock``, ``limit``,
+    ``same_address_store``, ``ipc_policy``, ``scope`` or ``fault``.
+    """
+
+    kind: str
+    site: Site | None
+    detail: Detail
+    message: str
+
+    @classmethod
+    def of(cls, d: dict) -> Finding:
+        """From the native dict."""
+        site = d["site"]
+        if site is not None:
+            site = Site(**{**site, "workgroup": tuple(site["workgroup"])})
+        return cls(d["kind"], site, Detail(**d["detail"]), d["message"])
+
+
 class EmuError(Exception):
-    """A refusal or fault of a run; ``cause`` is its class's cause."""
+    """A refusal or fault of a run; ``cause`` is its class's cause.
+
+    ``finding`` is its structured form (kind, site, detail, message).
+    """
 
     cause = "fault"
+    finding: Finding | None = None
 
 
 class EmuLimit(EmuError):

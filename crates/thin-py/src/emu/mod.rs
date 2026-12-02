@@ -12,6 +12,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 
 use crate::raise;
 
@@ -28,7 +29,53 @@ pub(crate) fn emu_error(py: Python<'_>, error: thin_emu::EmuError) -> PyErr {
         Some(C::Scope) => "ScopeModel",
         Some(C::InFlight) => "RegisterInFlight",
     };
-    raise(py, "thin.emu", class, error.message)
+    let finding = error.finding();
+    let err = raise(py, "thin.emu", class, error.message);
+    let attached = finding
+        .map(|f| finding_object(py, &f))
+        .transpose()
+        .and_then(|f| err.value(py).setattr("finding", f));
+    match attached {
+        Ok(()) => err,
+        Err(e) => e,
+    }
+}
+
+/// A finding as `thin.emu.Finding`.
+pub(crate) fn finding_object<'py>(
+    py: Python<'py>,
+    f: &thin_emu::Finding,
+) -> PyResult<Bound<'py, PyAny>> {
+    let d = PyDict::new(py);
+    d.set_item("kind", f.kind.name())?;
+    let site = f
+        .site
+        .as_ref()
+        .map(|s| -> PyResult<Bound<'py, PyDict>> {
+            let sd = PyDict::new(py);
+            sd.set_item("index", s.index)?;
+            sd.set_item("offset", s.offset)?;
+            sd.set_item("text", &s.text)?;
+            sd.set_item("line", s.line)?;
+            sd.set_item("rank", s.rank)?;
+            sd.set_item("workgroup", s.workgroup)?;
+            sd.set_item("wave", s.wave)?;
+            sd.set_item("lanes", s.lanes)?;
+            Ok(sd)
+        })
+        .transpose()?;
+    d.set_item("site", site)?;
+    let dd = PyDict::new(py);
+    dd.set_item("address", f.detail.address)?;
+    dd.set_item("buffer", &f.detail.buffer)?;
+    dd.set_item("offset", f.detail.offset)?;
+    dd.set_item("bytes", f.detail.bytes)?;
+    dd.set_item("other", &f.detail.other)?;
+    d.set_item("detail", dd)?;
+    d.set_item("message", &f.message)?;
+    py.import("thin.emu")?
+        .getattr("Finding")?
+        .call_method1("of", (d,))
 }
 
 /// The process's provenance tables: append-only for

@@ -10,10 +10,7 @@ use super::wave::{Wave, MAX_W};
 use crate::{Base, Cause, EmuError, Ins};
 
 fn limit(message: String) -> EmuError {
-    EmuError {
-        cause: Some(Cause::Emulator),
-        message,
-    }
+    EmuError::new(Some(Cause::Emulator), message)
 }
 
 /// Element `e` of a lane's operand (its dwords), as a value: floats

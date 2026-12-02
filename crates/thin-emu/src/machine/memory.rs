@@ -6,7 +6,7 @@ use super::flight::Flight;
 use super::paged::{Implicit, Paged};
 use super::scope::Scope;
 use crate::tags::Tag;
-use crate::{Cause, EmuError};
+use crate::{Cause, Detail, EmuError, Kind};
 
 /// A buffer's metadata the core reads.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -91,10 +91,7 @@ impl Default for Memory {
 }
 
 fn fault(message: String) -> EmuError {
-    EmuError {
-        cause: Some(Cause::Fault),
-        message,
-    }
+    EmuError::new(Some(Cause::Fault), message)
 }
 
 /// Where a buffer of `size` bytes goes below the boundary `next`:
@@ -223,27 +220,44 @@ impl Memory {
     /// Resolves an access of `n` bytes for a load or a store.
     pub fn access(&self, addr: u64, n: u64, store: bool) -> Result<(usize, u64), EmuError> {
         let what = if store { "store" } else { "load" };
+        let oob = |message: String, buffer: Option<(usize, u64)>| {
+            fault(message)
+                .with_kind(Kind::OutOfBounds)
+                .with_detail(Detail {
+                    address: Some(addr),
+                    buffer: buffer.map(|(i, _)| self.bufs[i].name.clone()),
+                    offset: buffer.map(|(_, o)| o),
+                    bytes: Some(n),
+                    other: None,
+                })
+        };
         let Some((i, off)) = self.resolve(addr) else {
             let dir = if store { "to" } else { "from" };
-            return Err(fault(format!("{what} {dir} unmapped address {addr:#x}")));
+            return Err(oob(
+                format!("{what} {dir} unmapped address {addr:#x}"),
+                None,
+            ));
         };
         if let Some(s) = &self.bufs[i].meta.sentinel {
-            return Err(EmuError {
-                cause: Some(Cause::Emulator),
-                message: format!("{what} of {s}, which the emulator does not provide"),
-            });
+            return Err(EmuError::new(
+                Some(Cause::Emulator),
+                format!("{what} of {s}, which the emulator does not provide"),
+            ));
         }
         if off + n > self.bufs[i].size() {
-            return Err(fault(format!(
-                "{what} past the end of {}",
-                self.bufs[i].name
-            )));
+            return Err(oob(
+                format!("{what} past the end of {}", self.bufs[i].name),
+                Some((i, off)),
+            ));
         }
         if store && (self.bufs[i].meta.readonly.iter()).any(|&(lo, hi)| off < hi && off + n > lo) {
-            return Err(fault(format!(
-                "store to a read-only segment of {} (offset {off:#x})",
-                self.bufs[i].name
-            )));
+            return Err(oob(
+                format!(
+                    "store to a read-only segment of {} (offset {off:#x})",
+                    self.bufs[i].name
+                ),
+                Some((i, off)),
+            ));
         }
         Ok((i, off))
     }

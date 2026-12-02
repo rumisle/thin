@@ -41,6 +41,151 @@ pub enum Cause {
     InFlight,
 }
 
+/// A finding's category (design: structured findings); normative, apart
+/// from the message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Kind {
+    /// Something the emulator does not model, a load refusal, a runtime
+    /// field it does not provide.
+    Unsupported,
+    /// A launch the hardware would not run as asked.
+    Launch,
+    /// An encoding the hardware does not take (illegal dual issue).
+    Encoding,
+    /// A hazard the program leaves to the hardware.
+    Hazard,
+    /// An access past a buffer, unmapped, to a read-only segment, or past
+    /// LDS or a private segment.
+    OutOfBounds,
+    /// A race in LDS.
+    LdsRace,
+    /// A race in global memory.
+    GlobalRace,
+    /// A cross-workgroup conflict the emulator cannot decide.
+    GlobalRaceUnverified,
+    /// A register touched while a load into it is pending; counter misuse.
+    MissingWait,
+    /// A register or byte no instruction wrote, used where it matters.
+    UninitializedRead,
+    /// No wave can run or none makes progress; a barrier mismatch.
+    Deadlock,
+    /// An instruction or stall budget spent.
+    Limit,
+    /// Lanes of one store writing one address.
+    SameAddressStore,
+    /// An IPC buffer accessed without the policy bits.
+    IpcPolicy,
+    /// A read the scope model refuses.
+    Scope,
+    /// Another fault of the kernel's.
+    Fault,
+}
+
+impl Kind {
+    /// Every kind, in order.
+    pub const ALL: [Kind; 16] = [
+        Kind::Unsupported,
+        Kind::Launch,
+        Kind::Encoding,
+        Kind::Hazard,
+        Kind::OutOfBounds,
+        Kind::LdsRace,
+        Kind::GlobalRace,
+        Kind::GlobalRaceUnverified,
+        Kind::MissingWait,
+        Kind::UninitializedRead,
+        Kind::Deadlock,
+        Kind::Limit,
+        Kind::SameAddressStore,
+        Kind::IpcPolicy,
+        Kind::Scope,
+        Kind::Fault,
+    ];
+
+    /// Its name (`out_of_bounds`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Unsupported => "unsupported",
+            Kind::Launch => "launch",
+            Kind::Encoding => "encoding",
+            Kind::Hazard => "hazard",
+            Kind::OutOfBounds => "out_of_bounds",
+            Kind::LdsRace => "lds_race",
+            Kind::GlobalRace => "global_race",
+            Kind::GlobalRaceUnverified => "global_race_unverified",
+            Kind::MissingWait => "missing_wait",
+            Kind::UninitializedRead => "uninitialized_read",
+            Kind::Deadlock => "deadlock",
+            Kind::Limit => "limit",
+            Kind::SameAddressStore => "same_address_store",
+            Kind::IpcPolicy => "ipc_policy",
+            Kind::Scope => "scope",
+            Kind::Fault => "fault",
+        }
+    }
+
+    /// The kind of an error of `cause` that names none of its own.
+    pub fn of(cause: Cause) -> Kind {
+        match cause {
+            Cause::Fault => Kind::Fault,
+            Cause::Emulator => Kind::Unsupported,
+            Cause::Deadlock => Kind::Deadlock,
+            Cause::Ipc => Kind::IpcPolicy,
+            Cause::Scope => Kind::Scope,
+            Cause::InFlight => Kind::MissingWait,
+        }
+    }
+}
+
+/// Where a finding happened: the instruction and the wave running it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Site {
+    /// The instruction's index in the program.
+    pub index: usize,
+    /// Its byte offset in the code, for a program with a byte layout.
+    pub offset: Option<u64>,
+    /// Its text.
+    pub text: String,
+    /// Its listing line, when read off a `.s`.
+    pub line: Option<usize>,
+    /// The rank.
+    pub rank: usize,
+    /// The workgroup id (x, y, z).
+    pub workgroup: [u32; 3],
+    /// The wave in its workgroup.
+    pub wave: usize,
+    /// The lanes involved, when known (bit l: lane l).
+    pub lanes: Option<u64>,
+}
+
+/// What a finding touched, as far as its origin knows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Detail {
+    /// The address.
+    pub address: Option<u64>,
+    /// The buffer or segment's name.
+    pub buffer: Option<String>,
+    /// The byte offset in it.
+    pub offset: Option<u64>,
+    /// The bytes accessed.
+    pub bytes: Option<u64>,
+    /// For a race, the other party (its wave and instruction).
+    pub other: Option<String>,
+}
+
+/// A structured finding: an error's or a non-fatal report's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Finding {
+    /// The category.
+    pub kind: Kind,
+    /// Where, when an instruction was running.
+    pub site: Option<Site>,
+    /// What it touched.
+    pub detail: Detail,
+    /// The message.
+    pub message: String,
+}
+
 /// A refusal or fault of a run, or a reading error of a `.s` (raised as
 /// `ValueError`) when `cause` is none.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +194,54 @@ pub struct EmuError {
     pub cause: Option<Cause>,
     /// The message (which wave, instruction, byte, buffer).
     pub message: String,
+    /// The category when the origin names one; else [`Kind::of`] the cause.
+    pub kind: Option<Kind>,
+    /// Where: filled once by the step loop.
+    pub site: Option<Box<Site>>,
+    /// What it touched.
+    pub detail: Option<Box<Detail>>,
+}
+
+impl EmuError {
+    /// An error of `cause` with `message`; no kind, site or detail yet.
+    pub fn new(cause: Option<Cause>, message: String) -> EmuError {
+        EmuError {
+            cause,
+            message,
+            kind: None,
+            site: None,
+            detail: None,
+        }
+    }
+
+    /// With the category `kind`.
+    #[must_use]
+    pub fn with_kind(mut self, kind: Kind) -> EmuError {
+        self.kind = Some(kind);
+        self
+    }
+
+    /// With `detail`.
+    #[must_use]
+    pub fn with_detail(mut self, detail: Detail) -> EmuError {
+        self.detail = Some(Box::new(detail));
+        self
+    }
+
+    /// Its category: none for a reading error.
+    pub fn category(&self) -> Option<Kind> {
+        self.kind.or(self.cause.map(Kind::of))
+    }
+
+    /// As a finding; none for a reading error.
+    pub fn finding(&self) -> Option<Finding> {
+        Some(Finding {
+            kind: self.category()?,
+            site: self.site.as_deref().cloned(),
+            detail: self.detail.as_deref().cloned().unwrap_or_default(),
+            message: self.message.clone(),
+        })
+    }
 }
 
 impl fmt::Display for EmuError {
@@ -251,10 +444,10 @@ impl TryFrom<Vec<u32>> for WorkgroupId {
         match *coordinates.as_slice() {
             [x, y] => Ok(Self([x, y, 0])),
             [x, y, z] => Ok(Self([x, y, z])),
-            _ => Err(EmuError {
-                cause: None,
-                message: "workgroup id: expected two or three coordinates".into(),
-            }),
+            _ => Err(EmuError::new(
+                None,
+                "workgroup id: expected two or three coordinates".into(),
+            )),
         }
     }
 }

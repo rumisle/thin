@@ -77,6 +77,8 @@ pub struct Reports {
     pub ldsu: BTreeMap<usize, [u64; 2]>,
     /// (instruction, 128-byte line) → (executions, the (rank, WG x, wave)s).
     pub spoll: BTreeMap<(usize, u64), (u64, Pollers)>,
+    /// The non-fatal findings, in the order found.
+    pub findings: Vec<crate::Finding>,
 }
 
 /// A workgroup's shared state: its serial, epoch and barrier frontier.

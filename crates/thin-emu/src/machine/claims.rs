@@ -123,10 +123,7 @@ fn assume_line(text: &str) -> Option<Assume> {
 }
 
 fn fault(message: String) -> EmuError {
-    EmuError {
-        cause: Some(Cause::Fault),
-        message,
-    }
+    EmuError::new(Some(Cause::Fault), message)
 }
 
 /// Whether the next code item after a note at `line` before instruction

@@ -10,7 +10,7 @@ use super::scope::Scope;
 use super::wave::Wave;
 use super::WgState;
 use crate::tags::{Checker, Plain, Tables};
-use crate::{Cause, EmuError};
+use crate::{Cause, EmuError, Kind};
 
 /// The consecutive bounded-poll time-outs that are a deadlock.
 pub const TIMEOUTS: u32 = 64;
@@ -190,10 +190,7 @@ pub struct Cluster {
 }
 
 fn deadlock(message: String) -> EmuError {
-    EmuError {
-        cause: Some(Cause::Deadlock),
-        message,
-    }
+    EmuError::new(Some(Cause::Deadlock), message)
 }
 
 impl Cluster {
@@ -533,7 +530,8 @@ impl Cluster {
                         "ran past {} instructions (the run's cap: a wait that does not end in \
                          time - a bounded poll giving up round after round)",
                         self.options.max_ins
-                    )));
+                    ))
+                    .with_kind(Kind::Limit));
                 }
             }
             // 4. Progress.
@@ -596,7 +594,8 @@ impl Cluster {
                     "no progress for {} rounds: {}",
                     self.options.stall_rounds,
                     places.join("; ")
-                )));
+                ))
+                .with_kind(Kind::Limit));
             }
         }
         Ok(())

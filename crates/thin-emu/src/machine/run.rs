@@ -17,17 +17,11 @@ use crate::tags::{Checker, Plain, Tables};
 use crate::{Base, Cause, EmuError, Ins, Program};
 
 fn fault(message: String) -> EmuError {
-    EmuError {
-        cause: Some(Cause::Fault),
-        message,
-    }
+    EmuError::new(Some(Cause::Fault), message)
 }
 
 fn limit(message: String) -> EmuError {
-    EmuError {
-        cause: Some(Cause::Emulator),
-        message,
-    }
+    EmuError::new(Some(Cause::Emulator), message)
 }
 
 /// The waves' recorded values of one claim occurrence.
@@ -86,6 +80,9 @@ pub struct Machine {
     /// Strict LDS write-write checking: every pair of plain writes of two
     /// waves to one byte in one epoch is a race, equal values too.
     pub lds_strict_ww: bool,
+    /// Where the image's address 0 is in memory (`from_spec`; else 0):
+    /// a site's offset is its address less this.
+    pub origin: u64,
     /// The reports.
     pub reports: Reports,
     /// The clock the clock reads advance.
@@ -181,6 +178,7 @@ impl Machine {
             entry: None,
             mode: 0xF0,
             serial: 0,
+            origin: 0,
         })
     }
 
@@ -216,6 +214,7 @@ impl Machine {
         };
         m.entry = Some((entry, start, r.private));
         m.mode = launch::mode_of(spec.float_mode);
+        m.origin = origin;
         Ok(m)
     }
 
@@ -242,6 +241,7 @@ impl Machine {
                 wave.private_bytes = *private;
                 wave.wg = wg;
                 wave.wgx = x;
+                wave.wgid = [x, y, z];
                 wave.xcd = xcd;
                 wave
             })
@@ -303,6 +303,7 @@ impl Machine {
                 wave.private_bytes = self.program.private_bytes;
                 wave.wg = wg;
                 wave.wgx = x;
+                wave.wgid = [x, y, z];
                 wave.xcd = xcd;
                 wave
             })
@@ -360,8 +361,43 @@ impl Machine {
         )
     }
 
-    /// One step of a wave.
+    /// One step of a wave; an error carries its site.
     pub fn step(
+        &mut self,
+        w: &mut Wave,
+        mem: &mut Memory,
+        tables: &mut Tables,
+        lds: &mut Lds,
+        wg: &mut WgState,
+    ) -> Result<Yield, EmuError> {
+        let pc = w.pc;
+        self.step_at(w, mem, tables, lds, wg).map_err(|mut err| {
+            if err.site.is_none() {
+                err.site = self.site(w, pc).map(Box::new);
+            }
+            err
+        })
+    }
+
+    /// The site of the instruction at `pc` in wave `w`.
+    fn site(&self, w: &Wave, pc: usize) -> Option<crate::Site> {
+        let ins = self.program.ins.get(pc)?;
+        let offset = (self.program.pc_layout.as_ref())
+            .and_then(|l| l.ranges.get(pc))
+            .map(|r| r.0 - self.origin);
+        Some(crate::Site {
+            index: pc,
+            offset,
+            text: ins.text.clone(),
+            line: (ins.line > 0).then_some(ins.line),
+            rank: self.rank,
+            workgroup: w.wgid,
+            wave: w.wid,
+            lanes: None,
+        })
+    }
+
+    fn step_at(
         &mut self,
         w: &mut Wave,
         mem: &mut Memory,
@@ -723,13 +759,13 @@ impl Machine {
                 }
                 timeouts += 1;
                 if timeouts > super::cluster::TIMEOUTS {
-                    return Err(EmuError {
-                        cause: Some(Cause::Deadlock),
-                        message: format!(
+                    return Err(EmuError::new(
+                        Some(Cause::Deadlock),
+                        format!(
                             "bounded polls timed out {} times in a row, no wave ending",
                             super::cluster::TIMEOUTS
                         ),
-                    });
+                    ));
                 }
             }
         }
@@ -756,10 +792,10 @@ impl Machine {
                 None => format!("wave {} at a barrier", w.wid),
             })
             .collect();
-        EmuError {
-            cause: Some(Cause::Deadlock),
-            message: format!("deadlock: no wave can run: {}", parts.join("; ")),
-        }
+        EmuError::new(
+            Some(Cause::Deadlock),
+            format!("deadlock: no wave can run: {}", parts.join("; ")),
+        )
     }
 }
 
@@ -796,8 +832,8 @@ fn wrap(err: EmuError, wid: usize, pc: usize, ins: &Ins) -> EmuError {
         return err;
     }
     EmuError {
-        cause: err.cause,
         message: format!("wave {wid} at {pc} `{}`: {}", ins.text, err.message),
+        ..err
     }
 }
 

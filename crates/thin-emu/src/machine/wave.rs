@@ -148,6 +148,8 @@ pub struct Wave {
     pub wg: usize,
     /// Its workgroup's x id.
     pub wgx: u32,
+    /// Its workgroup's id (x, y, z).
+    pub wgid: [u32; 3],
     /// Its L2's index on its rank.
     pub xcd: usize,
     /// The previous loop-head hash and the progress then.
@@ -169,10 +171,7 @@ pub struct Wave {
 }
 
 fn fault(message: String) -> EmuError {
-    EmuError {
-        cause: Some(Cause::Fault),
-        message,
-    }
+    EmuError::new(Some(Cause::Fault), message)
 }
 
 /// A register file's letter for messages.
@@ -227,6 +226,7 @@ impl Wave {
             nins: 0,
             wg: 0,
             wgx: 0,
+            wgid: [0; 3],
             xcd: 0,
             head: None,
             watch: BTreeMap::new(),
@@ -510,13 +510,10 @@ impl Wave {
             Base::Literal(v, text) if d > 0 => match text.parse::<i64>() {
                 Ok(k) if (-16..=64).contains(&k) => Src::splat(if (*v as i32) < 0 { u32::MAX } else { 0 }),
                 _ => {
-                    return Err(EmuError {
-                        cause: Some(Cause::Emulator),
-                        message: format!(
+                    return Err(EmuError::new(Some(Cause::Emulator), format!(
                             "{}: a literal or an inline float as a 64-bit vector source is not modelled",
                             o.spelling()
-                        ),
-                    })
+                        )))
                 }
             },
             Base::Literal(v, _) => Src::splat(*v),
@@ -743,8 +740,8 @@ fn set_mask_part(mask: u64, part: u32, n: u32, v: u64) -> u64 {
 
 /// A register past its file.
 fn past(file: &str, r: u32) -> EmuError {
-    EmuError {
-        cause: Some(Cause::Emulator),
-        message: format!("register {file}{r} is past its file (internal)"),
-    }
+    EmuError::new(
+        Some(Cause::Emulator),
+        format!("register {file}{r} is past its file (internal)"),
+    )
 }

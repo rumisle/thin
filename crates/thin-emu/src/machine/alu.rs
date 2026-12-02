@@ -9,29 +9,23 @@ use crate::tags::{src as dword_src, Lane, TagError};
 use crate::{Base, Cause, EmuError, Field, Ins, Operand};
 
 fn fault(message: String) -> EmuError {
-    EmuError {
-        cause: Some(Cause::Fault),
-        message,
-    }
+    EmuError::new(Some(Cause::Fault), message)
 }
 
 fn limit(message: String) -> EmuError {
-    EmuError {
-        cause: Some(Cause::Emulator),
-        message,
-    }
+    EmuError::new(Some(Cause::Emulator), message)
 }
 
 /// A tag rule's failure as an emulator error.
 pub fn tag_error(e: TagError) -> EmuError {
-    EmuError {
-        cause: Some(if e.limit {
+    EmuError::new(
+        Some(if e.limit {
             Cause::Emulator
         } else {
             Cause::Fault
         }),
-        message: e.message,
-    }
+        e.message,
+    )
 }
 
 /// A list field's entry `i`, or `default`.

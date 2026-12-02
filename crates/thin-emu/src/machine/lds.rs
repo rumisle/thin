@@ -1,7 +1,7 @@
 //! A workgroup's LDS with its per-byte race state.
 
 use crate::tags::Tag;
-use crate::{Cause, EmuError};
+use crate::{Cause, Detail, EmuError, Kind};
 
 /// An LDS op of one wave not yet covered.
 #[derive(Clone, Debug)]
@@ -78,10 +78,17 @@ pub struct Lds {
 }
 
 fn fault(message: String) -> EmuError {
-    EmuError {
-        cause: Some(Cause::Fault),
-        message,
-    }
+    EmuError::new(Some(Cause::Fault), message)
+}
+
+/// A race on LDS byte `j` (cause `fault`, kind `lds_race`).
+fn race(j: usize, message: String) -> EmuError {
+    fault(message).with_kind(Kind::LdsRace).with_detail(Detail {
+        buffer: Some("LDS".into()),
+        offset: Some(j as u64),
+        bytes: Some(1),
+        ..Detail::default()
+    })
 }
 
 /// The instruction texts of the program, for messages.
@@ -140,7 +147,7 @@ impl Lds {
         for &j in bytes {
             let j = j as usize;
             if self.wrace[j] >= 0 {
-                return Err(fault(format!(
+                return Err(race(j, format!(
                     "wave {w} {wtext}: reads LDS byte {j}, which wave {}'s `{}` and wave {}'s later write both wrote, the first in flight at a barrier between them (a barrier waits for no LDS op; waited for only after it, or not yet): the two writes may land in either order",
                     self.wrwho[j],
                     text(texts, self.wrace[j]),
@@ -160,7 +167,7 @@ impl Lds {
             let a = self.writer[j];
             if self.wq[j] >= 0 && a >= 0 && a as usize != w && self.epoch[j] != e {
                 let wait_kind = if self.wvm[j] { "vm wait" } else { "ds wait" };
-                return Err(fault(format!(
+                return Err(race(j, format!(
                     "wave {w} {wtext}: reads LDS byte {j} of wave {a}'s `{}` still in flight: it did not wait for it ({wait_kind}) before the barrier - a barrier waits for no LDS op",
                     text(texts, self.wcpc[j])
                 )));
@@ -228,7 +235,7 @@ impl Lds {
                     .map_or("ds_read", |r| {
                         texts.get(r.pc).map_or("ds_read", String::as_str)
                     });
-                return Err(fault(format!(
+                return Err(race(j, format!(
                     "wave {w} {wtext}: writes LDS byte {j} that wave {a}'s `{op}` reads, still in flight (not covered by its ds wait; a barrier waits for no LDS op): the write may land before the read (a WAR race)"
                 )));
             }
@@ -244,7 +251,7 @@ impl Lds {
                 } else {
                     "since the last barrier (none between the read and the write)"
                 };
-                return Err(fault(format!(
+                return Err(race(j, format!(
                     "wave {w} {wtext}: writes LDS byte {j} that wave {a}'s `{op}` read, {when}: the write may land before the read (a WAR race)"
                 )));
             }
@@ -253,7 +260,7 @@ impl Lds {
                 let theirs_atomic = self.wq[j] & 1 == 1;
                 if !(atomic && theirs_atomic) {
                     let wait_kind = if self.wvm[j] { "vm wait" } else { "ds wait" };
-                    return Err(fault(format!(
+                    return Err(race(j, format!(
                         "wave {w} {wtext}: writes LDS byte {j} that wave {a}'s `{}` writes, still in flight at a barrier since (not covered by its {wait_kind}): the two writes may land in either order",
                         text(texts, self.wcpc[j])
                     )));
@@ -277,7 +284,7 @@ impl Lds {
                         }
                         _ => String::new(),
                     };
-                    return Err(fault(format!(
+                    return Err(race(j, format!(
                         "wave {w} {wtext}: writes LDS byte {j}{what} that wave {a}'s `{}` wrote, since the last barrier (none between the two writes): the two writes may land in either order (a WAW race)",
                         text(texts, self.wcpc[j])
                     )));

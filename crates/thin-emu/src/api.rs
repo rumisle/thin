@@ -70,14 +70,9 @@ pub fn ins_row(i: &Ins) -> InsRow {
 /// A program from decoded JSON: `{ins: [...],
 /// labels: {...}, sections: [...], user_sgprs}`, or a list of instructions.
 pub fn program_of(json: &str, w: usize) -> Result<Program, EmuError> {
-    let reading = |message| EmuError {
-        cause: None,
-        message,
-    };
-    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| EmuError {
-        cause: None,
-        message: format!("a decoded program's JSON: {e}"),
-    })?;
+    let reading = |message| EmuError::new(None, message);
+    let v: serde_json::Value = serde_json::from_str(json)
+        .map_err(|e| EmuError::new(None, format!("a decoded program's JSON: {e}")))?;
     let list = v.get("ins").unwrap_or(&v);
     let ins = list
         .as_array()
@@ -155,9 +150,11 @@ pub fn order(text: &str) -> Result<Order, EmuError> {
     match text {
         "" | "none" => Ok(Order::Grid),
         "reverse" => Ok(Order::Reverse),
-        seed => seed.parse().map(Order::Shuffle).map_err(|_| EmuError {
-            cause: None,
-            message: format!("order {seed:?}: none, \"reverse\", an int, or one per rank"),
+        seed => seed.parse().map(Order::Shuffle).map_err(|_| {
+            EmuError::new(
+                None,
+                format!("order {seed:?}: none, \"reverse\", an int, or one per rank"),
+            )
         }),
     }
 }
@@ -171,10 +168,10 @@ pub fn carry(mode: &str, data: Vec<u8>, tags: Vec<i64>) -> Result<Carry, EmuErro
         "fill" => Carry::Fill(data, tags),
         "record" => Carry::Record,
         other => {
-            return Err(EmuError {
-                cause: None,
-                message: format!("lds carry {other:?}: prev, launch, fill or record"),
-            })
+            return Err(EmuError::new(
+                None,
+                format!("lds carry {other:?}: prev, launch, fill or record"),
+            ))
         }
     })
 }

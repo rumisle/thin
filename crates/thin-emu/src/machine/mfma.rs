@@ -79,10 +79,7 @@ fn round_exact(m: i128, e: i32, d: Elem) -> f64 {
 const MAX_DWORDS: usize = 32;
 
 fn limit(message: String) -> EmuError {
-    EmuError {
-        cause: Some(Cause::Emulator),
-        message,
-    }
+    EmuError::new(Some(Cause::Emulator), message)
 }
 
 /// Reads `n` dwords of a VGPR or AGPR operand `k` across all 64 lanes: `out[lane][dword]`.
@@ -974,14 +971,14 @@ pub fn check_matrix(
                     let s = w.vread(src2, idx as u32)?;
                     let lanes = s.tags(wave);
                     if lanes.iter().flatten().any(|&t| t > 0) {
-                        return Err(EmuError {
-                            cause: Some(Cause::Fault),
-                            message: format!(
+                        return Err(EmuError::new(
+                            Some(Cause::Fault),
+                            format!(
                                 "{}: accumulator C (`{}`) holds raw memory bytes",
                                 ins.text,
                                 src2.spelling()
                             ),
-                        });
+                        ));
                     }
                     if lanes.iter().flatten().any(|&t| is_record(t)) {
                         *m_flag = w

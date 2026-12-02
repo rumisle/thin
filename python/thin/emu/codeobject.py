@@ -123,11 +123,16 @@ class _Writeback(np.ndarray):
 
 @dataclass
 class Run:
-    """A finished launch: its notes and the machine's counts."""
+    """A finished launch: its notes, non-fatal findings and the machine's counts.
+
+    ``findings`` lists the non-fatal ``thin.emu.Finding``s: the launch notes
+    (kind ``launch``) and the run's own (as ``global_race_unverified``).
+    """
 
     notes: list = field(default_factory=list)
     stats: dict = field(default_factory=dict)
     reports: dict = field(default_factory=dict)
+    findings: list = field(default_factory=list)
 
 
 def _dims(v, what) -> list:
@@ -253,7 +258,11 @@ class LaunchSpec:
         )
         for back in backs:
             back()
-        return Run(notes=notes, stats=reports["stats"], reports=reports)
+        from thin.emu import Detail, Finding
+
+        findings = [Finding("launch", None, Detail(), n) for n in notes]
+        findings += reports["findings"]
+        return Run(notes=notes, stats=reports["stats"], reports=reports, findings=findings)
 
     def _default_block(self):
         reqd = self.resources["reqd_workgroup_size"]

@@ -14,10 +14,7 @@ pub struct Layout {
 }
 
 fn invalid(message: &str) -> EmuError {
-    EmuError {
-        cause: None,
-        message: format!("pc_layout: {message}"),
-    }
+    EmuError::new(None, format!("pc_layout: {message}"))
 }
 
 impl Layout {
@@ -84,12 +81,10 @@ impl Layout {
                 return Ok(next);
             }
         }
-        Err(EmuError {
-            cause: Some(Cause::Fault),
-            message: format!(
-                "PC target {address:#x} is not an instruction or alignment-nop boundary"
-            ),
-        })
+        Err(EmuError::new(
+            Some(Cause::Fault),
+            format!("PC target {address:#x} is not an instruction or alignment-nop boundary"),
+        ))
     }
 }
 
@@ -104,18 +99,22 @@ pub(super) fn execute(
     layout: Option<&Layout>,
     row: usize,
 ) -> Result<Option<usize>, EmuError> {
-    let layout = layout.ok_or_else(|| EmuError {
-        cause: Some(Cause::Emulator),
-        message: "PC instructions require an explicit byte-address layout".into(),
+    let layout = layout.ok_or_else(|| {
+        EmuError::new(
+            Some(Cause::Emulator),
+            "PC instructions require an explicit byte-address layout".into(),
+        )
     })?;
     let &(address, _) = layout
         .ranges
         .get(row)
         .ok_or_else(|| invalid("missing current instruction"))?;
     let operand = |index| {
-        ins.operands.get(index).ok_or_else(|| EmuError {
-            cause: Some(Cause::Fault),
-            message: format!("{}: missing PC operand", ins.text),
+        ins.operands.get(index).ok_or_else(|| {
+            EmuError::new(
+                Some(Cause::Fault),
+                format!("{}: missing PC operand", ins.text),
+            )
         })
     };
     if canon == "s.getpc.b64" {

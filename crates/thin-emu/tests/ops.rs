@@ -1176,3 +1176,27 @@ fn movrel_moves_index_registers_through_m0() {
     let odd = run_with("s_mov_b32 m0, 1\ns_movrels_b64 s[10:11], s[2:3]", &[0], 1);
     assert_eq!(odd.unwrap_err().cause, Some(Cause::Fault));
 }
+
+// ------------------------------------------------------------- findings
+
+#[test]
+fn finding_kinds_have_unique_names_and_causes_default_to_one() {
+    use thin_emu::Kind;
+    let names: std::collections::BTreeSet<_> = Kind::ALL.iter().map(|k| k.name()).collect();
+    assert_eq!(names.len(), Kind::ALL.len());
+    assert_eq!(Kind::of(Cause::Emulator), Kind::Unsupported);
+    assert_eq!(Kind::of(Cause::InFlight), Kind::MissingWait);
+    assert_eq!(EmuError::new(None, String::new()).finding(), None);
+}
+
+#[test]
+fn an_error_in_a_step_carries_its_site_and_kind() {
+    let e = refused("s_mov_b64 s[6:7], 0x10\nglobal_store_b32 v9, v9, s[6:7]");
+    let f = e.finding().unwrap();
+    assert_eq!(f.kind, thin_emu::Kind::OutOfBounds);
+    assert_eq!(f.detail.address, Some(0x10));
+    let site = f.site.unwrap();
+    assert_eq!(site.text, "global_store_b32 v9, v9, s[6:7]");
+    assert_eq!((site.wave, site.workgroup), (0, [0, 0, 0]));
+    assert_eq!(f.message, e.message);
+}

@@ -30,10 +30,7 @@ pub struct Scope {
 }
 
 fn scope_error(message: String) -> EmuError {
-    EmuError {
-        cause: Some(Cause::Scope),
-        message,
-    }
+    EmuError::new(Some(Cause::Scope), message)
 }
 
 /// Where an access comes from, for messages: (rank, L2 index on the rank).

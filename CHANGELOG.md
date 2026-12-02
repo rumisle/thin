@@ -5,6 +5,16 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator: structured findings. Every emulator error carries `.finding`
+  (`thin.emu.Finding`: `kind`, `site`, `detail`, `message`): the category
+  (`out_of_bounds`, `lds_race`, `missing_wait`, `uninitialized_read`,
+  `limit`, `launch`, `unsupported`, ...), where (instruction index, byte
+  offset in the code object, text, listing line, rank, workgroup, wave),
+  and what it touched (address, buffer, offset, bytes, the other party of a
+  race). Messages and exception classes are unchanged. A code-object
+  launch's `Run.findings` lists the non-fatal findings: launch notes and
+  stale reads served (`global_race_unverified`).
+
 - Emulator, gfx1201: more instructions, each checked against hardware
   captures (1.5 million cases, all that run matching):
   `s_and/or_not0/not1_saveexec` and `_wrexec`, `s_icache_inv`,

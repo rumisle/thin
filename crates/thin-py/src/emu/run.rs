@@ -64,6 +64,10 @@ pub(super) fn reports<'py>(py: Python<'py>, r: &Reports) -> PyResult<Bound<'py, 
     d.set_item("vmw", r.vmw.clone())?;
     let ldsu: BTreeMap<usize, [u64; 2]> = r.ldsu.clone();
     d.set_item("ldsu", ldsu)?;
+    let findings = (r.findings.iter())
+        .map(|f| super::finding_object(py, f))
+        .collect::<PyResult<Vec<_>>>()?;
+    d.set_item("findings", findings)?;
     Ok(d)
 }
 

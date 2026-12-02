@@ -1,0 +1,144 @@
+"""Structured findings: one minimal gfx1201 kernel per category.
+
+Each error carries ``.finding`` (kind, site, detail, message); the message is
+the exception's text, unchanged. Non-fatal findings are ``Run.findings``.
+"""
+
+import numpy as np
+import pytest
+
+from tests.test_emu_codeobject import build
+from thin.emu import Deadlock, EmuError, EmuLimit, Finding, RegisterInFlight
+from thin.emu.codeobject import CodeObject
+
+LOAD = "\ts_load_b64 s[4:5], s[0:1], 0x0\n\ts_wait_kmcnt 0x0\n"
+
+
+def launch(body, *, grid=1, block=32, args=None, desc=None, **kw):
+    co = CodeObject.read(build("k", LOAD + body + "\n\ts_endpgm", **(desc or {})))
+    out = np.zeros(64, np.uint32) if args is None else args
+    return co.kernel("k").launch(grid=grid, block=block, args=[out], **kw)
+
+
+def finding_of(cls, body, **kw) -> Finding:
+    with pytest.raises(cls) as e:
+        launch(body, **kw)
+    f = e.value.finding
+    assert isinstance(f, Finding)
+    assert f.message == str(e.value)
+    return f
+
+
+def test_an_unmapped_store_is_out_of_bounds_with_its_address_and_site():
+    f = finding_of(
+        EmuError,
+        "\ts_mov_b64 s[6:7], 0x10\n\tv_mov_b32 v1, 0\n\tglobal_store_b32 v1, v1, s[6:7]",
+    )
+    assert f.kind == "out_of_bounds"
+    assert f.detail.address == 0x10
+    assert f.site.text == "global_store_b32 v1, v1, s[6:7]"
+    assert (f.site.index, f.site.wave, f.site.workgroup) == (4, 0, (0, 0, 0))
+    # The kernel starts at a 256-byte boundary; the store is 20 bytes in.
+    assert f.site.offset % 256 == 20
+
+
+def test_a_store_past_a_buffer_is_out_of_bounds_with_the_buffer():
+    f = finding_of(
+        EmuError,
+        "\tv_mov_b32 v1, 12\n\tglobal_store_b64 v1, v[1:2], s[4:5]",
+        args=np.zeros(4, np.uint32),
+    )
+    assert f.kind == "out_of_bounds"
+    assert (f.detail.offset, f.detail.bytes) == (12, 8)
+    assert f.detail.buffer is not None
+
+
+def test_two_waves_writing_one_lds_byte_are_an_lds_race():
+    f = finding_of(
+        EmuError,
+        "\ts_mov_b32 exec_lo, 1\n\tv_mov_b32 v1, 0\n\tds_store_b32 v1, v0",
+        block=64,
+        desc={"group_segment_fixed_size": 64},
+    )
+    assert f.kind == "lds_race"
+    assert (f.detail.buffer, f.detail.offset) == ("LDS", 0)
+
+
+def test_a_register_read_before_its_load_lands_is_a_missing_wait():
+    f = finding_of(
+        RegisterInFlight,
+        "\tv_mov_b32 v1, 0\n\tglobal_load_b32 v2, v1, s[4:5]\n\tv_add_nc_u32 v3, v2, v2",
+    )
+    assert f.kind == "missing_wait"
+
+
+def test_a_descriptor_no_instruction_wrote_is_an_uninitialized_read():
+    f = finding_of(EmuError, "\tbuffer_load_b32 v1, off, s[12:15], null")
+    assert f.kind == "uninitialized_read"
+
+
+def test_an_unmodelled_instruction_is_unsupported():
+    f = finding_of(EmuLimit, "\tv_rcp_f64_e32 v[2:3], v[4:5]")
+    assert f.kind == "unsupported"
+    assert f.site.text == "v_rcp_f64_e32 v[2:3], v[4:5]"
+
+
+def test_a_scratch_access_without_a_private_segment_is_a_fault():
+    f = finding_of(EmuError, "\tv_mov_b32 v1, 0\n\tscratch_store_b32 off, v1, off")
+    assert f.kind == "fault"
+
+
+def test_a_block_past_the_hardware_is_a_launch_finding():
+    f = finding_of(EmuError, "", block=2048)
+    assert f.kind == "launch"
+    assert f.site is None
+
+
+def test_the_instruction_cap_is_a_limit():
+    # A loop that stores (progress) forever.
+    body = "\tv_mov_b32 v1, 0\n.Lloop:\n\tglobal_store_b32 v1, v1, s[4:5]\n\ts_branch .Lloop"
+    f = finding_of(Deadlock, body, max_ins=200)
+    assert f.kind == "limit"
+
+
+def test_a_wave_waiting_on_a_flag_no_one_sets_is_a_deadlock_or_limit():
+    # The flag never changes: no progress.
+    body = (
+        "\tv_mov_b32 v1, 0\n.Lpoll:\n\tglobal_load_b32 v2, v1, s[4:5] scope:SCOPE_DEV\n"
+        "\ts_wait_loadcnt 0x0\n\tv_cmp_eq_u32_e32 vcc_lo, 0, v2\n\ts_cbranch_vccnz .Lpoll"
+    )
+    f = finding_of(Deadlock, body, stall_rounds=20)
+    assert f.kind in ("deadlock", "limit")
+
+
+# Workgroup 0 stores the data, then the flag, without waiting between;
+# workgroup 1 reads the flag, then the data: the data may still be in
+# flight, and the flight model serves the stale bytes.
+STALE = """\
+\tv_mov_b32 v1, 0
+\ts_cmp_eq_u32 ttmp9, 0
+\ts_cbranch_scc0 .Lreader
+\tv_mov_b32 v2, 7
+\tglobal_store_b32 v1, v2, s[4:5] offset:4
+\tv_mov_b32 v2, 1
+\tglobal_store_b32 v1, v2, s[4:5] scope:SCOPE_DEV
+\ts_branch .Lend
+.Lreader:
+\tglobal_load_b32 v2, v1, s[4:5] scope:SCOPE_DEV
+\ts_wait_loadcnt 0x0
+\tv_cmp_eq_u32_e32 vcc_lo, 0, v2
+\ts_cbranch_vccnz .Lreader
+\tglobal_load_b32 v3, v1, s[4:5] offset:4
+\ts_wait_loadcnt 0x0
+\tglobal_store_b32 v1, v3, s[4:5] offset:8
+.Lend:"""
+
+
+def test_a_stale_read_served_is_a_non_fatal_finding():
+    out = np.zeros(4, np.uint32)
+    run = launch(STALE, grid=2, args=out)
+    kinds = [f.kind for f in run.findings]
+    assert "global_race_unverified" in kinds
+    f = run.findings[kinds.index("global_race_unverified")]
+    assert f.site.workgroup == (1, 0, 0)
+    assert f.detail.offset == 4 and f.detail.other is not None

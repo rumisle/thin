@@ -203,10 +203,10 @@ impl Image {
                     .to_vec()
             };
             if at < lo || at + bytes.len() as u64 > hi {
-                return Err(EmuError {
-                    cause: Some(Cause::Emulator),
-                    message: format!("a relocation at {at:#x} lies outside the loaded image"),
-                });
+                return Err(EmuError::new(
+                    Some(Cause::Emulator),
+                    format!("a relocation at {at:#x} lies outside the loaded image"),
+                ));
             }
             mem.write(b, (at - lo) as usize, &bytes);
         }
@@ -439,10 +439,8 @@ pub struct Prepared {
 }
 
 fn launch_error(message: String) -> EmuError {
-    EmuError {
-        cause: Some(Cause::Fault),
-        message: format!("invalid launch: {message}"),
-    }
+    EmuError::new(Some(Cause::Fault), format!("invalid launch: {message}"))
+        .with_kind(crate::Kind::Launch)
 }
 
 /// A workgroup's waves must be resident at once on the unit that holds it
