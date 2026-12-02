@@ -5,6 +5,17 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator, gfx1201: flat loads, stores and atomics (`flat_*`), each lane
+  reaching global memory or its private memory by the aperture its address
+  falls in (flat access to LDS, and lanes in different apertures, are
+  refused). 16-bit operands: a short form's `vN.h` (the high half of a
+  VGPR; `v_mov_b16` and the 16-bit VOP1/VOP2/VOPC sources and
+  destinations), binary16 inline constants (written as their bits, as
+  `0x3800`) and 16-bit literals. Two loads into the two halves of one VGPR
+  may be in flight at once. `v_div_fixup_f16`. A dual-issue pair whose Y
+  reads X's destination runs as the hardware does, each reading its sources
+  before either writes.
+
 - Emulator: runs a linked code object (`thin.emu.codeobject.CodeObject`:
   a path, bytes, an offload bundle or a .s). `CodeObject.read(...)
   .kernel(name).launch(grid, block, args, dynamic_lds=...)` loads one

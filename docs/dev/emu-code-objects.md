@@ -531,7 +531,11 @@ whole-kernel bundle runs and in a CI sample of thin's own kernels.
 Checked after decode, per RDNA4 ISA §7.8 (hard rules: "the instruction does
 not function if these rules are broken"), each an `encoding` finding:
 
-- OPX must not overwrite a source of OPY (OPY may overwrite OPX's sources);
+- OPX must not overwrite a source of OPY (OPY may overwrite OPX's sources).
+  Not checked: LLVM emits such pairs, and gfx1201 reads both operations'
+  sources before either writes (measured), so the pair runs as two
+  operations with Y first; a pair where each reads the other's destination
+  is refused at load;
 - destination VGPRs: one even, one odd (the encoding forces it; checked for
   text input);
 - SRC0X / SRC0Y in different VGPR banks (VGPR % 4) unless the same VGPR and

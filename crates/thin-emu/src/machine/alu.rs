@@ -1068,8 +1068,27 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
             }
             wv.vwrite(&ops[0], 0, &out, old.tagged.then_some(t.as_slice()), exec)?;
         }
+        // V_MOV_B16: D.b16 = S0.b16, the destination's other half kept
+        // (a `vN.h` operand is a high half).
+        "v.mov.b16" => {
+            if ops.len() != 2 || ins.field("op_sel").is_some() {
+                return Err(fault(format!("{}: two operands, no op_sel", ins.text)));
+            }
+            let x = low16(wv, &ops[1], &ins.text)?;
+            let old = wv.vread(&ops[0], 0)?;
+            let mut t = zeros(w);
+            for l in 0..w {
+                out[l] = (old.v[l] & 0xFFFF_0000) | x.v[l];
+                let (a, o) = (x.tag(l), old.tag(l));
+                t[l] = [a[0], a[1], o[2], o[3]];
+            }
+            let tagged = x.tagged || old.tagged;
+            wv.vwrite(&ops[0], 0, &out, tagged.then_some(t.as_slice()), exec)?;
+        }
         "v.lshlrev.b16" | "v.max.num.f16" | "v.pack.b32.f16" | "v.add.f16" | "v.sub.f16"
-        | "v.subrev.f16" | "v.mul.f16" | "v.fma.f16" => half16(e, wv, ins, canon)?,
+        | "v.subrev.f16" | "v.mul.f16" | "v.fma.f16" | "v.div.fixup.f16" => {
+            half16(e, wv, ins, canon)?
+        }
         "v.exp.f16" | "v.log.f16" | "v.rcp.f16" | "v.sqrt.f16" | "v.rsq.f16" => {
             trans16(e, wv, ins, canon)?;
         }
@@ -1340,6 +1359,29 @@ fn arith16(canon: &str, x: u32, y: u32) -> u32 {
     num::nan16(num::f16_one(r), &ops)
 }
 
+/// RDNA4 V_DIV_FIXUP_F16 (S0 the quotient, S1 the denominator, S2 the
+/// numerator), as the guide's pseudocode.
+fn div_fixup16(s0: u32, s1: u32, s2: u32) -> u32 {
+    let sign = (s1 ^ s2) & 0x8000;
+    let (d, n) = (num::f16_value(s1), num::f16_value(s2));
+    if n.is_nan() {
+        return s2 | 0x200;
+    }
+    if d.is_nan() {
+        return s1 | 0x200;
+    }
+    if (d == 0.0 && n == 0.0) || (d.is_infinite() && n.is_infinite()) {
+        return 0xFE00;
+    }
+    if d == 0.0 || n.is_infinite() {
+        return sign | 0x7C00;
+    }
+    if d.is_infinite() || n == 0.0 {
+        return sign;
+    }
+    sign | (s0 & 0x7FFF)
+}
+
 /// RDNA4 V_FMA_F16: `S0 * S1 + S2` with one rounding to binary16 (round
 /// to nearest even, denormals kept). The product is exact in binary64;
 /// the sum is exact there unless the product is far below an ulp of S2,
@@ -1370,7 +1412,7 @@ fn half16(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result<(),
             ins.text, e.facts.name
         )));
     }
-    let fma = canon == "v.fma.f16";
+    let fma = matches!(canon, "v.fma.f16" | "v.div.fixup.f16");
     if ops.len() != 3 + usize::from(fma) {
         return Err(fault(format!(
             "{}: {} operands",
@@ -1425,6 +1467,10 @@ fn half16(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result<(),
                 "v.fma.f16" => {
                     let c = z.as_ref().map_or(0, |z| z.v[l]);
                     fma16(a, b, c)
+                }
+                "v.div.fixup.f16" => {
+                    let c = z.as_ref().map_or(0, |z| z.v[l]);
+                    div_fixup16(a, b, c)
                 }
                 _ => arith16(canon, a, b),
             };

@@ -123,7 +123,7 @@ amdhsa.kernels:
     .kernarg_segment_size: {d["kernarg_size"]}
     .max_flat_workgroup_size: 1024
     .name: {name}
-    .private_segment_fixed_size: 0
+    .private_segment_fixed_size: {d["private_segment_fixed_size"]}
     .sgpr_count: {d["next_free_sgpr"]}
     .symbol: {name}.kd
     .vgpr_count: {d["next_free_vgpr"]}
@@ -362,6 +362,29 @@ def test_a_dual_issue_instruction_runs_as_its_two_operations():
     assert list(out[:32]) == [7] * 32 and list(out[32:]) == [3] * 32
 
 
+def test_a_dual_issue_pair_reads_its_sources_before_it_writes():
+    body = """\
+\ts_load_b64 s[2:3], s[0:1], 0x0
+\tv_mov_b32 v1, 3
+\tv_mov_b32 v2, 4
+\tv_add_nc_u32_e32 v5, v1, v2
+\tv_mov_b32 v6, v2
+\tv_lshlrev_b32_e32 v7, 2, v0
+\ts_wait_kmcnt 0x0
+\tglobal_store_b32 v7, v6, s[2:3]
+\tglobal_store_b32 v7, v1, s[2:3] offset:128
+\ts_endpgm"""
+    image = bytearray(build("dual2", body))
+    # `v_dual_mov_b32 v1, 9 :: v_dual_add_nc_u32 v6, v2, v1` (llvm-mc
+    # -mcpu=gfx1201): Y reads the v1 that X writes, and reads it first.
+    plain = bytes([0x01, 0x05, 0x0A, 0x4A, 0x02, 0x03, 0x0C, 0x7E])
+    at = bytes(image).index(plain)
+    image[at : at + 8] = bytes([0x89, 0x00, 0x20, 0xCA, 0x02, 0x03, 0x06, 0x01])
+    out = np.zeros(64, np.uint32)
+    CodeObject.read(bytes(image)).kernel().launch(grid=1, block=32, args=[out])
+    assert list(out[:32]) == [7] * 32 and list(out[32:]) == [9] * 32
+
+
 def test_a_float_round_mode_is_refused():
     with pytest.raises(ValueError, match="round mode"):
         CodeObject.read(build("rz", "\ts_endpgm", float_round_mode_32=3)).kernel()
@@ -537,3 +560,82 @@ def test_services_a_launch_does_not_use_are_null():
     out = np.full(6, 7, np.uint32)
     co.kernel().launch(grid=1, block=32, args=[out])
     assert list(out) == [0] * 6
+
+
+FLAT = """\
+\ts_load_b64 s[2:3], s[0:1], 0x0
+\ts_mov_b64 s[4:5], src_private_base
+\tv_lshlrev_b32_e32 v1, 2, v0
+\tv_mov_b32 v2, 8
+\tv_mov_b32 v3, s5
+\tv_add_nc_u32_e32 v4, 100, v0
+\tflat_store_b32 v[2:3], v4
+\ts_wait_storecnt 0x0
+\tflat_load_b32 v5, v[2:3]
+\ts_wait_kmcnt 0x0
+\tv_mov_b32 v6, s2
+\tv_mov_b32 v7, s3
+\tv_add_co_u32 v6, vcc_lo, v6, v1
+\tv_add_co_ci_u32_e32 v7, vcc_lo, 0, v7, vcc_lo
+\ts_wait_loadcnt 0x0
+\tflat_store_b32 v[6:7], v5
+\ts_endpgm"""
+
+
+def test_flat_ops_reach_private_memory_or_global_by_aperture():
+    co = CodeObject.read(
+        build("flat", FLAT, private_segment_fixed_size=16, enable_private_segment=1)
+    )
+    out = np.zeros(32, np.uint32)
+    co.kernel().launch(grid=1, block=32, args=[out])
+    # Each lane's private dword 2 held its own value; the flat store of it
+    # through a global address landed in the buffer.
+    assert list(out) == [100 + lane for lane in range(32)]
+
+
+HALVES = """\
+\ts_load_b64 s[2:3], s[0:1], 0x0
+\tv_lshlrev_b32_e32 v1, 2, v0
+\tv_mov_b32 v2, 0x11112222
+\tv_mov_b16_e32 v2.h, v0
+\tv_mov_b16_e32 v3, v2.h
+\tv_mov_b32 v4, 0x3c003c00
+\tv_add_f16_e32 v4.h, 0x3800, v4.h
+\tv_fma_f16 v5, v4, v4, 0x3800
+\ts_wait_kmcnt 0x0
+\tglobal_store_b32 v1, v2, s[2:3]
+\tglobal_store_b32 v1, v4, s[2:3] offset:128
+\tglobal_store_b16 v1, v5, s[2:3] offset:256
+\ts_endpgm"""
+
+
+def test_sixteen_bit_halves_and_binary16_constants():
+    co = CodeObject.read(build("halves", HALVES))
+    out = np.zeros(96, np.uint32)
+    co.kernel().launch(grid=1, block=32, args=[out])
+    lanes = np.arange(32, dtype=np.uint32)
+    # v2.h = lane id, the low half kept.
+    assert list(out[:32]) == list((lanes << 16) | 0x2222)
+    # v4.h = 1.0 + 0.5 = 1.5 (0x3e00); v4.l = 1.0 kept.
+    assert list(out[32:64]) == [0x3E003C00] * 32
+    # v5.l = 1.0 * 1.0 + 0.5 = 1.5.
+    assert list(out[64:96] & 0xFFFF) == [0x3E00] * 32
+
+
+D16 = """\
+\ts_load_b64 s[2:3], s[0:1], 0x0
+\tv_mov_b32 v1, 0
+\tv_mov_b32 v9, 0
+\ts_wait_kmcnt 0x0
+\tglobal_load_d16_b16 v9, v1, s[2:3]
+\tglobal_load_d16_hi_b16 v9, v1, s[2:3] offset:2
+\ts_wait_loadcnt 0x0
+\tglobal_store_b32 v1, v9, s[2:3] offset:4
+\ts_endpgm"""
+
+
+def test_two_halves_of_one_register_may_load_at_once():
+    co = CodeObject.read(build("d16", D16))
+    out = np.array([0xBBBBAAAA, 0], np.uint32)
+    co.kernel().launch(grid=1, block=32, args=[out])
+    assert out[1] == 0xBBBBAAAA

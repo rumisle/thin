@@ -8,14 +8,24 @@ use super::facts::{role, Facts};
 use super::wave::{FileTags, Wave};
 use crate::{Base, Cause, EmuError, Ins};
 
-/// Registers' contents and tags, saved whole: (file, first, count).
+/// Registers' contents and tags: (file, first, count), and the bytes of
+/// each dword that count (`bytes`: a mask of bytes 0..3; a 16-bit load
+/// writes one half).
 #[derive(Clone, Debug)]
 pub struct Saved {
     file: char,
     first: u32,
     count: u32,
+    bytes: u8,
     vals: Vec<u32>,
     vtags: FileTags,
+}
+
+/// The bits of the bytes in a byte mask.
+fn bits_of(bytes: u8) -> u32 {
+    (0..4)
+        .filter(|b| bytes >> b & 1 != 0)
+        .fold(0, |m, b| m | 0xFF << (8 * b))
 }
 
 /// A load's register write not yet landed.
@@ -35,13 +45,14 @@ pub struct Pending {
     pub result: Saved,
 }
 
-fn save(w: &Wave, file: char, first: u32, count: u32) -> Saved {
+fn save(w: &Wave, file: char, first: u32, count: u32, bytes: u8) -> Saved {
     let (f, n) = (first as usize, count as usize);
     match file {
         's' => Saved {
             file,
             first,
             count,
+            bytes,
             vals: (f..f + n)
                 .map(|r| w.s.get(r).copied().unwrap_or(0))
                 .collect(),
@@ -59,6 +70,7 @@ fn save(w: &Wave, file: char, first: u32, count: u32) -> Saved {
                 file,
                 first,
                 count,
+                bytes,
                 vals: vals[(f * lanes).min(end)..end].to_vec(),
                 vtags: (f..f + n).map(|r| tags.get(r).cloned().flatten()).collect(),
             }
@@ -84,29 +96,72 @@ fn put(w: &mut Wave, s: &Saved) {
                 (&mut w.v, &mut w.vt)
             };
             let start = f * lanes;
-            vals[start..start + s.vals.len()].copy_from_slice(&s.vals);
+            if s.bytes == 0xF {
+                vals[start..start + s.vals.len()].copy_from_slice(&s.vals);
+                for (k, r) in (f..f + n).enumerate() {
+                    if r < tags.len() {
+                        tags[r] = s.vtags[k].clone();
+                    }
+                }
+                return;
+            }
+            // Only the saved bytes: the rest may be another pending write's.
+            let m = bits_of(s.bytes);
+            for (k, v) in s.vals.iter().enumerate() {
+                let cur = &mut vals[start + k];
+                *cur = (*cur & !m) | (v & m);
+            }
             for (k, r) in (f..f + n).enumerate() {
-                if r < tags.len() {
-                    tags[r] = s.vtags[k].clone();
+                if r >= tags.len() {
+                    continue;
+                }
+                let saved = s.vtags[k].as_deref();
+                if saved.is_none() && tags[r].is_none() {
+                    continue;
+                }
+                let row = tags[r].get_or_insert_with(|| vec![[0; 4]; lanes].into_boxed_slice());
+                for (l, lane) in row.iter_mut().enumerate() {
+                    for b in 0..4 {
+                        if s.bytes >> b & 1 != 0 {
+                            lane[b] = saved.map_or(0, |t| t[l][b]);
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-/// The (file, first, count) of a register operand, v/s/a only.
-fn reg_of(base: &Base) -> Option<(char, u32, u32)> {
+/// The (file, first, count) of a register operand, v/s/a only, and the
+/// bytes of each dword it names (a `vN.h` half: bytes 2-3).
+fn reg_of(base: &Base) -> Option<(char, u32, u32, u8)> {
     match base {
         Base::Reg(f, r, n) if matches!(f.as_str(), "v" | "s" | "a") => {
-            Some((f.chars().next().unwrap_or('v'), *r, (*n).max(1)))
+            Some((f.chars().next().unwrap_or('v'), *r, (*n).max(1), 0xF))
         }
+        Base::Reg(f, r, _) if f == "vh" => Some(('v', *r, 1, 0xC)),
         _ => None,
     }
 }
 
+/// The bytes of its destination dwords a load writes: a 16-bit (`d16`)
+/// load one half, the rest every byte.
+fn written_bytes(canon: &str) -> u8 {
+    if canon.contains(".d16.hi") || canon.contains(".d16_hi") {
+        0xC
+    } else if canon.contains(".d16") {
+        0x3
+    } else {
+        0xF
+    }
+}
+
+/// A register range and the bytes of each dword: (file, first, count, bytes).
+pub type Dest = (char, u32, u32, u8);
+
 /// The counter, unordered flag and destination of a returning memory op on
 /// a counter that lands at a wait; none otherwise.
-pub fn landing(facts: &Facts, ins: &Ins) -> Option<(usize, bool, (char, u32, u32))> {
+pub fn landing(facts: &Facts, ins: &Ins) -> Option<(usize, bool, Dest)> {
     let c = ins.canon.as_str();
     let (counter, unordered) = match ins.kind.as_str() {
         "smem"
@@ -145,8 +200,12 @@ pub fn landing(facts: &Facts, ins: &Ins) -> Option<(usize, bool, (char, u32, u32
     if !facts.lands.get(counter).copied().unwrap_or(false) {
         return None;
     }
-    let dest = reg_of(&ins.operands.first()?.base)?;
-    Some((counter, unordered, dest))
+    let (file, first, count, named) = reg_of(&ins.operands.first()?.base)?;
+    Some((
+        counter,
+        unordered,
+        (file, first, count, named & written_bytes(c)),
+    ))
 }
 
 /// RegisterInFlight if an instruction touches a pending register.
@@ -155,13 +214,19 @@ pub fn check(w: &Wave, ins: &Ins) -> Result<(), EmuError> {
         return Ok(());
     }
     let mut hits: Vec<(char, u32, &Pending)> = Vec::new();
-    for o in &ins.operands {
-        let Some((file, r, n)) = reg_of(&o.base) else {
+    for (k, o) in ins.operands.iter().enumerate() {
+        let Some((file, r, n, named)) = reg_of(&o.base) else {
             continue;
+        };
+        // A 16-bit load's destination is the half it writes.
+        let bytes = if k == 0 && ins.canon.contains(".load") {
+            named & written_bytes(&ins.canon)
+        } else {
+            named
         };
         for p in &w.pending {
             let (pf, pr, pn) = (p.result.file, p.result.first, p.result.count);
-            if pf != file {
+            if pf != file || bytes & p.result.bytes == 0 {
                 continue;
             }
             let (lo, hi) = (r.max(pr), (r + n).min(pr + pn));
@@ -193,7 +258,7 @@ pub fn record(
     seq: u64,
     unordered: bool,
 ) {
-    let after = save(w, before.file, before.first, before.count);
+    let after = save(w, before.file, before.first, before.count, before.bytes);
     put(w, &before);
     w.pending.push(Pending {
         pc,
@@ -206,8 +271,8 @@ pub fn record(
 }
 
 /// The registers a landing op will write, as they are before it.
-pub fn before(w: &Wave, dest: (char, u32, u32)) -> Saved {
-    save(w, dest.0, dest.1, dest.2)
+pub fn before(w: &Wave, dest: Dest) -> Saved {
+    save(w, dest.0, dest.1, dest.2, dest.3)
 }
 
 /// A wait with count n on a counter, `issued` its ops so far: lands the

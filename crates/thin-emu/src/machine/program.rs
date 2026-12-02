@@ -91,6 +91,8 @@ fn operand(facts: &Facts, op: &thin_target::Operand) -> Result<Operand, String> 
             },
             None => {
                 let file = match op.kind {
+                    // `vN.h`: the high half of a VGPR, file `vh`.
+                    OperandKind::V if op.hi => "vh",
                     OperandKind::V => "v",
                     OperandKind::S => "s",
                     _ => "a",

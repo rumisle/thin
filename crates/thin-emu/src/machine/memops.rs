@@ -295,6 +295,30 @@ fn scratch_addrs(
     } else {
         w.sread(&ops[2])? as u32
     };
+    let mut offs = [0i64; MAX_W];
+    for (l, o) in offs.iter_mut().enumerate().take(w.w) {
+        *o = i64::from(v.as_ref().map_or(0, |v| v.v[l]).wrapping_add(s)) + off;
+    }
+    private_addrs(e, w, ins, &offs, n)
+}
+
+/// The memory addresses of each active lane's private offsets: its own
+/// `private_bytes`, a buffer per wave allocated at its first private
+/// access; an offset past the segment is the program's fault.
+fn private_addrs(
+    e: &mut Exec<'_>,
+    w: &mut Wave,
+    ins: &Ins,
+    offs: &[i64; MAX_W],
+    n: u32,
+) -> Result<[u64; MAX_W], EmuError> {
+    let size = u64::from(w.private_bytes);
+    if size == 0 {
+        return Err(fault(format!(
+            "wave {} {}: a private access, with no private segment (.amdhsa_private_segment_fixed_size 0)",
+            w.wid, ins.text
+        )));
+    }
     let base = match w.private_base {
         Some(b) => b,
         None => {
@@ -309,16 +333,75 @@ fn scratch_addrs(
     };
     let mut out = [0u64; MAX_W];
     for l in 0..w.w {
-        let o = i64::from(v.as_ref().map_or(0, |v| v.v[l]).wrapping_add(s)) + off;
+        let o = offs[l];
         if w.exec >> l & 1 != 0 && (o < 0 || o as u64 + u64::from(n) > size) {
             return Err(fault(format!(
-                "wave {} {}: lane {l}'s scratch offset {o} (+{n}) is past its {size}-byte private segment",
+                "wave {} {}: lane {l}'s private offset {o} (+{n}) is past its {size}-byte private segment",
                 w.wid, ins.text
             )));
         }
         out[l] = base + l as u64 * size + o.max(0) as u64;
     }
     Ok(out)
+}
+
+/// Where a flat address lands.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Aperture {
+    Global,
+    Shared,
+    Private,
+}
+
+/// A flat op's per-lane addresses and the one aperture its active lanes
+/// fall in (each aperture is 4 GiB from its base); private addresses as
+/// the lanes' private memory. Lanes in different apertures, and flat
+/// access to LDS, are not modelled.
+fn flat_addrs(
+    e: &mut Exec<'_>,
+    w: &mut Wave,
+    ins: &Ins,
+    vaddr: &Operand,
+    n: u32,
+) -> Result<([u64; MAX_W], Aperture), EmuError> {
+    let addrs = global_addrs(w, ins, vaddr, None)?;
+    let Some((shared, private)) = w.apertures else {
+        return Ok((addrs, Aperture::Global));
+    };
+    let of = |a: u64| {
+        if a >> 32 == shared >> 32 {
+            Aperture::Shared
+        } else if a >> 32 == private >> 32 {
+            Aperture::Private
+        } else {
+            Aperture::Global
+        }
+    };
+    let mut seen = None;
+    for l in active(w.exec, w.w) {
+        let ap = of(addrs[l]);
+        if seen.is_some_and(|s| s != ap) {
+            return Err(limit(format!(
+                "{}: lanes of one flat access in different apertures are not modelled",
+                ins.text
+            )));
+        }
+        seen = Some(ap);
+    }
+    match seen.unwrap_or(Aperture::Global) {
+        Aperture::Global => Ok((addrs, Aperture::Global)),
+        Aperture::Shared => Err(limit(format!(
+            "{}: a flat access to LDS is not modelled",
+            ins.text
+        ))),
+        Aperture::Private => {
+            let mut offs = [0i64; MAX_W];
+            for l in 0..w.w {
+                offs[l] = (addrs[l] & 0xFFFF_FFFF) as i64;
+            }
+            Ok((private_addrs(e, w, ins, &offs, n)?, Aperture::Private))
+        }
+    }
 }
 
 /// A buffer descriptor's (base, num_records) and the per-lane offsets.
@@ -498,6 +581,37 @@ pub fn vmem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bo
             } else {
                 load(e, w, ins, &addrs, n, signed, None, &ops[0])?;
             }
+        }
+        // Flat ops: by the aperture the address falls in (flat_addrs).
+        ["flat", op @ ("load" | "store"), last] => {
+            let Some((n, signed)) = width(last) else {
+                return Ok(false);
+            };
+            let store = *op == "store";
+            let (addrs, _) = flat_addrs(e, w, ins, &ops[usize::from(!store)], n)?;
+            if store {
+                store_from(e, w, ins, &addrs, n, None, &ops[1], 0)?;
+            } else {
+                load(e, w, ins, &addrs, n, signed, None, &ops[0])?;
+            }
+        }
+        ["flat", "atomic", rest @ ..] => {
+            let vaddr = if ops.len() == 3 { &ops[1] } else { &ops[0] };
+            let (_, ap) = flat_addrs(e, w, ins, vaddr, 4)?;
+            if ap != Aperture::Global {
+                return Err(limit(format!(
+                    "{}: a flat atomic to private memory is not modelled",
+                    ins.text
+                )));
+            }
+            // The global form's operands: SADDR `off` after the rest.
+            let mut g = ins.clone();
+            g.operands.push(Operand {
+                base: Base::Reg("off".into(), 0, 1),
+                neg: false,
+                abs: false,
+            });
+            atomic(e, w, &g, &rest.join("."))?;
         }
         ["buffer", "atomic", "pk", "add", "bf16"] => pk_add_bf16(e, w, ins)?,
         // A write-back reaches the L2 from the rule's code; it counts as

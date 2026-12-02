@@ -512,6 +512,24 @@ impl Wave {
                 }
             },
             Base::Literal(v, _) => Src::splat(*v),
+            // A VGPR's high half, read into the low 16 bits (RDNA4 ISA 7.4).
+            Base::Reg(f, r, _) if f == "vh" && d == 0 => {
+                let whole = Operand {
+                    base: Base::Reg("v".into(), *r, 1),
+                    neg: false,
+                    abs: false,
+                };
+                let mut s = self.vread(&whole, 0)?;
+                for v in &mut s.v[..w] {
+                    *v >>= 16;
+                }
+                if s.tagged {
+                    for t in s.tags_mut().iter_mut() {
+                        *t = [t[2], t[3], 0, 0];
+                    }
+                }
+                s
+            }
             Base::Reg(f, r, n) if f == "v" || f == "a" => {
                 let (vals, tags) = self
                     .vfile(f)
@@ -571,6 +589,29 @@ impl Wave {
         let Base::Reg(f, r, _) = &o.base else {
             return Err(fault(format!("vector dest {}", o.spelling())));
         };
+        if f == "vh" && d == 0 {
+            // A VGPR's high half: the value's low 16 bits into bits 31:16,
+            // the low half kept.
+            let whole = Operand {
+                base: Base::Reg("v".into(), *r, 1),
+                neg: false,
+                abs: false,
+            };
+            let old = self.vread(&whole, 0)?;
+            let mut merged = [0u32; MAX_W];
+            for l in 0..w {
+                merged[l] = (old.v[l] & 0xFFFF) | (vals[l] << 16);
+            }
+            let t: Option<Vec<Lane>> = (tags.is_some() || old.tagged).then(|| {
+                (0..w)
+                    .map(|l| {
+                        let (o, n) = (old.tag(l), tags.map_or([0; 4], |t| t[l]));
+                        [o[0], o[1], n[0], n[1]]
+                    })
+                    .collect()
+            });
+            return self.vwrite(&whole, 0, &merged, t.as_deref(), mask);
+        }
         let (file, ftags) = self
             .vfile_mut(f)
             .ok_or_else(|| fault(format!("vector dest {}", o.spelling())))?;

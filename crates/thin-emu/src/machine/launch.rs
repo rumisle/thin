@@ -449,8 +449,9 @@ fn launch_error(message: String) -> EmuError {
 /// (a WGP's SIMDs, or a CU's in CU mode), spread evenly over its SIMDs:
 /// per SIMD, the waves' VGPR allocations within a lane's register file and
 /// the waves within its wave slots. The hardware refuses a dispatch that
-/// does not fit (measured on gfx1201: 1024 work-items of a kernel
-/// allocating 216 VGPRs, 8 waves × 216 > 1536 per SIMD, abort the queue).
+/// does not fit: measured on gfx1201 over 64 launches (VGPRs 96 to 256,
+/// WGP and CU mode, blocks of 256 to 1024 work-items), the 22 this refuses
+/// abort the queue and the 42 it takes run.
 fn fits(r: &Resources, facts: &super::facts::Facts, items: u64) -> Result<(), EmuError> {
     let c = &facts.chip;
     if c.simds == 0 || c.vgprs_per_lane == 0 {

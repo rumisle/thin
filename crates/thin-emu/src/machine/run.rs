@@ -1097,6 +1097,7 @@ fn semantics(
     } else if canon.starts_with("global.")
         || canon.starts_with("buffer.")
         || canon.starts_with("scratch.")
+        || canon.starts_with("flat.")
     {
         memops::vmem(e, w, ins, canon)?
     } else {
