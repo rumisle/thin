@@ -1344,6 +1344,41 @@ fn flat(word: &mut Word<'_>, op: &Op, mnemonic: &str, line: &Line) -> Refusal {
     cache(word, mnemonic, line, Some(d.is_some()))
 }
 
+/// Scratch loads and stores (VSCRATCH): `op vdst, vaddr|off, saddr|off`
+/// and `op vaddr|off, vdata, saddr|off` `[offset:n] [th:..] [scope:..]`,
+/// the lane's private offset the VGPR's (SVE set when one is given) plus
+/// the SGPR's plus the offset (24 bits signed), as llvm-mc writes them.
+fn scratch(word: &mut Word<'_>, op: &Op, mnemonic: &str, line: &Line) -> Refusal {
+    let (dst, data) = (op.operand("vdst"), op.operand("vsrc"));
+    let ops = &line.operands;
+    let (d, addr, v, saddr) = match (dst, data, ops.as_slice()) {
+        (Some(_), None, [d, a, s]) => (Some(d), a, None, s),
+        (None, Some(_), [a, v, s]) => (None, a, Some(v), s),
+        _ => return Err(format!("{} operands", ops.len())),
+    };
+    if let (Some(d), Some(f)) = (d, dst) {
+        word.put("vdst", u64::from(register(d, OperandKind::V, dwords(f))?))?;
+    }
+    if let (Some(v), Some(f)) = (v, data) {
+        word.put("vsrc", u64::from(register(v, OperandKind::V, dwords(f))?))?;
+    }
+    if addr.kind != OperandKind::Off {
+        word.put("vaddr", u64::from(register(addr, OperandKind::V, 1)?))?;
+        word.put("sve", 1)?;
+    }
+    let s = if saddr.kind == OperandKind::Off {
+        NULL_CODE
+    } else {
+        register(saddr, OperandKind::S, 1)?
+    };
+    word.put("saddr", u64::from(s))?;
+    word.put(
+        "ioffset",
+        offset24(int_modifier(line, "offset")?.unwrap_or(0))?,
+    )?;
+    cache(word, mnemonic, line, Some(d.is_some()))
+}
+
 /// The FORMAT an untyped buffer op carries: 1 (BUF_FMT_8_UNORM), as
 /// llvm-mc writes it. Untyped ops take their data format from the opcode
 /// or the resource, never this field.
@@ -1541,6 +1576,7 @@ pub fn encode(t: &Gfx1201, text: &str) -> Result<Encoded, String> {
             }
             "VGLOBAL" => global(&mut word, op, m, &line)?,
             "VFLAT" => flat(&mut word, op, m, &line)?,
+            "VSCRATCH" => scratch(&mut word, op, m, &line)?,
             "VBUFFER" => buffer(&mut word, op, m, &line)?,
             "DS" => ds(&mut word, op, m, &line)?,
             other => return Err(format!("{name}: class {other} is not encoded")),

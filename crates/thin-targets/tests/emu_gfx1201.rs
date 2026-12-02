@@ -11,9 +11,15 @@ const HEAD: &str = "s_load_b64 s[4:5], s[0:1], 0x0\ns_wait_kmcnt 0\nv_lshlrev_b3
 /// Runs `body` on one 32-lane wave with `x` (`words` dwords, IPC when
 /// `ipc`) at s[4:5] and v9 = lane · 4; returns x.
 fn run_ipc(body: &str, words: usize, ipc: bool) -> Result<Vec<u32>, EmuError> {
+    run_with(body, words, ipc, 0)
+}
+
+/// [`run_ipc`] with `private` scratch bytes per lane.
+fn run_with(body: &str, words: usize, ipc: bool, private: u32) -> Result<Vec<u32>, EmuError> {
     let t = thin_targets::get(thin_targets::default_name()).expect("registered default target");
     let text = format!("{HEAD}{body}\ns_endpgm\n");
-    let program = thin_emu::read_program(&text, t)?;
+    let mut program = thin_emu::read_program(&text, t)?;
+    program.private_bytes = private;
     let mut mem = Memory::default();
     let meta = Meta {
         ipc,
@@ -809,4 +815,21 @@ fn div_scale_and_fixup_f64_follow_the_f32_rules() {
     // A tiny numerator (biased exponent <= 53): S0 scaled by 2^128.
     let x = 0x0010_0000_0000_0000;
     assert_eq!(vop64(scale, x, 0x3ff0_0000_0000_0000, x), 0x0810_0000);
+}
+
+#[test]
+fn scratch_stores_and_loads_each_lanes_private_memory() {
+    // Each lane stores its id + 100 at private offset 4 + 8 (SGPR plus
+    // instruction offset) and loads it back through a VGPR offset.
+    let x = run_with(
+        "v_add_nc_u32 v1, 100, v0\ns_mov_b32 s6, 4\n\
+         scratch_store_b32 off, v1, s6 offset:8\nv_mov_b32 v2, 12\n\
+         scratch_load_b32 v3, v2, off\ns_wait_loadcnt 0\n\
+         global_store_b32 v9, v3, s[4:5]",
+        32,
+        false,
+        16,
+    )
+    .unwrap();
+    assert_eq!(x, (100..132).collect::<Vec<u32>>());
 }

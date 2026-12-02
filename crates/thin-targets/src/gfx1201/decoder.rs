@@ -28,7 +28,7 @@ use crate::decode::{label, Decode, DecodeError, Instruction, MVal, Opd, Why};
 use crate::tables::{Encoding, Op};
 
 /// The fields the rules read, by name; an index is a field id.
-const NAMES: [&str; 45] = [
+const NAMES: [&str; 46] = [
     "vdst",
     "sdst",
     "src0",
@@ -74,6 +74,7 @@ const NAMES: [&str; 45] = [
     "format",
     "abs",
     "literal",
+    "sve",
 ];
 const NF: usize = NAMES.len();
 const VDST: usize = 0;
@@ -119,6 +120,7 @@ const OFFEN: usize = 41;
 const FORMAT: usize = 42;
 const ABS: usize = 43;
 const LITERAL: usize = 44;
+const SVE: usize = 45;
 
 /// The code of `null`, a field's "none".
 const NULL: u32 = 124;
@@ -201,6 +203,7 @@ enum Rule {
     Vop3,
     Vop3p,
     Global,
+    Scratch,
     /// The FMAAK / FMAMK ops: a literal K of their class's own.
     FmaLit,
     /// Flat memory: the global layout with SADDR `null` and no operand.
@@ -317,6 +320,7 @@ fn rule_of(class: &str) -> Rule {
         "VOP3P" => Rule::Vop3p,
         "VGLOBAL" => Rule::Global,
         "VFLAT" => Rule::Flat,
+        "VSCRATCH" => Rule::Scratch,
         "VOP2_LIT" | "SOP2_LIT" => Rule::FmaLit,
         "VBUFFER" => Rule::Buffer,
         "DS" => Rule::Ds,
@@ -1372,6 +1376,44 @@ impl Cx<'_, '_> {
         self.cache(Some(dst))
     }
 
+    /// The encoder's `scratch`.
+    fn scratch(&mut self) -> R<()> {
+        let (dst, data) = (self.info.opd[VDST].is_some(), self.info.opd[VSRC].is_some());
+        if dst {
+            let d = self.register(VDST, true)?;
+            self.push(d);
+        }
+        let (sve, vaddr) = (self.take(SVE), self.take(VADDR));
+        let addr = if sve == 1 {
+            self.reg_of(VADDR, vaddr, true, 1)?
+        } else if vaddr == 0 {
+            Opd::Off
+        } else {
+            return Err(self.err(
+                Why::Field,
+                Some("vaddr"),
+                format!("vaddr = {vaddr} with SVE 0: thin writes 0"),
+            ));
+        };
+        self.push(addr);
+        if data {
+            let v = self.register(VSRC, true)?;
+            self.push(v);
+        }
+        let saddr = self.take(SADDR);
+        let s = if saddr == NULL {
+            Opd::Off
+        } else {
+            self.reg_of(SADDR, saddr, false, 1)?
+        };
+        self.push(s);
+        let offset = sext(self.take(IOFFSET), 24);
+        if offset != 0 {
+            self.ins.modify("offset", MVal::Int(offset as i32));
+        }
+        self.cache(Some(dst))
+    }
+
     /// The encoder's `fma_lit`: `d, s0, s1, K` (FMAAK) or `d, s0, K, s1`
     /// (FMAMK), K the class's literal dword; a literal source besides K is
     /// not written.
@@ -1773,6 +1815,7 @@ impl Decoder {
                 cx.packed()?;
             }
             Rule::Global => cx.global()?,
+            Rule::Scratch => cx.scratch()?,
             Rule::Flat => cx.flat()?,
             Rule::FmaLit => cx.fma_lit()?,
             Rule::Buffer => cx.buffer()?,

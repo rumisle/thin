@@ -741,3 +741,38 @@ fn fp8_byte_sel_round_trips() {
         ("v_cvt_f32_bf8_e64 v8, v2 byte_sel:3", "0818edd502010000"),
     ]);
 }
+
+/// Scratch ops: a VGPR offset (SVE set) or `off`, an SGPR offset or `off`.
+#[test]
+fn scratch_ops_round_trip() {
+    agree_with_llvm_mc(&[
+        (
+            "scratch_store_b32 off, v2, off offset:16",
+            "7c8006ed0000000100100000",
+        ),
+        (
+            "scratch_store_b64 v1, v[2:3], off",
+            "7cc006ed0000020101000000",
+        ),
+        (
+            "scratch_load_b128 v[8:11], off, s2 offset:32",
+            "02c005ed0800000000200000",
+        ),
+        (
+            "scratch_load_b32 v8, v1, s2 offset:-4",
+            "020005ed0800020001fcffff",
+        ),
+        (
+            "scratch_load_b32 v8, off, off offset:16 th:TH_LOAD_LU",
+            "7c0005ed0800300000100000",
+        ),
+        (
+            "scratch_load_i16 v8, v1, off offset:2",
+            "7cc004ed0800020001020000",
+        ),
+        (
+            "scratch_store_b8 v1, v2, m0 offset:8388607",
+            "7d0006ed0000020101ffff7f",
+        ),
+    ]);
+}

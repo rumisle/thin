@@ -26,6 +26,9 @@ versioning; before 1.0 a breaking release raises the minor version.
   inline floats in an f64 source (`v_fma_f64 ..., 1.0`), a literal in a
   64-bit integer source (65..2^31, where zero- and sign-extension agree),
   and `byte_sel:N` on `v_cvt_f32_fp8_e64` / `_bf8_e64` (emulated too).
+- gfx1201: scratch loads and stores (`scratch_load_*` / `scratch_store_*`,
+  a VGPR or `off` plus an SGPR or `off` plus the offset) encode, decode
+  and run in the emulator against each lane's private memory.
 
 - Emulator, gfx1201: fixes found by running hardware-captured probe
   kernels through the code-object loader (1.37 million cases, every one
