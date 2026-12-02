@@ -254,8 +254,8 @@ pub fn decode(bytes: &[u8], at: usize) -> Result<Vopd, String> {
             for &rb in &b {
                 // RDNA4 ISA 7.8: "different VGPR banks ... or be the same
                 // VGPR and same sized operand". LLVM's code generator
-                // emits such pairs and gfx1201 runs them (measured: a
-                // Triton layernorm kernel with one gives the emulator's
+                // emits such pairs and gfx1201 runs them (measured: an
+                // LLVM-compiled layernorm kernel with one gives the emulator's
                 // outputs), though llvm-mc 22's assembler refuses them.
                 let clash = if port == 2 {
                     (ra ^ rb) & 1 == 0

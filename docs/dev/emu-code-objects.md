@@ -565,7 +565,7 @@ llvm-mc 22 disassembles) agrees except where noted: SGPRs count by distinct
 register (one both halves read, and two cndmasks' VCC, count once); one VGPR
 both halves read on the SRC0 or SRC1 port is legal, as the guide's "or be
 the same VGPR and same sized operand" says, though llvm-mc 22's assembler
-refuses it: LLVM's code generator emits such a pair (a Triton layernorm
+refuses it: LLVM's code generator emits such a pair (an LLVM-compiled layernorm
 kernel in the whole-kernel bundle) and gfx1201 runs it to the emulator's
 outputs. A pair whose halves each read the other's destination is refused
 at load as not modelled (no order runs it as two operations). The bundle's

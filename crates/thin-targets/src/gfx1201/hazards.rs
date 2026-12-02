@@ -202,7 +202,7 @@ impl Sgpr {
                 // global and scratch) commits every SALU and VALU SGPR
                 // write in flight, as LLVM's SGPR-hazard pass has it
                 // (AMDGPUWaitSGPRHazards: "SMEM or VMEM clears hazards");
-                // measured on gfx1201: a Triton layernorm kernel whose VALU
+                // measured on gfx1201: an LLVM-compiled layernorm kernel whose VALU
                 // reads an SGPR an SALU wrote before a buffer load, with no
                 // s_wait_alu, gives the emulator's outputs.
                 if f.kind == Kind::Smem || f.mem == Some(Mem::Buffer) {
