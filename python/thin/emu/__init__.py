@@ -41,6 +41,7 @@ __all__ = [
     "assume_claims",
     "assume_false",
     "held_text",
+    "hunt",
     "load_kernel",
     "load_program",
     "parse_line",
@@ -98,7 +99,8 @@ class Finding:
     ``kind`` is one of ``unsupported``, ``launch``, ``encoding``, ``hazard``,
     ``out_of_bounds``, ``lds_race``, ``global_race``, ``global_race_unverified``,
     ``missing_wait``, ``uninitialized_read``, ``deadlock``, ``limit``,
-    ``same_address_store``, ``ipc_policy``, ``scope`` or ``fault``.
+    ``same_address_store``, ``ipc_policy``, ``scope`` or ``fault``; the hunt
+    driver adds ``mismatch`` (results differing from a reference kernel's).
     """
 
     kind: str
@@ -519,3 +521,10 @@ def load_kernel(text, nv, na, lds_bytes, mem, hooks=None, trace=False, parsed=No
 
 
 from thin.emu.cluster import Cluster  # noqa: E402  (it builds on the names above)
+
+
+def hunt(kernel, make_args, shapes, **kw):
+    """A kernel's launches over shapes and schedules, every check on (``thin.emu.hunting``)."""
+    from thin.emu.hunting import hunt as run
+
+    return run(kernel, make_args, shapes, **kw)

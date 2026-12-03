@@ -19,6 +19,15 @@ versioning; before 1.0 a breaking release raises the minor version.
   the default; `"dynamic"` also watches code the static check could not
   rebuild; `"off"`). Static-clean code costs nothing; `Run.reports` gains
   `hazards_checked`.
+- Emulator: a hunt driver, `thin.emu.hunt(kernel, make_args, shapes)`:
+  launches over shapes and schedules with every check on, findings
+  deduplicated by (kind, instruction, other party), results compared with
+  a reference kernel; `thin.emu.hunting.mutants` / `controls` run one-change
+  mutants of a kernel's assembly as negative controls and report which
+  were detected.
+- Emulator: on gfx1201 an `s_barrier_wait` with no `s_barrier_signal` of
+  its wave before it is a deadlock (it was taken as a whole barrier); a
+  memory access between a signal and its wait is a `limit` finding.
 - Emulator: `checks={"global_races": "hb"}`, scoped happens-before over
   the global race check: per-wave vector clocks; atomics and scoped loads
   and stores synchronise; a release covers the wave's retired accesses, an

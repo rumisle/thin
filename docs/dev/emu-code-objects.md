@@ -966,6 +966,50 @@ over `launch`.
   reported with every driver change. Agreement alone says nothing about its
   power.
 
+*Implemented* (`thin.emu.hunt`, `thin.emu.hunting`). `hunt(kernel,
+make_args, shapes, schedules=, checks=, reference=)` launches a
+`LaunchSpec` once per (shape, schedule); `make_args(shape)` gives fresh
+arguments. Checks default to every one on (`CHECKS`: dynamic hazard check
+over all executed code where the static check cannot rebuild it, scoped
+happens-before, same-address report). Schedules (`SCHEDULES`): default,
+reverse, shuffled (seeded order), jittered, one resident workgroup,
+lockstep. Shapes: `Shape(name, grid, block, items, extra)`;
+`builtin_shapes(kernel, block, items)` gives the 1-D built-ins (base, one
+item, a partial wave, wave ± 1, block ± 1, a partial last workgroup, the
+largest given); `shapes_from_json` reads a launch file. A finding is keyed
+by (kind, instruction, other party), not by offset: one bug under another
+shape touches other bytes. With a `reference` kernel each run's arrays are
+compared with the reference's on the same arguments (a `mismatch` finding).
+Output: `Hunt.hits` (each: first finding, fatal, shapes, schedules, count)
+and `Hunt.jsonl()`.
+
+Negative controls: `mutants(text)` yields one-change mutants of a `.s` (a
+barrier dropped, gfx1201's signal with its wait; a counter wait dropped or
+weakened by one; a `v_cmp` / `v_cmpx` bound shifted by one; a cache
+write-back or invalidate dropped). `controls(text, build, make_args, shapes,
+...)` hunts each with the original as reference; a mutant is detected when
+a hit the original's hunt lacks appears. The tests kill every mutant of
+four kernels written here (a bounded vector add, an LDS exchange across a
+barrier, a release / acquire flag protocol). Over 11 LLVM-compiled kernels
+of the whole-kernel bundle (302 mutants, each kernel's case geometry and
+smaller sizes, three schedules, 140 s) 135 are detected. By reading the
+survivors, 159 are equivalent (they change nothing observable): waits
+between volatile private-memory accesses (130), barriers and waits of a
+tree reduction's single-wave stages, cache invalidates in kernels sharing
+data only through LDS, and comparisons on lanes whose results are never
+read. The other 8 need inputs the run did not have: bound shifts of a
+transpose reachable only at sizes off the tried ones, and a modulo's
+correction step reachable only by particular values. 135 of the 143
+non-equivalent mutants are detected (94 %).
+
+Found by the controls: the emulator treated gfx1201's `s_barrier_wait` as
+the whole barrier and `s_barrier_signal` as a no-op, so a dropped signal
+went unnoticed. A wait with no signal of the wave before it is now a
+`deadlock` (the hardware's barrier never completes). A memory access
+between a wave's signal and its wait is a non-fatal `limit` finding: the
+barrier does not order it, and the race checks still count it before the
+barrier.
+
 ## 16. Plan
 
 | # | Step | Risk | Tests |

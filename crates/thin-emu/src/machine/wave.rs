@@ -143,6 +143,8 @@ pub struct Wave {
     pub at_barrier: bool,
     /// The barrier it stopped at is an LDS fence.
     pub at_fence: bool,
+    /// It signalled a split barrier it has not waited on yet.
+    pub signaled: bool,
     /// Issue counts per counter (0: VMEM or load, 1: store, 2: DS).
     pub seq: [u64; 3],
     /// VMEM ops not covered, in issue order.
@@ -239,6 +241,7 @@ impl Wave {
             done: false,
             at_barrier: false,
             at_fence: false,
+            signaled: false,
             seq: [0; 3],
             vm_ops: Vec::new(),
             mark: -1,

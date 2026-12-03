@@ -44,6 +44,8 @@ pub enum Yield {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Class {
     Barrier,
+    /// A split barrier's signal (gfx1201 `s_barrier_signal`).
+    Signal,
     End,
     Other,
 }
@@ -148,6 +150,8 @@ impl Machine {
                     Class::End
                 } else if i.canon == facts.barrier {
                     Class::Barrier
+                } else if i.canon == "s.barrier.signal" {
+                    Class::Signal
                 } else {
                     Class::Other
                 }
@@ -515,6 +519,19 @@ impl Machine {
         }
         match self.classes[pc] {
             Class::Barrier => {
+                // A split barrier completes once every wave signalled it: a
+                // wait with no signal before it never returns.
+                // (The abstract `barrier` of target-neutral programs is whole.)
+                let split = self.texts[pc].starts_with("s_barrier_wait");
+                if split && !std::mem::take(&mut w.signaled) {
+                    return Err(EmuError::new(
+                        Some(Cause::Deadlock),
+                        format!(
+                            "wave {} at {pc} `{}`: no s_barrier_signal of this wave before it, so the barrier never completes",
+                            w.wid, self.texts[pc]
+                        ),
+                    ));
+                }
                 w.at_barrier = true;
                 w.at_fence = self.program.ins[pc].comment.starts_with("LDS_FENCE")
                     || self.program.ins[pc].comment.starts_with("[lds fence]");
@@ -524,7 +541,11 @@ impl Machine {
                 self.wave_end(w, mem, lds, wg);
                 return Ok(Yield::Done);
             }
+            Class::Signal => w.signaled = true,
             Class::Other => {}
+        }
+        if w.signaled && matches!(self.program.ins[pc].kind.as_str(), "vmem" | "ds") {
+            self.between_signal_and_wait(w, pc);
         }
         let kind = self.program.ins[pc].kind.as_str();
         match kind {
@@ -678,6 +699,38 @@ impl Machine {
                 return Ok(Yield::Go);
             }
         }
+    }
+
+    /// A memory access between a wave's barrier signal and its wait: the
+    /// barrier does not order it with the other waves' accesses on either
+    /// side, but the emulator counts it before the barrier (a `limit`
+    /// finding, once per instruction).
+    fn between_signal_and_wait(&mut self, w: &Wave, pc: usize) {
+        let seen = self.reports.findings.iter().any(|f| {
+            f.kind == crate::Kind::Limit && f.site.as_ref().is_some_and(|s| s.index == pc)
+        });
+        if seen {
+            return;
+        }
+        let ins = &self.program.ins[pc];
+        self.reports.findings.push(crate::Finding {
+            kind: crate::Kind::Limit,
+            site: Some(crate::Site {
+                index: pc,
+                offset: None,
+                text: ins.text.clone(),
+                line: (ins.line > 0).then_some(ins.line),
+                rank: self.rank,
+                workgroup: w.wgid,
+                wave: w.wid,
+                lanes: None,
+            }),
+            detail: crate::Detail::default(),
+            message: format!(
+                "`{}` lies between s_barrier_signal and s_barrier_wait: the barrier does not order it with other waves' accesses, and the race checks count it before the barrier (not modelled)",
+                ins.text
+            ),
+        });
     }
 
     /// Releases a workgroup's barrier.
