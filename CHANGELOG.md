@@ -5,6 +5,7 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator, CDNA: `v_pk_sub_u16` / `v_pk_sub_i16` (each half wraps).
 - Emulator: a memory op skipped past a fatal finding (`fatal: "continue"` /
   `"assume"`) still counts on its wait counter, so a later `s_waitcnt` retires
   what it would on the GPU; it reported a missing wait on an older load that

@@ -706,6 +706,7 @@ fn swap_and_packed_16_bit_min_max() {
             mk("v.pk.min.u16", "valu", &["v2", "v4", "v5"], &[]),
             mk("v.pk.max.u16", "valu", &["v3", "v4", "v5"], &[]),
             mk("v.pk.min.i16", "valu", &["v6", "v4", "v5"], &[]),
+            mk("v.pk.sub.u16", "valu", &["v7", "v4", "v5"], &[]),
         ],
         &[],
     );
@@ -733,6 +734,8 @@ fn swap_and_packed_16_bit_min_max() {
     assert_eq!(w.v[2 * w.w], 0x0001_0003);
     assert_eq!(w.v[3 * w.w], 0xFFFF_0005);
     assert_eq!(w.v[6 * w.w], 0xFFFF_0003);
+    // halves wrap: 3 - 5, 0xFFFF - 1
+    assert_eq!(w.v[7 * w.w], 0xFFFE_FFFE);
 }
 
 #[test]

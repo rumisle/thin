@@ -1063,8 +1063,8 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
             let t = (x.tagged || y.tagged).then_some(t);
             wv.vwrite(&ops[0], 0, &out, t.as_deref(), exec)?;
         }
-        "v.pk.add.u16" | "v.pk.add.i16" | "v.pk.max.i16" | "v.pk.min.i16" | "v.pk.max.u16"
-        | "v.pk.min.u16" => {
+        "v.pk.add.u16" | "v.pk.add.i16" | "v.pk.sub.u16" | "v.pk.sub.i16" | "v.pk.max.i16"
+        | "v.pk.min.i16" | "v.pk.max.u16" | "v.pk.min.u16" => {
             let sel_ok = (0..2).all(|i| list_at(ins, "op_sel", i, 0) == 0)
                 && (0..2).all(|i| list_at(ins, "op_sel_hi", i, 1) == 1)
                 && ins.field("clamp").is_none();
@@ -1081,6 +1081,7 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
                         "v.pk.min.i16" => (a as i16).min(b as i16) as u16,
                         "v.pk.max.u16" => a.max(b),
                         "v.pk.min.u16" => a.min(b),
+                        "v.pk.sub.u16" | "v.pk.sub.i16" => a.wrapping_sub(b),
                         _ => a.wrapping_add(b),
                     };
                     r |= u32::from(v) << (16 * h);
