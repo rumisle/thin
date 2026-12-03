@@ -777,6 +777,28 @@ def test_vmem_loads_of_one_vgpr_land_in_issue_order_on_gfx950():
     assert list(out[4:]) == [12, 11]
 
 
+def test_s_call_b64_links_and_returns():
+    # a call into a local function that stores 7, returning with s_setpc_b64
+    body = """\
+\ts_load_dwordx2 s[2:3], s[0:1], 0x0
+\tv_mov_b32 v1, 0
+\ts_waitcnt lgkmcnt(0)
+\ts_call_b64 s[6:7], .Lfn
+\tv_mov_b32 v3, 9
+\tglobal_store_dword v1, v3, s[2:3] offset:4
+\ts_waitcnt vmcnt(0)
+\ts_endpgm
+.Lfn:
+\tv_mov_b32 v2, 7
+\tglobal_store_dword v1, v2, s[2:3]
+\ts_waitcnt vmcnt(0)
+\ts_setpc_b64 s[6:7]"""
+    k = CodeObject.read(build("call", body, target="gfx950")).kernel()
+    out = np.zeros(2, np.uint32)
+    k.launch(grid=1, block=64, args=[out])
+    assert list(out) == [7, 9]
+
+
 def test_lds_loads_of_one_vgpr_land_in_issue_order():
     # LDS ops of a wave return in issue order: a second LDS load into a VGPR
     # an earlier one is still loading lands after it; the later wins.

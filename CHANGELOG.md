@@ -5,6 +5,9 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- CDNA: `s_call_b64 sdst, label` decodes, assembles (the branch offset in
+  SIMM16, like SOPP branches) and runs in the emulator (the next
+  instruction's address into SDST, then the branch; `s_setpc_b64` returns).
 - Emulator, CDNA: the SDWA form of `v_ashrrev_i16` (the selected, extended
   source shifted as an i16; the low half of the result).
 - Emulator: an LDS load may write over the registers of an earlier LDS load

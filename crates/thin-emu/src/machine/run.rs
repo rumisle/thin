@@ -1430,6 +1430,31 @@ fn semantics_of(
             w.pc = t;
             return Ok(Some(t));
         }
+        // S_CALL_B64: the next instruction's address into SDST, then a branch
+        // (the return is an S_SETPC_B64 of it).
+        "s.call.b64" => {
+            let layout = pc_layout.ok_or_else(|| {
+                EmuError::new(
+                    Some(Cause::Emulator),
+                    "PC instructions require an explicit byte-address layout".into(),
+                )
+            })?;
+            let &(address, _) = layout
+                .ranges
+                .get(e.pc)
+                .ok_or_else(|| fault(format!("{}: no address", ins.text)))?;
+            let t = match ins.operands.get(1).map(|o| &o.base) {
+                Some(Base::Label(l)) => label(l)?,
+                _ => return Err(fault(format!("{}: no label", ins.text))),
+            };
+            let dst = ins
+                .operands
+                .first()
+                .ok_or_else(|| fault(format!("{}: no destination", ins.text)))?;
+            w.swrite64(dst, address + 4)?;
+            w.pc = t;
+            return Ok(Some(t));
+        }
         c if c.starts_with("s.cbranch.") => {
             let cond = match &c[10..] {
                 "scc0" => !w.scc,

@@ -1012,6 +1012,19 @@ impl Cx<'_, '_> {
             let opd = match f {
                 SDST => self.register(f, 's')?,
                 SIMM16 if o.xml == Xml::Hwreg => self.hwreg()?,
+                // S_CALL_B64: a branch target like SOPP's.
+                SIMM16 if o.xml == Xml::Label => {
+                    let v = self.take(f);
+                    let target = self.at as i64 + 4 + 4 * sext(v, 16);
+                    if target < 0 {
+                        return Err(self.err(
+                            Why::Branch,
+                            Some("simm16"),
+                            format!("branch to {target}, before the bytes"),
+                        ));
+                    }
+                    Opd::Label(target as u32)
+                }
                 SIMM16 if !matches!(o.xml, Xml::Simm16 | Xml::Imm16) => {
                     return Err(self.err(
                         Why::Operand,

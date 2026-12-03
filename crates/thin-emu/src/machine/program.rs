@@ -314,7 +314,11 @@ pub fn read_program(text: &str, target: &Target) -> Result<Program, EmuError> {
             );
         }
     }
-    if program.ins.iter().any(|i| super::pc::is_pc(&i.canon)) {
+    if program
+        .ins
+        .iter()
+        .any(|i| super::pc::is_pc(&i.canon) || i.canon == "s.call.b64")
+    {
         let assembly = thin_target::assemble_with_layout(&file.code, target.hooks())
             .map_err(|e| reading_error(format!("PC byte layout: {e}")))?;
         program.pc_layout = Some(super::pc::Layout {

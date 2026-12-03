@@ -1960,6 +1960,27 @@ pub(crate) fn encode(t: &CdnaTarget, text: &str) -> Result<Encoded, String> {
         let mut word = Word::new(t.spec.name, &op.class, encoding, op.opcode)?;
         let m = line.mnemonic.as_str();
         match op.class.as_str() {
+            // S_CALL_B64 SDST, label: SDST encoded, SIMM16 the branch offset.
+            "SOPK"
+                if line
+                    .operands
+                    .get(1)
+                    .is_some_and(|o| o.kind == OperandKind::Label) =>
+            {
+                let (dst, target) = (&line.operands[0], &line.operands[1]);
+                let f = fields(op, &["sdst"]);
+                let sdst = f.first().ok_or_else(|| format!("{name}: no sdst"))?;
+                let value = register(dst, OperandKind::S, dwords(sdst))?;
+                word.put("sdst", u64::from(value))?;
+                let Some(Value::Label(label)) = &target.value else {
+                    return Err(format!("`{}`: not a label", target.text));
+                };
+                let branch = Encoded::Branch {
+                    raw: word.bits as u32,
+                    label: label.clone(),
+                };
+                return unread(&line).map(|()| branch);
+            }
             "SOP1" | "SOP2" | "SOPC" | "SOPK" => salu(&mut word, op, &line)?,
             "SOPK_LIT" => setreg_imm32(&mut word, &line)?,
             "VOP2_LIT" => fma_lit(&mut word, op, m, &line)?,
