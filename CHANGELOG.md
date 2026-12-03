@@ -20,6 +20,13 @@ versioning; before 1.0 a breaking release raises the minor version.
   forms of `v_add_co_u32` / `v_sub_co_u32` / `v_subrev_co_u32` and their
   carry-in forms (the carry written in the lanes DPP writes), and the SDWA
   form of `v_cvt_pk_f32_{fp8,bf8}` (`src0_sel:WORD_1` converts bytes 2-3).
+- Emulator, CDNA: a VMEM-to-LDS DMA lane whose LDS destination is outside the
+  workgroup's LDS is masked off (no read, no LDS write) instead of stopping the
+  run, and M0 gives only the LDS offset's low 18 bits, as the ISA manual says
+  ("Memory Buffer to LDS does NOT return a memory violation if the LDS address
+  is out of range, but masks off EXEC bits of threads that would go out of
+  range"; "LDS_offset = 18-bit unsigned byte offset from M0[17:0]"). Compiled
+  code skips a masked transfer this way, with M0 = 0x7fffffff.
 - Emulator: two more memory costs that grew with the launch. The global race
   shadow interned every reader set it made and kept it, so a chunk read by k
   waves cost k² (a weight every workgroup reads); a set no shadow byte holds

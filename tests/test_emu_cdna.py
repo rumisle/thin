@@ -332,6 +332,29 @@ def test_an_lds_dma_lands_at_m0_plus_its_offset():
     assert np.array_equal(got[2], x[lane + 4] + y[lane + 8])
 
 
+def test_an_lds_dma_masks_off_the_lanes_whose_lds_destination_is_out_of_range():
+    """CDNA4 ISA §3.11: "Memory Buffer to LDS does NOT return a memory violation if the LDS
+    address is out of range, but masks off EXEC bits of threads that would go out of range";
+    M0 gives the LDS offset's low 18 bits (§9.1.9). M0 = LDS size - 8: lanes 0 and 1 land,
+    the rest are skipped; M0 = 0x7fffffff with every lane past num_records (how compiled
+    code skips a masked transfer) does nothing."""
+    text = (
+        LOAD2
+        + "\ts_mov_b32 s12, s4\n\ts_and_b32 s13, s5, 0xffff\n\ts_movk_i32 s14, 0x400\n"
+        + "\ts_mov_b32 s15, 0x20000\n\ts_movk_i32 m0, 0xff8\n\ts_nop 0\n"
+        + "\tbuffer_load_dword v20, s[12:15], 0 offen lds\n"
+        + "\tv_bfrev_b32_e32 v21, 1\n\ts_brev_b32 m0, -2\n\ts_nop 0\n"
+        + "\tbuffer_load_dword v21, s[12:15], 0 offen lds\n"
+        + "\ts_waitcnt vmcnt(0)\n\ts_barrier\n"
+        + "\tv_and_b32_e32 v3, 1, v0\n\tv_lshlrev_b32_e32 v3, 2, v3\n"
+        + "\tds_read_b32 v2, v3 offset:0xff8\n"
+        + "\ts_waitcnt lgkmcnt(0)\n\tglobal_store_dword v20, v2, s[8:9]\n\ts_endpgm\n"
+    )
+    x = np.arange(256, dtype=np.uint32) * 3 + 1
+    got, _ = _run(text, [x, np.zeros(256, np.uint32), np.zeros(64, np.uint32)], lds=4096)
+    np.testing.assert_array_equal(got[2], x[np.arange(64) % 2])
+
+
 def test_buffer_integer_atomics_add_and_return_the_old_value():
     """`buffer_atomic_add` / `_umax` (sc0: returning, into vdata): each lane's word updated,
     the old value returned; a lane past num_records does nothing and returns 0."""

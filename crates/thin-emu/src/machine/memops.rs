@@ -1352,7 +1352,7 @@ fn load_lds(
     range: Option<(u64, [u64; MAX_W])>,
 ) -> Result<(), EmuError> {
     let wn = w.w;
-    let exec = w.exec;
+    let mut exec = w.exec;
     let pc = e.pc;
     if exec != 0 && w.m0 == POISON {
         return Err(fault(format!(
@@ -1363,29 +1363,37 @@ fn load_lds(
     }
     // The instruction's immediate offset moves the LDS address too (LLVM's
     // global/buffer load-to-LDS intrinsics: "imm offset (applied to both
-    // global and LDS address)").
-    let m0_base = u64::from(w.m0) + int_field(ins, "offset", 0) as u64;
+    // global and LDS address)"). M0 gives only its low 18 bits: "LDS_offset =
+    // 18-bit unsigned byte offset from M0[17:0]" (MUBUF, CDNA 4 ISA §9.1.9),
+    // "LDSoffset(M0[17:2] * 4)" (FLAT, §10).
+    let m0 = u64::from(w.m0)
+        & if ins.text.starts_with("buffer_") {
+            0x3_FFFF
+        } else {
+            0x3_FFFC
+        };
+    let m0_base = m0 + int_field(ins, "offset", 0) as u64;
+    let lds_stride: u64 = if n <= 4 { 4 } else { 16 };
+    let lds_written: u64 = if n <= 4 { 4 } else { u64::from(n) };
+    let lds_dwords = (lds_written / 4) as usize;
+    let lds_size = e.lds.size() as u64;
+    // A lane whose LDS destination is outside the workgroup's LDS is masked
+    // off: no read, no LDS write and no memory violation ("Memory Buffer to
+    // LDS does NOT return a memory violation if the LDS address is out of
+    // range, but masks off EXEC bits of threads that would go out of range",
+    // §3.11; "Set the active-mask to limit buffer reads to those threads that
+    // return data to a legal LDS location", §9.1.9.1). Code relies on it to
+    // skip a transfer: a masked load moves M0 out of range.
+    for l in active(exec, wn) {
+        if m0_base + (l as u64) * lds_stride + lds_written > lds_size {
+            exec &= !(1u64 << l);
+        }
+    }
     if exec != 0 && m0_base % 4 != 0 {
         return Err(fault(format!(
             "wave {} {}: LDS DMA m0 offset {m0_base:#x} is not 4-byte aligned",
             w.wid, ins.text
         )));
-    }
-    let lds_stride: u64 = if n <= 4 { 4 } else { 16 };
-    let lds_written: u64 = if n <= 4 { 4 } else { u64::from(n) };
-    let lds_dwords = (lds_written / 4) as usize;
-    let lds_size = e.lds.size() as u64;
-    for l in active(exec, wn) {
-        let dst = m0_base + (l as u64) * lds_stride;
-        if dst + lds_written > lds_size {
-            return Err(oob(format!(
-                "wave {} {}: LDS write out of range (max {}, LDS {})",
-                w.wid,
-                ins.text,
-                dst + lds_written,
-                lds_size
-            )));
-        }
     }
     let mut vals = vec![[0u32; MAX_W]; lds_dwords];
     let mut tags = vec![[[0 as Tag; 4]; MAX_W]; lds_dwords];
