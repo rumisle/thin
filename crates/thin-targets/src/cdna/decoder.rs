@@ -953,10 +953,14 @@ impl Cx<'_, '_> {
             return refuse(self, format!("literal 0x{l:x}: no literal in this operand"));
         }
         // A 64-bit operand's literal is 32 bits (CDNA4 6.2.1.1); inline f32
-        // constants are inline only for 32-bit operands.
+        // constants are inline only for 32-bit operands, and so are -16..-1
+        // as literals: on a 64-bit operand 0xffffffff is no -1 (the encoder
+        // writes that number as the literal).
         if l <= 64
-            || (-16..0).contains(&(l as i32))
-            || (width == 1 && (INLINE_FLOATS.iter().any(|x| x.to_bits() == l) || l == INV_2PI))
+            || (width == 1
+                && ((-16..0).contains(&(l as i32))
+                    || INLINE_FLOATS.iter().any(|x| x.to_bits() == l)
+                    || l == INV_2PI))
         {
             return refuse(self, format!("literal 0x{l:x}: thin writes it inline"));
         }

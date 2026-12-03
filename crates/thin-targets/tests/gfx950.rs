@@ -1423,6 +1423,17 @@ fn sixteen_bit_literals_match_llvm_mc_and_round_trip() {
 }
 
 #[test]
+fn a_64_bit_operand_literal_with_its_top_bit_set_round_trips() {
+    // 0xfffffff0..0xffffffff on a 64-bit operand are literals (zero-
+    // extended), not the inline -16..-1.
+    agree_with_llvm_mc(&[
+        "s_mov_b64 exec, 0xffffffff",
+        "s_and_b64 s[0:1], s[2:3], 0xfffffff0",
+        "s_mov_b64 exec, -1",
+    ]);
+}
+
+#[test]
 fn sdwa_matches_llvm_mc_and_round_trips() {
     agree_with_llvm_mc(&[
         "v_or_b32_sdwa v1, v2, v3 dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:BYTE_0 src1_sel:DWORD",

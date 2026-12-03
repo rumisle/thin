@@ -29,6 +29,8 @@ versioning; before 1.0 a breaking release raises the minor version.
   op_sel_hi[2] (bits that select nothing, which an assembler drops) decodes,
   prints the third bit and encodes back to its bytes (it was refused, which
   left such code unloaded and unchecked).
+- gfx942 and gfx950: a 64-bit operand's literal 0xfffffff0..0xffffffff
+  (zero-extended, so no inline -16..-1) decodes; it was refused.
 - The foreign-code hazard checker on gfx942 and gfx950 no longer asks a wait
   state between a VALU writing a VGPR and a `v_writelane_b32` into it (CDNA
   ISA Table 11 and LLVM name `v_readlane` src0 only); thin's own code keeps
