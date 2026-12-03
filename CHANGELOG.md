@@ -33,8 +33,9 @@ versioning; before 1.0 a breaking release raises the minor version.
   (zero-extended, so no inline -16..-1) decodes; it was refused.
 - The foreign-code hazard checker on gfx942 and gfx950 no longer asks a wait
   state between a VALU writing a VGPR and a `v_writelane_b32` into it (CDNA
-  ISA Table 11 and LLVM name `v_readlane` src0 only); thin's own code keeps
-  it.
+  ISA Table 11 and LLVM name `v_readlane` src0 only), nor between a VALU
+  writing an SGPR and an SMEM instruction reading it (Table 11 lists VMEM
+  reads; LLVM's SMRD hazard is SI's); thin's own code keeps both.
 - Emulator: a code object launch takes `None` for a null pointer and a
   `thin.emu.Buffer` of the code object's memory (or `(buffer, offset)`) as
   a pointer passed as is; the hunt driver copies such buffers for each run.

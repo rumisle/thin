@@ -1376,6 +1376,35 @@ fn a_valu_write_then_v_writelane_of_it_waits_in_thin_code_only() {
     );
 }
 
+const SMEM_AFTER_VALU_SGPR: [&str; 2] = [
+    "v_readfirstlane_b32 s1, v251",
+    "s_load_dword s42, s[0:1], 160",
+];
+
+#[test]
+fn a_valu_sgpr_write_then_smem_read_of_it_waits_in_thin_code_only() {
+    // CDNA Table 11 lists VMEM reads only; LLVM's SMRD hazard is SI's.
+    for target in ["gfx942", ARCH] {
+        assert_eq!(
+            placed(target, &SMEM_AFTER_VALU_SGPR),
+            [SMEM_AFTER_VALU_SGPR[0], "s_nop 4", SMEM_AFTER_VALU_SGPR[1]],
+            "{target}"
+        );
+    }
+    let foreign = thin_targets::hazards_foreign(ARCH).unwrap();
+    assert_eq!(states950(foreign, &SMEM_AFTER_VALU_SGPR), [0, 0]);
+    assert_eq!(
+        states950(
+            foreign,
+            &[
+                "v_readfirstlane_b32 s1, v251",
+                "global_load_dword v0, v1, s[0:1]"
+            ]
+        ),
+        [0, 5]
+    );
+}
+
 /// `lines` encode to llvm-mc's bytes, and those decode and re-encode to them.
 fn agree_with_llvm_mc(lines: &[&str]) {
     require("llvm-mc");

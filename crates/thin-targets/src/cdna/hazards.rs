@@ -520,9 +520,20 @@ fn build_cdna_rules(cdna4: bool, foreign: bool) -> Vec<Rule> {
             no_late,
         ),
         // 1b. VALU writing SGPR/VCC -> VMEM/SMEM reading SGPR (SADDR/SRSRC/SOFFSET): 5 wait states (S_NOP 4).
+        //     thin places it before SMEM too; CDNA Table 11 lists VMEM only and
+        //     LLVM's SMRD hazard is SI-only, which the foreign-code checker follows.
         dyn_rule(
             valu(),
-            side(&[Kind::Vmem, Kind::Smem], Flags::NONE, Flags::NONE, &[]),
+            side(
+                if foreign {
+                    &[Kind::Vmem]
+                } else {
+                    &[Kind::Vmem, Kind::Smem]
+                },
+                Flags::NONE,
+                Flags::NONE,
+                &[],
+            ),
             Dep::None,
             5,
             valu_sgpr_to_mem,
