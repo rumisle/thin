@@ -5,6 +5,15 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- A VMEM-to-LDS DMA's immediate offset moves the LDS address as well as the
+  memory address (CDNA3 / CDNA4 ISA: LDS_ADDR = LDSbase + M0 + inst_offset +
+  lane * size; LLVM's load-to-LDS intrinsics alike). Code generation now
+  sets M0 to the destination less the immediate (a constant destination
+  below it takes the immediate into the address register instead), so data
+  lands at the destination; it used to land `offset` bytes past it (the
+  gfx950 bf16 GEMM's B sub-tiles past the first: `offset:32/64/96`). The
+  LDS range check counts the immediate; the emulator writes LDS at
+  `M0 + offset + lane * size`.
 - Emulator: the precision lint (`launch(field={"mode": "precision"})`):
   located narrowings to 16- or 8-bit formats that re-enter arithmetic or
   an accumulator, 16-bit arithmetic, and f32 literals that stand for a

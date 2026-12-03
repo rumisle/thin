@@ -952,17 +952,24 @@ impl Ranges<'_> {
             self.offset(st, i, k, a, ds_reg, report)?;
         }
         if let (true, Some((_, reg))) = (vmem_lds, region) {
-            self.dma_lds(st, k, f.mem_bytes, reg, report)?;
+            let imm = match i.field_named("offset") {
+                Some(thin_ir::FieldValue::Int(v)) => *v,
+                _ => 0,
+            };
+            self.dma_lds(st, k, f.mem_bytes, imm, reg, report)?;
         }
         Ok(())
     }
 
-    /// An M0-addressed VMEM-to-LDS DMA's destination range inside its LDS region.
+    /// An M0-addressed VMEM-to-LDS DMA's destination range inside its LDS
+    /// region: from M0 plus the instruction's immediate offset (which moves
+    /// the LDS address as well as the memory address).
     fn dma_lds(
         &self,
         st: &State,
         k: usize,
         mem_bytes: u32,
+        imm: i128,
         reg: &thin_ir::Region,
         report: &mut Report,
     ) -> Result<(), Diag> {
@@ -996,7 +1003,7 @@ impl Ranges<'_> {
             None => i128::from(wave),
         };
         let stride = if mem_bytes > 4 { 16 } else { 4 };
-        let bytes = (iv.lo, iv.hi + stride * lanes);
+        let bytes = (iv.lo + imm, iv.hi + imm + stride * lanes);
         self.inside(k, report, bytes, iv, reg)
     }
 

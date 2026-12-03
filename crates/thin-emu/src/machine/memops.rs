@@ -1164,7 +1164,9 @@ fn load_tr_b128(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins) -> Result<(), EmuErro
 /// A VMEM-to-LDS DMA (`buffer_load_* ... lds` or `global_load_lds_*`):
 /// reads `n` (`1`, `2`, `4`, `12`, or `16`) bytes per active lane from
 /// global/buffer memory, zero- or sign-extends sub-dword values to 32 bits,
-/// writes them to `LDS[m0 + stride*lane ..]` with a 4-byte stride (16 bytes
+/// writes them to `LDS[m0 + offset + stride*lane ..]` (`offset` the
+/// instruction's immediate, which also offsets the memory address) with a
+/// 4-byte stride (16 bytes
 /// for `dwordx3`/`dwordx4`), and counts on `vmcnt`. A `dwordx3` transfer
 /// writes 3 dwords and leaves the 4th dword of its 16-byte slot untouched
 /// (CDNA 4 ISA manual §9.1.9).
@@ -1188,7 +1190,10 @@ fn load_lds(
         ))
             .with_kind(Kind::UninitializedRead));
     }
-    let m0_base = u64::from(w.m0);
+    // The instruction's immediate offset moves the LDS address too (LLVM's
+    // global/buffer load-to-LDS intrinsics: "imm offset (applied to both
+    // global and LDS address)").
+    let m0_base = u64::from(w.m0) + int_field(ins, "offset", 0) as u64;
     if exec != 0 && m0_base % 4 != 0 {
         return Err(fault(format!(
             "wave {} {}: LDS DMA m0 offset {m0_base:#x} is not 4-byte aligned",

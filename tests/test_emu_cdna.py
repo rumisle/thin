@@ -306,3 +306,27 @@ def test_vcc_hi_is_the_high_half_of_the_wave64_mask():
     want = np.full(64, 7, np.uint32)
     want[[0, 33]] = 9
     assert np.array_equal(got[0], want)
+
+
+def test_an_lds_dma_lands_at_m0_plus_its_offset():
+    """CDNA3/CDNA4 ISA: LDS_ADDR = LDSbase + M0 + inst_offset + lane * size, for
+    global (`global_load_lds_*`) and buffer (`buffer_load_* ... lds`) DMAs alike:
+    the immediate offset moves the LDS address as well as the memory address."""
+    text = (
+        LOAD2
+        + "\ts_mov_b32 m0, 0x100\n\ts_nop 0\n"
+        + "\tglobal_load_lds_dword v20, s[4:5] offset:16\n"
+        + "\ts_mov_b32 s12, s6\n\ts_and_b32 s13, s7, 0xffff\n\ts_movk_i32 s14, 0x400\n"
+        + "\ts_mov_b32 s15, 0x20000\n\ts_mov_b32 m0, 0x200\n\ts_nop 0\n"
+        + "\tbuffer_load_dword v20, s[12:15], 0 offen offset:32 lds\n"
+        + "\ts_waitcnt vmcnt(0)\n\ts_barrier\n"
+        + "\tds_read_b32 v2, v20 offset:0x110\n\tds_read_b32 v3, v20 offset:0x220\n"
+        + "\ts_waitcnt lgkmcnt(0)\n\tv_add_u32_e32 v2, v2, v3\n"
+        + "\tglobal_store_dword v20, v2, s[8:9]\n\ts_endpgm\n"
+    )
+    x = np.arange(256, dtype=np.uint32) * 3 + 1
+    y = np.arange(256, dtype=np.uint32) * 1000 + 7
+    got, _ = _run(text, [x, y, np.zeros(64, np.uint32)], lds=4096)
+    lane = np.arange(64)
+    # lane l: x[l + 16/4] at LDS 0x100 + 16 + 4l; y[l + 32/4] at 0x200 + 32 + 4l
+    assert np.array_equal(got[2], x[lane + 4] + y[lane + 8])

@@ -1320,9 +1320,10 @@ def test_gfx942_lds_dma_widths_m0_dedup_oob_and_predication() -> None:
 
                 # 1. Global DMA: u8, i8, u16, i16, b32 (with source-only `offset=`)
                 b.emit(O.global_load(tile + 0, lane, src_g, bytes=1, offset=4))
-                # Same constant LDS base (tile + 256) twice with different source offsets:
-                # second `s_mov_b32 m0` should be dropped by `Pass::DropM0`!
-                b.emit(O.global_load(tile + 256, lane, src_g, bytes=1, signed=True, offset=8))
+                # The same LDS destination (tile + 256) and offset twice: the immediate moves
+                # the LDS address too, so M0 = 256 - 16 both times and `Pass::DropM0` drops
+                # the second `s_mov_b32 m0`!
+                b.emit(O.global_load(tile + 256, lane, src_g, bytes=1, signed=True, offset=16))
                 b.emit(O.global_load(tile + 256, lane, src_g, bytes=1, signed=True, offset=16))
                 b.emit(O.global_load(tile + 512, V.u32(lane * 2), src_g, bytes=2, offset=32))
                 b.emit(
@@ -1363,9 +1364,9 @@ def test_gfx942_lds_dma_widths_m0_dedup_oob_and_predication() -> None:
             for ln in kern.asm.splitlines()
             if ln.startswith("\t") and not ln.strip().startswith((".", ";", "//"))
         ]
-        # Verify DropM0 deduplicated the second `s_mov_b32 m0, 0x100` (256)
-        m0_256 = [ln for ln in asm_lines if ln in ("s_mov_b32 m0, 256", "s_mov_b32 m0, 0x100")]
-        assert len(m0_256) == 1, f"expected DropM0 to keep one m0=256 write, got {m0_256}"
+        # Verify DropM0 deduplicated the second `s_mov_b32 m0, 0xf0` (256 - 16)
+        m0_240 = [ln for ln in asm_lines if ln in ("s_mov_b32 m0, 240", "s_mov_b32 m0, 0xf0")]
+        assert len(m0_240) == 1, f"expected DropM0 to keep one m0=240 write, got {m0_240}"
         # Every surviving `s_mov_b32 m0, ...` has >= 1 wait state (either `s_nop 0` or an
         # intervening instruction like `s_mov_b32 s0, ...`) before the next DMA instruction.
         for idx, ln in enumerate(asm_lines):
@@ -1409,6 +1410,49 @@ def test_gfx942_lds_dma_widths_m0_dedup_oob_and_predication() -> None:
         inb = raw_b[4100 : 4100 + 32].view(np.int8).astype(np.int32)
         expected_slot6 = np.concatenate([inb, np.zeros(32, dtype=np.int32)])
         np.testing.assert_array_equal(out[6].view(np.int32), expected_slot6)
+
+
+def test_gfx942_lds_dma_m0_is_the_destination_less_the_offset() -> None:
+    """A DMA's immediate offset moves the LDS address too (LDS_ADDR = M0 + offset +
+    lane * size): M0 is set to the destination less the offset, and the data lands at
+    the destination; a destination below the offset takes it into the address."""
+    import thin
+    from thin.target import targeting
+
+    with targeting("gfx942"):
+
+        def make():
+            from thin import KernelDef
+            from thin.dsl import Args, O, ptr
+
+            def body(b, k):
+                V = b.v  # noqa: N806
+                src, out = k.load()
+                tile = b.lds().region("tile", nbytes=1024, align=16)
+                lane = V.u32(k.tid, name="lane")
+                b.emit(O.global_load(tile + 512, V.u32(lane * 4), src, offset=48))
+                b.emit(O.global_load(tile + 0, V.u32(lane * 4), src, offset=64))
+                b.wait(tile, "landed")
+                for slot, at in enumerate((512, 0)):
+                    val = V.u32()
+                    b.emit(O.ds_read(val, tile + at + lane * 4))
+                    b.wait(val, "read")
+                    b.emit(O.global_store(V.u32((slot * 64 + lane) * 4), val, out))
+
+            return KernelDef(
+                "dma_m0_less_offset", Args(src=ptr, out=ptr), body, wgsize=64, max_grid=(1,)
+            )
+
+        kern = thin.compile(make)
+        lines = [ln.split(";")[0].split("//")[0].strip() for ln in kern.asm.splitlines()]
+        assert "s_mov_b32 m0, 0x1d0" in lines or "s_mov_b32 m0, 464" in lines  # 512 - 48
+        dma = [ln for ln in lines if ln.startswith("global_load_lds_dword")]
+        assert any(ln.endswith("offset:48") for ln in dma), dma
+        src = np.arange(256, dtype=np.uint32) * 7 + 3
+        out = np.zeros((2, 64), dtype=np.uint32)
+        kern.bind((1,), {"src": src, "out": out.reshape(-1)}).emulate()
+        np.testing.assert_array_equal(out[0], src[12 : 12 + 64])
+        np.testing.assert_array_equal(out[1], src[16 : 16 + 64])
 
 
 def test_gfx942_lds_dma_multiwave_safety_hazards_and_gemm_provenance() -> None:

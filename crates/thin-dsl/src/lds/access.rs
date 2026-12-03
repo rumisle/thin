@@ -63,10 +63,22 @@ pub fn access(
 
 /// The address register and the offset field.
 fn addr_reg(b: &mut Builder, mem: Mem, var: Option<Tree>, c: i128) -> Result<(Opd, i128)> {
+    addr_reg_folding(b, mem, var, c, false)
+}
+
+/// `addr_reg`; with `fold`, the whole constant goes into the address
+/// register (the offset field is 0).
+fn addr_reg_folding(
+    b: &mut Builder,
+    mem: Mem,
+    var: Option<Tree>,
+    c: i128,
+    fold: bool,
+) -> Result<(Opd, i128)> {
     // The offset field takes what the target's forms of the class take;
     // the rest goes into the address register.
     let range = b.t.offset_range(mem).unwrap_or(0..=0);
-    let (tree, field) = if !range.contains(&c) {
+    let (tree, field) = if fold && c != 0 || !range.contains(&c) {
         let t = match var {
             None => constant(Num::Int(c)),
             Some(v) => binop(Op::Add, v, constant(Num::Int(c)))?,
@@ -561,6 +573,14 @@ impl Dma {
     }
 }
 
+/// An instruction's immediate `offset` field (0 without one).
+fn imm_offset(i: &thin_ir::Instr) -> i128 {
+    match i.field_named("offset") {
+        Some(thin_ir::FieldValue::Int(v)) => *v,
+        _ => 0,
+    }
+}
+
 fn has_lane_value(t: &Tree) -> bool {
     value_of(t).is_some_and(|v| matches!(v.file, 'v' | 'a')) || t.args.iter().any(has_lane_value)
 }
@@ -603,13 +623,31 @@ impl Builder {
             }
             return Ok(None);
         }
-        self.emit_dma_m0(&lds_text, lds_var.clone(), m0_const, abl)?;
-        let mut i = match d.kind.clone() {
-            DmaKind::Global { base } => self.make_global_dma(&d, &lds_text, base)?,
+        // The instruction's immediate offset moves the LDS address as well as
+        // the memory address (CDNA3/CDNA4 ISA: LDS_ADDR = LDSbase + M0 +
+        // inst_offset + lane * size): M0 takes the destination less it. A
+        // constant destination below the immediate takes the immediate into
+        // the address register instead.
+        let build = |b: &mut Builder, fold: bool| match d.kind.clone() {
+            DmaKind::Global { base } => b.make_global_dma(&d, &lds_text, base, fold),
             DmaKind::Buffer { desc, soffset } => {
-                self.make_buffer_dma(&d, &lds_text, desc, soffset)?
+                b.make_buffer_dma(&d, &lds_text, desc, soffset, fold)
             }
         };
+        let mut i = build(self, false)?;
+        let mut imm = imm_offset(&i);
+        if lds_var.is_none() && m0_const < imm {
+            i = build(self, true)?;
+            imm = imm_offset(&i);
+            if m0_const < imm {
+                return mem(format!(
+                    "{lds_text}: LDS DMA destination offset {m0_const} is below the instruction's \
+                     immediate offset {imm}, which moves the LDS address too: put the offset in \
+                     the address register"
+                ));
+            }
+        }
+        self.emit_dma_m0(&lds_text, lds_var.clone(), m0_const - imm, abl)?;
         let what = format!("{} {lds_text}", i.form().op);
         i = i.with_attr(Attr::LdsAccess(access_object(
             self,
@@ -692,7 +730,13 @@ impl Builder {
         Ok(())
     }
 
-    fn make_global_dma(&mut self, d: &Dma, lds_text: &str, base: Val) -> Result<thin_ir::Instr> {
+    fn make_global_dma(
+        &mut self,
+        d: &Dma,
+        lds_text: &str,
+        base: Val,
+        fold: bool,
+    ) -> Result<thin_ir::Instr> {
         let pointer = matches!(&d.addr, Val::Reg(r) if r.file == 's' && r.n == 2);
         let do_split = matches!(d.addr, Val::Tree(_))
             || pointer && matches!(base, Val::None)
@@ -726,7 +770,7 @@ impl Builder {
                 o => sum(vec![addr, off_of(o).unwrap_or(Off::Int(0))]),
             };
             let (var, c) = split(&off);
-            let (reg, c) = addr_reg(self, Mem::Global, var, c)?;
+            let (reg, c) = addr_reg_folding(self, Mem::Global, var, c, fold)?;
             let src_comment = self.split_comment(label.as_deref(), &off, &d.opts.comment);
             let comment = format!("{lds_text} <- {src_comment}");
             let mut fields = Vec::new();
@@ -741,11 +785,18 @@ impl Builder {
             };
             return self.make(&d.op_name, vec![reg.arg(), Arg::Reg(ptr, 0)], fields, notes);
         }
+        let saddr_off = matches!(base, Val::None);
         let saddr = match base {
             Val::None => Arg::Str("off".into()),
             b => b.arg(),
         };
+        let mut addr = d.addr.clone();
         let mut fields = match &d.offset {
+            // With an SGPR base the VGPR is a 32-bit offset: the immediate goes into it.
+            Val::Int(v) if fold && *v != 0 && !saddr_off && matches!(addr, Val::Reg(_)) => {
+                addr = self.folded_reg(&addr, *v)?;
+                Vec::new()
+            }
             Val::Int(0) | Val::None => Vec::new(),
             Val::Int(v) => vec![("offset".to_owned(), FArg::Int(*v))],
             _ => Vec::new(),
@@ -761,7 +812,31 @@ impl Builder {
             tag: d.opts.tag.clone(),
             ..Notes::default()
         };
-        self.make(&d.op_name, vec![d.addr.arg(), saddr], fields, notes)
+        self.make(&d.op_name, vec![addr.arg(), saddr], fields, notes)
+    }
+
+    /// A fresh VGPR holding `addr + c` (a DMA's immediate taken into its
+    /// address register).
+    fn folded_reg(&mut self, addr: &Val, c: i128) -> Result<Val> {
+        let m = Make {
+            n: Some(1),
+            n_repr: "1".into(),
+            name: Some("adr".into()),
+            where_: self.where_text.clone(),
+            ..Make::default()
+        };
+        let r = self.make_value('v', Ty::U32, m)?;
+        let i = self.make_plain(
+            "v.add.u32",
+            vec![
+                Arg::Reg(r.reg(), 0),
+                Arg::Str(format!("0x{c:x}")),
+                addr.arg(),
+            ],
+            "adr = address + DMA offset",
+        )?;
+        self.emit(i, &[])?;
+        Ok(Val::Reg(r.reg()))
     }
 
     fn make_buffer_dma(
@@ -770,6 +845,7 @@ impl Builder {
         lds_text: &str,
         desc: Val,
         soffset: Val,
+        fold: bool,
     ) -> Result<thin_ir::Instr> {
         let (voff, opts) = if matches!(d.addr, Val::Tree(_) | Val::Int(_)) {
             let addr = off_of(&d.addr).expect("a buffer offset");
@@ -778,7 +854,7 @@ impl Builder {
                 o => sum(vec![addr, off_of(o).unwrap_or(Off::Int(0))]),
             };
             let (var, c) = split(&off);
-            let (reg, c) = addr_reg(self, Mem::Buffer, var, c)?;
+            let (reg, c) = addr_reg_folding(self, Mem::Buffer, var, c, fold)?;
             let reg = match reg {
                 Opd::Reg(v, _) => v.reg(),
                 _ => unreachable!("a register"),
@@ -796,11 +872,25 @@ impl Builder {
             } else {
                 format!("{lds_text}: {}", d.opts.comment)
             };
-            let opts = Opts {
-                comment,
-                ..d.opts.clone()
-            };
-            (d.addr.clone(), opts)
+            match &d.opts.offset {
+                // An offset-enabled VGPR: the immediate goes into it.
+                Val::Int(v) if fold && *v != 0 && matches!(d.addr, Val::Reg(_)) => {
+                    let reg = self.folded_reg(&d.addr, *v)?;
+                    let opts = Opts {
+                        comment,
+                        offset: Val::Int(0),
+                        ..d.opts.clone()
+                    };
+                    (reg, opts)
+                }
+                _ => {
+                    let opts = Opts {
+                        comment,
+                        ..d.opts.clone()
+                    };
+                    (d.addr.clone(), opts)
+                }
+            }
         };
         let c = crate::maker::Ctx {
             t: self.t,

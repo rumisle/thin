@@ -979,7 +979,8 @@ def test_gfx950_transpose_lds_reads_feed_mfma_across_all_4_widths():
             "\tv_lshlrev_b32 v2, 4, v0",  # 16 * lane
         ]
         for step in range(n_dma):
-            lines.append(f"\ts_mov_b32 m0, {step * 1024}")
+            # The immediate offset moves the LDS address too: M0 0 lands step * 1024.
+            lines.append("\ts_mov_b32 m0, 0")
             lines.append(f"\tglobal_load_lds_dwordx4 v2, s[4:5] offset:{step * 1024}")
         lines.extend(
             [
