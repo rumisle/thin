@@ -87,6 +87,10 @@ versioning; before 1.0 a breaking release raises the minor version.
   op_sel_hi[2] (bits that select nothing, which an assembler drops) decodes,
   prints the third bit and encodes back to its bytes (it was refused, which
   left such code unloaded and unchecked).
+- Emulator, gfx942 and gfx950: buffer integer atomics (`buffer_atomic_{add,sub,and,or,xor,
+  smin,smax,umin,umax,swap}`, returning by the hint; a lane past num_records
+  does nothing and returns 0), and the global ones' `sub`, `and`, `xor`,
+  `smin`, `smax`.
 - Emulator, gfx942 and gfx950: `s_sext_i32_i8`, `s_pack_{ll,lh,hh}_b32_b16`,
   `v_ffbl_b32`, `v_ffbh_u32` run, and SDWA compares of 16-bit integers
   (`v_cmp_*_{i16,u16}_sdwa`).

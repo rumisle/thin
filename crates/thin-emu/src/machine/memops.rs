@@ -938,6 +938,9 @@ pub fn vmem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bo
         ["buffer", "atomic", "pk", "add", "bf16"] => buffer_float_add(e, w, ins, FloatAdd::PkBf16)?,
         ["buffer", "atomic", "pk", "add", "f16"] => buffer_float_add(e, w, ins, FloatAdd::PkF16)?,
         ["buffer", "atomic", "add", "f32"] => buffer_float_add(e, w, ins, FloatAdd::F32)?,
+        ["buffer", "atomic", rest @ ..] if !rest.iter().any(|p| p.starts_with('f')) => {
+            atomic_of(e, w, ins, &rest.join("."), true)?;
+        }
         // A write-back reaches the L2 from the rule's code; it counts as
         // a store where the rule says so. An invalidate likewise, as a
         // load; global_wbinv is the two.
@@ -1530,6 +1533,21 @@ fn store_from(
 
 #[allow(clippy::too_many_lines)]
 fn atomic(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, op: &str) -> Result<(), EmuError> {
+    atomic_of(e, w, ins, op, false)
+}
+
+/// An integer (or f32 add) atomic: a global one, or with `buffer` a buffer
+/// one (`vdata, vaddr, srsrc, soffset`: the data and the returned value in
+/// vdata, returning by the target's hint; a lane past `num_records` does
+/// nothing and returns 0).
+#[allow(clippy::too_many_lines)]
+fn atomic_of(
+    e: &mut Exec<'_>,
+    w: &mut Wave,
+    ins: &Ins,
+    op: &str,
+    buffer: bool,
+) -> Result<(), EmuError> {
     let wn = w.w;
     let exec = w.exec;
     let ops = &ins.operands;
@@ -1538,33 +1556,51 @@ fn atomic(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, op: &str) -> Result<(), Emu
         || op.ends_with("i64")
         || op.ends_with("f64")
         || op.ends_with("x2");
-    let returning_form = ops.len() >= 4;
-    let returns = returning_form && e.facts.scope.returns.is_none_or(|f| ins.field(f).is_some());
+    let returning_form = if buffer {
+        e.facts.atomic_returns(ins) == Some(true)
+    } else {
+        ops.len() >= 4
+    };
+    let returns =
+        returning_form && (buffer || e.facts.scope.returns.is_none_or(|f| ins.field(f).is_some()));
     if wide && returning_form {
         return Err(limit(format!(
             "{}: only the non-returning form is modelled",
             ins.text
         )));
     }
-    let (vaddr, data, saddr) = if returning_form {
-        (&ops[1], &ops[2], ops.get(3))
-    } else {
-        (&ops[0], &ops[1], ops.get(2))
-    };
-    let addrs = global_addrs(w, ins, vaddr, saddr)?;
     let n: u64 = if wide { 8 } else { 4 };
+    let mut lanes = vec![None; wn];
+    let data = if buffer {
+        let (base, num, offs) = buffer_addrs(w, ins, &ops[1], &ops[2], ops.get(3))?;
+        for l in active(exec, wn) {
+            if offs[l] + n <= num {
+                lanes[l] = Some(e.mem.access(base.wrapping_add(offs[l]), n, true)?);
+            }
+        }
+        &ops[0]
+    } else {
+        let (vaddr, data, saddr) = if returning_form {
+            (&ops[1], &ops[2], ops.get(3))
+        } else {
+            (&ops[0], &ops[1], ops.get(2))
+        };
+        let addrs = global_addrs(w, ins, vaddr, saddr)?;
+        for l in active(exec, wn) {
+            if wide && addrs[l] % 8 != 0 {
+                return Err(fault(format!(
+                    "{}: lane {l}'s address {:#x} is not 8-aligned",
+                    ins.text, addrs[l]
+                )));
+            }
+            lanes[l] = Some(e.mem.access(addrs[l], n, true)?);
+        }
+        data
+    };
     let x = w.vread(data, 0)?;
     let x2 = if wide { Some(w.vread(data, 1)?) } else { None };
-    let mut lanes = vec![None; wn];
-    for l in active(exec, wn) {
-        if wide && addrs[l] % 8 != 0 {
-            return Err(fault(format!(
-                "{}: lane {l}'s address {:#x} is not 8-aligned",
-                ins.text, addrs[l]
-            )));
-        }
-        lanes[l] = Some(e.mem.access(addrs[l], n, true)?);
-    }
+    // the lanes that touch memory (a buffer lane past num_records does not)
+    let live: Vec<usize> = active(exec, wn).filter(|l| lanes[*l].is_some()).collect();
     let bufs = bufs_of(&lanes);
     e.check_ipc(ins, &bufs, None)?;
     let kind = op.split('.').next().unwrap_or("");
@@ -1574,7 +1610,9 @@ fn atomic(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, op: &str) -> Result<(), Emu
     let mut checked = std::collections::BTreeSet::new();
     if float {
         for &b in &bufs {
-            let lane_ids: Vec<usize> = active(exec, wn)
+            let lane_ids: Vec<usize> = live
+                .iter()
+                .copied()
                 .filter(|l| lanes[*l].is_some_and(|x| x.0 == b))
                 .collect();
             let name = e.mem.bufs[b].name.clone();
@@ -1602,7 +1640,7 @@ fn atomic(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, op: &str) -> Result<(), Emu
     let mut new_tags: Option<Vec<(usize, u64, Lane)>> = None;
     if float {
         let rec = |t: Tag| t < -1;
-        let any = active(exec, wn).any(|l| {
+        let any = live.iter().copied().any(|l| {
             let (b, o) = lanes[l].unwrap_or((0, 0));
             !checked.contains(&b)
                 && (x.tag(l).iter().any(|t| rec(*t))
@@ -1610,7 +1648,7 @@ fn atomic(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, op: &str) -> Result<(), Emu
         });
         if any {
             let mut words: Vec<(usize, u64)> = Vec::new();
-            for l in active(exec, wn) {
+            for l in live.iter().copied() {
                 let word = lanes[l].unwrap_or((0, 0));
                 if words.contains(&word) {
                     return Err(limit(format!(
@@ -1621,7 +1659,7 @@ fn atomic(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, op: &str) -> Result<(), Emu
                 words.push(word);
             }
             let mut out = Vec::new();
-            for l in active(exec, wn) {
+            for l in live.iter().copied() {
                 let (b, o) = lanes[l].unwrap_or((0, 0));
                 if checked.contains(&b) {
                     continue;
@@ -1675,7 +1713,7 @@ fn atomic(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, op: &str) -> Result<(), Emu
     // old value's tags returned
     let ordered = e.atomic_hook.as_ref().is_some_and(|h| h.in_order());
     let mut old_tags: Vec<Lane> = vec![[0; 4]; if ordered { wn } else { 0 }];
-    for l in active(exec, wn) {
+    for l in live.iter().copied() {
         let (b, o) = lanes[l].unwrap_or((0, 0));
         let buf = &mut e.mem.bufs[b];
         let o = o as usize;
@@ -1703,9 +1741,14 @@ fn atomic(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, op: &str) -> Result<(), Emu
             let d = x.v[l];
             let new = match op {
                 "add" | "add.u32" => cur.wrapping_add(d),
+                "sub" | "sub.u32" => cur.wrapping_sub(d),
                 "or" | "or.b32" => cur | d,
-                "umin" | "min.u32" => cur.min(d),
-                "umax" | "max.u32" => cur.max(d),
+                "and" | "and.b32" => cur & d,
+                "xor" | "xor.b32" => cur ^ d,
+                "umin" | "min.u32" | "umin.u32" => cur.min(d),
+                "umax" | "max.u32" | "umax.u32" => cur.max(d),
+                "smin" | "min.i32" | "smin.i32" => (cur as i32).min(d as i32) as u32,
+                "smax" | "max.i32" | "smax.i32" => (cur as i32).max(d as i32) as u32,
                 "swap" | "swap.b32" => d,
                 // A NaN by `nan32`, the data first (measured on gfx1201).
                 "add.f32" => nan32(f32_of(cur) + f32_of(d), &[d, cur]),

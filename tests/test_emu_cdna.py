@@ -330,3 +330,23 @@ def test_an_lds_dma_lands_at_m0_plus_its_offset():
     lane = np.arange(64)
     # lane l: x[l + 16/4] at LDS 0x100 + 16 + 4l; y[l + 32/4] at 0x200 + 32 + 4l
     assert np.array_equal(got[2], x[lane + 4] + y[lane + 8])
+
+
+def test_buffer_integer_atomics_add_and_return_the_old_value():
+    """`buffer_atomic_add` / `_umax` (sc0: returning, into vdata): each lane's word updated,
+    the old value returned; a lane past num_records does nothing and returns 0."""
+    text = (
+        LOAD2
+        + "\ts_mov_b32 s12, s4\n\ts_and_b32 s13, s5, 0xffff\n\ts_movk_i32 s14, 0xf0\n"
+        + "\ts_mov_b32 s15, 0x20000\n"
+        + "\tv_mov_b32 v2, v19\n\tbuffer_atomic_add v2, v20, s[12:15], 0 offen sc0\n"
+        + "\tv_mov_b32 v3, 5\n\tbuffer_atomic_umax v3, v20, s[12:15], 0 offen\n"
+        + "\ts_waitcnt vmcnt(0)\n\tglobal_store_dword v20, v2, s[8:9]\n\ts_endpgm\n"
+    )
+    x = np.arange(64, dtype=np.uint32) * 3
+    y = np.full(64, 2, np.uint32)
+    got, _ = _run(text, [x, y, np.zeros(64, np.uint32)])
+    lane = np.arange(64)
+    inside = lane * 4 + 4 <= 0xF0
+    np.testing.assert_array_equal(got[2], np.where(inside, x, 0))  # the old values
+    np.testing.assert_array_equal(got[0], np.where(inside, np.maximum(x + 2, 5), x))
