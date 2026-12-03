@@ -620,6 +620,11 @@ pub fn load_listed(
         .ok_or_else(|| LoadError(format!("{}: no metadata entry", k.name)))?;
     let cdna = target.file('a').is_some();
     let mut notes = Vec::new();
+    let kd_name = format!("{}.kd", k.name);
+    if let Some(kd) = o.symbols.iter().find(|s| s.name == kd_name) {
+        let offset = i64::from_le_bytes(desc[16..24].try_into().expect("8 bytes"));
+        check_entry(kd.value, offset, k.addr, &k.name)?;
+    }
     check_descriptor(&desc, cdna, target.hooks().float_mode(), &mut notes)?;
     for key in keys(&meta) {
         if !KERNEL_KEYS.contains(&key) {
@@ -900,6 +905,32 @@ fn resources(target: &Target, d: &[u8; 64], meta: &Value) -> Result<Resources, L
     })
 }
 
+/// The descriptor's entry, its address plus `kernel_code_entry_byte_offset`,
+/// is the kernel's code: the address of its function symbol, 256-byte aligned
+/// (AMDHSA: the kernel code entry is 256-byte aligned). Checked before the
+/// descriptor's modes so that a malformed entry is the refusal reported.
+fn check_entry(kd: u64, offset: i64, code: u64, name: &str) -> Result<(), LoadError> {
+    let entry = kd.wrapping_add_signed(offset);
+    if entry != code {
+        let (dir, by) = if entry > code {
+            ("past", entry - code)
+        } else {
+            ("before", code - entry)
+        };
+        return refuse(format!(
+            "{name}: the descriptor's entry {entry:#x} (the descriptor at {kd:#x} plus its \
+             kernel_code_entry_byte_offset {offset:#x}) is not the kernel's code at {code:#x}: \
+             the GPU would start {by} bytes {dir} it"
+        ));
+    }
+    if entry % 256 != 0 {
+        return refuse(format!(
+            "{name}: the kernel's entry {entry:#x} is not 256-byte aligned (AMDHSA requires it)"
+        ));
+    }
+    Ok(())
+}
+
 fn entry_state(d: &[u8; 64], iface: &crate::interface::Interface) -> Result<EntryState, LoadError> {
     let user: Vec<(u32, UserValue)> = iface
         .user_sgprs
@@ -1100,4 +1131,23 @@ fn image(img: &[u8], o: &Object) -> Result<Image, LoadError> {
         fixups,
         globals,
     })
+}
+
+#[cfg(test)]
+mod entry_tests {
+    use super::check_entry;
+
+    /// The entry is the kernel's code, 256-byte aligned; anything else is
+    /// refused, saying where the GPU would start.
+    #[test]
+    fn the_descriptor_entry_must_be_the_kernels_code() {
+        assert!(check_entry(0x1e80, 0x1080, 0x2f00, "k").is_ok());
+        let e = check_entry(0x1e80, 0x1100, 0x2f00, "k").unwrap_err().0;
+        assert!(e.contains("entry 0x2f80"), "{e}");
+        assert!(e.contains("128 bytes past it"), "{e}");
+        let e = check_entry(0x2000, -0x100, 0x1f80, "k").unwrap_err().0;
+        assert!(e.contains("128 bytes before it"), "{e}");
+        let e = check_entry(0x1000, 0x40, 0x1040, "k").unwrap_err().0;
+        assert!(e.contains("not 256-byte aligned"), "{e}");
+    }
 }

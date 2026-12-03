@@ -84,6 +84,11 @@ pub struct Reports {
     pub spoll: BTreeMap<(usize, u64), (u64, Pollers)>,
     /// The non-fatal findings, in the order found.
     pub findings: Vec<crate::Finding>,
+    /// The fatal findings a continuing launch went past (`keep_going`), one
+    /// per (kind, instruction), in the order found.
+    pub continued: Vec<crate::Finding>,
+    /// Their executions, by (kind, instruction).
+    pub continued_counts: BTreeMap<(crate::Kind, usize), u64>,
     /// An illegal dual issue ran as if legal (`vopd_run`): the results are
     /// not the hardware's.
     pub tainted: bool,

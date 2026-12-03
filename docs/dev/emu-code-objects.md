@@ -480,6 +480,44 @@ set `kind` and `detail`; the step loop fills `site` once.
 workgroup (x, y, z), wave, lanes. `detail`: address, buffer or segment
 (name, index, offset), bytes, and for races the other party.
 
+### Continuing past fatal findings
+
+A fatal finding stops the launch, so the first one hides any after it in the
+same kernel. `launch(checks={"fatal": "continue"})` goes past the fatal
+findings whose effect is undefined state (`missing_wait`, `out_of_bounds`,
+`uninitialized_read`, `lds_race`, `global_race`): each is recorded once per
+(kind, instruction) in `Run.continued` (executions in
+`reports["continued_counts"]`, at most 1000 distinct), the run is `tainted`,
+and what the finding leaves undefined is poisoned rather than guessed:
+
+- a register touched while a load into it is in flight: the load lands then
+  (a legal timing) and the overlapping registers become `POISON` before the
+  instruction, and also after it where it writes them (the load may land
+  after the write);
+- a raced LDS read: its result is `POISON`; a raced LDS write: its bytes take
+  the poison pattern (`POISON`'s bytes, byte `j` being byte `j % 4`);
+- any other such instruction is skipped: its destination registers become
+  `POISON` and its store is not done.
+
+Deadlocks, limits and what the emulator does not model still stop the run.
+`{"fatal": "assume"}` records the same findings but assumes the program right
+where it can (the in-flight load lands as if waited for, a raced LDS access goes
+ahead unpoisoned; a skipped instruction's destination is still `POISON`): poison
+is sound but cascades, an address built from it making every later access out of
+bounds, and "assume" shows the findings independent of the first one.
+Poison then shows downstream: an address built from it is out of bounds, a
+value read from it is a NaN in f32, bf16 and f16.
+
+Fresh memory can be poisoned the same way, so that a kernel reading bytes no
+one wrote shows it in its results: `launch(fresh="poison")` for the buffers
+passed by their size, `Memory.alloc(fill="poison")`, and `thin.emu.poisoned(shape,
+dtype)` for host arrays (outputs, scratch). Tests: `tests/test_emu_continue.py`.
+
+The kernel's entry is checked at load before anything else in the descriptor:
+the descriptor's address plus its `kernel_code_entry_byte_offset` must be the
+kernel's function symbol, 256-byte aligned; otherwise the load is refused,
+naming where the GPU would start.
+
 ## 9. Static checks on loaded code
 
 ### 9.1 Hazards

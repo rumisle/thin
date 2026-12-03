@@ -11,7 +11,7 @@ import json
 from dataclasses import dataclass, field
 
 from thin import _native
-from thin.emu.memory import LDS, POISON, Buffer, Memory
+from thin.emu.memory import LDS, POISON, Buffer, Memory, poisoned
 from thin.emu.numbers import LANES
 
 __all__ = [
@@ -46,6 +46,7 @@ __all__ = [
     "load_program",
     "parse_line",
     "parse_text",
+    "poisoned",
     "read_program",
     "undefined_claims",
     "uniform_claims",

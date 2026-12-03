@@ -97,6 +97,17 @@ pub struct Machine {
     pub hazard_watch: Option<Vec<bool>>,
     /// Report same-address lanes of one store writing different values.
     pub same_address_report: bool,
+    /// Continue past fatal findings of the kernel's ([`recoverable`]): each
+    /// is recorded in `Reports.continued` and what it leaves undefined is
+    /// poisoned (registers POISON, LDS bytes the POISON pattern), instead of
+    /// the run stopping at it.
+    pub keep_going: bool,
+    /// With `keep_going`: poison what a finding leaves undefined (the
+    /// default); off, a missing wait's load lands and a raced LDS access
+    /// goes ahead as if the program were right there ("assume"), so that the
+    /// findings left are those independent of it. A skipped instruction's
+    /// destination is poisoned either way.
+    pub keep_going_poison: bool,
     /// The float atomics' hook (none: no cost).
     pub atomic_hook: Option<Box<dyn super::AtomicHook>>,
     /// The descriptor asks for CU mode (a workgroup on one CU).
@@ -213,6 +224,8 @@ impl Machine {
             hazard_window: 0,
             hazard_watch: None,
             same_address_report: false,
+            keep_going: false,
+            keep_going_poison: true,
             atomic_hook: None,
             cu_mode: false,
             field: None,
@@ -452,12 +465,72 @@ impl Machine {
         wg: &mut WgState,
     ) -> Result<Yield, EmuError> {
         let pc = w.pc;
-        self.step_at(w, mem, tables, lds, wg).map_err(|mut err| {
+        let issued = w.nins;
+        lds.soft = self.keep_going;
+        match self.step_at(w, mem, tables, lds, wg) {
+            Ok(y) => Ok(y),
+            Err(mut err) => {
+                if err.site.is_none() {
+                    err.site = self.site(w, pc).map(Box::new);
+                }
+                // Only an instruction that issued (pc moved on) is skipped.
+                if !(self.keep_going && w.nins > issued && recoverable(&err)) {
+                    return Err(err);
+                }
+                self.continued(err);
+                self.soft_lds(w, lds, pc);
+                // Skipped: what it would have written is undefined; a store
+                // does not happen.
+                let ins = &self.program.ins[pc];
+                if let Some((f, a, n)) = dest_of(&self.facts, ins) {
+                    w.poison(&f, a, n);
+                }
+                Ok(Yield::Go)
+            }
+        }
+    }
+
+    /// Records a fatal finding a continuing launch went past: once per
+    /// (kind, instruction), the repeats counted; at most
+    /// [`CONTINUED_MAX`] distinct ones are kept.
+    fn continued(&mut self, err: EmuError) {
+        let Some(f) = err.finding() else { return };
+        let key = (f.kind, f.site.as_ref().map_or(usize::MAX, |s| s.index));
+        let r = &mut self.reports;
+        let n = r.continued_counts.entry(key).or_insert(0);
+        *n += 1;
+        if *n == 1 && r.continued.len() < CONTINUED_MAX {
+            r.continued.push(f);
+        }
+        r.tainted = true;
+    }
+
+    /// The LDS races kept in soft mode during the instruction at `pc`:
+    /// recorded; a raced write's bytes become the POISON pattern, a raced
+    /// read's result POISON.
+    fn soft_lds(&mut self, w: &mut Wave, lds: &mut Lds, pc: usize) {
+        if lds.soft_hits.is_empty() {
+            return;
+        }
+        let poison = POISON.to_le_bytes();
+        for (mut err, bytes, write) in std::mem::take(&mut lds.soft_hits) {
             if err.site.is_none() {
                 err.site = self.site(w, pc).map(Box::new);
             }
-            err
-        })
+            self.continued(err);
+            if !self.keep_going_poison {
+                continue;
+            }
+            if write {
+                for j in bytes {
+                    if let Some(b) = lds.data.get_mut(j as usize) {
+                        *b = poison[j as usize % 4];
+                    }
+                }
+            } else if let Some((f, a, n)) = dest_of(&self.facts, &self.program.ins[pc]) {
+                w.poison(&f, a, n);
+            }
+        }
     }
 
     /// The dynamic hazard check: `pc` joins the wave's window of recent
@@ -658,12 +731,39 @@ impl Machine {
         }
         // a register a pending load writes is touched by no other
         // instruction (the waits excepted); a landing op's write is kept.
+        let mut overwritten: Vec<(char, u32, u32, bool)> = Vec::new();
+        let in_flight = {
+            let ins = &self.program.ins[pc];
+            let ordered = super::pending::in_order(&self.facts, ins);
+            if ins.canon.starts_with("s.wait") {
+                None
+            } else {
+                super::pending::check(w, ins, ordered)
+                    .map_err(|err| wrap(err, w.wid, pc, ins))
+                    .err()
+                    .map(|e| (e, ordered))
+            }
+        };
+        if let Some((mut err, ordered)) = in_flight {
+            if !self.keep_going {
+                return Err(err);
+            }
+            // The loads land now; what the instruction reads of them is
+            // undefined, and so is what it writes over them (the load may
+            // land after it).
+            err.site = self.site(w, pc).map(Box::new);
+            self.continued(err);
+            let hits = super::pending::force(w, &self.program.ins[pc], ordered);
+            if self.keep_going_poison {
+                for &(f, a, n, _) in &hits {
+                    w.poison(&f.to_string(), a, n);
+                }
+                overwritten = hits.into_iter().filter(|h| h.3).collect();
+            }
+        }
         let landing = {
             let ins = &self.program.ins[pc];
             let ordered = super::pending::in_order(&self.facts, ins);
-            if !ins.canon.starts_with("s.wait") {
-                super::pending::check(w, ins, ordered).map_err(|err| wrap(err, w.wid, pc, ins))?;
-            }
             super::pending::landing(&self.facts, ins).map(|(c, unordered, dest)| {
                 let seq = w.seq.get(c).copied().unwrap_or(0);
                 (super::pending::before(w, dest), c, seq, unordered, ordered)
@@ -680,6 +780,10 @@ impl Machine {
             self.step_field(w, mem, tables, lds, wg, pc, position)
         };
         let taken = taken?;
+        for (f, a, n, _) in overwritten {
+            w.poison(&f.to_string(), a, n);
+        }
+        self.soft_lds(w, lds, pc);
         let ins = &self.program.ins[pc];
         if let Some((before, c, seq, unordered, ordered)) = landing {
             // A transposing load fills lanes from others' data: all of them.
@@ -1090,6 +1194,48 @@ fn unify(program: &mut crate::Program, accum: u32) {
 }
 
 /// Wrap a native execution error with instruction context.
+/// The most distinct fatal findings a continuing launch keeps.
+pub const CONTINUED_MAX: usize = 1000;
+
+/// Whether a continuing launch goes past this error: a fault of the
+/// kernel's whose effect is undefined state (a missing wait, an access out
+/// of bounds, an uninitialized address, a race), not a deadlock, a limit or
+/// something the emulator does not model.
+pub fn recoverable(err: &EmuError) -> bool {
+    matches!(
+        err.category(),
+        Some(
+            crate::Kind::MissingWait
+                | crate::Kind::OutOfBounds
+                | crate::Kind::UninitializedRead
+                | crate::Kind::LdsRace
+                | crate::Kind::GlobalRace
+        )
+    )
+}
+
+/// The registers an instruction writes through its first operand, if it
+/// writes any there: not a store, a non-returning atomic, a branch, a wait.
+fn dest_of(facts: &Facts, ins: &Ins) -> Option<(String, u32, u32)> {
+    let c = ins.canon.as_str();
+    let no_dest = matches!(ins.kind.as_str(), "branch" | "wait" | "nop")
+        || c.contains(".store")
+        || c.contains(".write")
+        || (c.contains(".atomic") && facts.atomic_returns(ins) != Some(true))
+        || (ins.kind == "ds"
+            && !(c.starts_with("ds.load")
+                || c.contains(".rtn")
+                || c.contains("permute")
+                || c.contains("swizzle")));
+    if no_dest {
+        return None;
+    }
+    match &ins.operands.first()?.base {
+        Base::Reg(f, a, n) if f == "v" || f == "s" || f == "a" => Some((f.clone(), *a, *n)),
+        _ => None,
+    }
+}
+
 fn wrap(err: EmuError, wid: usize, pc: usize, ins: &Ins) -> EmuError {
     if err.message.contains(&ins.text) {
         return err;

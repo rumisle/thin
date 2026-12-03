@@ -14,6 +14,8 @@ __all__ = [
     "TAG_SHIFT",
     "Buffer",
     "Memory",
+    "filled",
+    "poisoned",
     "tag_buf",
     "tag_make",
     "tag_off",
@@ -22,7 +24,9 @@ __all__ = [
 TAG_SHIFT = 40
 """The shift of a memory tag's buffer field."""
 POISON = 0x7FC17FC1
-"""Every register's value at dispatch."""
+"""Every register's value at dispatch (an f32 NaN, a bf16 NaN in both halves);
+its little-endian bytes repeated are the poison pattern (``poisoned``,
+``Memory.alloc(fill="poison")``)."""
 POISON64 = POISON | POISON << 32
 """POISON in both dwords."""
 PENDING = -2
@@ -132,6 +136,32 @@ class _Flight:
         self.mem._native.end_launch(rank)
 
 
+def _pattern(n: int) -> np.ndarray:
+    """``n`` bytes of the poison pattern, byte ``j`` being POISON's byte ``j % 4``."""
+    return np.resize(np.frombuffer(POISON.to_bytes(4, "little"), np.uint8), n)
+
+
+def filled(n: int, fill=0) -> np.ndarray:
+    """``n`` bytes of ``fill``: a byte value, or ``"poison"`` for the poison pattern."""
+    if fill == "poison":
+        return _pattern(n)
+    if isinstance(fill, bool) or not isinstance(fill, int) or not 0 <= fill <= 255:
+        raise ValueError(f"fill {fill!r}: a byte value (0..255) or 'poison'")
+    return np.full(n, fill, np.uint8)
+
+
+def poisoned(shape, dtype=np.uint8) -> np.ndarray:
+    """A host array whose bytes are the poison pattern (aligned to its start).
+
+    Pass it for an output or scratch buffer so that elements the kernel never
+    writes, or reads before writing, show up as NaN (f32, bf16, f16) or as the
+    pattern.
+    """
+    a = np.empty(shape, dtype)
+    a.reshape(-1).view(np.uint8)[:] = _pattern(a.nbytes)
+    return a
+
+
 class Memory:
     """The buffers of a run, shared by every rank."""
 
@@ -142,11 +172,20 @@ class Memory:
         self.flight = _Flight(self)
 
     def alloc(self, name, size, tagged=True, fill=0, **meta) -> Buffer:
-        """Allocates a buffer: tagged with its own memory tags, or untagged."""
+        """Allocates a buffer: tagged with its own memory tags, or untagged.
+
+        ``fill``: its bytes, a byte value or ``"poison"`` (the poison pattern,
+        ``POISON``'s bytes repeated from the buffer's start).
+        """
+        filled(0, fill)  # checks it
         flags = (bool(meta.get("ipc")), bool(meta.get("cached")), bool(meta.get("uncached")))
-        index = self._native.alloc(name, size, tagged, fill, *flags)
+        byte = 0 if fill == "poison" else fill
+        index = self._native.alloc(name, size, tagged, byte, *flags)
         self._meta.append(meta)
-        return Buffer(self, index, meta)
+        buf = Buffer(self, index, meta)
+        if fill == "poison":
+            buf.write(0, _pattern(buf.size))
+        return buf
 
     def release(self, b: Buffer) -> None:
         """Frees a buffer and unmaps its range."""

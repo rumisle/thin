@@ -85,6 +85,12 @@ pub struct Options {
     /// Report same-address lanes of one store writing different values
     /// (`same_address_store`, not fatal).
     pub same_address_report: bool,
+    /// Continue past the kernel's fatal findings, poisoning what they
+    /// leave undefined (`Machine::keep_going`).
+    pub keep_going: bool,
+    /// With `keep_going`: poison what a finding leaves undefined
+    /// (`Machine::keep_going_poison`).
+    pub keep_going_poison: bool,
     /// The global race shadow, base mode (design 12.1).
     pub global_races: bool,
     /// With `global_races`: scoped happens-before (design 12.2).
@@ -125,6 +131,8 @@ impl Default for Options {
             hazard_window: 0,
             hazard_watch: None,
             same_address_report: false,
+            keep_going: false,
+            keep_going_poison: true,
             global_races: false,
             global_races_hb: false,
             plain_data: false,
@@ -244,6 +252,8 @@ impl Cluster {
         for m in &mut machines {
             m.hazard_window = options.hazard_window;
             m.same_address_report = options.same_address_report;
+            m.keep_going = options.keep_going;
+            m.keep_going_poison = options.keep_going_poison;
             m.hazard_watch = options.hazard_watch.as_ref().map(|w| {
                 let mut on = vec![false; m.program.ins.len()];
                 for &pc in w {

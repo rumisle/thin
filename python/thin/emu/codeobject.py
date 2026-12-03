@@ -134,8 +134,14 @@ class Run:
     stats: dict = field(default_factory=dict)
     reports: dict = field(default_factory=dict)
     findings: list = field(default_factory=list)
+    continued: list = field(default_factory=list)
+    """With ``checks={"fatal": "continue"}``: the fatal findings the launch went
+    past (``thin.emu.Finding``), one per (kind, instruction), in the order found;
+    ``reports["continued_counts"]`` counts each one's executions."""
     tainted: bool = False
-    """An illegal dual issue ran as if legal (``checks={"vopd": "run"}``)."""
+    """The results are not the hardware's: an illegal dual issue ran as if legal
+    (``checks={"vopd": "run"}``), or the launch went past a fatal finding
+    (``checks={"fatal": "continue"}``)."""
     field: dict = field(default_factory=dict)
     """With ``launch(field=...)``: each buffer argument's tags after the run.
 
@@ -148,6 +154,7 @@ _CHECKS = {
     "same_address": ("off", "report"),
     "global_races": ("off", "base", "hb"),
     "plain_accesses": ("ambiguous", "data"),
+    "fatal": ("stop", "continue", "assume"),
 }
 
 
@@ -297,6 +304,7 @@ class LaunchSpec:
         preload_firmware=True,
         checks=None,
         field=None,
+        fresh=0,
         **sched,
     ) -> Run:
         """Runs the kernel over the whole grid (workgroups) on the emulator.
@@ -326,6 +334,32 @@ class LaunchSpec:
         gfx950), its tags with it. ``{"same_address": "report"}`` adds a
         ``same_address_store`` finding, not fatal, for each store instruction
         whose lanes write different values to one byte.
+
+        ``{"fatal": "continue"}`` goes past the kernel's fatal findings whose
+        effect is undefined state (``missing_wait``, ``out_of_bounds``,
+        ``uninitialized_read``, ``lds_race``, ``global_race``) instead of stopping
+        at the first, so that one finding does not hide later ones. Each is
+        recorded once per (kind, instruction) in ``Run.continued`` (executions
+        in ``reports["continued_counts"]``, at most 1000 distinct) and the run is
+        ``tainted``. What it leaves undefined is poisoned (registers hold
+        ``POISON``, LDS bytes its byte pattern): a register read while a load
+        into it is in flight lands the load early (a legal timing) and the
+        overlapping registers become POISON, before the instruction and, for its
+        destination, after it too (the load may land after the write); a raced LDS
+        read's result and a raced LDS write's bytes become poison; any other such
+        instruction is skipped, its destination registers POISON and its store not
+        done. Deadlocks, limits and what the emulator does not model still stop
+        the run. ``{"fatal": "assume"}`` records the same findings but assumes
+        the program right where it can: the in-flight load lands as if waited
+        for and a raced LDS access goes ahead, unpoisoned (a skipped instruction's
+        destination is still POISON), so that what remains are the findings
+        independent of the earlier ones.
+
+        ``fresh``: the bytes of a buffer passed by its size (an int argument):
+        0 (default) or another byte value, or ``"poison"`` for the POISON
+        pattern (``thin.emu.memory.POISON``: an f32, bf16 and f16 NaN at every
+        aligned position), so that a kernel reading bytes it never wrote shows
+        it in its results.
 
         ``{"global_races": "base"}`` checks global memory for races (design
         12.1): accesses of different waves to one byte, one a write, not both
@@ -389,6 +423,8 @@ class LaunchSpec:
             hazard_window=window,
             hazard_watch=watch,
             same_address_report=checks["same_address"] == "report",
+            keep_going=checks["fatal"] != "stop",
+            keep_going_poison=checks["fatal"] == "continue",
             global_races=checks["global_races"] != "off",
             global_races_hb=checks["global_races"] == "hb",
             plain_data=checks["plain_accesses"] == "data",
@@ -400,7 +436,7 @@ class LaunchSpec:
         mem = self.co.memory
         origin = self.co._placed(self._n)
         placed = {} if fcfg is not None else None
-        backs = _place_buffers(self.symbol, mem, blob, buffers, placed)
+        backs = _place_buffers(self.symbol, mem, blob, buffers, placed, fresh)
         try:
             # every length checked before any tag is written (a caller's buffer is
             # left as it was when the launch is refused)
@@ -467,6 +503,7 @@ class LaunchSpec:
             stats=reports["stats"],
             reports=reports,
             findings=findings,
+            continued=list(reports["continued"]),
             tainted=reports["tainted"],
             field=tags,
         )
@@ -586,14 +623,14 @@ def _only(only, grid):
     return out
 
 
-def _place_buffers(symbol, mem, blob, buffers, placed=None) -> list:
+def _place_buffers(symbol, mem, blob, buffers, placed=None, fresh=0) -> list:
     """Allocates the buffer arguments (views of one allocation share one buffer).
 
     ``None`` passes a null pointer; a ``thin.emu.Buffer`` of the code object's
     memory, or ``(buffer, byte offset)``, passes its address as is (no copy,
     no write-back: the caller reads it).
     """
-    from thin.emu.memory import Buffer
+    from thin.emu.memory import Buffer, filled
 
     groups: dict = {}
     order = []
@@ -618,7 +655,7 @@ def _place_buffers(symbol, mem, blob, buffers, placed=None) -> list:
                 placed[key] = (buf, off, buf.size - off, True)
             continue
         if isinstance(v, int) and not isinstance(v, bool):
-            arr, back = np.zeros(v, np.uint8), None
+            arr, back = filled(v, fresh), None
         else:
             arr, back = _as_array(v)
         start = arr.__array_interface__["data"][0]

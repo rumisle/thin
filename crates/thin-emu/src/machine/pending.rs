@@ -318,6 +318,51 @@ pub fn check(w: &Wave, ins: &Ins, ordered: bool) -> Result<(), EmuError> {
         )))
 }
 
+/// After a [`check`] error, in a launch that continues: the pending writes
+/// the instruction touches land now (a load may return that early) and the
+/// overlapping ranges are returned, (file, first, count, the destination
+/// operand?), for the caller to poison: what the instruction reads there,
+/// or what stays there after it writes, is undefined.
+pub fn force(w: &mut Wave, ins: &Ins, ordered: bool) -> Vec<(char, u32, u32, bool)> {
+    let mut hits = Vec::new();
+    let mut land = Vec::new();
+    for (k, o) in ins.operands.iter().enumerate() {
+        let Some((file, r, n, named)) = reg_of(&o.base) else {
+            continue;
+        };
+        let bytes = if k == 0 && ins.canon.contains(".load") {
+            named & written_bytes(&ins.canon)
+        } else {
+            named
+        };
+        for (i, p) in w.pending.iter().enumerate() {
+            let (pf, pr, pn) = (p.result.file, p.result.first, p.result.count);
+            if pf != file || bytes & p.result.bytes == 0 || (k == 0 && ordered && p.in_order) {
+                continue;
+            }
+            let (lo, hi) = (r.max(pr), (r + n).min(pr + pn));
+            if lo < hi {
+                hits.push((file, lo, hi - lo, k == 0));
+                if !land.contains(&i) {
+                    land.push(i);
+                }
+            }
+        }
+    }
+    land.sort_unstable();
+    // removed from the back, landed in issue order
+    let mut landed: Vec<Pending> = land
+        .into_iter()
+        .rev()
+        .map(|i| w.pending.remove(i))
+        .collect();
+    landed.reverse();
+    for p in landed {
+        put(w, &p.result);
+    }
+    hits
+}
+
 /// Records a pending write: the op has run (its registers written), so
 /// they are put back and the result kept.
 #[allow(clippy::too_many_arguments)]

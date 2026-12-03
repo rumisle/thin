@@ -69,6 +69,14 @@ pub(super) fn reports<'py>(py: Python<'py>, r: &Reports) -> PyResult<Bound<'py, 
         .map(|f| super::finding_object(py, f))
         .collect::<PyResult<Vec<_>>>()?;
     d.set_item("findings", findings)?;
+    let continued = (r.continued.iter())
+        .map(|f| super::finding_object(py, f))
+        .collect::<PyResult<Vec<_>>>()?;
+    d.set_item("continued", continued)?;
+    let counts: BTreeMap<String, u64> = (r.continued_counts.iter())
+        .map(|((k, pc), n)| (format!("{}@{pc}", k.name()), *n))
+        .collect();
+    d.set_item("continued_counts", counts)?;
     d.set_item("tainted", r.tainted)?;
     Ok(d)
 }
@@ -213,6 +221,8 @@ pub(super) struct HostOptions {
     hazard_window: usize,
     pub(super) hazard_watch: Option<Vec<u64>>,
     same_address_report: bool,
+    keep_going: bool,
+    keep_going_poison: bool,
     global_races: bool,
     global_races_hb: bool,
     plain_data: bool,
@@ -257,6 +267,8 @@ pub(super) fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
         // Addresses: the launch maps them to instructions.
         hazard_watch: None,
         same_address_report: o.same_address_report,
+        keep_going: o.keep_going,
+        keep_going_poison: o.keep_going_poison,
         global_races: o.global_races,
         global_races_hb: o.global_races_hb,
         plain_data: o.plain_data,

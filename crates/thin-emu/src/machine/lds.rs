@@ -76,6 +76,13 @@ pub struct Lds {
     pub waves: Vec<WaveOps>,
     /// Bytes read that the workgroup had not written, per instruction.
     pub unwritten: Vec<(usize, u64)>,
+    /// Races are kept, not raised (a launch that continues past fatal
+    /// findings): the access goes ahead and the step takes them from
+    /// `soft_hits`.
+    pub soft: bool,
+    /// The races kept in `soft` mode: the error, the bytes, and whether the
+    /// access was a write (its bytes undefined) or a read (its result).
+    pub soft_hits: Vec<(EmuError, Vec<u32>, bool)>,
 }
 
 fn fault(message: String) -> EmuError {
@@ -126,6 +133,51 @@ impl Lds {
             strict_ww: false,
             waves: vec![WaveOps::default(); waves],
             unwritten: Vec::new(),
+            soft: false,
+            soft_hits: Vec::new(),
+        }
+    }
+
+    /// [`Lds::check_read_strict`]; in `soft` mode a race is kept in
+    /// `soft_hits` and the read goes ahead.
+    pub fn check_read(
+        &mut self,
+        w: usize,
+        e: i64,
+        pc: usize,
+        bytes: &[u32],
+        texts: Texts<'_>,
+        wtext: &str,
+    ) -> Result<Vec<usize>, EmuError> {
+        match self.check_read_strict(w, e, pc, bytes, texts, wtext) {
+            Err(err) if self.soft && err.kind == Some(Kind::LdsRace) => {
+                self.soft_hits.push((err, bytes.to_vec(), false));
+                Ok(Vec::new())
+            }
+            r => r,
+        }
+    }
+
+    /// [`Lds::check_write_strict`]; in `soft` mode a race is kept in
+    /// `soft_hits` and the write goes ahead.
+    #[allow(clippy::too_many_arguments)]
+    pub fn check_write(
+        &mut self,
+        w: usize,
+        e: i64,
+        pc: usize,
+        bytes: &[u32],
+        vals: Option<&[u8]>,
+        atomic: bool,
+        texts: Texts<'_>,
+        wtext: &str,
+    ) -> Result<(), EmuError> {
+        match self.check_write_strict(w, e, pc, bytes, vals, atomic, texts, wtext) {
+            Err(err) if self.soft && err.kind == Some(Kind::LdsRace) => {
+                self.soft_hits.push((err, bytes.to_vec(), true));
+                Ok(())
+            }
+            r => r,
         }
     }
 
@@ -136,7 +188,7 @@ impl Lds {
 
     /// A read of `bytes` (lane-major) by wave `w` in epoch `e`: the
     /// track synchronization and return racing writers for the checker.
-    pub fn check_read(
+    fn check_read_strict(
         &mut self,
         w: usize,
         e: i64,
@@ -211,7 +263,7 @@ impl Lds {
     /// the order): with them a write of the value already there over
     /// another wave's write of the same epoch passes, unless `strict_ww`.
     #[allow(clippy::too_many_arguments)]
-    pub fn check_write(
+    fn check_write_strict(
         &mut self,
         w: usize,
         e: i64,
