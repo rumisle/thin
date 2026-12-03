@@ -374,6 +374,16 @@ def _scalar_cases():
             scc=1,
             out={"s4": d, "scc": int((x >> 31 != y >> 31) and (x >> 31 != d >> 31))},
         )
+    # S_SEXT_I32_I8: D = sign-extend S0[7:0]; SCC unchanged.
+    for x in (0x7F, 0x80, 0x1234_56FF, 0xFFFF_FF01, 0):
+        _case(
+            f"s_sext_i32_i8 {x:#x}",
+            "s_sext_i32_i8 s4, s20",
+            s={20: x},
+            scc=1,
+            out={"s4": (x & 0xFF) - (0x100 if x & 0x80 else 0), "scc": 1},
+        )
+
     for d0, k in [
         (0x7FFFFFFF, 1),
         (0x7FFFFFFF, 0xFFFF),

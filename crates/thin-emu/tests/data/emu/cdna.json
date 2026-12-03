@@ -258,6 +258,81 @@
    }
   },
   {
+   "name": "s_sext_i32_i8 0x7f",
+   "target": "gfx950",
+   "text": [
+    "s_sext_i32_i8 s4, s20"
+   ],
+   "s": {
+    "20": "0x0000007f"
+   },
+   "scc": 1,
+   "out": {
+    "s4": "0x0000007f",
+    "scc": 1
+   }
+  },
+  {
+   "name": "s_sext_i32_i8 0x80",
+   "target": "gfx950",
+   "text": [
+    "s_sext_i32_i8 s4, s20"
+   ],
+   "s": {
+    "20": "0x00000080"
+   },
+   "scc": 1,
+   "out": {
+    "s4": "0xffffff80",
+    "scc": 1
+   }
+  },
+  {
+   "name": "s_sext_i32_i8 0x123456ff",
+   "target": "gfx950",
+   "text": [
+    "s_sext_i32_i8 s4, s20"
+   ],
+   "s": {
+    "20": "0x123456ff"
+   },
+   "scc": 1,
+   "out": {
+    "s4": "0xffffffff",
+    "scc": 1
+   }
+  },
+  {
+   "name": "s_sext_i32_i8 0xffffff01",
+   "target": "gfx950",
+   "text": [
+    "s_sext_i32_i8 s4, s20"
+   ],
+   "s": {
+    "20": "0xffffff01"
+   },
+   "scc": 1,
+   "out": {
+    "s4": "0x00000001",
+    "scc": 1
+   }
+  },
+  {
+   "name": "s_sext_i32_i8 0x0",
+   "target": "gfx950",
+   "text": [
+    "s_sext_i32_i8 s4, s20"
+   ],
+   "s": {
+    "20": "0x00000000"
+   },
+   "scc": 1,
+   "out": {
+    "s4": "0x00000000",
+    "scc": 1
+   }
+  },
+  {
    "name": "s_addk_i32 0x7fffffff 0x1",
    "target": "gfx950",
    "text": [

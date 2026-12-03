@@ -47,6 +47,7 @@ versioning; before 1.0 a breaking release raises the minor version.
   op_sel_hi[2] (bits that select nothing, which an assembler drops) decodes,
   prints the third bit and encodes back to its bytes (it was refused, which
   left such code unloaded and unchecked).
+- Emulator, gfx942 and gfx950: `s_sext_i32_i8` runs.
 - Emulator, gfx942 and gfx950: MODE.FP16_OVFL (MODE[23]) may be set with
   `s_setreg`: conversions to fp8 / bf8 clamp past-max values to the largest
   finite (CDNA 4 ISA FP16_OVFL rule) while it is set; an op writing an f16
