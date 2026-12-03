@@ -73,6 +73,7 @@ def _options(
     field=None,
     only=None,
     field_constants=(),
+    field_precision=False,
 ):
     """The cluster's scheduling options, normalised for the native side."""
     carry = [_carry(c) for c in (lds_carry or [lds_seed] * bool(lds_seed))]
@@ -104,6 +105,7 @@ def _options(
             "field": None if field is None else _field_tuple(field),
             "only": None if only is None else [tuple(int(c) for c in w) for w in only],
             "field_constants": [int(b) & 0xFFFFFFFF for b in field_constants],
+            "field_precision": bool(field_precision),
         }
     )
 
@@ -197,6 +199,7 @@ class Cluster:
             "field": None,
             "only": None,
             "field_constants": [],
+            "field_precision": False,
         }
         counts = (man["vgpr"], man.get("agpr", 0), man.get("lds", 0), man["wgsize"])
         launches = [_launches(k) for k in kernargs]

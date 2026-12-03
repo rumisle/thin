@@ -262,6 +262,63 @@ Tags given for arguments whose memory overlaps are written in argument
 order, the last write winning.
 `only=` runs a subset of the grid's workgroups.
 
+## Precision lint
+
+`launch(field={"mode": "precision"})` runs the same shadow with other
+tags: instead of a field value, each value carries where it lost
+precision (`thin_emu::field::lint`). It is a structural check that reads
+no tolerance and compares nothing: a finding suggests a place to
+investigate; it does not explain a numerical mismatch, and no finding
+does not rule out precision loss. `Run.reports["field"]` counts, naming
+instructions by their text (and source line when known):
+
+- `precision: narrowed at A re-enters arithmetic at B`: a value narrowed
+  to a 16- or 8-bit format at `A` is read by arithmetic at `B` as an
+  operand or accumulator (an FMA's addend, a matrix unit's C, a dot2's c,
+  a mixed FMA's addend or f32 source; `… re-enters an accumulator …` for
+  a float atomic add). The narrowings recognised: conversions; an integer
+  add of 0x7fff or 0x8000 to the bits of an f32 the lint tracks (the
+  bit-level bf16 rounding); a shift right by 16 or an `and 0xffff0000` of
+  one; and a byte move that keeps part of a tracked f32, named by the
+  instruction that reads it (`an f32 kept in part by a byte move …`);
+- `precision: 16-bit arithmetic at B`, `precision: 16-bit atomic
+  accumulation at B`;
+- `precision: constant X at B … looks like K but is not its nearest
+  f32`: an f32 literal (or a register an `s_mov_b32` / `v_mov_b32` loaded
+  with one) read as an f32 by arithmetic is close to a named constant `K`
+  (as in "Fingerprints") without being its nearest f32. A guess about
+  intent.
+
+A narrowed value read in the instruction's own narrow input format (A or
+B of a 16- or 8-bit matrix form, a dot2's products, an f16 product source
+of a mixed FMA) is counted apart (`precision (sanctioned): …`). A narrowed
+value stored to memory is no finding: storing is what narrowing is for.
+`site <id>: <text>` names the narrowing sites.
+
+The tags after the run say, per output element, whether it holds a
+narrowed value, was computed from a narrowed value that arithmetic read
+(or by 16-bit arithmetic), from a sanctioned one, or holds part of an f32
+that a byte move truncated (`thin.emu.fingerprint.decode_precision`, with
+one representative site per element: not complete provenance, and
+instructions of identical text share a site). A caller comparing an
+output with an f64 reference can use them as a hint where to look.
+
+What it does not follow: scalar arithmetic (scalar loads and lane reads
+are followed), forms it does not model, and data it does not track (a
+public input masked to its high half is not seen as narrowed). A matrix
+op takes the union of its sources' states over the wave, so it can
+over-attribute; DPP reads follow the lane routing and write only the
+lanes and bytes the instruction writes, as every result does.
+
+Tags. A lint tag has the field flag and a byte-position / width
+combination no field value's tag has (`fingerprint.is_precision`), so the
+two never read as each other. A launch refuses given tags of the other
+mode, and a buffer argument the caller keeps (`Buffer`, `(Buffer,
+offset)`) that holds the other mode's tags from an earlier launch, unless
+its tags are given; lint tags kept from an earlier precision launch keep
+their state with site 0 (the site table is the launch's own). The field's
+`config` and `constants` do not apply (refused).
+
 ## Error classes
 
 What a run reports to a kernel writer, and as which error, is in the

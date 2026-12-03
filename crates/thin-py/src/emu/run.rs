@@ -218,6 +218,7 @@ pub(super) struct HostOptions {
     field: Option<(u64, u64, u64, u64)>,
     only: Option<Vec<(u32, u32, u32)>>,
     field_constants: Vec<u32>,
+    field_precision: bool,
 }
 
 fn field_config((q, n, g, seed): (u64, u64, u64, u64)) -> PyResult<thin_emu::field::Config> {
@@ -228,11 +229,7 @@ fn field_config((q, n, g, seed): (u64, u64, u64, u64)) -> PyResult<thin_emu::fie
 }
 
 pub(super) fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
-    let order = o
-        .order
-        .iter()
-        .map(|t| api::order(t))
-        .collect::<Result<_, _>>();
+    let order: Result<_, _> = o.order.iter().map(|t| api::order(t)).collect();
     let carry = o
         .carry
         .into_iter()
@@ -265,6 +262,7 @@ pub(super) fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
         field: o.field.map(field_config).transpose()?,
         only: o.only,
         field_constants: o.field_constants,
+        field_precision: o.field_precision,
     })
 }
 

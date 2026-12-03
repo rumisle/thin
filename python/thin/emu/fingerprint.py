@@ -22,7 +22,9 @@ __all__ = [
     "Q",
     "check_config",
     "decode",
+    "decode_precision",
     "encode",
+    "is_precision",
     "random",
     "status",
 ]
@@ -159,3 +161,47 @@ def decode(tags, width: int, data=None):
     a = (t >> 29) & np.where(w8, _M28, _M29)
     y = t & _M29
     return a, y, status(tags, width, data)
+
+
+def is_precision(tags) -> np.ndarray:
+    """Per tag: whether it is a precision-lint tag.
+
+    A lint tag has the field flag with bits 58-61 = 0b1100 (position 3 of a 1-byte element),
+    which no field value's tag has.
+    """
+    t = np.asarray(tags, np.int64)
+    return (t > 0) & ((t & _FLAG) != 0) & (((t >> 58) & 15) == 12)
+
+
+def decode_precision(tags, width: int) -> dict:
+    """The precision lint's state per element of ``width`` bytes.
+
+    After a ``field={"mode": "precision"}`` run: whether a byte is ``narrowed`` (holds a value
+    narrowed to a 16- or 8-bit format), ``influenced`` (computed from a narrowed value that an
+    arithmetic operation read, or by 16-bit arithmetic), ``sanctioned`` (computed from a
+    narrowed matrix, dot2 or mixed-FMA input in its own format) or ``truncated`` (holds part of
+    an f32 result moved by bytes, as a bf16 kept from an f32's high half, that no recognised
+    instruction narrowed). ``site``: per element, the low 32 bits of its first tag carrying a
+    narrowing or an influence (an id named by the run's ``site <id>: …`` counters; 0: none).
+    A hint where to look, not complete provenance.
+    """
+    t = np.asarray(tags, np.int64).reshape(-1, width)
+    lint = is_precision(t)
+
+    def bit(b):
+        return lint & ((t >> b) & 1).astype(bool)
+
+    a = bit(53)
+    inplace = ((t >> 48) & 3) == (np.arange(width)[None, :] % 4)
+    whole = (a & inplace).sum(1) == 4
+    truncated = a.any(1) & ~whole & ~bit(56).any(1)
+    has = bit(56) | bit(55)
+    first = np.argmax(has, axis=1)
+    site = np.where(has.any(1), t[np.arange(len(t)), first] & 0xFFFFFFFF, 0)
+    return {
+        "narrowed": bit(56).any(1),
+        "influenced": bit(55).any(1),
+        "sanctioned": bit(54).any(1),
+        "truncated": truncated,
+        "site": site,
+    }

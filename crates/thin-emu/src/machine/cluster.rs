@@ -99,6 +99,8 @@ pub struct Options {
     /// The field shadow: f32 bit patterns of data the caller declares to
     /// stand for named constants (a host-computed scale argument, say).
     pub field_constants: Vec<u32>,
+    /// The field shadow runs the precision lint instead of field values.
+    pub field_precision: bool,
 }
 
 impl Default for Options {
@@ -129,6 +131,7 @@ impl Default for Options {
             field: None,
             only: None,
             field_constants: Vec::new(),
+            field_precision: false,
         }
     }
 }
@@ -354,6 +357,7 @@ impl Cluster {
             if let (Some(c), None) = (field, &m.field) {
                 let mut sh = crate::field::Shadow::new(c);
                 sh.declared = declared.iter().copied().collect();
+                sh.precision = self.options.field_precision;
                 m.field = Some(Box::new(sh));
             }
             let m = &self.machines[r];

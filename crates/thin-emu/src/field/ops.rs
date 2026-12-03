@@ -376,7 +376,7 @@ fn lanemask(w: usize) -> u64 {
     }
 }
 
-fn opsel(ins: &Ins, name: &str, i: usize, default: i128) -> usize {
+pub(super) fn opsel(ins: &Ins, name: &str, i: usize, default: i128) -> usize {
     (list_at(ins, name, i, default) != 0) as usize
 }
 
@@ -589,7 +589,7 @@ fn ty_f32(cx: &Ctx<'_>) -> bool {
     matches!(cx.snap.op, Op::Oracle(Ty::F32, _))
 }
 
-fn half_b0(ins: &Ins, i: usize) -> usize {
+pub(super) fn half_b0(ins: &Ins, i: usize) -> usize {
     2 * opsel(ins, "op_sel", i, 0)
 }
 

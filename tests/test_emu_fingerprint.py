@@ -1,6 +1,8 @@
 """The finite-field fingerprint shadow (`launch(field=...)`): field values travel with the data,
 arithmetic acts on them, and a wrong dataflow shows."""
 
+import re
+
 import numpy as np
 import pytest
 
@@ -608,3 +610,235 @@ def _embed_mod(x, q):
     m, e = np.frexp(x)
     mi, e = int(m * (1 << 53)), int(e) - 53
     return mi * pow(2, e, q) % q if e >= 0 else mi * pow((q + 1) // 2, -e, q) % q
+
+
+def _lint(body):
+    rng = np.random.default_rng(16)
+    xs = [rng.standard_normal(LANES).astype(np.float32) for _ in range(2)]
+    _, run = _ew(body, xs, mode="precision")
+    # (the source lines dropped from the instruction texts)
+    lint = {
+        re.sub(r" \(line \d+\)", "", k): v
+        for k, v in run.reports["field"].items()
+        if k.startswith("precision")
+    }
+    return lint, ff.decode_precision(run.field[3], 4)
+
+
+ADD = "\tv_add_f32_e32 v4, v2, v3\n"
+
+
+@pytest.mark.parametrize(
+    ("narrow", "at"),
+    [
+        ("\tv_cvt_f16_f32_e32 v6, v4\n\tv_cvt_f32_f16_e32 v6, v6\n", "v_cvt_f16_f32_e32 v6, v4"),
+        (
+            "\tv_bfe_u32 v6, v4, 16, 1\n\tv_add3_u32 v6, v4, v6, 0x7fff\n"
+            "\tv_and_b32_e32 v6, 0xffff0000, v6\n",
+            "v_add3_u32 v6, v4, v6, 0x7fff",
+        ),
+        (
+            "\tv_lshrrev_b32_e32 v6, 16, v4\n\tv_lshlrev_b32_e32 v6, 16, v6\n",
+            "v_lshrrev_b32_e32 v6, 16, v4",
+        ),
+        ("\tv_and_b32_e32 v6, 0xffff0000, v4\n", "v_and_b32_e32 v6, 0xffff0000, v4"),
+    ],
+)
+def test_the_lint_locates_a_narrowing_that_re_enters_arithmetic(narrow, at):
+    lint, pr = _lint(ADD + narrow + "\tv_add_f32_e32 v5, v6, v2")
+    key = f"precision: narrowed at `{at}` re-enters arithmetic at `v_add_f32_e32 v5, v6, v2`"
+    assert lint == {key: LANES}
+    assert pr["influenced"].all() and not pr["narrowed"].any()
+
+
+def test_the_lint_lets_a_narrowed_output_and_f32_arithmetic_pass():
+    lint, pr = _lint(ADD + "\tv_mul_f32_e32 v4, 0x3fb8aa3b, v4\n\tv_cvt_f16_f32_e32 v5, v4")
+    assert lint == {}
+    assert pr["narrowed"].all() and not pr["influenced"].any()
+    # an abs by the sign-bit mask keeps an f32 whole
+    lint, pr = _lint(ADD + "\tv_and_b32_e32 v4, 0x7fffffff, v4\n\tv_mul_f32_e32 v5, v4, v2")
+    assert lint == {}
+    assert not (pr["narrowed"] | pr["influenced"]).any()
+
+
+def test_the_lint_reports_a_constant_off_its_nearest_f32():
+    lint, _ = _lint("\ts_mov_b32 s20, 0x3fb8aa3c\n\tv_mul_f32_e32 v5, s20, v2")
+    assert lint == {
+        "precision: constant 0x3fb8aa3c at `v_mul_f32_e32 v5, s20, v2` (loaded by "
+        "`s_mov_b32 s20, 0x3fb8aa3c`) looks like (1/1)·log2 e but is not its nearest f32 "
+        "(0x3fb8aa3b)": 1
+    }
+
+
+def test_the_lint_reports_16_bit_arithmetic():
+    lint, pr = _lint(
+        "\tv_cvt_f16_f32_e32 v6, v2\n\tv_add_f16_e32 v6, v6, v6\n\tv_cvt_f32_f16_e32 v5, v6"
+    )
+    assert lint == {
+        "precision: narrowed at `v_cvt_f16_f32_e32 v6, v2` re-enters arithmetic at "
+        "`v_add_f16_e32 v6, v6, v6`": LANES,
+        "precision: 16-bit arithmetic at `v_add_f16_e32 v6, v6, v6`": LANES,
+    }
+    assert pr["influenced"].all()
+
+
+NARROW = ADD + "\tv_cvt_f16_f32_e32 v6, v4\n\tv_cvt_f32_f16_e32 v6, v6\n"
+AT_CVT = "narrowed at `v_cvt_f16_f32_e32 v6, v4`"
+
+
+def test_a_mixed_fma_sanctions_only_its_f16_sources():
+    # read as an f32 (no op_sel_hi): arithmetic on a narrowed value
+    lint, pr = _lint(NARROW + "\tv_fma_mix_f32 v5, v6, v2, v3")
+    assert lint == {
+        f"precision: {AT_CVT} re-enters arithmetic at `v_fma_mix_f32 v5, v6, v2, v3`": 32
+    }
+    assert pr["influenced"].all() and not pr["sanctioned"].any()
+    # read as an f16 product source: the instruction's own input format
+    body = ADD + "\tv_cvt_f16_f32_e32 v6, v4\n\tv_fma_mix_f32 v5, v6, v2, v3 op_sel_hi:[1,0,0]"
+    lint, pr = _lint(body)
+    assert list(lint) == [
+        "precision (sanctioned): narrowed at `v_cvt_f16_f32_e32 v6, v4` read as an input format "
+        "by `v_fma_mix_f32 v5, v6, v2, v3 op_sel_hi:[1,0,0]`"
+    ]
+    assert pr["sanctioned"].all() and not pr["influenced"].any()
+
+
+def test_a_half_read_sees_only_its_own_half():
+    # the narrowed half moved to the high half; the low half (zero) is converted and added
+    body = (
+        ADD + "\tv_cvt_f16_f32_e32 v6, v4\n\tv_lshlrev_b32_e32 v6, 16, v6\n"
+        "\tv_cvt_f32_f16_e32 v7, v6\n\tv_add_f32_e32 v5, v7, v2"
+    )
+    lint, pr = _lint(body)
+    assert lint == {}
+    assert not (pr["influenced"] | pr["narrowed"]).any()
+
+
+def test_a_masked_dpp_tags_only_the_lanes_it_writes():
+    body = NARROW + (
+        "\tv_mov_b32_e32 v5, 0\n"
+        "\tv_add_f32_dpp v5, v6, v2 quad_perm:[0,1,2,3] row_mask:0x1 bank_mask:0xf"
+    )
+    lint, pr = _lint(body)
+    assert list(lint.values()) == [16]
+    np.testing.assert_array_equal(pr["influenced"], np.arange(LANES) < 16)
+
+
+def test_matrix_inputs_are_sanctioned_and_the_accumulator_is_not():
+    regs = "".join(f"\tv_mov_b32_e32 v{r}, v6\n" for r in (7, 8, 9))
+    ones = "".join(f"\tv_mov_b32_e32 v{r}, 0x3c003c00\n" for r in (10, 11, 12, 13))
+    a = ADD + "\tv_cvt_pk_rtz_f16_f32 v6, v4, v4\n" + regs + ones
+    lint, pr = _lint(
+        a + "\tv_wmma_f32_16x16x16_f16 v[14:21], v[6:9], v[10:13], 0\n\tv_mov_b32_e32 v5, v14"
+    )
+    assert all(k.startswith("precision (sanctioned)") for k in lint) and lint
+    assert pr["sanctioned"].all() and not pr["influenced"].any()
+    c = "".join(f"\tv_mov_b32_e32 v{r}, v22\n" for r in range(14, 22))
+    body = (
+        a
+        + "\tv_cvt_f16_f32_e32 v22, v4\n\tv_cvt_f32_f16_e32 v22, v22\n"
+        + c
+        + "\tv_wmma_f32_16x16x16_f16 v[14:21], v[6:9], v[10:13], v[14:21]\n\tv_mov_b32_e32 v5, v14"
+    )
+    lint, pr = _lint(body)
+    assert any(k.startswith("precision: narrowed at `v_cvt_f16_f32_e32 v22, v4`") for k in lint)
+    assert pr["influenced"].all()
+
+
+def test_dot2_products_are_sanctioned_and_its_addend_is_not():
+    lint, pr = _lint(ADD + "\tv_cvt_pk_rtz_f16_f32 v6, v4, v4\n\tv_dot2_f32_f16 v5, v6, v6, v2")
+    assert all(k.startswith("precision (sanctioned)") for k in lint) and lint
+    assert not pr["influenced"].any()
+    lint, pr = _lint(NARROW + "\tv_dot2_f32_f16 v5, v2, v3, v6")
+    assert lint == {
+        f"precision: {AT_CVT} re-enters arithmetic at `v_dot2_f32_f16 v5, v2, v3, v6`": 32
+    }
+    assert pr["influenced"].all()
+
+
+def test_a_partial_write_keeps_the_other_bytes_tags():
+    # the high half written (16-bit arithmetic, an fp8 pair): the low half keeps the f32's tags
+    for op in ("\tv_fma_mixhi_f16 v5, v2, v3, v2", "\tv_cvt_pk_fp8_f32 v5, v2, v3 op_sel:[0,0,1]"):
+        rng = np.random.default_rng(17)
+        xs = [rng.standard_normal(LANES).astype(np.float32) for _ in range(2)]
+        _, run = _ew(ADD + "\tv_mov_b32_e32 v5, v4\n" + op, xs, mode="precision")
+        t = np.asarray(run.field[3]).reshape(-1, 4)
+        pr = ff.decode_precision(t[:, 2:], 2)
+        assert pr["narrowed"].all()
+        low = ff.decode_precision(t[:, :2], 2)
+        assert low["truncated"].all() and not low["narrowed"].any()
+
+
+def test_atomic_adds_of_narrowed_values_are_accumulator_findings():
+    rng = np.random.default_rng(18)
+    xs = [rng.standard_normal(LANES).astype(np.float32) for _ in range(2)]
+    out = np.zeros(LANES, np.float32)
+    _, run = _ew(
+        NARROW + "\tglobal_atomic_add_f32 v1, v6, s[10:11]",
+        xs,
+        mode="precision",
+        out=out,
+        store=False,
+    )
+    keys = [k for k in run.reports["field"] if k.startswith("precision")]
+    assert (
+        len(keys) == 1 and "re-enters an accumulator" in keys[0] and "(the added value)" in keys[0]
+    )
+    assert ff.decode_precision(run.field[3], 4)["influenced"].all()
+    _, run = _ew(
+        ADD + "\ts_mov_b32 s12, s10\n\ts_and_b32 s13, s11, 0xffff\n\ts_mov_b32 s14, 0x100\n"
+        "\ts_mov_b32 s15, 0\n\tbuffer_atomic_pk_add_bf16 v4, v1, s[12:15], null offen",
+        xs,
+        mode="precision",
+        out=np.zeros(LANES, np.float32),
+        store=False,
+    )
+    assert any("16-bit atomic accumulation" in k for k in run.reports["field"])
+
+
+def test_bit_patterns_that_are_not_narrowings_or_f32_reads_are_not_findings():
+    # an integer exponent that looks like log2 e; an integer add of 0 to an f32's bits
+    lint, _ = _lint("\tv_ldexp_f32 v5, v2, 0x3fb8aa3c")
+    assert lint == {}
+    lint, pr = _lint(ADD + "\tv_add_nc_u32_e32 v6, 0, v4\n\tv_add_f32_e32 v5, v6, v2")
+    assert lint == {}
+    assert not pr["influenced"].any()
+
+
+def test_the_modes_refuse_each_others_tags():
+    co = CodeObject.read(build("vadd", VADD, args=VADD_ARGS, kernarg_size=28))
+    k = co.kernel("vadd")
+    n = 64
+    rng = np.random.default_rng(19)
+    x = rng.standard_normal(n).astype(np.float32)
+    _, _, tx = ff.random(n, rng)
+    assert not ff.is_precision(tx).any()
+    out = co.memory.alloc("out", 4 * n)
+    args = [x, x.copy(), (out, 0), np.int32(n)]
+    # a fingerprint leaves field values in the live buffer: a precision launch refuses them
+    k.launch(grid=1, block=n, args=args, field={"tags": {0: tx}})
+    with pytest.raises(Exception, match="fingerprint tags"):
+        k.launch(grid=1, block=n, args=args, field={"mode": "precision"})
+    # given tags clear it; then a precision run leaves lint tags a fingerprint refuses
+    z = {2: np.zeros(4 * n, np.int64)}
+    k.launch(grid=1, block=n, args=args, field={"mode": "precision", "tags": z})
+    # (vadd's add of loaded data writes A tags)
+    assert ff.is_precision(out.tags_span(0, 4 * n)).all()
+    with pytest.raises(Exception, match="precision-lint tags"):
+        k.launch(grid=1, block=n, args=args, field=True)
+    # given tags of the other mode are refused before any is written
+    with pytest.raises(TypeError, match="fingerprint tags"):
+        k.launch(grid=1, block=n, args=args, field={"mode": "precision", "tags": {0: tx}})
+    with pytest.raises(TypeError, match="precision-lint tags"):
+        k.launch(grid=1, block=n, args=args, field={"tags": {2: out.tags_span(0, 4 * n)}})
+    with pytest.raises(TypeError, match="no config"):
+        k.launch(grid=1, block=n, args=args, field={"mode": "precision", "constants": [1.0]})
+    # array arguments are fresh: modes alternate freely
+    arr = [x, x.copy(), np.zeros(n, np.float32), np.int32(n)]
+    for f in ({"tags": {0: tx}}, {"mode": "precision"}, {"tags": {0: tx}}):
+        k.launch(grid=1, block=n, args=arr, field=f)
+    _ = ff.decode_precision(np.zeros(8, np.int64), 4)
+    _ = ff.decode_precision(ff.encode(np.array([1 << 27]), np.array([123]), 4), 4)
+    assert not ff.decode_precision(ff.encode(np.array([1 << 27]), np.array([123]), 4), 4)[
+        "narrowed"
+    ].any()

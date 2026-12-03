@@ -30,6 +30,7 @@
 //! cover). The encoding is local to this module ([`enc`], [`dec`]); a
 //! larger field needs a handle table instead.
 
+pub mod lint;
 pub mod matrix;
 pub mod ops;
 
@@ -101,7 +102,7 @@ pub struct Fv {
     pub y: u64,
 }
 
-const FLAG: Tag = 1 << 62;
+pub(crate) const FLAG: Tag = 1 << 62;
 
 /// The exponent component's flag of a symbolic log `(c, F)`: `a = c |
 /// LOGBIT`, `y = F` ([`Shadow::add`]). `n < 2^28` leaves the bit free.
@@ -148,7 +149,8 @@ pub fn enc(v: Fv, pos: usize, width: usize) -> Tag {
 
 /// A field tag's value, byte position and element width.
 pub fn dec(t: Tag) -> Option<(Fv, usize, usize)> {
-    if t <= 0 || t & FLAG == 0 {
+    // (a lint tag, [`lint::MARK`], is none: position 3 of a 1-byte element)
+    if t <= 0 || t & FLAG == 0 || lint::is_lint(t) {
         return None;
     }
     let width = 1 << (t >> 58 & 3);
@@ -231,6 +233,13 @@ pub struct Shadow {
     pub fnuz: bool,
     /// f32 bit patterns of data declared to stand for named constants.
     pub declared: std::collections::HashSet<u32>,
+    /// The precision lint instead of field values ([`lint`]).
+    pub precision: bool,
+    /// The lint's sites (instruction texts), by id, and their ids.
+    lint_sites: Vec<String>,
+    lint_ids: HashMap<String, u32>,
+    /// The lint: the running instruction's text (for its atomics).
+    lint_cur: String,
 }
 
 const P2_OFF: i64 = 1200;
@@ -297,6 +306,10 @@ impl Shadow {
             consts: HashMap::new(),
             fnuz: false,
             declared: std::collections::HashSet::new(),
+            precision: false,
+            lint_sites: vec![String::new()],
+            lint_ids: HashMap::new(),
+            lint_cur: String::new(),
         }
     }
 
@@ -733,6 +746,10 @@ impl Shadow {
         let canon = ins.canon.trim_end_matches(".e64").trim_end_matches(".e32");
         let key = (w.wg, w.wid);
         self.fnuz = facts.fnuz_fp8;
+        if self.precision {
+            self.lint_cur.clear();
+            self.lint_cur.push_str(&lint::where_(ins));
+        }
         if canon.starts_with("s.")
             || canon.starts_with("v.readlane")
             || canon.starts_with("v.readfirstlane")
@@ -789,7 +806,12 @@ impl Shadow {
         // a literal that stands for a named constant: its register carries it
         if canon == "v.mov.b32" {
             if let Some(Base::Literal(bits, _)) = ins.operands.get(1).map(|o| &o.base) {
-                if let Some(t) = self.literal_tags(*bits) {
+                let t = if self.precision {
+                    Some(self.lint_literal(*bits, ins))
+                } else {
+                    self.literal_tags(*bits)
+                };
+                if let Some(t) = t {
                     let mut src = Src::splat(*bits);
                     src.t = vec![t; MAX_W];
                     src.tagged = true;
@@ -888,6 +910,9 @@ impl Shadow {
 
     /// After the instruction: the destination's field tags.
     pub fn after(&mut self, w: &mut Wave, ins: &Ins, snap: Snap) -> Result<(), EmuError> {
+        if self.precision {
+            return self.lint_after(w, ins, &snap);
+        }
         let r = ops::apply(self, w, ins, snap);
         let odd = self.odd.replace(0);
         if odd > 0 {
@@ -943,7 +968,7 @@ impl Shadow {
                 for d in 0..dn {
                     let t: Lane =
                         std::array::from_fn(|k| buf.tags.get(boff + 4 * u64::from(d) + k as u64));
-                    if t.iter().any(|x| dec(*x).is_some()) {
+                    if t.iter().any(|x| shadowed(*x)) {
                         new.push((dr + d, t));
                     }
                 }
@@ -964,7 +989,7 @@ impl Shadow {
                             .map_or(0, |v| v as usize % w.w)
                     };
                     let t = s.tag(lane);
-                    if t.iter().any(|x| dec(*x).is_some()) {
+                    if t.iter().any(|x| shadowed(*x)) {
                         new.push((dr, t));
                     }
                 }
@@ -981,7 +1006,12 @@ impl Shadow {
                     }
                 }
                 Some(Base::Literal(bits, _)) if canon == "s.mov.b32" => {
-                    if let Some(t) = self.literal_tags(*bits) {
+                    let t = if self.precision {
+                        Some(self.lint_literal(*bits, ins))
+                    } else {
+                        self.literal_tags(*bits)
+                    };
+                    if let Some(t) = t {
                         new.push((dr, t));
                     }
                 }
@@ -1009,7 +1039,7 @@ fn field_in(w: &Wave, ins: &Ins) -> bool {
                         continue;
                     }
                     for l in 0..w.w.min(MAX_W) {
-                        if w.exec >> l & 1 != 0 && s.tag(l).iter().any(|t| dec(*t).is_some()) {
+                        if w.exec >> l & 1 != 0 && s.tag(l).iter().any(|t| shadowed(*t)) {
                             return true;
                         }
                     }
@@ -1131,6 +1161,9 @@ impl Shadow {
         src: (&[u8], &[Tag]),
         new: &[u8],
     ) -> Option<Vec<Tag>> {
+        if self.precision {
+            return self.lint_atomic(op, old, src, new);
+        }
         let n = new.len().min(old.0.len()).min(src.0.len());
         let any = |t: &[Tag]| t.iter().any(|x| dec(*x).is_some());
         let word = |b: &[u8], k: usize| -> u32 {
@@ -1227,6 +1260,48 @@ impl crate::machine::AtomicHook for Shadow {
     fn in_order(&self) -> bool {
         true
     }
+}
+
+/// Before a run with the shadow on, for a buffer the caller keeps: its
+/// tags of the other mode are refused (a field value read as lint state, or
+/// the reverse, would be silently wrong), and lint tags left by an earlier
+/// precision launch lose their site (the site table is the launch's own:
+/// site 0).
+pub fn check_buffer(b: &mut crate::machine::memory::Buffer, precision: bool) -> Result<(), String> {
+    {
+        let mut other = 0u64;
+        b.tags.map_stored(|t| {
+            if *t <= 0 || *t & FLAG == 0 {
+                return;
+            }
+            if lint::is_lint(*t) {
+                if precision {
+                    *t &= !lint::SITE;
+                } else {
+                    other += 1;
+                }
+            } else if precision {
+                other += 1;
+            }
+        });
+        if other > 0 {
+            let (has, mode) = if precision {
+                ("fingerprint", "precision")
+            } else {
+                ("precision-lint", "fingerprint")
+            };
+            return Err(format!(
+                "buffer {:?} holds {other} {has} tags (from an earlier launch or given): a {mode} launch refuses them; give the buffer's tags",
+                b.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a tag is the shadow's: a field value or a lint tag.
+fn shadowed(t: Tag) -> bool {
+    dec(t).is_some() || lint::is_lint(t)
 }
 
 #[cfg(test)]

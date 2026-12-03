@@ -140,6 +140,16 @@ impl EmuMemory {
         PyArray1::from_vec(py, t)
     }
 
+    /// Before a field launch: refuses the other field mode's tags in a
+    /// buffer the caller keeps; clears old lint sites (`thin_emu::field::check_buffer`).
+    fn field_tags_check(&mut self, index: usize, precision: bool) -> PyResult<()> {
+        match self.inner.bufs.get_mut(index) {
+            Some(b) => thin_emu::field::check_buffer(b, precision)
+                .map_err(pyo3::exceptions::PyTypeError::new_err),
+            None => Ok(()),
+        }
+    }
+
     /// Replaces the tags of these offsets.
     fn set_tags(
         &mut self,

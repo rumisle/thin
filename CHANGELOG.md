@@ -5,6 +5,12 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator: the precision lint (`launch(field={"mode": "precision"})`):
+  located narrowings to 16- or 8-bit formats that re-enter arithmetic or
+  an accumulator, 16-bit arithmetic, and f32 literals that stand for a
+  named constant but are not its nearest f32; per output element, whether
+  a narrowing reached it (`thin.emu.fingerprint.decode_precision`). Docs:
+  `docs/dev/emulator.md`, "Precision lint".
 - Emulator: fingerprints of a code-object launch (`launch(field=...)`,
   `thin.emu.fingerprint`, `thin_emu::field`): a finite-field value per
   element carried through the run (exp2 as a power of a generator, so

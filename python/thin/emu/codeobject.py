@@ -345,7 +345,10 @@ class LaunchSpec:
         edge.
         ``field``: runs the finite-field fingerprint shadow
         (``thin.emu.fingerprint``; docs/dev/emulator.md, "Fingerprints"):
-        ``True``, or a dict with ``config`` (exactly four integers q, n, g, seed, checked by
+        ``True``, or a dict with ``mode`` (``"fingerprint"``, the default, or ``"precision"``:
+        the precision lint instead of field values, docs/dev/emulator.md, "Precision lint";
+        its findings in ``Run.reports["field"]``, ``thin.emu.fingerprint.decode_precision``
+        reads an output's tags), ``config`` (exactly four integers q, n, g, seed, checked by
         ``thin.emu.fingerprint.check_config``; default
         ``thin.emu.fingerprint.CONFIG``), ``constants`` (f32 values of data,
         such as a scale argument the host computed, that may stand for the
@@ -368,7 +371,9 @@ class LaunchSpec:
         block = _dims(block if block is not None else self._default_block(), "block")
         blob, buffers = self._explicit(args)
         # everything checked before the arguments are copied in
-        fcfg, ftags, fconsts = _field_spec(self.symbol, field, buffers)
+        from thin.emu import fingerprint as ff
+
+        fcfg, ftags, fconsts, fprec = _field_spec(self.symbol, field, buffers)
         if "only" in sched:
             sched["only"] = _only(sched["only"], grid)
         checks = _checks(checks)
@@ -389,6 +394,7 @@ class LaunchSpec:
             plain_data=checks["plain_accesses"] == "data",
             field=fcfg,
             field_constants=fconsts,
+            field_precision=fprec,
             **sched,
         )
         mem = self.co.memory
@@ -406,7 +412,16 @@ class LaunchSpec:
                     raise TypeError(
                         f"{self.symbol}: field tags for {name!r}: {len(t)} for {nbytes} bytes"
                     )
+                lint = ff.is_precision(t)
+                flagged = (t > 0) & ((t >> 62) & 1 == 1)
+                if (lint if not fprec else flagged & ~lint).any():
+                    other = "precision-lint" if not fprec else "fingerprint"
+                    raise TypeError(f"{self.symbol}: field tags for {name!r}: {other} tags")
                 writes.append((buf, off, nbytes, t))
+            # a buffer the caller keeps: no tags of the other field mode left in it
+            for name, (buf, _, _, *caller) in (placed or {}).items():
+                if caller and name not in ftags:
+                    buf.mem._native.field_tags_check(buf.index, fprec)
             for buf, off, nbytes, t in writes:
                 buf.set_tags(np.arange(off, off + nbytes), t)
         except BaseException:
@@ -520,7 +535,7 @@ class FieldTags:
 def _field_spec(symbol, field, buffers):
     """``launch(field=...)`` checked: the native config (none: off) and the tags by argument."""
     if field is None or field is False:
-        return None, {}, []
+        return None, {}, [], False
     from thin.emu import fingerprint as ff
 
     if field is True:
@@ -532,8 +547,11 @@ def _field_spec(symbol, field, buffers):
     unknown = set(spec) - {"mode", "config", "tags", "constants"}
     if unknown:
         raise TypeError(f"{symbol}: field: unknown keys {sorted(unknown)}")
-    if spec.get("mode", "fingerprint") != "fingerprint":
-        raise TypeError(f"{symbol}: field mode {spec.get('mode')!r}: only 'fingerprint'")
+    mode = spec.get("mode", "fingerprint")
+    if mode not in ("fingerprint", "precision"):
+        raise TypeError(f"{symbol}: field mode {mode!r}: 'fingerprint' or 'precision'")
+    if mode == "precision" and {"config", "constants"} & set(spec):
+        raise TypeError(f"{symbol}: field mode 'precision' takes no config or constants")
     try:
         config = ff.check_config(spec.get("config", ff.CONFIG))
     except ValueError as e:
@@ -550,7 +568,7 @@ def _field_spec(symbol, field, buffers):
         if not isinstance(c, (float, int, np.floating, np.integer)) or isinstance(c, bool):
             raise TypeError(f"{symbol}: field constants: floats, not {c!r}")
         consts.append(int(np.array(c, np.float32).view(np.uint32)))
-    return config, tags, consts
+    return config, tags, consts, mode == "precision"
 
 
 def _only(only, grid):
