@@ -10,14 +10,18 @@ use crate::{Cause, EmuError};
 /// An access's scope: the target crate's.
 pub use thin_target::Scope as Level;
 
+/// The bits of a byte's state holding its write count; the bits above
+/// hold its L2 plus one (0: none).
+const CLOCK_BITS: u32 = 48;
+const CLOCK: u64 = (1 << CLOCK_BITS) - 1;
+
 /// One cached buffer's state.
 #[derive(Clone, Debug, Default)]
 struct BufState {
-    /// Per byte: the L2 holding a store below agent scope, or −1 (paged:
-    /// a page exists only where a store landed).
-    held: Paged<i32>,
-    /// Per byte: the memory's write count at its last write (paged).
-    clock: Paged<u64>,
+    /// Per byte, in one word (paged: a page exists only where a store
+    /// landed): the L2 holding a store below agent scope, or none, and the
+    /// memory's write count at its last write.
+    bytes: Paged<u64>,
     /// Per L2: per 128-byte line, the write count when it was read in, or
     /// −1 (not kept).
     kept: HashMap<usize, Vec<i64>>,
@@ -30,6 +34,28 @@ pub struct Scope {
     writes: u64,
     /// L2s per rank.
     pub per_rank: usize,
+}
+
+fn held_of(v: u64) -> i32 {
+    (v >> CLOCK_BITS) as i32 - 1
+}
+
+impl BufState {
+    /// A byte's holding L2, or −1.
+    fn held(&self, b: u64) -> i32 {
+        held_of(self.bytes.get(b))
+    }
+
+    /// A byte's write count at its last write.
+    #[cfg(test)]
+    fn clock(&self, b: u64) -> u64 {
+        self.bytes.get(b) & CLOCK
+    }
+
+    fn set(&mut self, b: u64, held: i32, clock: u64) {
+        self.bytes
+            .set(b, ((held + 1) as u64) << CLOCK_BITS | (clock & CLOCK));
+    }
 }
 
 fn scope_error(message: String) -> EmuError {
@@ -65,9 +91,8 @@ impl Scope {
 
     fn state(&mut self, buf: usize, size: usize) -> &mut BufState {
         let st = self.bufs.entry(buf).or_default();
-        if (st.held.len() as usize) < size {
-            st.held = Paged::new(size as u64, Implicit::Const(-1));
-            st.clock = Paged::new(size as u64, Implicit::Const(0));
+        if (st.bytes.len() as usize) < size {
+            st.bytes = Paged::new(size as u64, Implicit::Const(0));
         }
         st
     }
@@ -81,8 +106,7 @@ impl Scope {
         let below = level < Level::Agent;
         for &b in bytes {
             let b = b as usize;
-            st.clock.set(b as u64, now);
-            st.held.set(b as u64, if below { me as i32 } else { -1 });
+            st.set(b as u64, if below { me as i32 } else { -1 }, now);
         }
         if let Some(lines) = st.kept.get_mut(&me) {
             for &b in bytes {
@@ -112,7 +136,7 @@ impl Scope {
         let per_rank = self.per_rank;
         let st = self.state(buf, size);
         for &b in bytes {
-            let h = st.held.get(b);
+            let h = st.held(b);
             if h >= 0 && h as usize != me {
                 let l = per_rank.max(1);
                 let (r2, x2) = (h as usize / l, h as usize % l);
@@ -129,7 +153,7 @@ impl Scope {
         if level < Level::Agent {
             for &b in bytes {
                 let line = lines[b as usize / 128];
-                if line >= 0 && st.clock.get(b) as i64 > line {
+                if line >= 0 && (st.bytes.get(b) & CLOCK) as i64 > line {
                     return Err(scope_error(format!(
                         "{text}: rank {} L2 {} reads byte {b} of {name} below agent scope from the line its L2 kept since an earlier read in this launch - another L2 wrote it since: the read is stale (an acquire at agent scope: an agent-scope load, or an invalidate before it)",
                         at.rank, at.l2
@@ -162,7 +186,7 @@ impl Scope {
         let now = self.writes;
         let st = self.state(buf, size);
         for &b in bytes {
-            let h = st.held.get(b);
+            let h = st.held(b);
             if h >= 0 && h as usize != me {
                 let l = per_rank.max(1);
                 let (r2, x2) = (h as usize / l, h as usize % l);
@@ -173,8 +197,7 @@ impl Scope {
             }
         }
         for &b in bytes {
-            st.held.set(b, -1);
-            st.clock.set(b, now);
+            st.set(b, -1, now);
         }
         Ok(())
     }
@@ -185,8 +208,7 @@ impl Scope {
         let now = self.writes;
         let st = self.state(buf, size);
         for &b in bytes {
-            st.held.set(b, -1);
-            st.clock.set(b, now);
+            st.set(b, -1, now);
         }
     }
 
@@ -194,9 +216,9 @@ impl Scope {
     pub fn writeback(&mut self, at: Site) {
         let me = self.l2(at) as i32;
         for st in self.bufs.values_mut() {
-            st.held.map_stored(|h| {
-                if *h == me {
-                    *h = -1;
+            st.bytes.map_stored(|v| {
+                if held_of(*v) == me {
+                    *v &= CLOCK;
                 }
             });
         }
@@ -238,10 +260,10 @@ mod tests {
             at,
         );
         let st = &s.bufs[&0];
-        assert_eq!((st.held.stored_pages(), st.clock.stored_pages()), (2, 2));
-        assert_eq!(st.held.get(1), 0);
-        assert_eq!(st.held.get(4096 * 7), -1);
+        assert_eq!(st.bytes.stored_pages(), 2);
+        assert_eq!((st.held(1), st.clock(1)), (0, 1));
+        assert_eq!((st.held(4096 * 7), st.clock(4096 * 7)), (-1, 0));
         s.writeback(at);
-        assert_eq!(s.bufs[&0].held.get(1), -1);
+        assert_eq!((s.bufs[&0].held(1), s.bufs[&0].clock(1)), (-1, 1));
     }
 }

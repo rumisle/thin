@@ -55,11 +55,14 @@ pub struct Record {
     pub pending: bool,
     /// The buffer.
     pub buf: usize,
-    /// The bytes written, sorted and unique.
+    /// The bytes written, sorted and unique, while `prev` is kept (only a
+    /// record with its previous bytes can be served; one without needs no
+    /// per-byte state, so a launch's memory does not grow with what it stores).
     pub bytes: Vec<u64>,
     /// The previous bytes and tags, while kept.
     pub prev: Option<(Vec<u8>, Vec<Tag>)>,
-    /// Per byte, the record that last wrote it before this one.
+    /// Per byte, the record that last wrote it before this one (while
+    /// `prev` is kept).
     pub before: Vec<Option<usize>>,
     /// The instruction text.
     pub text: String,
@@ -96,6 +99,16 @@ pub struct Flight {
 
 /// No record.
 const NONE: u32 = u32::MAX;
+
+impl Record {
+    /// Drops the previous bytes and, with them, the per-byte state only a
+    /// stale read served from them uses.
+    fn forget(&mut self) {
+        self.prev = None;
+        self.bytes = Vec::new();
+        self.before = Vec::new();
+    }
+}
 
 /// A write about to happen (made before the bytes change).
 pub struct Write<'a> {
@@ -216,6 +229,9 @@ impl Flight {
         }
         let pending = !w.performed;
         if let Some(r) = self.records.get_mut(&id) {
+            if r.prev.is_none() {
+                return id;
+            }
             for (k, b) in bytes.iter().enumerate() {
                 if !r.bytes.contains(b) {
                     r.bytes.push(*b);
@@ -229,6 +245,11 @@ impl Flight {
             return id;
         }
         let prev = (!w.performed).then_some((prev_bytes, prev_tags));
+        let (bytes, before) = if prev.is_some() {
+            (bytes, before)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         self.records.insert(
             id,
             Record {
@@ -263,7 +284,7 @@ impl Flight {
             if let Some(r) = self.records.get_mut(id) {
                 r.pending = false;
                 if !r.exposed {
-                    r.prev = None;
+                    r.forget();
                 }
                 if let Some(p) = self.pending.get_mut(&r.who.wg) {
                     p.retain(|x| x != id);
@@ -279,7 +300,7 @@ impl Flight {
         for id in ids {
             if let Some(r) = self.records.get_mut(id) {
                 if !r.exposed {
-                    r.prev = None;
+                    r.forget();
                 }
             }
         }
@@ -457,4 +478,60 @@ impl Flight {
 
 fn r_atomic_chain(release: &[usize]) -> bool {
     !release.is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine::paged::{Implicit, Paged};
+
+    fn store(
+        f: &mut Flight,
+        data: &[u8],
+        tags: &Paged<Tag>,
+        bytes: Vec<u64>,
+        serial: u64,
+    ) -> usize {
+        f.write(Write {
+            who: Writer {
+                wg: 0,
+                wave: 0,
+                rank: 0,
+                wgx: 0,
+            },
+            frontier: vec![-1],
+            buf: 0,
+            bytes,
+            data,
+            tags,
+            text: "global_store_dwordx4",
+            atomic: false,
+            publisher: false,
+            performed: false,
+            serial,
+        })
+    }
+
+    #[test]
+    fn a_performed_store_keeps_no_per_byte_state() {
+        let data = vec![0u8; 4096];
+        let tags = Paged::new(4096, Implicit::MemTag(0));
+        let mut f = Flight::default();
+        let a = store(&mut f, &data, &tags, (0..1024).collect(), 1);
+        assert_eq!(f.records[&a].bytes.len(), 1024);
+        f.perform(&[a]);
+        let r = &f.records[&a];
+        assert!(r.prev.is_none() && r.bytes.is_empty() && r.before.is_empty());
+        assert_eq!((r.bytes.capacity(), r.before.capacity()), (0, 0));
+        // A later chunk of the same instruction adds nothing to it.
+        assert_eq!(store(&mut f, &data, &tags, (1024..2048).collect(), 1), a);
+        assert!(f.records[&a].bytes.is_empty());
+        // A reader still observes it as the bytes' last writer.
+        f.observe(1, 0, &[5, 1500]);
+        assert_eq!(f.obs[&1][&0].newest, a as i64);
+        // A store whose wave ended unexposed drops its bytes too.
+        let b = store(&mut f, &data, &tags, (2048..3072).collect(), 2);
+        f.wave_end(&[b]);
+        assert!(f.records[&b].bytes.is_empty());
+    }
 }

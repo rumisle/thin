@@ -5,6 +5,15 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator: a launch's memory no longer grows by about 50 bytes per byte it
+  stores. The flight model kept every store's byte offsets and per-byte
+  previous writers (24 bytes a byte) to the launch's end; they serve only a
+  stale read, which needs the previous bytes, so a store drops them with its
+  previous bytes once performed (or its wave ends) unexposed. The scope model
+  packs its per-byte holding L2 and write count into one word (12 → 8 bytes).
+  A copy kernel over 64 MB peaks at 1.7 GB instead of 3.5 GB; what remains per
+  stored byte is its tag (8, a tagged buffer), the scope word (8) and the
+  flight model's last writer (4).
 - Emulator, gfx950: single-instruction hardware captures (MI355X) in the
   tests (`tests/test_emu_gfx950_captures.py`): 80 conversion forms and 26
   MFMA layouts match bit for bit. They fixed three readings: a 16-bit VALU
