@@ -974,6 +974,29 @@ mod tests {
     }
 
     #[test]
+    fn sets_no_byte_holds_are_freed() {
+        // 300 waves read one chunk: its reader set passes through 1 .. 300
+        // readers; only the last stays.
+        let mut r = Races::new(false, Level::System);
+        for k in 0..300 {
+            let x = acc(&mut r, (0, k, 0), 0, false);
+            assert!(r.access(x, 0, 64, &[0, 1, 2, 3], |_| false).is_empty());
+        }
+        let live: Vec<usize> = r
+            .sets
+            .list
+            .iter()
+            .map(Vec::len)
+            .filter(|&n| n > 0)
+            .collect();
+        assert_eq!(live, vec![300]);
+        assert_eq!(r.sets.index.len(), 2);
+        // A write after them still races with every reader.
+        let w = acc(&mut r, (0, 999, 0), 0, true);
+        assert_eq!(r.access(w, 0, 64, &[2], |_| false).len(), 300);
+    }
+
+    #[test]
     fn a_barrier_after_a_completed_write_orders_a_read_with_an_invalidate() {
         let mut r = Races::new(true, Level::System);
         let w = acc(&mut r, (0, 0, 0), 0, true);

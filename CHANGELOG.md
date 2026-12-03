@@ -5,6 +5,13 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator: two more memory costs that grew with the launch. The global race
+  shadow interned every reader set it made and kept it, so a chunk read by k
+  waves cost k² (a weight every workgroup reads); a set no shadow byte holds
+  is now freed (1 MB read by 256 workgroups: 392 → 65 MB). And each wave made
+  its GEMM provenance entries for every register at dispatch (~0.85 MB a wave
+  with 768 registers, all waves of a grid being resident); they are made on
+  first use.
 - Emulator: a launch's memory no longer grows by about 50 bytes per byte it
   stores. The flight model kept every store's byte offsets and per-byte
   previous writers (24 bytes a byte) to the launch's end; they serve only a
