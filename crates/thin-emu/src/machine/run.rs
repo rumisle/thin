@@ -229,6 +229,9 @@ impl Machine {
             l.end += origin;
         }
         let r = &spec.resources;
+        if facts.has_a && r.agpr > 0 {
+            unify(&mut program, r.vgpr)?;
+        }
         let lds = r.lds as usize + dynamic_lds as usize;
         let mut m = Machine::new(program, facts, r.vgpr as usize, r.agpr as usize, lds)?;
         let mut entry = spec.entry_state.clone();
@@ -1008,6 +1011,32 @@ fn check_assume(w: &Wave, a: &claims::Assume, pc: usize) -> Result<(), EmuError>
     Ok(())
 }
 
+/// One unified VGPR file (CDNA 3 and 4): the architected VGPRs from 0, the
+/// accumulation VGPRs from the descriptor's ACCUM_OFFSET (`accum`), within
+/// the VGPRs allocated. A code object's `v[r]` at or past `accum` is the
+/// register `a[r - accum]` names; its operands are renamed so. A range
+/// across `accum` is refused.
+fn unify(program: &mut crate::Program, accum: u32) -> Result<(), EmuError> {
+    for ins in &mut program.ins {
+        for o in &mut ins.operands {
+            if let Base::Reg(f, r, n) = &mut o.base {
+                if f != "v" || *r + *n <= accum {
+                    continue;
+                }
+                if *r < accum {
+                    return Err(limit(format!(
+                        "{}: a VGPR range across ACCUM_OFFSET ({accum}) is not modelled",
+                        ins.text
+                    )));
+                }
+                *f = "a".to_owned();
+                *r -= accum;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Wrap a native execution error with instruction context.
 fn wrap(err: EmuError, wid: usize, pc: usize, ins: &Ins) -> EmuError {
     if err.message.contains(&ins.text) {
@@ -1062,6 +1091,8 @@ fn semantics_of(
                     "v.subrev.u32",
                     "v.add.nc.i32",
                     "v.sub.nc.i32",
+                    "v.add.i32",
+                    "v.sub.i32",
                 ]
                 .contains(&ins.canon.trim_end_matches(".e64"))
                 || ins.canon.starts_with("v.wmma.i32."));

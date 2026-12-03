@@ -1649,6 +1649,52 @@ def _vector_cases():
         out={"v1": [0 if i % 8 < 4 else 0xEEEE for i in range(16)]},
     )
 
+    # V_ADD_I32 / V_SUB_I32: wrapping, or with clamp saturated to the i32 range.
+    def i32(x):
+        x &= M32
+        return x - (1 << 32) if x >> 31 else x
+
+    xa = [0x7FFF_FFF0, 0x8000_0005, 5, 0xFFFF_FFFF, 0, 0x4000_0000, 7, 0x8000_0000] * 2
+    ya = [0x20, 0x10, 9, 1, 0x8000_0000, 0x4000_0000, 0xFFFF_FFF9, 1] * 2
+    for op, f in (("add", lambda a, b: a + b), ("sub", lambda a, b: a - b)):
+        _case(
+            f"v_{op}_i32",
+            f"v_{op}_i32 v1, v8, v10",
+            v={X: xa, Y: ya},
+            out={"v1": [f(i32(a), i32(b)) & M32 for a, b in zip(xa, ya, strict=True)]},
+        )
+        _case(
+            f"v_{op}_i32 clamp",
+            f"v_{op}_i32 v1, v8, v10 clamp",
+            v={X: xa, Y: ya},
+            out={
+                "v1": [
+                    max(-(1 << 31), min((1 << 31) - 1, f(i32(a), i32(b)))) & M32
+                    for a, b in zip(xa, ya, strict=True)
+                ]
+            },
+        )
+
+    # ds_permute_b32 (forward permute, no LDS memory): each active lane sends its
+    # data to lane (address + offset) / 4 mod 64, the highest-numbered sender
+    # winning; a lane nothing was sent to gets 0. The data is the lane id + 0x100.
+    addr = [0, 0, 12, 4, 60, 124, 252, 8, 16, 20, 24, 28, 32, 36, 40, 44]
+    tmp = [0] * 64
+    for i in range(64):
+        tmp[(addr[i % 16] + 4) // 4 % 64] = 0x100 + i
+    _case(
+        "ds_permute_b32 highest sender wins, unsent lanes get 0",
+        [
+            "v_mbcnt_lo_u32_b32 v7, -1, 0",
+            "v_mbcnt_hi_u32_b32 v7, -1, v7",
+            "v_add_u32 v8, 0x100, v7",
+            "ds_permute_b32 v1, v9, v8 offset:4",
+            "s_waitcnt lgkmcnt(0)",
+        ],
+        v={9: addr},
+        out={"v1": tmp},
+    )
+
 
 def main():
     """Writes (or with --check compares) the golden file."""

@@ -836,3 +836,40 @@ def test_a_packed_wait_alu_with_unused_bits_set_is_checked_by_its_counts():
     k = CodeObject.read(build("w", body)).kernel()
     assert "s_wait_alu 0xfffe" in k.texts()
     assert [f for f in k.hazards() if f.kind == "unsupported"] == []
+
+
+def test_gfx950_vgprs_past_accum_offset_are_the_accumulation_registers():
+    # One unified file: with ACCUM_OFFSET 8 of 16 VGPRs, v12 is a4 and v13 a5.
+    body = "\n".join(
+        [
+            "\ts_load_dwordx2 s[2:3], s[0:1], 0x0",
+            "\tv_mov_b32 v12, 7",
+            "\tv_accvgpr_write_b32 a5, 9",
+            "\ts_nop 1",
+            "\tv_accvgpr_read_b32 v4, a4",
+            "\tv_mov_b32 v5, v13",
+            "\tv_mov_b32 v1, 0",
+            "\ts_waitcnt lgkmcnt(0)",
+            "\tglobal_store_dwordx2 v1, v[4:5], s[2:3]",
+            "\ts_endpgm",
+        ]
+    )
+    k = CodeObject.read(
+        build("unified", body, target="gfx950", accum_offset=8, next_free_vgpr=16)
+    ).kernel()
+    assert (k.resources["vgpr"], k.resources["agpr"]) == (8, 8)
+    out = np.zeros(2, np.uint32)
+    k.launch(grid=1, block=64, args=[out])
+    assert out.tolist() == [7, 9]
+    # A range across the boundary is refused, not split.
+    k = CodeObject.read(
+        build(
+            "across",
+            "\tds_read_b128 v[6:9], v1\n\ts_endpgm",
+            target="gfx950",
+            accum_offset=8,
+            next_free_vgpr=16,
+        )
+    ).kernel()
+    with pytest.raises(Exception, match="across ACCUM_OFFSET"):
+        k.launch(grid=1, block=64, args=[np.zeros(2, np.uint32)])

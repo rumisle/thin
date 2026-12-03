@@ -2184,6 +2184,22 @@ pub fn ds(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bool
             w.vwrite(&ops[0], 0, &out, x.tagged.then_some(t.as_slice()), exec)?;
             w.seq[2] += 1;
         }
+        // CDNA4 DS_PERMUTE_B32 (the guide's pseudocode): each active lane
+        // sends its data to lane (address + offset) / 4 within the wave, the
+        // highest-numbered sender winning; a lane no active lane sent to
+        // gets 0. No LDS byte is touched; it counts on the DS counter.
+        ["ds", "permute", "b32"] => {
+            let (a, x) = (w.vread(&ops[1], 0)?, w.vread(&ops[2], 0)?);
+            let mut out = [0u32; MAX_W];
+            let mut t = vec![[0; 4]; wn];
+            for l in active(exec, wn) {
+                let d = ((u64::from(a.v[l]) + off) >> 2) as usize % wn;
+                out[d] = x.v[l];
+                t[d] = x.tag(l);
+            }
+            w.vwrite(&ops[0], 0, &out, x.tagged.then_some(t.as_slice()), exec)?;
+            w.seq[2] += 1;
+        }
         // CDNA4 / RDNA4 DS_SWIZZLE_B32: lanes exchange data within groups
         // of 32 (FFT, rotate, the 4-lane full mode and the 32-lane bitmask
         // mode, as the guide's pseudocode); a lane reading an inactive one

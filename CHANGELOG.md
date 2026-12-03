@@ -41,8 +41,11 @@ versioning; before 1.0 a breaking release raises the minor version.
   op_sel_hi[2] (bits that select nothing, which an assembler drops) decodes,
   prints the third bit and encodes back to its bytes (it was refused, which
   left such code unloaded and unchecked).
-- Emulator, gfx942 and gfx950: `v_mul_u32_u24` and `v_mul_i32_i24` with DPP
-  run (they stopped as not emulated).
+- Emulator, gfx942 and gfx950: `v_mul_u32_u24` and `v_mul_i32_i24` with DPP,
+  `ds_permute_b32`, and `v_add_i32` / `v_sub_i32` (with clamp) run (they
+  stopped as not emulated). A code object's VGPR at or past ACCUM_OFFSET is
+  the accumulation register it aliases in the unified file (it stopped as
+  past the register file); a VGPR range across the split is refused.
 - gfx942 and gfx950: a 64-bit operand's literal 0xfffffff0..0xffffffff
   (zero-extended, so no inline -16..-1) decodes; it was refused.
 - The foreign-code hazard checker on gfx942 and gfx950 no longer asks a wait

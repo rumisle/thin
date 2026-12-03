@@ -517,6 +517,9 @@ fn clamped_int(name: &str) -> Option<fn(u32, u32) -> u32> {
         "v.subrev.u32" => |x, y| y.saturating_sub(x),
         "v.add.nc.i32" => |x, y| (x as i32).saturating_add(y as i32) as u32,
         "v.sub.nc.i32" => |x, y| (x as i32).saturating_sub(y as i32) as u32,
+        // CDNA4 V_ADD_I32 / V_SUB_I32 (VOP3): saturation in the signed domain.
+        "v.add.i32" => |x, y| (x as i32).saturating_add(y as i32) as u32,
+        "v.sub.i32" => |x, y| (x as i32).saturating_sub(y as i32) as u32,
         _ => return None,
     })
 }
@@ -526,6 +529,9 @@ fn binop_int(name: &str) -> Option<fn(u32, u32) -> u32> {
         "v.add.u32" => |x, y| x.wrapping_add(y),
         "v.sub.u32" => |x, y| x.wrapping_sub(y),
         "v.subrev.u32" => |x, y| y.wrapping_sub(x),
+        // CDNA4 V_ADD_I32 / V_SUB_I32: D0.i32 = S0.i32 +/- S1.i32 (no carry).
+        "v.add.i32" => |x, y| x.wrapping_add(y),
+        "v.sub.i32" => |x, y| x.wrapping_sub(y),
         "v.xor.b32" => |x, y| x ^ y,
         "v.mul.lo.u32" => |x, y| x.wrapping_mul(y),
         "v.min.i32" => |x, y| (x as i32).min(y as i32) as u32,
