@@ -91,6 +91,44 @@ def test_a_load_from_an_unmapped_address_is_skipped_and_its_result_poisoned():
     assert (x == POISON).all()
 
 
+def test_a_skipped_load_still_counts_on_its_counter():
+    # the skipped load is the youngest; vmcnt(1) retires the one before it,
+    # as on the GPU, so reading v2 after the wait is no missing wait
+    body = HEAD + (
+        "\tglobal_load_dword v2, v1, s[2:3]\n"
+        "\tglobal_load_dword v3, v1, s[10:11]\n"  # unmapped: skipped
+        "\ts_waitcnt vmcnt(1)\n"
+        "\tv_mov_b32_e32 v4, v2\n"
+        "\ts_waitcnt vmcnt(0)\n"
+        "\tglobal_store_dword v1, v4, s[2:3] offset:256\n"
+        "\ts_waitcnt vmcnt(0)\n"
+    )
+    x = np.arange(128, dtype=np.uint32)
+    run = _kernel(body).launch(grid=1, block=64, args=[x], checks=CONTINUE)
+    assert [f.kind for f in run.continued] == ["out_of_bounds"]
+    assert (x[64:] == np.arange(64)).all()
+
+
+def test_a_skipped_lds_dma_load_poisons_no_register():
+    # an LDS DMA load names its address register first, but writes only LDS
+    body = HEAD + (
+        "\ts_mov_b32 m0, 0\n"
+        "\tv_mov_b32_e32 v2, 5\n"
+        "\ts_mov_b32 s12, 0\n"
+        "\ts_mov_b32 s13, 0\n"
+        "\ts_mov_b32 s14, 64\n"
+        "\ts_mov_b32 s15, 0x20000\n"
+        "\tbuffer_load_dword v1, s[12:15], 0 offen lds\n"  # base 0: unmapped
+        "\ts_waitcnt vmcnt(0)\n"
+        "\tglobal_store_dword v1, v2, s[2:3]\n"
+        "\ts_waitcnt vmcnt(0)\n"
+    )
+    x = np.zeros(64, np.uint32)
+    run = _kernel(body, lds=256).launch(grid=1, block=64, args=[x], checks=CONTINUE)
+    assert [f.kind for f in run.continued] == ["out_of_bounds"]
+    assert (x == 5).all()
+
+
 def test_an_lds_race_poisons_the_bytes_and_the_launch_goes_on():
     # two waves write different values to the same LDS bytes, no barrier
     body = HEAD + (

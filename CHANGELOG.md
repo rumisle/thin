@@ -5,6 +5,11 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator: a memory op skipped past a fatal finding (`fatal: "continue"` /
+  `"assume"`) still counts on its wait counter, so a later `s_waitcnt` retires
+  what it would on the GPU; it reported a missing wait on an older load that
+  the wait did retire. A skipped LDS DMA load no longer poisons its address
+  register (it has no destination register).
 - Emulator, CDNA: `v_cvt_pknorm_{u16,i16}_f32` (clamp, scale, round to
   nearest even, NaN 0), `v_swap_b32`, `v_pk_{min,max}_{u16,i16}`, the DPP
   forms of `v_add_co_u32` / `v_sub_co_u32` / `v_subrev_co_u32` and their

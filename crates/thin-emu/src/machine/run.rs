@@ -471,6 +471,7 @@ impl Machine {
     ) -> Result<Yield, EmuError> {
         let pc = w.pc;
         let issued = w.nins;
+        let seq = w.seq;
         lds.soft = self.keep_going;
         match self.step_at(w, mem, tables, lds, wg) {
             Ok(y) => Ok(y),
@@ -489,6 +490,22 @@ impl Machine {
                 let ins = &self.program.ins[pc];
                 if let Some((f, a, n)) = dest_of(&self.facts, ins) {
                     w.poison(&f, a, n);
+                }
+                // It still counts on its counter, as issued on the GPU, so
+                // the waits after it retire what they would have.
+                if let Some(c) = super::pending::issues(&self.facts, ins) {
+                    if w.seq.get(c) == seq.get(c) {
+                        if ins.kind == "vmem" {
+                            w.vm_ops.push(super::wave::VmOp {
+                                counter: c,
+                                seq: w.seq[c],
+                                store: !ins.canon.contains(".load"),
+                                records: Vec::new(),
+                                access: 0,
+                            });
+                        }
+                        w.seq[c] += 1;
+                    }
                 }
                 Ok(Yield::Go)
             }
@@ -1226,6 +1243,8 @@ fn dest_of(facts: &Facts, ins: &Ins) -> Option<(String, u32, u32)> {
     let no_dest = matches!(ins.kind.as_str(), "branch" | "wait" | "nop")
         || c.contains(".store")
         || c.contains(".write")
+        || c.contains(".load.lds.")
+        || (ins.kind == "vmem" && ins.field("lds").is_some())
         || (c.contains(".atomic") && facts.atomic_returns(ins) != Some(true))
         || (ins.kind == "ds"
             && !(c.starts_with("ds.load")

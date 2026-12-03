@@ -350,9 +350,10 @@ class LaunchSpec:
         destination, after it too (the load may land after the write); a raced LDS
         read's result and a raced LDS write's bytes become poison; any other such
         instruction is skipped, its destination registers POISON and its store not
-        done. Deadlocks, limits and what the emulator does not model still stop
-        the run. ``{"fatal": "assume"}`` records the same findings but assumes
-        the program right where it can: the in-flight load lands as if waited
+        done (a skipped memory op still counts on its wait counter). Deadlocks,
+        limits and what the emulator does not model still stop the run.
+        ``{"fatal": "assume"}`` records the same findings but assumes the
+        program right where it can: the in-flight load lands as if waited
         for and a raced LDS access goes ahead, unpoisoned (a skipped instruction's
         destination is still POISON), so that what remains are the findings
         independent of the earlier ones.

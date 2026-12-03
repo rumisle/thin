@@ -498,7 +498,9 @@ and what the finding leaves undefined is poisoned rather than guessed:
 - a raced LDS read: its result is `POISON`; a raced LDS write: its bytes take
   the poison pattern (`POISON`'s bytes, byte `j` being byte `j % 4`);
 - any other such instruction is skipped: its destination registers become
-  `POISON` and its store is not done.
+  `POISON` (an LDS DMA load has none: it names its address register first)
+  and its store is not done. A skipped memory op still counts on its wait
+  counter, as it would on the GPU, so the waits after it retire the same ops.
 
 Deadlocks, limits and what the emulator does not model still stop the run.
 `{"fatal": "assume"}` records the same findings but assumes the program right
