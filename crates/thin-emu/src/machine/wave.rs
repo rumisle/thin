@@ -130,6 +130,9 @@ pub struct Wave {
     /// MODE's round and denormal fields are modelled (a code-object launch
     /// on a target with the measured layout): float ops follow them.
     pub float_mode: bool,
+    /// One unified VGPR file (a code-object launch on CDNA 3 / 4): a `v`
+    /// dword past the architected VGPRs is the accumulation register there.
+    pub unified: bool,
     /// The epochs of its last vector-cache invalidate of scope SE or wider
     /// and its last scalar-cache invalidate (−1: none), for the race shadow.
     pub vinv_epoch: i64,
@@ -243,6 +246,7 @@ impl Wave {
             mode_strict: false,
             read_flush: None,
             float_mode: false,
+            unified: false,
             vinv_epoch: -1,
             sinv_epoch: -1,
             pc: 0,
@@ -359,6 +363,17 @@ impl Wave {
         };
         for reg in 0..len {
             self.materialize_reg(tables, file, reg);
+        }
+    }
+
+    /// The file and register a vector dword names: in one unified file a
+    /// `v` dword past the architected VGPRs is the accumulation register
+    /// there (a range across ACCUM_OFFSET).
+    fn phys<'a>(&self, file: &'a str, reg: usize) -> (&'a str, usize) {
+        if self.unified && file == "v" && reg >= self.vt.len() {
+            ("a", reg - self.vt.len())
+        } else {
+            (file, reg)
         }
     }
 
@@ -575,10 +590,10 @@ impl Wave {
                 s
             }
             Base::Reg(f, r, n) if f == "v" || f == "a" => {
+                let (f, reg) = self.phys(f, (*r + d) as usize);
                 let (vals, tags) = self
                     .vfile(f)
                     .ok_or_else(|| fault(format!("vector read of {f}")))?;
-                let reg = (*r + d) as usize;
                 if reg >= tags.len() {
                     return Err(past(f, *r + d.min(n.saturating_sub(1))));
                 }
@@ -669,10 +684,10 @@ impl Wave {
             });
             return self.vwrite(&whole, 0, &merged, t.as_deref(), mask);
         }
+        let (f, reg) = self.phys(f, (*r + d) as usize);
         let (file, ftags) = self
             .vfile_mut(f)
             .ok_or_else(|| fault(format!("vector dest {}", o.spelling())))?;
-        let reg = (*r + d) as usize;
         if reg >= ftags.len() {
             return Err(past(f, *r + d));
         }

@@ -45,7 +45,7 @@ versioning; before 1.0 a breaking release raises the minor version.
   `ds_permute_b32`, and `v_add_i32` / `v_sub_i32` (with clamp) run (they
   stopped as not emulated). A code object's VGPR at or past ACCUM_OFFSET is
   the accumulation register it aliases in the unified file (it stopped as
-  past the register file); a VGPR range across the split is refused.
+  past the register file), a range across the split dword by dword.
 - gfx942 and gfx950: a 64-bit operand's literal 0xfffffff0..0xffffffff
   (zero-extended, so no inline -16..-1) decodes; it was refused.
 - The foreign-code hazard checker on gfx942 and gfx950 no longer asks a wait

@@ -259,7 +259,7 @@ private segment size.
 | `ENABLE_DYNAMIC_VGPR` (gfx120x) | | 1 | |
 | wave size | 32 on gfx1201, 64 on CDNA | wave64 on gfx1201 | |
 | `TG_SPLIT` | | 1 | |
-| `ACCUM_OFFSET` (gfx90a+) | the unified VGPR/AGPR file split: a VGPR index at or past it names the accumulation register `a[index - ACCUM_OFFSET]` (one file; ArchVGPRs past the split alias AccVGPRs) | a VGPR range across the split | |
+| `ACCUM_OFFSET` (gfx90a+) | the unified VGPR/AGPR file split: a VGPR index at or past it names the accumulation register `a[index - ACCUM_OFFSET]` (one file; ArchVGPRs past the split alias AccVGPRs; a range across the split, dword by dword) | | |
 | VGPRs | the granulated count is the file size | metadata `.vgpr_count` above it | |
 | private segment, dynamic stack | static size; dynamic stack with a launch-given size | dynamic stack without one | |
 | `kernarg_size`, group / private segment sizes, wave size: descriptor vs metadata | | disagreement (except a 0 descriptor `kernarg_size` from older objects) | |

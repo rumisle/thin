@@ -861,15 +861,34 @@ def test_gfx950_vgprs_past_accum_offset_are_the_accumulation_registers():
     out = np.zeros(2, np.uint32)
     k.launch(grid=1, block=64, args=[out])
     assert out.tolist() == [7, 9]
-    # A range across the boundary is refused, not split.
+    # A range across the boundary: its dwords past ACCUM_OFFSET are a0, a1.
+    body = "\n".join(
+        [
+            "\ts_load_dwordx4 s[4:7], s[0:1], 0x0",
+            "\tv_mov_b32 v1, 0",
+            "\ts_waitcnt lgkmcnt(0)",
+            "\tglobal_load_dwordx4 v[6:9], v1, s[4:5]",
+            "\ts_waitcnt vmcnt(0)",
+            "\tv_accvgpr_read_b32 v2, a0",
+            "\tv_accvgpr_read_b32 v3, a1",
+            "\tv_mov_b32 v4, v7",
+            "\tv_mov_b32 v5, v9",
+            "\tglobal_store_dwordx4 v1, v[2:5], s[6:7]",
+            "\ts_endpgm",
+        ]
+    )
     k = CodeObject.read(
         build(
             "across",
-            "\tds_read_b128 v[6:9], v1\n\ts_endpgm",
+            body,
             target="gfx950",
             accum_offset=8,
             next_free_vgpr=16,
+            args=((0, 8, "global_buffer"), (8, 8, "global_buffer")),
+            kernarg_size=16,
         )
     ).kernel()
-    with pytest.raises(Exception, match="across ACCUM_OFFSET"):
-        k.launch(grid=1, block=64, args=[np.zeros(2, np.uint32)])
+    src = np.array([10, 11, 12, 13], np.uint32)
+    out = np.zeros(4, np.uint32)
+    k.launch(grid=1, block=64, args=[src, out])
+    assert out.tolist() == [12, 13, 11, 13]

@@ -230,7 +230,7 @@ impl Machine {
         }
         let r = &spec.resources;
         if facts.has_a && r.agpr > 0 {
-            unify(&mut program, r.vgpr)?;
+            unify(&mut program, r.vgpr);
         }
         let lds = r.lds as usize + dynamic_lds as usize;
         let mut m = Machine::new(program, facts, r.vgpr as usize, r.agpr as usize, lds)?;
@@ -271,6 +271,7 @@ impl Machine {
                 wave.mode = self.mode;
                 wave.mode_strict = true;
                 wave.float_mode = self.facts.float_mode;
+                wave.unified = self.facts.has_a && self.na > 0;
                 wave.pc = *start;
                 wave.private_bytes = *private;
                 wave.wg = wg;
@@ -1013,28 +1014,21 @@ fn check_assume(w: &Wave, a: &claims::Assume, pc: usize) -> Result<(), EmuError>
 
 /// One unified VGPR file (CDNA 3 and 4): the architected VGPRs from 0, the
 /// accumulation VGPRs from the descriptor's ACCUM_OFFSET (`accum`), within
-/// the VGPRs allocated. A code object's `v[r]` at or past `accum` is the
-/// register `a[r - accum]` names; its operands are renamed so. A range
-/// across `accum` is refused.
-fn unify(program: &mut crate::Program, accum: u32) -> Result<(), EmuError> {
+/// the VGPRs allocated. A code object's `v[r..]` wholly at or past `accum`
+/// is the register range `a[r - accum..]` names; its operands are renamed so.
+/// A range across `accum` keeps its name; its dwords past `accum` are the
+/// accumulation registers at access (`Wave::unified`).
+fn unify(program: &mut crate::Program, accum: u32) {
     for ins in &mut program.ins {
         for o in &mut ins.operands {
-            if let Base::Reg(f, r, n) = &mut o.base {
-                if f != "v" || *r + *n <= accum {
-                    continue;
+            if let Base::Reg(f, r, _) = &mut o.base {
+                if f == "v" && *r >= accum {
+                    *f = "a".to_owned();
+                    *r -= accum;
                 }
-                if *r < accum {
-                    return Err(limit(format!(
-                        "{}: a VGPR range across ACCUM_OFFSET ({accum}) is not modelled",
-                        ins.text
-                    )));
-                }
-                *f = "a".to_owned();
-                *r -= accum;
             }
         }
     }
-    Ok(())
 }
 
 /// Wrap a native execution error with instruction context.
