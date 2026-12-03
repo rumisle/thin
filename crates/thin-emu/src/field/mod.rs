@@ -240,6 +240,9 @@ pub struct Shadow {
     lint_ids: HashMap<String, u32>,
     /// The lint: the running instruction's text (for its atomics).
     lint_cur: String,
+    /// The integers the machine holds for the field values integer ops
+    /// made ([`Shadow::note_int`]; None: ambiguous).
+    ints: HashMap<Fv, Option<i64>>,
 }
 
 const P2_OFF: i64 = 1200;
@@ -310,6 +313,7 @@ impl Shadow {
             lint_sites: vec![String::new()],
             lint_ids: HashMap::new(),
             lint_cur: String::new(),
+            ints: HashMap::new(),
         }
     }
 
@@ -692,11 +696,30 @@ impl Shadow {
         Elt::F(v)
     }
 
-    /// An integer element of `wd` bytes at byte `b0` (`signed`): untagged,
-    /// public (the embedding of its value); else the field value of its low
-    /// byte's element when that byte is an element's low byte (an integer
-    /// truncated to fewer bytes is the same integer while it fits: packed
-    /// int8 data from 32-bit integers); else opaque, counted.
+    /// Notes the integer the machine holds for a field value an integer
+    /// op made (a float-to-int, an integer matrix op): integer readers
+    /// trust that field value only where they read that integer. Two
+    /// integers for one field value make it ambiguous (trusted nowhere).
+    pub fn note_int(&mut self, v: Fv, n: i64) {
+        let e = self.ints.entry(v).or_insert(Some(n));
+        if *e != Some(n) {
+            *e = None;
+        }
+    }
+
+    /// An integer element of `wd` bytes at byte `b0`, read `signed` or not:
+    /// untagged, public (the embedding of the integer read). Tagged, its
+    /// field value only where it is that of the integer read:
+    ///
+    /// - a whole 4-byte element whose field value an integer op made
+    ///   ([`Shadow::note_int`]) with this very integer (not, say, a
+    ///   negative integer read unsigned, or a float constant's bits);
+    /// - a byte: a declared one-byte input element (its declared value), or
+    ///   the low byte of such an integer that the byte, read `signed` or
+    ///   not, still holds (the integer fits: packed int8 data).
+    ///
+    /// Anything else is counted and gets an oracle value: a comparison of
+    /// what it reaches is inconclusive.
     pub fn int_value(
         &mut self,
         t: &Lane,
@@ -706,37 +729,49 @@ impl Shadow {
         signed: bool,
     ) -> (Fv, bool) {
         let ts = &t[b0..b0 + wd];
+        let raw = if wd == 4 {
+            bits
+        } else {
+            (bits >> (8 * b0)) & ((1 << (8 * wd)) - 1)
+        };
+        let n = if signed {
+            let sh = 32 - 8 * wd as u32;
+            i64::from(((raw << sh) as i32) >> sh)
+        } else {
+            i64::from(raw)
+        };
         if ts.iter().all(|&x| x == 0) {
-            let raw = if wd == 4 {
-                bits
-            } else {
-                (bits >> (8 * b0)) & ((1 << (8 * wd)) - 1)
-            };
-            let x = if signed {
-                let sh = 32 - 8 * wd as u32;
-                f64::from(((raw << sh) as i32) >> sh)
-            } else {
-                f64::from(raw)
-            };
-            return (self.embed(x), true);
+            return (self.embed(n as f64), true);
         }
-        match dec(ts[0]) {
-            Some((v, 0, _)) if !is_log(v) => (v, false),
-            _ => {
-                self.count("opaque operand: an integer that is no element's low byte");
-                let key = ts.iter().fold(u64::from(bits), |h, &x| mix(h ^ x as u64));
-                (
-                    self.oracle(
-                        0xBAD,
-                        Fv {
-                            a: key,
-                            y: key >> 32,
-                        },
-                    ),
-                    false,
-                )
+        let made = |sh: &Shadow, v: Fv| sh.ints.get(&v).copied().flatten();
+        let why = match dec(ts[0]) {
+            Some((v, 0, 1)) if wd == 1 && !is_log(v) => return (v, false),
+            Some((v, 0, 4)) if !is_log(v) => {
+                let whole = (1..wd).all(|i| dec(ts[i]) == Some((v, i, 4)));
+                match made(self, v) {
+                    _ if !whole => "an integer that is no whole element",
+                    Some(m) if m == n => return (v, false),
+                    Some(_) if wd == 4 => "an integer read as another (signedness)",
+                    Some(_) => {
+                        "an integer packed to bytes it does not fit (or read with other signedness)"
+                    }
+                    None => "an integer no integer op made",
+                }
             }
-        }
+            _ => "an integer that is no element's low byte",
+        };
+        self.count(&format!("opaque operand: {why}"));
+        let key = ts.iter().fold(u64::from(bits), |h, &x| mix(h ^ x as u64));
+        (
+            self.oracle(
+                0xBAD,
+                Fv {
+                    a: key,
+                    y: key >> 32,
+                },
+            ),
+            false,
+        )
     }
 
     /// An element's field value (public: its embedding, or for a literal

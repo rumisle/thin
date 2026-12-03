@@ -134,12 +134,16 @@ pub enum Op {
     /// exponents from f32 bits, unsigned float-to-int): the result is
     /// public, its exact bits its value.
     Publicize,
-    /// `v_cvt_i32_f32`: a rounding to an integer, the identity on field
-    /// values (as the float roundings are); the result a 4-byte element.
+    /// `v_cvt_i32_f32` (its source's `abs` and `neg` applied): on a finite
+    /// value in range, truncation toward zero, a rounding the shadow elides
+    /// as it does the float roundings (quantization below the field's
+    /// resolution): the field value of the source, a 4-byte element whose
+    /// integer is noted ([`Shadow::note_int`]). NaN, an infinity or a value
+    /// out of range (the machine's 0 or clamp) is counted, an oracle value.
     ToInt,
-    /// `v_cvt_f32_i32` / `_u32` of an integer element (the field value of
-    /// its low byte's element: an integer truncated to its low bits is the
-    /// same integer while it fits, as packed int8 data is).
+    /// `v_cvt_f32_i32` / `_u32` of an integer element ([`Shadow::int_value`]:
+    /// only an integer an integer op made, read as that integer). An
+    /// integer past 2^24 rounds to f32: elided, as the float roundings are.
     FromInt {
         /// Signed.
         signed: bool,
@@ -1139,9 +1143,41 @@ fn int_cvt(sh: &mut Shadow, w: &mut Wave, ins: &Ins, snap: &Snap) -> Result<(), 
     for l in (0..w.w).filter(|l| mask >> l & 1 != 0) {
         let (v, public) = match snap.op {
             Op::ToInt => {
+                // the source as the machine reads it: |x| then -x
+                let x = f64::from(f32::from_bits(src.v[l]));
+                let m = if o.abs { x.abs() } else { x };
+                let m = if o.neg { -m } else { m };
                 let (v, p) = sh.value_of(&src.tag(l), src.v[l], 0, Ty::F32, false);
-                let v = if o.neg { sh.neg(v) } else { v };
-                (v, p)
+                if p {
+                    (v, true)
+                } else if !(m.is_finite()
+                    && m.trunc() >= -2147483648.0
+                    && m.trunc() <= 2147483647.0)
+                {
+                    // NaN, an infinity or out of range: the machine's result
+                    // is no rounding of the value (0, a clamp)
+                    sh.count(&format!(
+                        "conversion: float-to-int not finite or out of range: {}",
+                        ins.canon
+                    ));
+                    (
+                        sh.oracle(
+                            0xC71,
+                            Fv {
+                                a: u64::from(src.v[l]),
+                                y: l as u64,
+                            },
+                        ),
+                        false,
+                    )
+                } else {
+                    // a finite in-range value: its truncation toward zero is
+                    // the rounding the shadow elides (quantization)
+                    let v = if o.abs && x < 0.0 { sh.neg(v) } else { v };
+                    let v = if o.neg { sh.neg(v) } else { v };
+                    sh.note_int(v, m.trunc() as i64);
+                    (v, false)
+                }
             }
             Op::FromInt { signed } => sh.int_value(&src.tag(l), src.v[l], 0, 4, signed),
             _ => return Ok(()),

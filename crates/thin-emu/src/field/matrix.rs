@@ -93,6 +93,41 @@ fn unmodelled(sh: &mut Shadow, w: &mut Wave, ins: &Ins, what: &str) -> Result<()
     Ok(())
 }
 
+/// An integer matrix output: the field sum while every checked sum (the
+/// exact integers, at the points where the machine wraps or saturates)
+/// fits in 32 bits, its integer noted ([`Shadow::note_int`]); else counted,
+/// a placeholder value (a wrapped or saturated sum is no integer's field
+/// value).
+fn int_out(
+    sh: &mut Shadow,
+    ins: &Ins,
+    acc: Fv,
+    public: bool,
+    sums: &[f64],
+    lane: usize,
+    dw: usize,
+) -> Option<Fv> {
+    if public {
+        return None;
+    }
+    let fits = |x: &f64| (-2147483648.0..=2147483647.0).contains(x);
+    if !sums.iter().all(fits) {
+        sh.count(&format!(
+            "matrix: integer sum wraps or saturates: {}",
+            ins.canon
+        ));
+        return Some(sh.oracle(
+            0x1F7,
+            Fv {
+                a: lane as u64,
+                y: dw as u64,
+            },
+        ));
+    }
+    sh.note_int(acc, *sums.last().unwrap_or(&0.0) as i64);
+    Some(acc)
+}
+
 /// Recomputes a matrix op's destination tags.
 pub fn apply(sh: &mut Shadow, w: &mut Wave, ins: &Ins, snap: &Snap) -> Result<(), EmuError> {
     let Some(form) = snap.form.as_ref() else {
@@ -152,7 +187,18 @@ pub fn apply(sh: &mut Shadow, w: &mut Wave, ins: &Ins, snap: &Snap) -> Result<()
             2 => sb,
             _ => true,
         };
-        (sh.int_value(&s.tag(lane), s.v[lane], lo / 8, wd, sg), 0.0)
+        // the machine's integer, beside its field value
+        let raw = if wd == 4 {
+            s.v[lane]
+        } else {
+            (s.v[lane] >> lo) & 0xFF
+        };
+        let num = match (wd, sg) {
+            (4, _) => f64::from(raw as i32),
+            (_, true) => f64::from(raw as u8 as i8),
+            _ => f64::from(raw),
+        };
+        (sh.int_value(&s.tag(lane), s.v[lane], lo / 8, wd, sg), num)
     };
     if form.sparse {
         return unmodelled(sh, w, ins, "sparse form not modelled");
@@ -186,13 +232,15 @@ pub fn apply(sh: &mut Shadow, w: &mut Wave, ins: &Ins, snap: &Snap) -> Result<()
         };
         let mut av = vec![(Fv { a: 0, y: 0 }, true); 16 * k];
         let mut bv = vec![(Fv { a: 0, y: 0 }, true); 16 * k];
+        let (mut an, mut bn) = (vec![0.0; 16 * k], vec![0.0; 16 * k]);
         if tagged {
             for idx in 0..16 {
                 for kk in 0..k {
                     let (la, da, ba, ea) = loc(idx, kk, at.bytes() * 8);
                     let (lb, db, bb, _) = loc(idx, kk, bt.bytes() * 8);
-                    let ((mut x, xp), _) = elt(sh, 1, la, da, ba, at);
-                    let ((mut y, yp), _) = elt(sh, 2, lb, db, bb, bt);
+                    let ((mut x, xp), xn) = elt(sh, 1, la, da, ba, at);
+                    let ((mut y, yp), yn) = elt(sh, 2, lb, db, bb, bt);
+                    (an[idx * k + kk], bn[idx * k + kk]) = (xn, yn);
                     let negs = |side: usize| if ea % 2 == 0 { lo[side] } else { hi[side] };
                     if halves && negs(0) {
                         x = sh.neg(x);
@@ -213,7 +261,7 @@ pub fn apply(sh: &mut Shadow, w: &mut Wave, ins: &Ins, snap: &Snap) -> Result<()
                     put(dw, atb, lane, None);
                     continue;
                 }
-                let ((mut c, cp), _) = elt(sh, 3, lane, dw, atb, dt);
+                let ((mut c, cp), cn) = elt(sh, 3, lane, dw, atb, dt);
                 let cx = dt.value(
                     snap.ops[3]
                         .get(dw)
@@ -228,7 +276,17 @@ pub fn apply(sh: &mut Shadow, w: &mut Wave, ins: &Ins, snap: &Snap) -> Result<()
                 }
                 let (acc, public) =
                     sh.dot(&av[i * k..(i + 1) * k], &bv[j * k..(j + 1) * k], (c, cp));
-                put(dw, atb, lane, (!public).then_some(acc));
+                let r = if ints {
+                    // the machine wraps or saturates at each half of K
+                    let part = |r: std::ops::Range<usize>| -> f64 {
+                        r.map(|kk| an[i * k + kk] * bn[j * k + kk]).sum()
+                    };
+                    let h1 = cn + part(0..half);
+                    int_out(sh, ins, acc, public, &[h1, h1 + part(half..k)], lane, dw)
+                } else {
+                    (!public).then_some(acc)
+                };
+                put(dw, atb, lane, r);
             }
         }
     } else {
@@ -270,13 +328,15 @@ pub fn apply(sh: &mut Shadow, w: &mut Wave, ins: &Ins, snap: &Snap) -> Result<()
         };
         let mut av = vec![(Fv { a: 0, y: 0 }, true); m * k];
         let mut bv = vec![(Fv { a: 0, y: 0 }, true); n * k];
+        let (mut an, mut bn) = (vec![0.0; m * k], vec![0.0; n * k]);
         for b in 0..blocks {
             if tagged {
                 for i in 0..m {
                     for kk in 0..k {
                         let (da, la, ra) =
                             input_loc(m, k, blocks, i, kk, b, abits, false, false, 0, 0, 0);
-                        let ((mut x, xp), _) = elt(sh, 1, ra, da, la, at);
+                        let ((mut x, xp), xn) = elt(sh, 1, ra, da, la, at);
+                        an[i * k + kk] = xn;
                         if form.scaled {
                             let s = scale(4, sel(0), i, m, kk);
                             x = sh.mul(x, sh.pow2(s));
@@ -288,7 +348,8 @@ pub fn apply(sh: &mut Shadow, w: &mut Wave, ins: &Ins, snap: &Snap) -> Result<()
                     for kk in 0..k {
                         let (db, lb, rb) =
                             input_loc(n, k, blocks, j, kk, b, bbits, false, false, 0, 0, 0);
-                        let ((mut y, yp), _) = elt(sh, 2, rb, db, lb, bt);
+                        let ((mut y, yp), yn) = elt(sh, 2, rb, db, lb, bt);
+                        bn[j * k + kk] = yn;
                         if form.scaled {
                             let s = scale(5, sel(1), j, n, kk);
                             y = sh.mul(y, sh.pow2(s));
@@ -304,9 +365,19 @@ pub fn apply(sh: &mut Shadow, w: &mut Wave, ins: &Ins, snap: &Snap) -> Result<()
                         put(dw, 0, lane, None);
                         continue;
                     }
-                    let (c, _) = elt(sh, 3, lane, dw, 0, dt);
+                    let (c, cn) = elt(sh, 3, lane, dw, 0, dt);
                     let (acc, public) = sh.dot(&av[i * k..(i + 1) * k], &bv[j * k..(j + 1) * k], c);
-                    put(dw, 0, lane, (!public).then_some(acc));
+                    let r = if ints {
+                        // the machine wraps the final sum to 32 bits
+                        let sum = cn
+                            + (0..k)
+                                .map(|kk| an[i * k + kk] * bn[j * k + kk])
+                                .sum::<f64>();
+                        int_out(sh, ins, acc, public, &[sum], lane, dw)
+                    } else {
+                        (!public).then_some(acc)
+                    };
+                    put(dw, 0, lane, r);
                 }
             }
         }

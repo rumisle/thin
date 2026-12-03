@@ -234,9 +234,22 @@ It does not cover:
 - choices that depend on the data: max, min, med3 and selects follow the
   machine's float result (a tie between different field values is
   counted, `select: a tie …`), an exp whose result is zero or non-finite
-  takes the machine's value, and integer data computed from field data (a
-  float-to-int, an exponent taken from bits, an integer atomic) is public,
-  its exact bits its value (`publicized: <op>`);
+  takes the machine's value, and integer data computed from field data
+  (an unsigned float-to-int, an exponent taken from bits, an integer
+  atomic) is public, its exact bits its value (`publicized: <op>`);
+- integers beyond the quantisation the shadow models. `v_cvt_i32_f32` of
+  a finite value in range keeps its field value: truncation toward zero
+  is elided, as the float roundings are, and an `int → f32` past 2^24
+  rounds the same way. NaN, an infinity or a clamp is counted
+  (`conversion: float-to-int …`). The shadow notes the integer the
+  machine holds for each field value an integer op makes (a signed
+  float-to-int, an integer matrix op). An integer reader (`v_cvt_f32_[iu]32`,
+  an int8 matrix operand) keeps a field value only where it reads that
+  very integer: a byte that no longer holds it (packed out of range), a
+  read with the other signedness, or the bits of anything else are counted
+  (`opaque operand: …`). So is an integer matrix sum the machine wraps or
+  saturates (`matrix: integer sum wraps or saturates`; WMMA at each half
+  of K). The machine does those, and none is a field value's integer;
 - operations the shadow does not model: a matrix form it does not model
   gets deterministic pseudo-random placeholder values (counted `matrix:
   …`), so a comparison of the outputs it reaches is inconclusive (the

@@ -943,26 +943,38 @@ def test_an_or_dropping_a_zero_word_with_a_field_value_is_counted():
     assert any("two tagged operands" in k for k in run.reports["field"])
 
 
-def test_int8_quantised_data_reaches_an_int8_matrix_unit_and_back():
-    # x (all 3.0, one field value) → v_cvt_i32_f32 → bytes packed by v_perm → the A operand of
-    # v_mfma_i32_16x16x32_i8 with B all ones (public) → v_cvt_f32_i32 of D: 32 · x in the field
-    body = """\
+# ---- integers: quantisation, int8 matrix units, conversions back
+
+# x (one f32 a lane) → {cvt} → its low byte in all four bytes (v_perm) → A of
+# v_mfma_i32_16x16x32_i8 (B every byte b, C every element c, public) → {back} of D's dword 0
+I8 = """\
 \ts_load_dwordx4 s[4:7], s[0:1], 0x0
 \ts_waitcnt lgkmcnt(0)
 \tv_lshlrev_b32_e32 v1, 2, v0
 \tglobal_load_dword v2, v1, s[4:5]
 \ts_waitcnt vmcnt(0)
-\tv_cvt_i32_f32_e32 v2, v2
+{cvt}
 \tv_perm_b32 v4, v2, v2, 0
 \tv_mov_b32_e32 v5, v4
-\tv_mov_b32_e32 v6, 0x1010101
-\tv_mov_b32_e32 v7, 0x1010101
-\tv_mfma_i32_16x16x32_i8 v[8:11], v[4:5], v[6:7], 0
+\tv_mov_b32_e32 v6, {b:#x}
+\tv_mov_b32_e32 v7, {b:#x}
+\tv_mov_b32_e32 v8, {c}
+\tv_mov_b32_e32 v9, {c}
+\tv_mov_b32_e32 v10, {c}
+\tv_mov_b32_e32 v11, {c}
+\tv_mfma_i32_16x16x32_i8 v[8:11], v[4:5], v[6:7], v[8:11]
 \ts_nop 7
 \ts_nop 7
-\tv_cvt_f32_i32_e32 v12, v8
+{back}
 \tglobal_store_dword v1, v12, s[6:7]
 \ts_endpgm"""
+CVT = "\tv_cvt_i32_f32_e32 v2, v2"
+BACK = "\tv_cvt_f32_i32_e32 v12, v8"
+
+
+def _int_run(body, x, seed=25):
+    """Runs a gfx950 body on one wave64: x (f32, one a lane, tagged with a random field value a
+    lane) → out (f32); returns (out, its field values, x's, the field report)."""
     co = CodeObject.read(
         build(
             "i8",
@@ -972,16 +984,177 @@ def test_int8_quantised_data_reaches_an_int8_matrix_unit_and_back():
             kernarg_size=16,
         )
     )
-    k = co.kernel()
-    rng = np.random.default_rng(25)
-    x = np.full(64, 3.0, np.float32)
-    a, y = rng.integers(0, ff.N), rng.integers(0, ff.Q)
-    tx = ff.encode(np.full(64, a), np.full(64, y), 4)
+    rng = np.random.default_rng(seed)
+    a, y = rng.integers(0, ff.N, 64), rng.integers(0, ff.Q, 64)
     out = np.zeros(64, np.float32)
-    run = k.launch(
-        grid=1, block=64, args=[x, out], field={"tags": {0: tx, 1: np.zeros(256, np.int64)}}
+    run = co.kernel().launch(
+        grid=1,
+        block=64,
+        args=[np.asarray(x, np.float32), out],
+        field={"tags": {0: ff.encode(a, y, 4), 1: np.zeros(256, np.int64)}},
     )
-    np.testing.assert_array_equal(out, np.full(64, 96.0, np.float32))
     fa, fy, st = ff.decode(run.field[1], 4)
-    assert (st == 0).all() and run.reports["field"] == {}
-    assert (fa == 32 * a % ff.N).all() and (fy == 32 * y % ff.Q).all()
+    return out, (fa, fy, st), (a, y), run.reports["field"]
+
+
+def _counted(report, what):
+    return any(what in k for k in report)
+
+
+def test_int8_matrix_sums_each_row_of_signed_quantised_data():
+    # x a lane in -3..3 (each lane its own field value) → i8; B every byte 0x81 (-127), C -5.
+    # A[i][k] is lane i + 16·(k // 8)'s byte, so D[i][j] = C + 8·B·Σ_g x[i + 16g]; lane l's
+    # dword 0 holds row 4·(l // 16)
+    x = (np.arange(64) % 7 - 3).astype(np.float32)
+    out, (fa, fy, st), (a, y), rep = _int_run(I8.format(cvt=CVT, back=BACK, b=0x81818181, c=-5), x)
+    row = 4 * (np.arange(64) // 16)
+    lanes = row[:, None] + 16 * np.arange(4)
+    np.testing.assert_array_equal(out, -5 + 8 * -127 * x[lanes].sum(1))
+    assert (st == 0).all() and rep == {}
+    np.testing.assert_array_equal(fa, (-5 + 8 * -127 * a[lanes].sum(1)) % ff.N)
+    np.testing.assert_array_equal(fy, (-5 + 8 * -127 * y[lanes].sum(1)) % ff.Q)
+
+
+def test_an_integer_packed_to_a_byte_it_does_not_fit_is_counted():
+    # 130 packs to the byte 0x82, which the i8 matrix reads as -126: no fingerprint of 130
+    _, _, _, rep = _int_run(I8.format(cvt=CVT, back=BACK, b=0x01010101, c=0), np.full(64, 130.0))
+    assert _counted(rep, "packed to bytes it does not fit")
+
+
+def test_an_int8_sum_that_wraps_is_counted():
+    # C = INT32_MAX: C + 32·3 wraps to a negative integer
+    out, _, _, rep = _int_run(
+        I8.format(cvt=CVT, back=BACK, b=0x01010101, c=hex(0x7FFFFFFF)), np.full(64, 3.0)
+    )
+    assert (out < 0).all()
+    assert _counted(rep, "integer sum wraps or saturates")
+
+
+def _cvt_back(cvt, back, x):
+    return _int_run(
+        I8.split("{cvt}")[0]
+        + cvt
+        + "\n"
+        + back.replace("v8", "v2")
+        + """
+\tglobal_store_dword v1, v12, s[6:7]
+\ts_endpgm""",
+        x,
+    )
+
+
+@pytest.mark.parametrize(
+    ("x", "want", "kept"),
+    [
+        (-3.0, -3.0, True),
+        (3.5, 3.0, True),
+        (np.nan, 0.0, False),
+        (np.inf, 2.0**31 - 1, False),
+        (2.0**31, 2.0**31 - 1, False),
+    ],
+)
+def test_float_to_int_keeps_a_fingerprint_only_in_range(x, want, kept):
+    # exact and truncated finite values in range keep x's field value (truncation is elided
+    # quantisation); NaN, an infinity and a clamp are counted
+    out, (fa, _, _), (a, _), rep = _cvt_back(CVT, BACK, np.full(64, x))
+    np.testing.assert_array_equal(out, np.full(64, want, np.float32))
+    assert _counted(rep, "float-to-int not finite or out of range") == (not kept)
+    if kept:
+        assert rep == {} and (fa == a).all()
+
+
+def test_float_to_int_honours_abs_and_neg():
+    out, (fa, _, _), (a, _), rep = _cvt_back(
+        "\tv_cvt_i32_f32_e64 v2, |v2|", BACK, np.full(64, -3.0)
+    )
+    np.testing.assert_array_equal(out, np.full(64, 3.0, np.float32))
+    assert rep == {} and (fa == (-a) % ff.N).all()
+    out, (fa, _, _), (a, _), rep = _cvt_back(
+        "\tv_cvt_i32_f32_e64 v2, -|v2|", BACK, np.full(64, 3.0)
+    )
+    np.testing.assert_array_equal(out, np.full(64, -3.0, np.float32))
+    assert rep == {} and (fa == (-a) % ff.N).all()
+
+
+def test_a_signed_integer_read_unsigned_is_counted():
+    # -2 → i32 → u32-as-f32 is about 2^32, no fingerprint of -2
+    out, _, _, rep = _cvt_back(CVT, "\tv_cvt_f32_u32_e32 v12, v8", np.full(64, -2.0))
+    assert (out > 4e9).all()
+    assert _counted(rep, "read as another (signedness)")
+
+
+def test_a_float_constant_read_as_an_integer_is_counted():
+    # a literal that matches a named float constant carries that constant's field value; as the
+    # bits of an integer it is no integer an integer op made
+    _, _, _, rep = _cvt_back(
+        "\tv_mov_b32_e32 v2, 0x3fb8aa3c", "\tv_cvt_f32_u32_e32 v12, v8", np.ones(64)
+    )
+    assert _counted(rep, "no integer op made")
+
+
+# gfx1201 v_wmma_i32_16x16x16_iu8: A from a one-byte input (declared elements), B every byte
+# {b}, C every element {c} (public); D's eight dwords stored
+WMMA_IU8 = (
+    """\
+\ts_load_b128 s[4:7], s[0:1], 0x0
+\ts_wait_kmcnt 0x0
+\tv_lshlrev_b32_e32 v1, 3, v0
+\tglobal_load_b64 v[2:3], v1, s[4:5]
+\tv_mov_b32_e32 v6, {b:#x}
+\tv_mov_b32_e32 v7, {b:#x}
+"""
+    + "".join(f"\tv_mov_b32_e32 v{10 + i}, {{c:#x}}\n" for i in range(8))
+    + """\
+\ts_wait_loadcnt 0x0
+\tv_wmma_i32_16x16x16_iu8 v[10:17], v[2:3], v[6:7], v[10:17]{mods}
+\tv_lshlrev_b32_e32 v1, 5, v0
+\tglobal_store_b128 v1, v[10:13], s[6:7]
+\tglobal_store_b128 v1, v[14:17], s[6:7] offset:16
+\ts_endpgm"""
+)
+
+
+def _wmma_iu8(b, c, mods, xs):
+    co = CodeObject.read(
+        build(
+            "w",
+            WMMA_IU8.format(b=b, c=c, mods=mods),
+            args=((0, 8, "global_buffer"), (8, 8, "global_buffer")),
+            kernarg_size=16,
+        )
+    )
+    rng = np.random.default_rng(9)
+    a, y = rng.integers(0, ff.N, 256), rng.integers(0, ff.Q, 256)
+    out = np.zeros(256, np.int32)
+    run = co.kernel("w").launch(
+        grid=1,
+        block=32,
+        args=[np.asarray(xs, np.uint8), out],
+        field={"tags": {0: ff.encode(a, y, 1)}},
+    )
+    fa, fy, st = ff.decode(run.field[1], 4)
+    assert (st == 0).all()
+    lane = np.arange(256) // 8
+    row = np.arange(256) % 8 + 8 * (lane // 16)
+
+    def rowsum(v):
+        r = v.reshape(32, 8).sum(1)
+        return (r[:16] + r[16:])[row]
+
+    return out, (fa, fy), (rowsum(a), rowsum(y)), run.reports["field"]
+
+
+@pytest.mark.parametrize(("mods", "bval"), [("", 128), (" neg_lo:[0,1,0]", -128)])
+def test_wmma_iu8_reads_a_public_byte_by_its_signedness(mods, bval):
+    out, (fa, fy), (ra, ry), rep = _wmma_iu8(0x80808080, 0, mods, np.ones(256))
+    assert (out == 16 * bval).all() and rep == {}
+    np.testing.assert_array_equal(fa, bval * ra % ff.N)
+    np.testing.assert_array_equal(fy, bval * ry % ff.Q)
+
+
+@pytest.mark.parametrize("mods", ["", " clamp"])
+def test_wmma_iu8_saturating_or_wrapping_at_half_k_is_counted(mods):
+    # C = INT32_MAX - 4: the first half's 8 products (1·1) already pass INT32_MAX
+    out, _, _, rep = _wmma_iu8(0x01010101, 0x7FFFFFFB, mods, np.ones(256))
+    assert (out == (2**31 - 1 if mods else -(2**31) + 11)).all()
+    assert _counted(rep, "integer sum wraps or saturates")
