@@ -84,8 +84,15 @@ entries carry `provisional = True`:
   6-VGPR FP6/BF6 (`192` bits = 32 × 6-bit packed across dword boundaries) and
   4-VGPR FP4 (`128` bits = 32 × 4-bit) pack one contiguous chunk per lane.
   `v_mfma_scale_*` multiplies each 32-element K block by `2^(ea - 127)` and
-  `2^(eb - 127)` before 32-element grouped summation (`0xFF` propagates
-  `0xFFC0_0000` only to affected rows/columns). The manual also allows inline
+  `2^(eb - 127)` before summation (`0xFF` propagates `0xFFC0_0000` only to
+  affected rows/columns). The `f8f6f4` and scaled forms sum as measured on
+  gfx950 (`Summation::GroupAdds`): groups of 8 consecutive k, each product
+  truncated toward zero to a multiple of `2^(E - 13)` (`E` the group's
+  largest sum of the elements' exponents as their fields give them, a
+  subnormal at its format's least exponent, the scale's exponent added),
+  each group's sum rounded to f32 and added to the accumulator (from C) in
+  f32. On randn-shaped e4m3 operands it gives 4058 of 4096 hardware sums bit
+  for bit and the rest within 32 ulp (`tests/test_emu_gfx950_captures.py`). The manual also allows inline
   constants as scale operands, but LLVM 22 accepts only VGPRs, so thin does too.
 - **Scaled/SR conversions & ISA manual discrepancies**: `v_cvt_scalef32_*`
   models default `FP16_OVFL = 0` (`e4m3fn` overflow -> `NaN` `0x7F`/`0xFF`;
@@ -103,6 +110,46 @@ entries carry `provisional = True`:
   `global_load_lds_dwordx3` and `buffer_load_dwordx3 … lds` step 16 bytes/lane in
   LDS and leave the 4th dword untouched (manual §9.1.9); and LDS models the
   160 KB (`163,840` B), 64-bank geometry.
+
+### gfx950 hardware captures
+
+`tests/data/emu/gfx950_captures.json.gz` holds single-instruction captures
+recorded on an MI355X: the fp8/bf8, f16 and scaled f8/f6/f4 conversions (80
+forms, edge inputs and every scale exponent), MFMA operand and result
+layouts of the doubled-K, `f8f6f4` and scaled forms (sums exact in any order)
+and `f8f6f4` sums that round. Every conversion and layout matches bit for
+bit. They settled three readings: a 16-bit VALU result zeroes the
+destination's high half on CDNA (`v_cvt_f16_f32`; the f16 arithmetic,
+transcendental and int/f16 conversions follow `zeroes_high16` as the 16-bit
+VOP2 ops already did); an f16 NaN keeps its sign where a conversion
+saturates it (`v_cvt_scalef32_pk_fp4_f16`, `_pk32_fp6_f16`: -6 / -7.5, not
++); and the `f8f6f4` summation above.
+
+### f32 min and max on CDNA
+
+`v_max_f32`, `v_min_f32`, `v_max3_f32`, `v_min3_f32`, `v_med3_f32` (and their
+DPP forms) follow the CDNA4 guide's pseudocode with WAVE_MODE.IEEE set, the
+mode every compute kernel runs with (12.7 V_MAX_F32 / V_MIN_F32, 12.11
+V_MAX3_F32 / V_MIN3_F32 / V_MED3_F32): a signaling NaN gives itself
+quieted (S0's first), a quiet NaN gives the other operand, +0 is above -0;
+med3 with any NaN is min3, else it compares max3 with the sources by value
+(-0 == +0). gfx1201's `*_num_*` ops are maximumNumber / minimumNumber (a
+NaN, signaling or not, gives the other operand; med3 compares bits). Each
+target states its reading (`Hooks::min_max`). Not measured on CDNA.
+
+### Unverified semantics
+
+A run reports, as non-fatal `unverified_semantics` findings, the ops it
+executed whose semantics on the target rest on something other than a
+measurement on that target: another target's measurement (gfx950's
+transcendentals and `v_dot2*` are gfx1201's units, its fp8 MFMA sums
+gfx942's model), an assumption (CDNA `v_rcp_f64` correctly rounded, float
+atomics keeping denormals) or a reading the guide leaves open (stochastic
+rounding, the division macro, CDNA min / max). One finding per op: its
+executions (wave issues), the first instruction that ran it, and what it
+rests on. Each target lists its ops (`Hooks::unverified_semantics`; gfx1201
+none). A result whose outputs depend on a reported op is as unverified as
+the op.
 
 ### gfx950 instructions of LLVM-compiled kernels
 
@@ -346,7 +393,8 @@ Each of these carries `.finding`, a `thin.emu.Finding`: `kind` (one of
 `unsupported`, `launch`, `out_of_bounds`, `lds_race`, `missing_wait`,
 `uninitialized_read`, `deadlock`, `limit`, `ipc_policy`, `scope`, `fault`,
 and, from the checks that report them, `encoding`, `hazard`, `global_race`,
-`global_race_unverified`, `same_address_store`), `site` (the instruction's
+`global_race_unverified`, `same_address_store`, `unverified_semantics`),
+`site` (the instruction's
 index, its byte offset in the code object, text, listing line, and the rank,
 workgroup and wave running it; none outside an instruction), `detail` (the
 address, buffer, offset, bytes and, for a race, the other party, as far as

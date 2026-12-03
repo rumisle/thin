@@ -482,6 +482,12 @@ impl Hooks for Gfx1201 {
         thin_target::MinMax::Number
     }
 
+    // The emulator's gfx1201 semantics are its own measurements (hardware
+    // captures) or refused.
+    fn unverified_semantics(&self, _mnemonic: &str) -> Option<&'static str> {
+        None
+    }
+
     fn div_scale_by_exponents(&self) -> bool {
         true
     }

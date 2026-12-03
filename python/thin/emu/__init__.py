@@ -99,8 +99,11 @@ class Finding:
     ``kind`` is one of ``unsupported``, ``launch``, ``encoding``, ``hazard``,
     ``out_of_bounds``, ``lds_race``, ``global_race``, ``global_race_unverified``,
     ``missing_wait``, ``uninitialized_read``, ``deadlock``, ``limit``,
-    ``same_address_store``, ``ipc_policy``, ``scope`` or ``fault``; the hunt
-    driver adds ``mismatch`` (results differing from a reference kernel's).
+    ``same_address_store``, ``ipc_policy``, ``scope``, ``fault`` or
+    ``unverified_semantics`` (not fatal: ops the run executed whose
+    semantics on the target are not measured on it, with their executions
+    and what they rest on); the hunt driver adds ``mismatch`` (results
+    differing from a reference kernel's).
     """
 
     kind: str

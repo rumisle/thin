@@ -146,6 +146,19 @@ pub struct Facts {
     /// The field values that make a [`Returns::ByHint`] atomic return:
     /// (field, value), a flag field's value 1.
     pub returning_hints: Vec<(String, i128)>,
+    /// The ops whose semantics here rest on something other than a
+    /// measurement on this target: (canonical op without an encoding
+    /// suffix, mnemonic, what they rest on). A run counts their executions.
+    pub unverified: Vec<(String, String, &'static str)>,
+}
+
+/// A canonical op without its encoding suffix (`.e32`, `.e64`, `.dpp`,
+/// `.sdwa`).
+pub fn base_canon(canon: &str) -> &str {
+    [".e32", ".e64", ".dpp", ".sdwa"]
+        .iter()
+        .find_map(|s| canon.strip_suffix(s))
+        .unwrap_or(canon)
 }
 
 /// Whether an atomic of one canonical op and operand count returns.
@@ -316,6 +329,19 @@ impl Facts {
                 }
             }
         }
+        let mut unverified: Vec<(String, String, &'static str)> = Vec::new();
+        for f in target.forms() {
+            if let Some(note) = hooks.unverified_semantics(&f.op) {
+                let canon = base_canon(&f.canon).to_owned();
+                if !unverified.iter().any(|(c, _, _)| *c == canon) {
+                    let m = ["_e32", "_e64", "_dpp", "_sdwa"]
+                        .iter()
+                        .find_map(|x| f.op.strip_suffix(x))
+                        .unwrap_or(&f.op);
+                    unverified.push((canon, m.to_owned(), note));
+                }
+            }
+        }
         if let Some(flag) = hooks.scope_rule().and_then(|r| r.returns) {
             returning_hints.push((flag.to_owned(), 1));
         }
@@ -365,6 +391,7 @@ impl Facts {
             counter_names,
             atomics,
             returning_hints,
+            unverified,
         }
     }
 

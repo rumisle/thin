@@ -59,6 +59,8 @@ pub struct Machine {
     /// Instruction texts, for messages.
     pub texts: Vec<String>,
     classes: Vec<Class>,
+    /// Per instruction, its index in `facts.unverified`, if there.
+    unverified_at: Vec<Option<usize>>,
     /// Labels → instruction index.
     pub labels: HashMap<String, usize>,
     /// The claims by index.
@@ -159,6 +161,12 @@ impl Machine {
                 }
             })
             .collect();
+        let unverified_at = (program.ins.iter())
+            .map(|i| {
+                let c = super::facts::base_canon(&i.canon);
+                facts.unverified.iter().position(|(u, _, _)| u == c)
+            })
+            .collect();
         let labels = program.labels.iter().cloned().collect();
         let mut spin_at = BTreeMap::new();
         for (k, ins) in program.ins.iter().enumerate() {
@@ -179,6 +187,7 @@ impl Machine {
             facts,
             texts,
             classes,
+            unverified_at,
             labels,
             claims,
             nv,
@@ -208,6 +217,39 @@ impl Machine {
             cu_mode: false,
             field: None,
         })
+    }
+
+    /// The run's `unverified_semantics` findings, one per op executed whose
+    /// semantics here rest on something other than a measurement on this
+    /// target (with its executions and what it rests on), in place of any
+    /// from before: not fatal.
+    pub fn report_unverified(&mut self) {
+        let kind = crate::Kind::UnverifiedSemantics;
+        self.reports.findings.retain(|f| f.kind != kind);
+        let target = self.facts.name.clone();
+        for (&u, &(count, pc)) in &self.reports.unverified {
+            let (_, mnemonic, note) = &self.facts.unverified[u];
+            let ins = &self.program.ins[pc];
+            self.reports.findings.push(crate::Finding {
+                kind,
+                site: Some(crate::Site {
+                    index: pc,
+                    offset: None,
+                    text: ins.text.clone(),
+                    line: (ins.line > 0).then_some(ins.line),
+                    rank: self.rank,
+                    workgroup: Default::default(),
+                    wave: 0,
+                    lanes: None,
+                }),
+                detail: crate::Detail::default(),
+                message: format!(
+                    "{mnemonic} ran {count} time{} with semantics not measured on {target} \
+                     ({note}): outputs that depend on it are unverified",
+                    if count == 1 { "" } else { "s" }
+                ),
+            });
+        }
     }
 
     /// A machine over a launch spec whose image's virtual address 0 is at
@@ -522,6 +564,9 @@ impl Machine {
         w.pc += 1;
         w.nins += 1;
         self.reports.stats.ins += 1;
+        if let Some(u) = self.unverified_at[pc] {
+            self.reports.unverified.entry(u).or_insert((0, pc)).0 += 1;
+        }
         if self.trace {
             println!("w{} {pc} {}", w.wid, self.texts[pc]);
         }

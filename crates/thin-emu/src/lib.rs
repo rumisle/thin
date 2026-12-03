@@ -80,11 +80,14 @@ pub enum Kind {
     Scope,
     /// Another fault of the kernel's.
     Fault,
+    /// Executed ops whose semantics on this target are not measured on it
+    /// (not fatal): the outputs that depend on them are as unverified.
+    UnverifiedSemantics,
 }
 
 impl Kind {
     /// Every kind, in order.
-    pub const ALL: [Kind; 16] = [
+    pub const ALL: [Kind; 17] = [
         Kind::Unsupported,
         Kind::Launch,
         Kind::Encoding,
@@ -101,6 +104,7 @@ impl Kind {
         Kind::IpcPolicy,
         Kind::Scope,
         Kind::Fault,
+        Kind::UnverifiedSemantics,
     ];
 
     /// Its name (`out_of_bounds`).
@@ -122,6 +126,7 @@ impl Kind {
             Kind::IpcPolicy => "ipc_policy",
             Kind::Scope => "scope",
             Kind::Fault => "fault",
+            Kind::UnverifiedSemantics => "unverified_semantics",
         }
     }
 

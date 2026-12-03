@@ -91,6 +91,9 @@ pub struct Reports {
     /// each distinct sequence of the last instructions a wave issued
     /// (indices, oldest first), by its hash.
     pub windows: std::collections::HashMap<u64, Vec<usize>>,
+    /// Per [`facts::Facts::unverified`] op executed: its index there →
+    /// (executions, the first instruction that ran it).
+    pub unverified: BTreeMap<usize, (u64, usize)>,
 }
 
 /// Barrier positions (the race checks' epochs). A wave's position is

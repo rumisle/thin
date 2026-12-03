@@ -5,6 +5,37 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator, gfx950: single-instruction hardware captures (MI355X) in the
+  tests (`tests/test_emu_gfx950_captures.py`): 80 conversion forms and 26
+  MFMA layouts match bit for bit. They fixed three readings: a 16-bit VALU
+  result zeroes the destination's high half on CDNA (`v_cvt_f16_f32`, and by
+  the same rule the f16 arithmetic, transcendentals and int/f16
+  conversions); an f16 NaN keeps its sign where a conversion saturates it
+  (`v_cvt_scalef32_pk_fp4_f16`, `_pk32_{fp6,bf6}_f16`); and the `f8f6f4` /
+  scaled MFMA summation is the measured one (`Summation::GroupAdds`: groups
+  of 8, products truncated 13 bits below the group's largest field-exponent
+  sum, each group added in f32), 4058 of 4096 sums bit for bit and the rest
+  within 32 ulp where the group-of-32 model was off by up to 2·10^6 ulp.
+- Emulator: a returning FLAT atomic (`vdst, vaddr, vdata`) is a pending load
+  until its counter's wait; it was written at issue, so a read without the
+  wait went unreported, and on gfx1201 it counted on STOREcnt instead of
+  LOADcnt. Whether an atomic returns now comes from its form (a written
+  first operand) and, where both forms share the operands (buffer atomics),
+  the target's returning hint: a gfx1201 buffer atomic without
+  `TH_ATOMIC_RETURN` no longer holds its data register as pending, and a
+  float buffer atomic with it now writes the old value.
+- Emulator, CDNA: `v_max_f32`, `v_min_f32`, `v_max3_f32`, `v_min3_f32`,
+  `v_med3_f32` follow the CDNA4 guide with IEEE mode (12.7, 12.11): a
+  signaling NaN gives itself quieted, and med3 compares values. They ran as
+  gfx1201's maximumNumber ops. A target states its reading
+  (`Hooks::min_max`).
+- Emulator: `unverified_semantics` findings (not fatal): a run lists the ops
+  it executed whose semantics on the target rest on another target's
+  measurement, an assumption or an open reading of the guide, with their
+  executions and what they rest on (`Hooks::unverified_semantics`). On
+  CDNA: the transcendentals, `v_dot2*`, `v_fma_mix*`, float atomics, the
+  division macro, min / max, stochastic rounding, transpose LDS reads,
+  permlane swaps and gfx950's MFMA sums.
 - A VMEM-to-LDS DMA's immediate offset moves the LDS address as well as the
   memory address (CDNA3 / CDNA4 ISA: LDS_ADDR = LDSbase + M0 + inst_offset +
   lane * size; LLVM's load-to-LDS intrinsics alike). Code generation now

@@ -411,6 +411,89 @@ pub(crate) struct Spec {
     pub hazard_window: u32,
 }
 
+/// The CDNA ops whose emulated semantics rest on something other than a
+/// measurement on the target itself, with what they rest on. A run reports
+/// the ones it executed (thin-emu `Kind::UnverifiedSemantics`), so a result
+/// can say which of its outputs depend on them.
+pub(crate) fn unverified_semantics(target: &str, mnemonic: &str) -> Option<&'static str> {
+    let m = mnemonic
+        .strip_suffix("_e32")
+        .or_else(|| mnemonic.strip_suffix("_e64"))
+        .or_else(|| mnemonic.strip_suffix("_dpp"))
+        .or_else(|| mnemonic.strip_suffix("_sdwa"))
+        .unwrap_or(mnemonic);
+    let gfx950 = target == "gfx950";
+    Some(match m {
+        "v_exp_f32" | "v_log_f32" | "v_rcp_f32" | "v_rcp_iflag_f32" | "v_rsq_f32"
+        | "v_sqrt_f32" | "v_exp_legacy_f32" | "v_log_legacy_f32" | "v_exp_f16" | "v_log_f16"
+        | "v_rcp_f16" | "v_rsq_f16" | "v_sqrt_f16" => {
+            "inherited: gfx1201's transcendental unit bit for bit (measured on gfx1201, \
+             not on this target)"
+        }
+        "v_rcp_f64" | "v_rsq_f64" | "v_sqrt_f64" => {
+            "assumed: correctly rounded (the guide promises about 2^29 ulp; gfx1201 \
+             hardware approximates)"
+        }
+        "v_dot2_f32_f16" | "v_dot2_f32_bf16" | "v_dot2c_f32_bf16" => {
+            "inherited: one step of gfx1201's WMMA dot unit (measured on gfx1201)"
+        }
+        "v_fma_mix_f32" | "v_fma_mixlo_f16" | "v_fma_mixhi_f16" => "inherited: measured on gfx1201",
+        "v_pk_add_f16" | "v_pk_mul_f16" | "v_pk_fma_f16" => {
+            "inherited: gfx1201's reading, not measured on any target"
+        }
+        "v_div_scale_f32" | "v_div_fmas_f32" | "v_div_fixup_f32" | "v_div_fixup_f16" => {
+            "manual: the guide's pseudocode with corrections measured on RDNA 3 \
+             (the guide's 2^32 / 2^64 disagree)"
+        }
+        "v_max_f32" | "v_min_f32" | "v_max3_f32" | "v_min3_f32" | "v_med3_f32" => {
+            "manual: CDNA4 guide 12.7 / 12.11 with IEEE mode (a signaling NaN gives \
+             itself quieted), not measured"
+        }
+        "v_maximum3_f32" | "v_minimum3_f32" | "v_pk_maximum3_f16" | "v_pk_minimum3_f16" => {
+            "inherited: NaN rule measured on gfx1201"
+        }
+        "global_atomic_add_f32"
+        | "global_atomic_pk_add_f16"
+        | "global_atomic_pk_add_bf16"
+        | "flat_atomic_add_f32"
+        | "flat_atomic_pk_add_f16"
+        | "flat_atomic_pk_add_bf16"
+        | "buffer_atomic_add_f32"
+        | "buffer_atomic_pk_add_f16"
+        | "buffer_atomic_pk_add_bf16"
+        | "ds_add_f32"
+        | "ds_add_rtn_f32" => {
+            "inherited: the VALU add's rounding and NaN rule (measured on gfx1201); \
+             denormals kept (assumed)"
+        }
+        "v_cvt_pk_bf16_f32" | "v_cvt_f32_bf16" => "inherited: NaN and rounding of gfx1201",
+        "v_cvt_sr_fp8_f32" | "v_cvt_sr_bf8_f32" | "v_cvt_sr_f16_f32" | "v_cvt_sr_bf16_f32" => {
+            "manual: stochastic rounding as the guide's 7.3 prose reads (its VOP3 \
+             pseudocode differs), not measured"
+        }
+        "ds_read_b64_tr_b4" | "ds_read_b64_tr_b8" | "ds_read_b64_tr_b16" | "ds_read_b96_tr_b6" => {
+            "manual: lane order from the CDNA4 guide 11.4, not measured"
+        }
+        "v_permlane16_swap_b32" | "v_permlane32_swap_b32" => "manual: CDNA4 guide, not measured",
+        m if m.starts_with("v_cvt_scalef32_sr_") => {
+            "manual: stochastic rounding as the guide's 7.3 prose reads, not measured"
+        }
+        m if gfx950 && m.starts_with("v_mfma_f32_") && m.ends_with("_f8f6f4") => {
+            "approximate: the summation measured on gfx950 (4058 of 4096 sums bit for \
+             bit, the rest within 32 ulp)"
+        }
+        m if gfx950 && m.starts_with("v_mfma_scale_f32_") => {
+            "approximate: the summation measured on gfx950 for the unscaled form \
+             (4058 of 4096 sums bit for bit, the rest within 32 ulp)"
+        }
+        m if gfx950 && (m.starts_with("v_mfma_f32_") || m.starts_with("v_smfmac_f32_")) => {
+            "inherited: gfx942's grouped summation (measured on MI300X), not measured \
+             on this target"
+        }
+        _ => return None,
+    })
+}
+
 pub(crate) fn waits() -> Vec<WaitInsn> {
     vec![WaitInsn {
         mnemonic: "s_waitcnt",
@@ -820,6 +903,10 @@ impl Hooks for CdnaTarget {
     // compute kernel runs with, a signaling NaN gives itself quieted.
     fn min_max(&self) -> thin_target::MinMax {
         thin_target::MinMax::IeeeMode
+    }
+
+    fn unverified_semantics(&self, mnemonic: &str) -> Option<&'static str> {
+        unverified_semantics(self.spec.name, mnemonic)
     }
 
     // LLVM's vmem-write-vgpr-in-order (GFX9): same-type VMEM loads write

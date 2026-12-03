@@ -220,6 +220,12 @@ pub trait Hooks: Syntax + Send + Sync {
     /// How the f32 min / max family treats NaNs and signed zeros (no
     /// default: each target states it).
     fn min_max(&self) -> MinMax;
+    /// Where the emulator's semantics of a mnemonic rest on something other
+    /// than a measurement on this target, a note saying on what (another
+    /// target's measurement, an assumption, a reading the guide leaves
+    /// open); none for the rest (no default: each target states it). A run
+    /// reports the noted ops it executed.
+    fn unverified_semantics(&self, mnemonic: &str) -> Option<&'static str>;
 }
 
 /// How a target's `v_min_f32` / `v_max_f32` family (two- and
@@ -725,6 +731,9 @@ mod tests {
     }
 
     impl Hooks for Bare {
+        fn unverified_semantics(&self, _mnemonic: &str) -> Option<&'static str> {
+            None
+        }
         fn min_max(&self) -> crate::MinMax {
             crate::MinMax::Number
         }

@@ -424,9 +424,18 @@ impl Cluster {
         format!("rank {r} wg {} wave {} at {} `{text}`", live.x, w.wid, w.pc)
     }
 
-    /// Runs every rank; the machines keep their reports.
-    #[allow(clippy::too_many_lines)]
+    /// Runs every rank; the machines keep their reports, with the
+    /// `unverified_semantics` findings of the ops they ran.
     pub fn run(&mut self, mem: &mut Memory, tables: &mut Tables) -> Result<(), EmuError> {
+        self.run_ranks(mem, tables)?;
+        for m in &mut self.machines {
+            m.report_unverified();
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn run_ranks(&mut self, mem: &mut Memory, tables: &mut Tables) -> Result<(), EmuError> {
         if let Some(c) = &self.options.field {
             c.validate()
                 .map_err(|m| EmuError::new(Some(Cause::Emulator), m).with_kind(Kind::Launch))?;
