@@ -941,3 +941,47 @@ def test_an_or_dropping_a_zero_word_with_a_field_value_is_counted():
     # overlapping nonzero operands: the counted fallback
     _, run = _ew("\tv_or_b32_e32 v5, v2, v3", [x, x + 1], tags={0: tx, 1: t0})
     assert any("two tagged operands" in k for k in run.reports["field"])
+
+
+def test_int8_quantised_data_reaches_an_int8_matrix_unit_and_back():
+    # x (all 3.0, one field value) → v_cvt_i32_f32 → bytes packed by v_perm → the A operand of
+    # v_mfma_i32_16x16x32_i8 with B all ones (public) → v_cvt_f32_i32 of D: 32 · x in the field
+    body = """\
+\ts_load_dwordx4 s[4:7], s[0:1], 0x0
+\ts_waitcnt lgkmcnt(0)
+\tv_lshlrev_b32_e32 v1, 2, v0
+\tglobal_load_dword v2, v1, s[4:5]
+\ts_waitcnt vmcnt(0)
+\tv_cvt_i32_f32_e32 v2, v2
+\tv_perm_b32 v4, v2, v2, 0
+\tv_mov_b32_e32 v5, v4
+\tv_mov_b32_e32 v6, 0x1010101
+\tv_mov_b32_e32 v7, 0x1010101
+\tv_mfma_i32_16x16x32_i8 v[8:11], v[4:5], v[6:7], 0
+\ts_nop 7
+\ts_nop 7
+\tv_cvt_f32_i32_e32 v12, v8
+\tglobal_store_dword v1, v12, s[6:7]
+\ts_endpgm"""
+    co = CodeObject.read(
+        build(
+            "i8",
+            body,
+            target="gfx950",
+            args=((0, 8, "global_buffer"), (8, 8, "global_buffer")),
+            kernarg_size=16,
+        )
+    )
+    k = co.kernel()
+    rng = np.random.default_rng(25)
+    x = np.full(64, 3.0, np.float32)
+    a, y = rng.integers(0, ff.N), rng.integers(0, ff.Q)
+    tx = ff.encode(np.full(64, a), np.full(64, y), 4)
+    out = np.zeros(64, np.float32)
+    run = k.launch(
+        grid=1, block=64, args=[x, out], field={"tags": {0: tx, 1: np.zeros(256, np.int64)}}
+    )
+    np.testing.assert_array_equal(out, np.full(64, 96.0, np.float32))
+    fa, fy, st = ff.decode(run.field[1], 4)
+    assert (st == 0).all() and run.reports["field"] == {}
+    assert (fa == 32 * a % ff.N).all() and (fy == 32 * y % ff.Q).all()

@@ -521,6 +521,7 @@ fn plan(op: Op, ins: &Ins, snap: &Snap) -> Option<(Kind, Vec<Rd>, Vec<Wr>)> {
             (Kind::Carry, r, w)
         }
         Op::Publicize => (Kind::Clear, vec![], dst_all),
+        Op::ToInt | Op::FromInt { .. } => (Kind::Carry, vec![whole(1, R::Carry, false)], full),
         Op::BiasAdd | Op::Shift | Op::Bits(_) => return None,
     })
 }

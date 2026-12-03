@@ -113,8 +113,46 @@ pub fn apply(sh: &mut Shadow, w: &mut Wave, ins: &Ins, snap: &Snap) -> Result<()
     } else {
         (form.a, form.b)
     };
-    let (Some(at), Some(bt), Some(dt)) = (ty_of(ae), ty_of(be), ty_of(form.d)) else {
+    // integer forms (int8 inputs, int32 accumulator): the field values of
+    // integers ([`Shadow::int_value`]); the float path below with a stand-in type
+    let ints = matches!(ae, Elem::I8 | Elem::Iu8)
+        && matches!(be, Elem::I8 | Elem::Iu8)
+        && form.d == Elem::I32;
+    let stand = |e: Elem| {
+        if ints {
+            Some(if e == Elem::I32 {
+                Ty::F32
+            } else {
+                Ty::Small(Small::E4M3)
+            })
+        } else {
+            ty_of(e)
+        }
+    };
+    let (Some(at), Some(bt), Some(dt)) = (stand(ae), stand(be), stand(form.d)) else {
         return unmodelled(sh, w, ins, "element types not modelled");
+    };
+    // iu8 (WMMA): neg_lo[i] makes source i signed; i8: signed
+    let signed = |i: usize, e: Elem| e == Elem::I8 || list_at(ins, "neg_lo", i, 0) != 0;
+    let (sa, sb) = (signed(0, ae), signed(1, be));
+    let elt = |sh: &mut Shadow, k: usize, lane: usize, dw: usize, lo: usize, ty: Ty| {
+        if !ints {
+            return eltx(sh, snap, k, lane, dw, lo, ty);
+        }
+        let Some(s) = snap
+            .ops
+            .get(k)
+            .and_then(|op| op.get(dw).or_else(|| op.first()))
+        else {
+            return ((Fv { a: 0, y: 0 }, true), 0.0);
+        };
+        let wd = if k == 3 { 4 } else { 1 };
+        let sg = match k {
+            1 => sa,
+            2 => sb,
+            _ => true,
+        };
+        (sh.int_value(&s.tag(lane), s.v[lane], lo / 8, wd, sg), 0.0)
     };
     if form.sparse {
         return unmodelled(sh, w, ins, "sparse form not modelled");
@@ -153,8 +191,8 @@ pub fn apply(sh: &mut Shadow, w: &mut Wave, ins: &Ins, snap: &Snap) -> Result<()
                 for kk in 0..k {
                     let (la, da, ba, ea) = loc(idx, kk, at.bytes() * 8);
                     let (lb, db, bb, _) = loc(idx, kk, bt.bytes() * 8);
-                    let ((mut x, xp), _) = eltx(sh, snap, 1, la, da, ba, at);
-                    let ((mut y, yp), _) = eltx(sh, snap, 2, lb, db, bb, bt);
+                    let ((mut x, xp), _) = elt(sh, 1, la, da, ba, at);
+                    let ((mut y, yp), _) = elt(sh, 2, lb, db, bb, bt);
                     let negs = |side: usize| if ea % 2 == 0 { lo[side] } else { hi[side] };
                     if halves && negs(0) {
                         x = sh.neg(x);
@@ -175,7 +213,7 @@ pub fn apply(sh: &mut Shadow, w: &mut Wave, ins: &Ins, snap: &Snap) -> Result<()
                     put(dw, atb, lane, None);
                     continue;
                 }
-                let ((mut c, cp), _) = eltx(sh, snap, 3, lane, dw, atb, dt);
+                let ((mut c, cp), _) = elt(sh, 3, lane, dw, atb, dt);
                 let cx = dt.value(
                     snap.ops[3]
                         .get(dw)
@@ -238,7 +276,7 @@ pub fn apply(sh: &mut Shadow, w: &mut Wave, ins: &Ins, snap: &Snap) -> Result<()
                     for kk in 0..k {
                         let (da, la, ra) =
                             input_loc(m, k, blocks, i, kk, b, abits, false, false, 0, 0, 0);
-                        let ((mut x, xp), _) = eltx(sh, snap, 1, ra, da, la, at);
+                        let ((mut x, xp), _) = elt(sh, 1, ra, da, la, at);
                         if form.scaled {
                             let s = scale(4, sel(0), i, m, kk);
                             x = sh.mul(x, sh.pow2(s));
@@ -250,7 +288,7 @@ pub fn apply(sh: &mut Shadow, w: &mut Wave, ins: &Ins, snap: &Snap) -> Result<()
                     for kk in 0..k {
                         let (db, lb, rb) =
                             input_loc(n, k, blocks, j, kk, b, bbits, false, false, 0, 0, 0);
-                        let ((mut y, yp), _) = eltx(sh, snap, 2, rb, db, lb, bt);
+                        let ((mut y, yp), _) = elt(sh, 2, rb, db, lb, bt);
                         if form.scaled {
                             let s = scale(5, sel(1), j, n, kk);
                             y = sh.mul(y, sh.pow2(s));
@@ -266,7 +304,7 @@ pub fn apply(sh: &mut Shadow, w: &mut Wave, ins: &Ins, snap: &Snap) -> Result<()
                         put(dw, 0, lane, None);
                         continue;
                     }
-                    let (c, _) = eltx(sh, snap, 3, lane, dw, 0, dt);
+                    let (c, _) = elt(sh, 3, lane, dw, 0, dt);
                     let (acc, public) = sh.dot(&av[i * k..(i + 1) * k], &bv[j * k..(j + 1) * k], c);
                     put(dw, 0, lane, (!public).then_some(acc));
                 }

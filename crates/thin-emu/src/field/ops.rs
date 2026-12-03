@@ -131,9 +131,19 @@ pub enum Op {
     /// op (moves, byte shifts, cndmask, f16-to-f32), the result placed.
     Sdwa,
     /// Integer arithmetic on field data that is no data movement (scale
-    /// exponents from f32 bits, float-to-int): the result is public, its
-    /// exact bits its value.
+    /// exponents from f32 bits, unsigned float-to-int): the result is
+    /// public, its exact bits its value.
     Publicize,
+    /// `v_cvt_i32_f32`: a rounding to an integer, the identity on field
+    /// values (as the float roundings are); the result a 4-byte element.
+    ToInt,
+    /// `v_cvt_f32_i32` / `_u32` of an integer element (the field value of
+    /// its low byte's element: an integer truncated to its low bits is the
+    /// same integer while it fits, as packed int8 data is).
+    FromInt {
+        /// Signed.
+        signed: bool,
+    },
     /// `v_cvt_scalef32_*` of fp8 / bf8: the identity times the scale's power
     /// of two (2^(e - 127), e the scale's exponent field): up (from the
     /// small format; `pk`: two elements of a word) or down (into it).
@@ -289,6 +299,9 @@ pub fn classify(canon: &str, ins: &Ins) -> Option<Op> {
         "v.rcp.f64" => Op::F64(F64k::Rcp),
         "v.rsq.f64" => Op::F64(F64k::Rsq),
         "v.sqrt.f64" => Op::F64(F64k::Sqrt),
+        "v.cvt.i32.f32" => Op::ToInt,
+        "v.cvt.f32.i32" => Op::FromInt { signed: true },
+        "v.cvt.f32.u32" => Op::FromInt { signed: false },
         "v.xor.b32" => Op::Bits(BitOp::Xor),
         "v.and.b32" => Op::Bits(BitOp::And),
         "v.or.b32" => Op::Bits(BitOp::Or),
@@ -516,6 +529,9 @@ pub fn apply(sh: &mut Shadow, w: &mut Wave, ins: &Ins, snap: Snap) -> Result<(),
         Op::ISel { .. } | Op::BiasAdd | Op::Shift | Op::Publicize
     ) {
         return int_ops(sh, w, ins, &snap);
+    }
+    if matches!(snap.op, Op::ToInt | Op::FromInt { .. }) {
+        return int_cvt(sh, w, ins, &snap);
     }
     if snap.op == Op::MovS {
         if let (Some(d), Some(t)) = (ins.operands.first(), snap.ops[1].first()) {
@@ -1054,6 +1070,8 @@ fn compute(sh: &mut Shadow, cx: &Ctx<'_>, mask: u64) -> Result<Vec<Out>, EmuErro
         | Op::BiasAdd
         | Op::Shift
         | Op::Publicize
+        | Op::ToInt
+        | Op::FromInt { .. }
         | Op::Sdwa
         | Op::F64(_) => {}
     }
@@ -1094,6 +1112,48 @@ fn write(w: &mut Wave, dst: &Operand, outs: &[Out], mask: u64) {
             w.set_vtags(dst, d, &tags, m);
         }
     }
+}
+
+/// `v_cvt_i32_f32` / `v_cvt_f32_[iu]32` (see [`Op::ToInt`], [`Op::FromInt`]).
+fn int_cvt(sh: &mut Shadow, w: &mut Wave, ins: &Ins, snap: &Snap) -> Result<(), EmuError> {
+    let Some(dst) = ins.operands.first() else {
+        return Ok(());
+    };
+    let dst = Operand {
+        base: dst.base.clone(),
+        neg: false,
+        abs: false,
+    };
+    if !matches!(&dst.base, Base::Reg(f, _, _) if f == "v") {
+        return Ok(());
+    }
+    let Some(src) = snap.ops.get(1).and_then(|o| o.first()) else {
+        return Ok(());
+    };
+    let mask = snap.exec & lanemask(w.w);
+    let Ok(cur) = w.vread(&dst, 0) else {
+        return Ok(());
+    };
+    let mut tags: Vec<Lane> = cur.tags(w.w).to_vec();
+    let o = &ins.operands[1];
+    for l in (0..w.w).filter(|l| mask >> l & 1 != 0) {
+        let (v, public) = match snap.op {
+            Op::ToInt => {
+                let (v, p) = sh.value_of(&src.tag(l), src.v[l], 0, Ty::F32, false);
+                let v = if o.neg { sh.neg(v) } else { v };
+                (v, p)
+            }
+            Op::FromInt { signed } => sh.int_value(&src.tag(l), src.v[l], 0, 4, signed),
+            _ => return Ok(()),
+        };
+        tags[l] = if public {
+            [0; 4]
+        } else {
+            std::array::from_fn(|i| enc(v, i, 4))
+        };
+    }
+    w.set_vtags(&dst, 0, &tags, mask);
+    Ok(())
 }
 
 /// A bitwise op with a public mask on field data (see [`Op::Bits`]).

@@ -692,6 +692,53 @@ impl Shadow {
         Elt::F(v)
     }
 
+    /// An integer element of `wd` bytes at byte `b0` (`signed`): untagged,
+    /// public (the embedding of its value); else the field value of its low
+    /// byte's element when that byte is an element's low byte (an integer
+    /// truncated to fewer bytes is the same integer while it fits: packed
+    /// int8 data from 32-bit integers); else opaque, counted.
+    pub fn int_value(
+        &mut self,
+        t: &Lane,
+        bits: u32,
+        b0: usize,
+        wd: usize,
+        signed: bool,
+    ) -> (Fv, bool) {
+        let ts = &t[b0..b0 + wd];
+        if ts.iter().all(|&x| x == 0) {
+            let raw = if wd == 4 {
+                bits
+            } else {
+                (bits >> (8 * b0)) & ((1 << (8 * wd)) - 1)
+            };
+            let x = if signed {
+                let sh = 32 - 8 * wd as u32;
+                f64::from(((raw << sh) as i32) >> sh)
+            } else {
+                f64::from(raw)
+            };
+            return (self.embed(x), true);
+        }
+        match dec(ts[0]) {
+            Some((v, 0, _)) if !is_log(v) => (v, false),
+            _ => {
+                self.count("opaque operand: an integer that is no element's low byte");
+                let key = ts.iter().fold(u64::from(bits), |h, &x| mix(h ^ x as u64));
+                (
+                    self.oracle(
+                        0xBAD,
+                        Fv {
+                            a: key,
+                            y: key >> 32,
+                        },
+                    ),
+                    false,
+                )
+            }
+        }
+    }
+
     /// An element's field value (public: its embedding, or for a literal
     /// operand `lit` the named constant it matches) and whether it is
     /// public; an opaque element is counted and gets an oracle value keyed
