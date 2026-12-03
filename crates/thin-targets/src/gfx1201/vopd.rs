@@ -275,6 +275,18 @@ pub fn decode(bytes: &[u8], at: usize) -> Result<Vopd, String> {
             }
         }
     }
+    // One VGPR on one port of both halves makes the pair issue over more
+    // than one cycle; LLVM (`df10cc9b0566`) then refuses an OPY that reads
+    // OPX's destination (the halves' sources are no longer all read before
+    // either writes).
+    if shared_port && y_reads_x {
+        illegal.push(format!(
+            "one VGPR on a source port of both halves, and OPY reads OPX's destination v{}: \
+             such a pair issues over more than one cycle, so OPX may write before OPY reads \
+             (LLVM df10cc9b0566)",
+            x.vdst
+        ));
+    }
     // Distinct registers: one both halves read counts once (as LLVM's
     // constant-bus check counts them).
     let mut regs = x.sgprs(srcx0);
@@ -341,6 +353,22 @@ mod tests {
         // X also reads Y's destination v3: no order runs it.
         let b = enc((3, 257, 3, 0), (4, 256, 7, 3));
         assert!(decode(&b, 0).is_err());
+    }
+
+    #[test]
+    fn a_shared_vgpr_with_opy_reading_opxs_destination_is_illegal() {
+        // X: v_mul v0, v1, v2; Y: v_add v3, v0, v2 (v2 on SRC1 of both).
+        let d = decode(&enc((3, 257, 2, 0), (4, 256, 2, 3)), 0).unwrap();
+        assert!(
+            d.illegal.iter().any(|m| m.contains("df10cc9b0566")),
+            "{:?}",
+            d.illegal
+        );
+        // The shared VGPR alone, or the read alone, is legal.
+        let d = decode(&enc((3, 257, 2, 0), (4, 262, 2, 3)), 0).unwrap();
+        assert!(d.illegal.is_empty(), "{:?}", d.illegal);
+        let d = decode(&enc((3, 257, 2, 0), (4, 256, 7, 3)), 0).unwrap();
+        assert!(d.illegal.is_empty(), "{:?}", d.illegal);
     }
 
     #[test]

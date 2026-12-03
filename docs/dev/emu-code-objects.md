@@ -589,8 +589,10 @@ generator allows it on GFX12 since `c510ee553e20` ("VOPD: AllowSameVGPR on
 GFX12", "the hardware allows this"; before, only gfx1250) and its
 assembler since `12e784083f9c`; llvm-mc 22.1 predates both and refuses it.
 LLVM's VOPD pairing (`df10cc9b0566`) treats such a pair as taking more than
-one cycle to issue and does not combine it with OPY overwriting an OPX
-source; thin's checker does not make that distinction (an open point). An
+one cycle to issue and refuses it when one half depends on the other (in
+its code: OPY reading OPX's destination, the order LLVM otherwise allows
+for one-cycle pairs); thin's checker follows: such a pair is an `encoding`
+finding. An
 LLVM 23 compiled layernorm kernel in the whole-kernel bundle has one and
 gives the emulator's outputs on gfx1201: consistent, not the basis. A pair whose halves each read the other's destination is refused
 at load as not modelled (no order runs it as two operations). The bundle's
@@ -600,6 +602,22 @@ sits on a path not taken still runs) and **fatal when it executes**, since
 hardware "does not function correctly" and continuing would invent
 semantics. `checks={"vopd": "run"}` executes it as if legal, for exploration,
 and marks the run tainted.
+
+*gfx950 findings on foreign code, cross-checked* (the external corpus's
+hunt: its dynamic findings fall in four classes; LLVM `GCNHazardRecognizer` at
+`33df562c`, CDNA4 ISA guide):
+
+| Class | thin | LLVM | CDNA4 guide | Kept |
+|---|---|---|---|---|
+| SALU writes M0, then an LDS DMA (`buffer_load … lds`): 1 state | 1 | 1 (`hasReadM0LdsDmaHazard`, GFX9; LDS buffer loads count as VALU) | 1 (SALU writes M0 → LDS add-TID, buffer LDS, global/scratch with LDS) | yes |
+| XDL reads a VGPR as SrcC, a VALU writes it: passes − 1 | 3 / 7 / 15 | same (`…ReadVgprVALUWarWaitStates`) | 1 / 3 / 7 / 15 | yes |
+| the same, a DS load writes it | passes − 1 | same (VMEM and DS defs too) | lists VALU writes only | yes |
+| SrcC partly overlapping an older MFMA's result that a newer MFMA rewrote whole | the older's overlapped-SrcC states | 0: only the newest def counts | silent | yes (not agreed) |
+
+The first three are hazards in the kernels as LLVM and the guide state
+them; the last may be a false finding of thin's checker, kept until the
+guide or a probe settles it. No rule changed; thin's code generation is
+unchanged.
 
 ### 9.3 Cross-check of thin's gfx1201 hazard rules
 

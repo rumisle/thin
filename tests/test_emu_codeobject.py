@@ -827,3 +827,12 @@ def test_a_buffer_of_the_code_objects_memory_passes_as_is_and_none_as_null():
 
     with pytest.raises(EmuError, match="unmapped"):
         k.launch(grid=1, block=64, args=[None, flat, flat, 64])
+
+
+def test_a_packed_wait_alu_with_unused_bits_set_is_checked_by_its_counts():
+    # LLVM 23 writes depctr_sa_sdst(0) as 0xfffe (bits 5-6 set): it keeps its
+    # bytes and its text, and the hazard check reads its counts.
+    body = "\ts_mov_b32 s2, 1\n\ts_wait_alu 0xfffe\n\tv_mov_b32 v1, s2\n\ts_endpgm"
+    k = CodeObject.read(build("w", body)).kernel()
+    assert "s_wait_alu 0xfffe" in k.texts()
+    assert [f for f in k.hazards() if f.kind == "unsupported"] == []

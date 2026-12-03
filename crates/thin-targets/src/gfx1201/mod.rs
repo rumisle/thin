@@ -448,6 +448,18 @@ impl Syntax for Gfx1201 {
         (mnemonic == "s_wait_alu").then(|| DEPCTR.iter().map(|d| (d.0, (1 << d.2) - 1)).collect())
     }
 
+    /// `s_wait_alu`'s fields; bits 5-6 hold no count (LLVM 23 sets them:
+    /// 0xfffe is depctr_sa_sdst(0)).
+    fn unpack(&self, mnemonic: &str, raw: u64) -> Option<Vec<(&'static str, u64)>> {
+        (mnemonic == "s_wait_alu").then(|| {
+            DEPCTR
+                .iter()
+                .map(|&(name, shift, bits)| (name, (raw >> shift) & ((1 << bits) - 1)))
+                .filter(|&(name, n)| DEPCTR.iter().any(|d| d.0 == name && n != (1 << d.2) - 1))
+                .collect()
+        })
+    }
+
     fn symbol(&self, modifier: &str, name: &str) -> Option<i128> {
         let table: &[(&str, i128)] = match modifier {
             "th" => &TH_SYMBOLS,

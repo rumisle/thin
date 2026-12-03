@@ -214,10 +214,27 @@ fn operand(
 }
 
 fn fields(
+    target: &'static Target,
     i: &Instruction,
     f: &Form,
     lossy: bool,
 ) -> Result<Vec<(FieldId, FieldValue)>, ProgramError> {
+    // A counted wait kept as its packed value (bits no count holds): its
+    // named counts.
+    if let [m] = i.modifiers() {
+        if let (true, "simm16", MVal::Int(raw)) = (i.counted, m.key, m.value) {
+            if let Some(parts) = target.hooks().unpack(i.mnemonic, raw as u64) {
+                return parts
+                    .into_iter()
+                    .map(|(name, n)| {
+                        let id = FieldId::named(name)
+                            .map_err(|e| error(Some(i.offset), "field", e.to_string()))?;
+                        Ok((id, FieldValue::Int(i128::from(n))))
+                    })
+                    .collect();
+            }
+        }
+    }
     i.modifiers()
         .iter()
         // A lossy lift drops the DPP flags and SDWA selections the IR does
@@ -332,7 +349,7 @@ fn instr_of(target: &'static Target, i: &Instruction, lossy: bool) -> Result<Ins
         .iter()
         .any(|&v| v != 0)
         .then(|| mods.into_boxed_slice());
-    Ok(Instr::new(f, ops, fields(i, f, lossy)?, mods))
+    Ok(Instr::new(f, ops, fields(target, i, f, lossy)?, mods))
 }
 
 /// Inverts rendering of decoded, unscheduled instructions into pinned IR.

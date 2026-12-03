@@ -14,6 +14,12 @@ pub trait Syntax {
     fn mod_flag(&self, token: &str) -> bool;
     /// For a wait line written with named counts: each name and its largest value.
     fn counted(&self, mnemonic: &str) -> Option<Vec<(&'static str, u64)>>;
+    /// A counted wait's packed value as its named counts (those not at
+    /// their largest), when the value has bits no count holds; `None`
+    /// when the target does not split it.
+    fn unpack(&self, _mnemonic: &str, _raw: u64) -> Option<Vec<(&'static str, u64)>> {
+        None
+    }
     /// The value a modifier spells by name.
     fn symbol(&self, modifier: &str, name: &str) -> Option<i128>;
 }

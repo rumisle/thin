@@ -19,6 +19,12 @@ versioning; before 1.0 a breaking release raises the minor version.
   the default; `"dynamic"` also watches code the static check could not
   rebuild; `"off"`). Static-clean code costs nothing; `Run.reports` gains
   `hazards_checked`.
+- Loaded gfx1201 code: a VOPD with one VGPR on a source port of both halves
+  and OPY reading OPX's destination is an `encoding` finding (LLVM refuses
+  such a pair: it issues over more than one cycle). An `s_wait_alu` whose
+  packed value sets the bits no count holds (LLVM 23's 0xfffe for
+  `depctr_sa_sdst(0)`) keeps its bytes and is checked for hazards by its
+  counts (it stopped the hazard check before).
 - Emulator: a code object launch takes `None` for a null pointer and a
   `thin.emu.Buffer` of the code object's memory (or `(buffer, offset)`) as
   a pointer passed as is; the hunt driver copies such buffers for each run.
