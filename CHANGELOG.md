@@ -25,6 +25,14 @@ versioning; before 1.0 a breaking release raises the minor version.
   packed value sets the bits no count holds (LLVM 23's 0xfffe for
   `depctr_sa_sdst(0)`) keeps its bytes and is checked for hazards by its
   counts (it stopped the hazard check before).
+- gfx950: a `v_mfma_scale_*` whose load-scale word sets op_sel[2] or
+  op_sel_hi[2] (bits that select nothing, which an assembler drops) decodes,
+  prints the third bit and encodes back to its bytes (it was refused, which
+  left such code unloaded and unchecked).
+- The foreign-code hazard checker on gfx942 and gfx950 no longer asks a wait
+  state between a VALU writing a VGPR and a `v_writelane_b32` into it (CDNA
+  ISA Table 11 and LLVM name `v_readlane` src0 only); thin's own code keeps
+  it.
 - Emulator: a code object launch takes `None` for a null pointer and a
   `thin.emu.Buffer` of the code object's memory (or `(buffer, offset)`) as
   a pointer passed as is; the hunt driver copies such buffers for each run.

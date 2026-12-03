@@ -529,12 +529,19 @@ fn build_cdna_rules(cdna4: bool, foreign: bool) -> Vec<Rule> {
             no_late,
         ),
         // 1c. VALU -> READLANE / WRITELANE RAW on VGPR: 1 wait state (S_NOP 0).
+        //     thin places it before v_writelane too (whose vdst it reads); CDNA
+        //     Table 11 and LLVM's VALUWriteVGPRReadlaneRead name v_readlane /
+        //     v_readfirstlane src0 only, which the foreign-code checker follows.
         rule(
             valu(),
             side(
                 &[Kind::Valu],
                 Flags::NONE,
-                Flags::READLANE | Flags::WRITELANE,
+                if foreign {
+                    Flags::READLANE
+                } else {
+                    Flags::READLANE | Flags::WRITELANE
+                },
                 &[],
             ),
             Dep::Raw,

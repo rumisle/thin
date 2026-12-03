@@ -638,8 +638,8 @@ fn cdna4_negative_refusals_enforce_isa_and_encoding_constraints() {
         "v_mfma_scale_f32_16x16x128_f8f6f4 a[0:3], v[0:7], v[8:15], a[0:3], s0, v17",
         "v_mfma_scale_f32_16x16x128_f8f6f4 a[0:3], v[0:7], v[8:15], a[0:3], 0, v17",
         "v_mfma_scale_f32_16x16x128_f8f6f4 a[0:3], v[0:7], v[8:15], a[0:3], a0, v17",
-        "v_mfma_scale_f32_16x16x128_f8f6f4 a[0:3], v[0:7], v[8:15], a[0:3], v16, v17 op_sel:[0,0,1]",
-        "v_mfma_scale_f32_16x16x128_f8f6f4 a[0:3], v[0:7], v[8:15], a[0:3], v16, v17 op_sel_hi:[0,0,1]",
+        "v_mfma_scale_f32_16x16x128_f8f6f4 a[0:3], v[0:7], v[8:15], a[0:3], v16, v17 op_sel:[0,0,2]",
+        "v_mfma_scale_f32_16x16x128_f8f6f4 a[0:3], v[0:7], v[8:15], a[0:3], v16, v17 op_sel_hi:[0,0]",
         // F8F6F4 tuple size mismatches, abid refusal & odd alignment
         "v_mfma_f32_16x16x128_f8f6f4 a[0:3], v[0:7], v[8:15], a[0:3] abid:1",
         "v_mfma_f32_16x16x128_f8f6f4 a[0:3], v[0:7], v[8:15], a[0:3] cbsz:2",
@@ -669,7 +669,7 @@ fn cdna4_negative_refusals_enforce_isa_and_encoding_constraints() {
         );
     }
 
-    // Decoder refusals on VOP3PX2: truncated <16 bytes, abid != 1, opsel_hi2 != 0
+    // Decoder refusals on VOP3PX2: truncated <16 bytes, abid != 1
     let Encoded::Bytes(valid) = t
         .hooks()
         .encode("v_mfma_scale_f32_16x16x128_f8f6f4 a[0:3], v[0:7], v[8:15], a[0:3], v16, v17")
@@ -686,12 +686,6 @@ fn cdna4_negative_refusals_enforce_isa_and_encoding_constraints() {
     bad_abid[9] &= !0x78; // clear abid [78:75] from 1 to 0
     assert_eq!(
         thin_targets::decode(ARCH, &bad_abid).unwrap_err().why,
-        thin_targets::decode::Why::Field
-    );
-    let mut bad_hi2 = valid;
-    bad_hi2[1] |= 0x40; // set opsel_hi2 (bit 14) = 1
-    assert_eq!(
-        thin_targets::decode(ARCH, &bad_hi2).unwrap_err().why,
         thin_targets::decode::Why::Field
     );
 }
@@ -1348,6 +1342,40 @@ fn the_foreign_code_checker_reads_dot_c_and_ds_stores_as_llvm_does() {
     );
 }
 
+const WRITELANE: [&str; 2] = ["v_lshlrev_b32 v1, 2, v1", "v_writelane_b32 v1, 56, 7"];
+
+#[test]
+fn a_valu_write_then_v_writelane_of_it_waits_in_thin_code_only() {
+    // CDNA Table 11 and LLVM (VALUWriteVGPRReadlaneRead) name v_readlane /
+    // v_readfirstlane src0 only; thin's own code waits before v_writelane too.
+    for target in ["gfx942", ARCH] {
+        assert_eq!(
+            placed(target, &WRITELANE),
+            [WRITELANE[0], "s_nop 0", WRITELANE[1]],
+            "{target}"
+        );
+        let foreign = thin_targets::hazards_foreign(target).unwrap();
+        let t = thin_targets::get(target).unwrap();
+        let snap = thin_test_support::asm::snapshot(
+            t,
+            thin_test_support::asm::read(t, &WRITELANE).unwrap(),
+        );
+        let states: Vec<u32> = thin_passes::hazards::needs(&snap, foreign)
+            .into_iter()
+            .map(|n| n.states)
+            .collect();
+        assert!(states.iter().all(|&s| s == 0), "{target}: {states:?}");
+    }
+    let foreign = thin_targets::hazards_foreign(ARCH).unwrap();
+    assert_eq!(
+        states950(
+            foreign,
+            &["v_lshlrev_b32 v1, 2, v1", "v_readlane_b32 s4, v1, 7"]
+        ),
+        [0, 1]
+    );
+}
+
 /// `lines` encode to llvm-mc's bytes, and those decode and re-encode to them.
 fn agree_with_llvm_mc(lines: &[&str]) {
     require("llvm-mc");
@@ -1423,4 +1451,38 @@ fn sdwa_matches_llvm_mc_and_round_trips() {
 #[test]
 fn scalar_cache_maintenance_matches_llvm_mc() {
     agree_with_llvm_mc(&["s_dcache_inv", "s_dcache_wb"]);
+}
+
+/// op_sel[2] and op_sel_hi[2] of the load-scale word select nothing, and an assembler drops
+/// them, but code built by hand sets them: such words decode, print the third bit and
+/// encode back as they were.
+#[test]
+fn mfma_scale_unused_select_bits_round_trip() {
+    let t = thin_targets::get(ARCH).unwrap();
+    for (bytes, text) in [
+        (
+            [
+                0x00u8, 0x60, 0xac, 0xd3, 0x19, 0x2f, 0x02, 0x00, 0x40, 0x0c, 0xad, 0xd3, 0x00,
+                0x81, 0x03, 0x8d,
+            ],
+            "op_sel:[0,0,1] op_sel_hi:[0,0,1]",
+        ),
+        (
+            [
+                0x00, 0x70, 0xac, 0xd3, 0x15, 0x27, 0x02, 0x00, 0x3c, 0x0c, 0xad, 0xd3, 0x00, 0xe9,
+                0xf2, 0x8c,
+            ],
+            "op_sel:[0,1,1] op_sel_hi:[0,0,1]",
+        ),
+    ] {
+        let decoded = thin_targets::decode(ARCH, &bytes).expect("decodes");
+        assert_eq!(decoded.len(), 1);
+        let shown = decoded[0].to_string();
+        assert!(shown.contains(text), "`{shown}`");
+        assert_eq!(thin_targets::encode_one(ARCH, &decoded[0]).unwrap(), bytes);
+        match t.hooks().encode(&shown) {
+            Ok(Encoded::Bytes(b)) => assert_eq!(b, bytes, "`{shown}`"),
+            other => panic!("`{shown}`: {other:?}"),
+        }
+    }
 }

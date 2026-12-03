@@ -1566,23 +1566,11 @@ impl Cx<'_, '_> {
                 format!("abid = {abid}: VOP3PX2 fixes abid to 1"),
             ));
         }
+        // op_sel[2] (bit 13) and op_sel_hi[2] (bit 14) select nothing on the load-scale
+        // word (only the two scales have selects) but some code sets them; they are
+        // kept as the lists' third item so the word encodes back as it was
         let opsel = self.take(OPSEL);
-        let opsel_hi = self.take(OPSEL_HI);
-        let opsel_hi2 = self.take(OPSEL_HI2);
-        if opsel >> 2 != 0 {
-            return Err(self.err(
-                Why::Field,
-                Some("opsel"),
-                format!("opsel = {opsel}: bit 2 must be 0 on VOP3PX2"),
-            ));
-        }
-        if opsel_hi2 != 0 {
-            return Err(self.err(
-                Why::Field,
-                Some("opsel_hi2"),
-                format!("opsel_hi2 = {opsel_hi2}: bit 14 must be 0 on VOP3PX2"),
-            ));
-        }
+        let opsel_hi = self.take(OPSEL_HI) | (self.take(OPSEL_HI2) << 2);
 
         let w_dst = u32::from(self.opnd(VDST).dwords);
         let vdst = self.take(VDST);
@@ -1639,13 +1627,29 @@ impl Cx<'_, '_> {
         if opsel != 0 {
             self.ins.modify(
                 "op_sel",
-                MVal::List([(opsel & 1) as u8, ((opsel >> 1) & 1) as u8, 0, 0], 3),
+                MVal::List(
+                    [
+                        (opsel & 1) as u8,
+                        ((opsel >> 1) & 1) as u8,
+                        ((opsel >> 2) & 1) as u8,
+                        0,
+                    ],
+                    3,
+                ),
             );
         }
         if opsel_hi != 0 {
             self.ins.modify(
                 "op_sel_hi",
-                MVal::List([(opsel_hi & 1) as u8, ((opsel_hi >> 1) & 1) as u8, 0, 0], 3),
+                MVal::List(
+                    [
+                        (opsel_hi & 1) as u8,
+                        ((opsel_hi >> 1) & 1) as u8,
+                        ((opsel_hi >> 2) & 1) as u8,
+                        0,
+                    ],
+                    3,
+                ),
             );
         }
         if cbsz != 0 {

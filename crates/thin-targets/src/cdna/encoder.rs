@@ -1321,12 +1321,21 @@ fn mfma_scale(word: &mut Word<'_>, op: &Op, line: &Line) -> Refusal {
         let ModValue::List(bits) = given else {
             return Err(format!("{key}: a list of 3 bits"));
         };
-        if bits.len() != 3 || bits.iter().any(|b| !(0..=1).contains(b)) || bits[2] != 0 {
-            return Err(format!("{key}: expected [b0,b1,0]"));
+        if bits.len() != 3 || bits.iter().any(|b| !(0..=1).contains(b)) {
+            return Err(format!("{key}: a list of 3 bits"));
         }
+        // the third bit selects nothing (only the two scales have selects); it is kept
+        // where code sets it: op_sel's in opsel bit 2, op_sel_hi's in opsel_hi2
         let v = (bits[0] as u64) | ((bits[1] as u64) << 1);
+        let (v, third) = match field_name {
+            "opsel" => (v | ((bits[2] as u64) << 2), 0),
+            _ => (v, bits[2] as u64),
+        };
         if v != 0 {
             word.put(field_name, v)?;
+        }
+        if third != 0 {
+            word.put("opsel_hi2", third)?;
         }
     }
 
