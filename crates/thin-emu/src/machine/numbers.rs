@@ -338,8 +338,20 @@ impl Small {
         }
     }
 
-    /// The code's value (−0 kept; NaN with its sign as NaN).
+    /// The code's value (−0 kept; NaN with its sign as NaN): the format's
+    /// table of [`Small::compute`], made once (at most 256 codes).
     pub fn value(self, code: u32) -> f64 {
+        static TABLES: [std::sync::OnceLock<Vec<f64>>; 7] =
+            [const { std::sync::OnceLock::new() }; 7];
+        let (mb, _, _, _, eb) = self.params();
+        let n = 1usize << (mb + eb + 1);
+        let t =
+            TABLES[self as usize].get_or_init(|| (0..n as u32).map(|c| self.compute(c)).collect());
+        t[code as usize & (n - 1)]
+    }
+
+    /// The code's value, computed.
+    fn compute(self, code: u32) -> f64 {
         let (mb, emin, bias, _, eb) = self.params();
         let sign_bit = 1 << (mb + eb);
         let code = code & ((sign_bit << 1) - 1);
@@ -528,4 +540,34 @@ pub fn up_bits(v: f64) -> (u32, u32, u32) {
     }
     let f = (v as f32).to_bits();
     (f, bf16_conv(f), f16_one(v))
+}
+
+#[cfg(test)]
+mod table_tests {
+    use super::Small;
+
+    /// The small formats' tables hold what the decoding computes, bit for bit.
+    #[test]
+    fn small_value_tables_are_the_computed_values() {
+        for f in [
+            Small::E4M3,
+            Small::E5M2,
+            Small::E4M3Fnuz,
+            Small::E5M2Fnuz,
+            Small::E2M1,
+            Small::E2M3,
+            Small::E3M2,
+        ] {
+            for c in 0..512u32 {
+                let (a, b) = (
+                    f.value(c),
+                    f.compute(c & ((1 << (f.params().0 + f.params().4 + 1)) - 1)),
+                );
+                assert!(
+                    a.to_bits() == b.to_bits() || a.is_nan() && b.is_nan(),
+                    "{f:?} {c:#x}"
+                );
+            }
+        }
+    }
 }

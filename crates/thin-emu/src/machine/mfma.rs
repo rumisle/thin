@@ -11,6 +11,21 @@ use super::Exec;
 use crate::tags::{self, is_record, MatrixOp, MatrixOperand, OperandFormat, Tag, ACC_MARK};
 use crate::{Base, Cause, EmuError, Ins};
 
+/// 2^e, bit for bit as `2f64.powi(e)` gives it, from the exponent bits
+/// rather than by multiplying: the normal powers; 2^-1023; and, as powi
+/// (which takes 1 / 2^-e), 0 below that and infinity above 2^1023.
+fn pow2(e: i32) -> f64 {
+    if e > 1023 {
+        f64::INFINITY
+    } else if e >= -1022 {
+        f64::from_bits(((e + 1023) as u64) << 52)
+    } else if e == -1023 {
+        f64::from_bits(1u64 << 51)
+    } else {
+        0.0
+    }
+}
+
 /// The exponent of the lowest set bit of a finite nonzero f64.
 fn lsb_exponent(x: f64) -> i32 {
     let bits = x.abs().to_bits();
@@ -26,7 +41,7 @@ fn lsb_exponent(x: f64) -> i32 {
 /// An exact nonzero f64 as m · 2^e, |m| below 2^53.
 fn parts(x: f64) -> (i128, i32) {
     let e = lsb_exponent(x);
-    let m = (x.abs() / 2f64.powi(e)) as i128;
+    let m = (x.abs() / pow2(e)) as i128;
     (if x < 0.0 { -m } else { m }, e)
 }
 
@@ -62,8 +77,8 @@ fn round_exact(m: i128, e: i32, d: Elem) -> f64 {
         let up = !toward_zero && (rem > half || (rem == half && q & 1 == 1));
         (q + u128::from(up), t)
     };
-    let v = q as f64 * 2f64.powi(t);
-    let v = if v >= 2f64.powi(emax + 1) {
+    let v = q as f64 * pow2(t);
+    let v = if v >= pow2(emax + 1) {
         f64::INFINITY
     } else {
         v
@@ -356,7 +371,7 @@ fn eval_xdlop_dot(av: &[f64], bv: &[f64], c_bits: u32, group_size: usize) -> u32
             continue;
         };
         let qe = top - 24;
-        let step = 2f64.powi(qe);
+        let step = pow2(qe);
         let s: i128 = (s0..end)
             .map(product)
             .filter(|&p| p != 0.0)
@@ -382,6 +397,108 @@ fn eval_xdlop_dot(av: &[f64], bv: &[f64], c_bits: u32, group_size: usize) -> u32
     if acc == 0.0 {
         let neg = |x: f64| x == 0.0 && x.is_sign_negative();
         let all_neg = neg(cv) && (0..n).all(|q| neg(product(q)));
+        return if all_neg { 0x8000_0000 } else { 0 };
+    }
+    (acc as f32).to_bits()
+}
+
+/// A finite element as an exact integer: `m · 2^e` (`m` odd, or 0), and
+/// `floor(log2 |x|)` (`fl`).
+#[derive(Clone, Copy, Default)]
+struct Term {
+    m: i64,
+    e: i32,
+    fl: i32,
+}
+
+impl Term {
+    fn of(x: f64) -> Term {
+        if x == 0.0 {
+            return Term::default();
+        }
+        let e = lsb_exponent(x);
+        let bits = x.abs().to_bits();
+        let (field, frac) = ((bits >> 52) as i32, bits & ((1 << 52) - 1));
+        let (sig, e0) = if field == 0 {
+            (frac, -1074)
+        } else {
+            (frac | 1 << 52, field - 1075)
+        };
+        let m = (sig >> (e - e0)) as i64;
+        Term {
+            m: if x < 0.0 { -m } else { m },
+            e,
+            fl: e + 63 - m.leading_zeros() as i32,
+        }
+    }
+}
+
+/// [`eval_xdlop_dot`] when every input and `C` are finite (no product is
+/// then infinite, NaN, or rounded: the formats' products are exact in f64),
+/// on the inputs' [`Term`]s: the same group sums in integers, bit for bit.
+fn eval_xdlop_terms(
+    at: &[Term],
+    bt: &[Term],
+    av: &[f64],
+    bv: &[f64],
+    c_bits: u32,
+    group_size: usize,
+) -> u32 {
+    let cv = f64::from(f32_of(c_bits));
+    let n = at.len();
+    let g = group_size.min(n).max(1);
+    let mut acc = cv;
+    for s0 in (0..n).step_by(g) {
+        let end = (s0 + g).min(n);
+        let mut top = i32::MIN;
+        for q in s0..end {
+            let (x, y) = (at[q], bt[q]);
+            if x.m != 0 && y.m != 0 {
+                top = top.max(x.fl + y.fl);
+            }
+        }
+        if top == i32::MIN {
+            continue;
+        }
+        let qe = top - 24;
+        // trunc(p / 2^qe) of each nonzero product, toward zero
+        let mut s: i128 = 0;
+        for q in s0..end {
+            let (x, y) = (at[q], bt[q]);
+            let p = i128::from(x.m) * i128::from(y.m);
+            if p == 0 {
+                continue;
+            }
+            let sh = x.e + y.e - qe;
+            let mag = p.unsigned_abs();
+            let mag = if sh >= 0 {
+                mag << sh
+            } else if sh > -128 {
+                mag >> -sh
+            } else {
+                0
+            };
+            s += if p < 0 { -(mag as i128) } else { mag as i128 };
+        }
+        acc = if acc == 0.0 {
+            round_exact(s, qe, Elem::F32)
+        } else {
+            let (am, ae) = parts(acc);
+            if ae >= qe {
+                if ae - qe <= 90 {
+                    round_exact((am << (ae - qe)) + s, qe, Elem::F32)
+                } else {
+                    round_exact((am << 64) + s.signum(), ae - 64, Elem::F32)
+                }
+            } else {
+                let floored = (acc / pow2(qe)).floor() as i128;
+                round_exact(floored + s, qe, Elem::F32)
+            }
+        };
+    }
+    if acc == 0.0 {
+        let neg = |x: f64| x == 0.0 && x.is_sign_negative();
+        let all_neg = neg(cv) && (0..n).all(|q| neg(av[q] * bv[q]));
         return if all_neg { 0x8000_0000 } else { 0 };
     }
     (acc as f32).to_bits()
@@ -614,6 +731,12 @@ pub fn mfma(w: &mut Wave, ins: &Ins, form: &MatrixForm) -> Result<(), EmuError> 
     let (rows_a, rows_b) = if dense { (m, n) } else { (0, 0) };
     let mut a_val = vec![0.0f64; rows_a * k];
     let mut b_val = vec![0.0f64; rows_b * k];
+    // the dense float path's exact terms, and which rows are all finite
+    let terms = dense && !is_f64 && !is_int && !(a_ty == Elem::F32 && b_ty == Elem::F32);
+    let mut a_term = vec![Term::default(); if terms { rows_a * k } else { 0 }];
+    let mut b_term = vec![Term::default(); if terms { rows_b * k } else { 0 }];
+    let mut a_fin = vec![false; rows_a];
+    let mut b_fin = vec![false; rows_b];
     let mut a_r32 = vec![0u32; rows_a * k];
     let mut b_r32 = vec![0u32; rows_b * k];
     let mut a_r64 = vec![0u64; rows_a * k];
@@ -624,7 +747,7 @@ pub fn mfma(w: &mut Wave, ins: &Ins, form: &MatrixForm) -> Result<(), EmuError> 
         if byte == 0xFF {
             f64::NAN
         } else {
-            2f64.powi(byte as i32 - 127)
+            pow2(byte as i32 - 127)
         }
     };
 
@@ -652,6 +775,15 @@ pub fn mfma(w: &mut Wave, ins: &Ins, form: &MatrixForm) -> Result<(), EmuError> 
                         a_val[at] = x;
                     }
                 }
+                if terms {
+                    let row = &a_val[i * k..(i + 1) * k];
+                    a_fin[i] = row.iter().all(|x| x.is_finite());
+                    if a_fin[i] {
+                        for (t, &x) in a_term[i * k..(i + 1) * k].iter_mut().zip(row) {
+                            *t = Term::of(x);
+                        }
+                    }
+                }
             }
             for j in 0..n {
                 for kk in 0..k {
@@ -673,6 +805,15 @@ pub fn mfma(w: &mut Wave, ins: &Ins, form: &MatrixForm) -> Result<(), EmuError> 
                             y *= scale(sb, *sel_b, j, n, kk);
                         }
                         b_val[at] = y;
+                    }
+                }
+                if terms {
+                    let row = &b_val[j * k..(j + 1) * k];
+                    b_fin[j] = row.iter().all(|x| x.is_finite());
+                    if b_fin[j] {
+                        for (t, &x) in b_term[j * k..(j + 1) * k].iter_mut().zip(row) {
+                            *t = Term::of(x);
+                        }
                     }
                 }
             }
@@ -765,6 +906,12 @@ pub fn mfma(w: &mut Wave, ins: &Ins, form: &MatrixForm) -> Result<(), EmuError> 
                 } else if a_ty == Elem::F32 && b_ty == Elem::F32 {
                     let c_bits = c_regs[d_lane][d_dw];
                     out[d_dw][d_lane] = eval_sgemm_fma(a_raw32, b_raw32, c_bits);
+                } else if terms && a_fin[i] && b_fin[j] && f32_of(c_regs[d_lane][d_dw]).is_finite()
+                {
+                    let c_bits = c_regs[d_lane][d_dw];
+                    let (ra, rb) = (i * k..(i + 1) * k, j * k..(j + 1) * k);
+                    out[d_dw][d_lane] =
+                        eval_xdlop_terms(&a_term[ra], &b_term[rb], av, bv, c_bits, dot_group);
                 } else {
                     let c_bits = c_regs[d_lane][d_dw];
                     out[d_dw][d_lane] = eval_xdlop_dot(av, bv, c_bits, dot_group);
@@ -1035,4 +1182,86 @@ pub fn check_matrix(
         w.vwrite(dst, d, &zeros, Some(&mark_lanes[..wave]), full_mask)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A small deterministic generator (xorshift).
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+    }
+
+    /// The integer-term dot equals the f64 one bit for bit on finite inputs of
+    /// every small and half format, scaled by powers of two, with zeros,
+    /// signed zeros, cancellation, subnormal codes and any finite C.
+    #[test]
+    fn pow2_is_powi() {
+        for e in -1100..1100 {
+            assert_eq!(pow2(e).to_bits(), 2f64.powi(e).to_bits(), "{e}");
+        }
+    }
+
+    #[test]
+    fn integer_terms_match_the_float_dot() {
+        let mut r = Rng(0x9E37_79B9_7F4A_7C15);
+        // (a code's value, the code mask)
+        type Fmt = (fn(u32) -> f64, u32);
+        let fmts: [Fmt; 6] = [
+            (|c| Small::E4M3.value(c), 0xFF),
+            (|c| Small::E5M2.value(c), 0xFF),
+            (|c| Small::E4M3Fnuz.value(c), 0xFF),
+            (|c| Small::E2M1.value(c), 0xF),
+            (f16_value, 0xFFFF),
+            (|c| f64::from(f32_of(c << 16)), 0xFFFF),
+        ];
+        let mut checked = 0;
+        for it in 0..40_000 {
+            let (val, mask) = fmts[it % fmts.len()];
+            let k = [8, 16, 32, 64, 128][(r.next() % 5) as usize];
+            let g = [4, 8, 16, 32][(r.next() % 4) as usize];
+            let sa = pow2((r.next() % 40) as i32 - 20);
+            let sb = pow2((r.next() % 40) as i32 - 20);
+            let mut pick = |s: f64| {
+                if r.next() % 8 == 0 {
+                    return 0.0;
+                }
+                loop {
+                    let x = val(r.next() as u32 & mask) * s;
+                    if x.is_finite() {
+                        return x;
+                    }
+                }
+            };
+            let av: Vec<f64> = (0..k).map(|_| pick(sa)).collect();
+            let bv: Vec<f64> = (0..k).map(|_| pick(sb)).collect();
+            if av.iter().chain(&bv).any(|x| !x.is_finite()) {
+                continue;
+            }
+            let c = match r.next() % 4 {
+                0 => 0,
+                1 => 0x8000_0000,
+                _ => r.next() as u32,
+            };
+            if !f32_of(c).is_finite() {
+                continue;
+            }
+            let at: Vec<Term> = av.iter().map(|&x| Term::of(x)).collect();
+            let bt: Vec<Term> = bv.iter().map(|&x| Term::of(x)).collect();
+            assert_eq!(
+                eval_xdlop_terms(&at, &bt, &av, &bv, c, g),
+                eval_xdlop_dot(&av, &bv, c, g),
+                "{av:?} {bv:?} {c:#x} {g}"
+            );
+            checked += 1;
+        }
+        assert!(checked > 30_000);
+    }
 }
