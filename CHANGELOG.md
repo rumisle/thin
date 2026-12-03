@@ -19,6 +19,12 @@ versioning; before 1.0 a breaking release raises the minor version.
   the default; `"dynamic"` also watches code the static check could not
   rebuild; `"off"`). Static-clean code costs nothing; `Run.reports` gains
   `hazards_checked`.
+- Emulator memory: a buffer costs its data once. The scope model's
+  per-byte state is paged (created only where stores land; a 540 MB buffer
+  cost about 12 extra bytes per byte when touched), a launch writes results
+  straight into the caller's array, and it frees its copies of the
+  arguments and its runtime buffers when it ends (they accumulated per
+  launch).
 - Decoding, gfx942 / gfx950: `v_fmamk_f32` / `v_fmaak_f32` (K in the
   instruction; no SGPR beside it, as LLVM enforces the constant bus), 16-bit
   integer literals, and SDWA for VOP1, VOP2 (with `v_cndmask_b32`) and VOPC,

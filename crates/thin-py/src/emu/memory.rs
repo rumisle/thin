@@ -88,6 +88,20 @@ impl EmuMemory {
         PyBytes::new(py, &self.inner.read(index, off, n))
     }
 
+    /// Copies bytes at `off` into a writable contiguous u8 array (no copy
+    /// on the way out); how many were copied.
+    fn read_into(
+        &self,
+        index: usize,
+        off: usize,
+        mut out: numpy::PyReadwriteArrayDyn<'_, u8>,
+    ) -> PyResult<usize> {
+        let out = out
+            .as_slice_mut()
+            .map_err(|_| pyo3::exceptions::PyValueError::new_err("a contiguous array"))?;
+        Ok(self.inner.read_into(index, off, out))
+    }
+
     /// Writes bytes given as a u8 array (a view of the caller's memory, so
     /// nothing is copied on the way in).
     fn write(

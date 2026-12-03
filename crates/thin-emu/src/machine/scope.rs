@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 
+use super::paged::{Implicit, Paged};
+
 use crate::{Cause, EmuError};
 
 /// An access's scope: the target crate's.
@@ -11,10 +13,11 @@ pub use thin_target::Scope as Level;
 /// One cached buffer's state.
 #[derive(Clone, Debug, Default)]
 struct BufState {
-    /// Per byte: the L2 holding a store below agent scope, or −1.
-    held: Vec<i32>,
-    /// Per byte: the memory's write count at its last write.
-    clock: Vec<u64>,
+    /// Per byte: the L2 holding a store below agent scope, or −1 (paged:
+    /// a page exists only where a store landed).
+    held: Paged<i32>,
+    /// Per byte: the memory's write count at its last write (paged).
+    clock: Paged<u64>,
     /// Per L2: per 128-byte line, the write count when it was read in, or
     /// −1 (not kept).
     kept: HashMap<usize, Vec<i64>>,
@@ -62,9 +65,9 @@ impl Scope {
 
     fn state(&mut self, buf: usize, size: usize) -> &mut BufState {
         let st = self.bufs.entry(buf).or_default();
-        if st.held.len() < size {
-            st.held.resize(size, -1);
-            st.clock.resize(size, 0);
+        if (st.held.len() as usize) < size {
+            st.held = Paged::new(size as u64, Implicit::Const(-1));
+            st.clock = Paged::new(size as u64, Implicit::Const(0));
         }
         st
     }
@@ -78,8 +81,8 @@ impl Scope {
         let below = level < Level::Agent;
         for &b in bytes {
             let b = b as usize;
-            st.clock[b] = now;
-            st.held[b] = if below { me as i32 } else { -1 };
+            st.clock.set(b as u64, now);
+            st.held.set(b as u64, if below { me as i32 } else { -1 });
         }
         if let Some(lines) = st.kept.get_mut(&me) {
             for &b in bytes {
@@ -109,7 +112,7 @@ impl Scope {
         let per_rank = self.per_rank;
         let st = self.state(buf, size);
         for &b in bytes {
-            let h = st.held[b as usize];
+            let h = st.held.get(b);
             if h >= 0 && h as usize != me {
                 let l = per_rank.max(1);
                 let (r2, x2) = (h as usize / l, h as usize % l);
@@ -126,7 +129,7 @@ impl Scope {
         if level < Level::Agent {
             for &b in bytes {
                 let line = lines[b as usize / 128];
-                if line >= 0 && st.clock[b as usize] as i64 > line {
+                if line >= 0 && st.clock.get(b) as i64 > line {
                     return Err(scope_error(format!(
                         "{text}: rank {} L2 {} reads byte {b} of {name} below agent scope from the line its L2 kept since an earlier read in this launch - another L2 wrote it since: the read is stale (an acquire at agent scope: an agent-scope load, or an invalidate before it)",
                         at.rank, at.l2
@@ -159,7 +162,7 @@ impl Scope {
         let now = self.writes;
         let st = self.state(buf, size);
         for &b in bytes {
-            let h = st.held[b as usize];
+            let h = st.held.get(b);
             if h >= 0 && h as usize != me {
                 let l = per_rank.max(1);
                 let (r2, x2) = (h as usize / l, h as usize % l);
@@ -170,8 +173,8 @@ impl Scope {
             }
         }
         for &b in bytes {
-            st.held[b as usize] = -1;
-            st.clock[b as usize] = now;
+            st.held.set(b, -1);
+            st.clock.set(b, now);
         }
         Ok(())
     }
@@ -182,8 +185,8 @@ impl Scope {
         let now = self.writes;
         let st = self.state(buf, size);
         for &b in bytes {
-            st.held[b as usize] = -1;
-            st.clock[b as usize] = now;
+            st.held.set(b, -1);
+            st.clock.set(b, now);
         }
     }
 
@@ -191,11 +194,11 @@ impl Scope {
     pub fn writeback(&mut self, at: Site) {
         let me = self.l2(at) as i32;
         for st in self.bufs.values_mut() {
-            for h in &mut st.held {
+            st.held.map_stored(|h| {
                 if *h == me {
                     *h = -1;
                 }
-            }
+            });
         }
     }
 
@@ -215,5 +218,30 @@ impl Scope {
             self.invalidate(at);
         }
         let _ = self.site_of(0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_huge_buffer_costs_pages_only_where_stores_land() {
+        let mut s = Scope::new(1);
+        let at = Site { rank: 0, l2: 0 };
+        let size = 1usize << 30;
+        s.store(
+            0,
+            size,
+            &[0, 1, 2, 3, (size - 1) as u64],
+            Level::Workgroup,
+            at,
+        );
+        let st = &s.bufs[&0];
+        assert_eq!((st.held.stored_pages(), st.clock.stored_pages()), (2, 2));
+        assert_eq!(st.held.get(1), 0);
+        assert_eq!(st.held.get(4096 * 7), -1);
+        s.writeback(at);
+        assert_eq!(s.bufs[&0].held.get(1), -1);
     }
 }

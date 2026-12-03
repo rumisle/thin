@@ -323,19 +323,24 @@ class LaunchSpec:
                 watch = []
             if watch != []:
                 window = _native.emu_hazard_window(self.co.target)
-        reports, notes = self._n.launch(
-            mem._native,
-            origin,
-            bytes(blob),
-            (grid, block, int(dynamic_lds), int(heap)),
-            bool(preload_firmware),
-            _options(
-                vopd_run=checks["vopd"] == "run",
-                hazard_window=window,
-                hazard_watch=watch,
-                **sched,
-            ),
-        )
+        try:
+            reports, notes = self._n.launch(
+                mem._native,
+                origin,
+                bytes(blob),
+                (grid, block, int(dynamic_lds), int(heap)),
+                bool(preload_firmware),
+                _options(
+                    vopd_run=checks["vopd"] == "run",
+                    hazard_window=window,
+                    hazard_watch=watch,
+                    **sched,
+                ),
+            )
+        except BaseException:
+            for back in backs:
+                back.release()
+            raise
         windows = reports.pop("windows")
         reports["hazards_checked"] = 0
         if window:
@@ -419,11 +424,14 @@ def _place_buffers(symbol, mem, blob, buffers) -> list:
 def _writer(buf, members, lo):
     def back():
         for _, arr, start, host_back, original in members:
-            data = np.frombuffer(buf.read(start - lo, arr.nbytes), np.uint8)
             if arr.flags.writeable and arr.flags.c_contiguous:
-                arr.reshape(-1).view(np.uint8)[:] = data
+                # Straight into the array: no second host copy.
+                buf.read_into(start - lo, arr.reshape(-1).view(np.uint8))
             if host_back is not None:
                 host_back(arr)
             del original
+        # The launch's copy of the arguments: freed once written back.
+        buf.mem.release(buf)
 
+    back.release = lambda: buf.mem.release(buf)
     return back

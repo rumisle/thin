@@ -76,6 +76,10 @@ class Buffer:
         """N bytes at an offset."""
         return self.mem._native.read(self.index, offset, n)
 
+    def read_into(self, offset: int, out: np.ndarray) -> int:
+        """Copies bytes at an offset into a writable contiguous u8 array."""
+        return self.mem._native.read_into(self.index, offset, out)
+
     def write(self, offset: int, data) -> None:
         """Writes bytes at an offset (its version counts the write).
 

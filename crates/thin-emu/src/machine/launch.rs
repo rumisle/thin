@@ -719,6 +719,30 @@ pub fn run(
     options: super::cluster::Options,
     firmware: bool,
 ) -> Result<(super::run::Machine, Prepared), EmuError> {
+    // The launch's runtime buffers (queue, packet, kernarg segment, heap)
+    // are freed when it ends, failed or not.
+    let first = mem.bufs.len();
+    let r = run_held(
+        spec, facts, mem, tables, origin, explicit, g, options, firmware,
+    );
+    for i in first..mem.bufs.len() {
+        mem.release(i);
+    }
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_held(
+    spec: &LaunchSpec,
+    facts: super::facts::Facts,
+    mem: &mut Memory,
+    tables: &mut crate::tags::Tables,
+    origin: u64,
+    explicit: &[u8],
+    g: &Geometry,
+    options: super::cluster::Options,
+    firmware: bool,
+) -> Result<(super::run::Machine, Prepared), EmuError> {
     let prepared = prepare(spec, &facts, mem, origin, explicit, g, 1)?;
     let m = super::run::Machine::from_spec(spec, facts, origin, g.dynamic_lds, firmware)?;
     let waves = (prepared.dispatch.items() as usize)

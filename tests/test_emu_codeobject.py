@@ -738,3 +738,18 @@ def test_gfx950_sdwa_forms_load_and_run():
     assert hex(out[1]) == hex(0x0200)
     # byte 1 of v2 (0xff) != word 1 of v3 (0x0001).
     assert out[2] == 1
+
+
+def test_a_launch_frees_its_copies_of_the_arguments():
+    co = CodeObject.read(build("vadd", VADD, args=VADD_ARGS, kernarg_size=28))
+    a, b = np.ones(64, np.float32), np.ones(64, np.float32)
+    for _ in range(3):
+        out = np.zeros(64, np.float32)
+        co.kernel().launch(grid=1, block=64, args=[a, b, out, np.int32(64)])
+        assert (out == 2).all()
+    live = [i for i in range(co.memory._native.count()) if not co.memory._native.info(i)[4]]
+    # The code object's own image only; every launch's argument copies freed.
+    assert len(live) == 1, [co.memory._native.info(i) for i in live]
+    # A failed launch frees them too.
+    with pytest.raises(TypeError):
+        co.kernel().launch(grid=1, block=64, args=[a, b, out, "x"])

@@ -49,6 +49,31 @@ impl Value for u32 {
     }
 }
 
+/// No entries; an `i32` / `u64` array's implicit value is 0 until made.
+impl<T: Value + Default> Default for Paged<T> {
+    fn default() -> Paged<T> {
+        Paged::new(0, Implicit::Const(T::default()))
+    }
+}
+
+impl Value for i32 {
+    fn implicit(implicit: Implicit<i32>, _o: u64) -> i32 {
+        match implicit {
+            Implicit::Const(t) => t,
+            Implicit::MemTag(_) => unreachable!("memory tags are i64"),
+        }
+    }
+}
+
+impl Value for u64 {
+    fn implicit(implicit: Implicit<u64>, _o: u64) -> u64 {
+        match implicit {
+            Implicit::Const(t) => t,
+            Implicit::MemTag(_) => unreachable!("memory tags are i64"),
+        }
+    }
+}
+
 impl<T: Value> Paged<T> {
     /// `len` entries, every one implicit.
     pub fn new(len: u64, implicit: Implicit<T>) -> Paged<T> {

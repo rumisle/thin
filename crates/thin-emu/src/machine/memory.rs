@@ -201,6 +201,16 @@ impl Memory {
         data[start..(off + n).min(data.len())].to_vec()
     }
 
+    /// Copies bytes of a buffer at `off` into `out` (clipped to its end);
+    /// how many were copied.
+    pub fn read_into(&self, b: usize, off: usize, out: &mut [u8]) -> usize {
+        let data = self.bufs.get(b).map_or(&[][..], |x| &x.data[..]);
+        let start = off.min(data.len());
+        let end = (off + out.len()).min(data.len());
+        out[..end - start].copy_from_slice(&data[start..end]);
+        end - start
+    }
+
     /// Writes bytes into a buffer at `off` (clipped to its end); its
     /// version counts the write.
     pub fn write(&mut self, b: usize, off: usize, bytes: &[u8]) {
