@@ -278,6 +278,29 @@ pub fn cvt(
             }
             wv.vwrite(&ops[0], 0, &out, x.tagged.then_some(t.as_slice()), exec)?;
         }
+        // V_CVT_PKNORM_{U16,I16}_F32: each source clamped to [0, 1] (unorm) or [-1, 1]
+        // (snorm), scaled to 65535 / 32767 and rounded to nearest even, NaN 0; the
+        // first source to the low half.
+        "pknorm.u16.f32" | "pknorm.i16.f32" => {
+            let x = wv.vread(arg(1)?, 0)?;
+            let y = wv.vread(arg(2)?, 0)?;
+            let unorm = name == "pknorm.u16.f32";
+            let one = |v: u32| -> u32 {
+                let f = f32::from_bits(v);
+                if f.is_nan() {
+                    return 0;
+                }
+                if unorm {
+                    (f.clamp(0.0, 1.0) * 65535.0).round_ties_even() as u32
+                } else {
+                    ((f.clamp(-1.0, 1.0) * 32767.0).round_ties_even() as i32 as u32) & 0xFFFF
+                }
+            };
+            for l in 0..w {
+                out[l] = one(x.v[l]) | one(y.v[l]) << 16;
+            }
+            wv.vwrite(&ops[0], 0, &out, None, exec)?;
+        }
         "f16.f32" | "pk.rtz.f16.f32" | "pk.f16.f32" | "pk.bf16.f32" => {
             let x = wv.vread(arg(1)?, 0)?;
             let y = if name == "f16.f32" {
@@ -405,24 +428,7 @@ pub fn cvt(
         }
         "pk.f32.fp8" | "pk.f32.bf8" => {
             // OPSEL[0] reads the source's high word (bytes 2-3).
-            let fmt = small(&name[7..], fnuz).unwrap_or(Small::E4M3);
-            let x = wv.vread(arg(1)?, 0)?;
-            let word = (hw & 1) as usize;
-            for d in 0..2 {
-                let mut t = vec![[0; 4]; w];
-                for l in 0..w {
-                    let byte = x.v[l] >> (8 * (2 * word + d)) & 0xFF;
-                    out[l] = num::up_bits(num::up(byte, ONE, fmt)).0;
-                    t[l] = [x.tag(l)[2 * word + d]; 4];
-                }
-                wv.vwrite(
-                    &ops[0],
-                    d as u32,
-                    &out,
-                    x.tagged.then_some(t.as_slice()),
-                    exec,
-                )?;
-            }
+            pk_f32_small(wv, ins, name, fnuz, (hw & 1) as usize)?;
         }
         "pk.fp8.f32" | "pk.bf8.f32" => {
             let fmt = small(&name[3..6], fnuz).unwrap_or(Small::E4M3);
@@ -441,6 +447,47 @@ pub fn cvt(
 
 /// CDNA 4 `v_cvt_scalef32_*` instructions (`rest` has `"v.cvt.scalef32."` stripped).
 #[allow(clippy::too_many_lines)]
+/// V_CVT_PK_F32_{FP8,BF8}: the two bytes of a source word (`word` 1: bytes 2-3) to two
+/// f32s in the destination pair (the VOP3 OPSEL[0] or the SDWA src0_sel WORD_1).
+pub(crate) fn pk_f32_small(
+    wv: &mut Wave,
+    ins: &Ins,
+    name: &str,
+    fnuz: bool,
+    word: usize,
+) -> Result<(), EmuError> {
+    let w = wv.w;
+    let exec = wv.exec;
+    let ops = &ins.operands;
+    let arg = |k: usize| {
+        ops.get(k).ok_or_else(|| {
+            EmuError::new(
+                Some(Cause::Fault),
+                format!("{}: operand {k} missing", ins.text),
+            )
+        })
+    };
+    let mut out = [0u32; MAX_W];
+    let fmt = small(&name[7..], fnuz).unwrap_or(Small::E4M3);
+    let x = wv.vread(arg(1)?, 0)?;
+    for d in 0..2 {
+        let mut t = vec![[0; 4]; w];
+        for l in 0..w {
+            let byte = x.v[l] >> (8 * (2 * word + d)) & 0xFF;
+            out[l] = num::up_bits(num::up(byte, ONE, fmt)).0;
+            t[l] = [x.tag(l)[2 * word + d]; 4];
+        }
+        wv.vwrite(
+            &ops[0],
+            d as u32,
+            &out,
+            x.tagged.then_some(t.as_slice()),
+            exec,
+        )?;
+    }
+    Ok(())
+}
+
 fn cvt_scalef32(wv: &mut Wave, ins: &Ins, rest: &str, fnuz: bool) -> Result<bool, EmuError> {
     let w = wv.w;
     let ovfl = fp16_ovfl(wv);

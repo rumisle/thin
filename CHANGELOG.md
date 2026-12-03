@@ -5,6 +5,11 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator, CDNA: `v_cvt_pknorm_{u16,i16}_f32` (clamp, scale, round to
+  nearest even, NaN 0), `v_swap_b32`, `v_pk_{min,max}_{u16,i16}`, the DPP
+  forms of `v_add_co_u32` / `v_sub_co_u32` / `v_subrev_co_u32` and their
+  carry-in forms (the carry written in the lanes DPP writes), and the SDWA
+  form of `v_cvt_pk_f32_{fp8,bf8}` (`src0_sel:WORD_1` converts bytes 2-3).
 - Emulator: two more memory costs that grew with the launch. The global race
   shadow interned every reader set it made and kept it, so a chunk read by k
   waves cost k² (a weight every workgroup reads); a set no shadow byte holds

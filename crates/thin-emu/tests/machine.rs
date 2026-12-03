@@ -659,6 +659,176 @@ fn fnuz_fp8_conversions_follow_target_hook() {
 }
 
 #[test]
+fn pknorm_conversions_clamp_scale_and_round() {
+    let p = program(
+        vec![
+            mk("v.cvt.pknorm.u16.f32", "valu", &["v0", "v1", "v2"], &[]),
+            mk("v.cvt.pknorm.i16.f32", "valu", &["v3", "v1", "v2"], &[]),
+            mk("v.cvt.pknorm.u16.f32", "valu", &["v4", "v5", "v6"], &[]),
+            mk("v.cvt.pknorm.i16.f32", "valu", &["v7", "v5", "v6"], &[]),
+        ],
+        &[],
+    );
+    let mut m = Machine::new(p, facts(), 16, 0, 0).unwrap();
+    let mut mem = Memory::default();
+    let mut tables = Tables::default();
+    let (mut ws, _) = m
+        .run_wg(
+            &mut mem,
+            &mut tables,
+            0,
+            (0, 0),
+            1,
+            0,
+            Some(&mut |w| {
+                w.v[w.w] = 0.5f32.to_bits(); // v1: 0.5
+                w.v[2 * w.w] = 2.0f32.to_bits(); // v2: 2.0 (clamps)
+                w.v[5 * w.w] = (-0.25f32).to_bits(); // v5: -0.25
+                w.v[6 * w.w] = f32::NAN.to_bits(); // v6: NaN
+            }),
+        )
+        .unwrap();
+    let w = ws.remove(0);
+    // unorm: 0.5 -> 32767.5 -> 32768 (ties to even), 2.0 -> 65535
+    assert_eq!(w.v[0], 0x8000 | 0xFFFF << 16);
+    // snorm: 0.5 -> 16383.5 -> 16384, 2.0 -> 32767
+    assert_eq!(w.v[3 * w.w], 0x4000 | 0x7FFF << 16);
+    // unorm: -0.25 -> 0, NaN -> 0; snorm: -0.25 -> -8191.75 -> -8192 (0xE000), NaN -> 0
+    assert_eq!(w.v[4 * w.w], 0);
+    assert_eq!(w.v[7 * w.w], 0xE000);
+}
+
+#[test]
+fn swap_and_packed_16_bit_min_max() {
+    let p = program(
+        vec![
+            mk("v.swap.b32", "valu", &["v0", "v1"], &[]),
+            mk("v.pk.min.u16", "valu", &["v2", "v4", "v5"], &[]),
+            mk("v.pk.max.u16", "valu", &["v3", "v4", "v5"], &[]),
+            mk("v.pk.min.i16", "valu", &["v6", "v4", "v5"], &[]),
+        ],
+        &[],
+    );
+    let mut m = Machine::new(p, facts(), 16, 0, 0).unwrap();
+    let mut mem = Memory::default();
+    let mut tables = Tables::default();
+    let (mut ws, _) = m
+        .run_wg(
+            &mut mem,
+            &mut tables,
+            0,
+            (0, 0),
+            1,
+            0,
+            Some(&mut |w| {
+                w.v[0] = 7;
+                w.v[w.w] = 9;
+                w.v[4 * w.w] = 0xFFFF_0003; // halves 3, 0xFFFF (-1)
+                w.v[5 * w.w] = 0x0001_0005; // halves 5, 1
+            }),
+        )
+        .unwrap();
+    let w = ws.remove(0);
+    assert_eq!((w.v[0], w.v[w.w]), (9, 7));
+    assert_eq!(w.v[2 * w.w], 0x0001_0003);
+    assert_eq!(w.v[3 * w.w], 0xFFFF_0005);
+    assert_eq!(w.v[6 * w.w], 0xFFFF_0003);
+}
+
+#[test]
+fn dpp_add_with_carry_out() {
+    use thin_emu::machine::program::read_program;
+    let t = thin_targets::names()
+        .iter()
+        .map(|n| thin_targets::get(n).unwrap())
+        .find(|t| t.definition().wave == 64)
+        .expect("a wave64 target");
+    let asm = "\tv_add_co_u32_dpp v2, vcc, v0, v1 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf\n\ts_endpgm\n";
+    let prog = read_program(asm, t).expect(asm);
+    let mut m = Machine::new(prog, Facts::of(t), 64, 0, 0).unwrap();
+    let mut mem = Memory::default();
+    let mut tables = Tables::default();
+    let (mut ws, _) = m
+        .run_wg(
+            &mut mem,
+            &mut tables,
+            0,
+            (0, 0),
+            1,
+            0,
+            Some(&mut |w| {
+                for l in 0..w.w {
+                    w.v[l] = if l == 1 { u32::MAX } else { l as u32 };
+                    w.v[w.w + l] = 1;
+                }
+            }),
+        )
+        .unwrap();
+    let w = ws.remove(0);
+    // lane 0 adds lane 1's 0xFFFFFFFF + 1: 0, a carry; lane 1 adds lane 0's 0 + 1
+    assert_eq!(
+        (w.v[2 * w.w], w.v[2 * w.w + 1], w.v[2 * w.w + 2]),
+        (0, 1, 4)
+    );
+    assert_eq!(w.vcc & 0xF, 1);
+
+    // the carry-in form adds the previous carry: lane 0 (carry 1) gets lane 1's 0xFFFFFFFF + 1 + 1
+    let asm = "\tv_add_co_u32_dpp v2, vcc, v0, v1 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf\n\tv_addc_co_u32_dpp v3, vcc, v0, v1, vcc quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf\n\ts_endpgm\n";
+    let prog = read_program(asm, t).expect(asm);
+    let mut m = Machine::new(prog, Facts::of(t), 64, 0, 0).unwrap();
+    let (mut ws, _) = m
+        .run_wg(
+            &mut mem,
+            &mut tables,
+            0,
+            (0, 0),
+            1,
+            0,
+            Some(&mut |w| {
+                for l in 0..w.w {
+                    w.v[l] = if l == 1 { u32::MAX } else { l as u32 };
+                    w.v[w.w + l] = 1;
+                }
+            }),
+        )
+        .unwrap();
+    let w = ws.remove(0);
+    assert_eq!((w.v[3 * w.w], w.v[3 * w.w + 1]), (1, 1));
+    assert_eq!(w.vcc & 0xF, 1);
+}
+
+#[test]
+fn sdwa_pk_f32_fp8_selects_a_word() {
+    use thin_emu::machine::program::read_program;
+    let t = thin_targets::names()
+        .iter()
+        .map(|n| thin_targets::get(n).unwrap())
+        .find(|t| t.hooks().fnuz_fp8())
+        .expect("a target with fnuz_fp8");
+    let asm = "\tv_cvt_pk_f32_fp8_sdwa v[2:3], v0 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_1\n\ts_endpgm\n";
+    let prog = read_program(asm, t).expect(asm);
+    let mut m = Machine::new(prog, Facts::of(t), 64, 0, 0).unwrap();
+    let mut mem = Memory::default();
+    let mut tables = Tables::default();
+    let (mut ws, _) = m
+        .run_wg(
+            &mut mem,
+            &mut tables,
+            0,
+            (0, 0),
+            1,
+            0,
+            Some(&mut |w| w.v[0] = 0x4840_0000), // FNUZ E4M3 bytes 2, 3: 0x40 = 1.0, 0x48 = 2.0
+        )
+        .unwrap();
+    let w = ws.remove(0);
+    assert_eq!(
+        (w.v[2 * w.w], w.v[3 * w.w]),
+        (1.0f32.to_bits(), 2.0f32.to_bits())
+    );
+}
+
+#[test]
 fn wave64_all_matrix_forms_execute_in_agpr_and_vgpr() {
     use thin_emu::machine::program::read_program;
     let w64_targets: Vec<_> = thin_targets::names()

@@ -1012,6 +1012,13 @@ fn sdwa(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, base: &str) -> Result<bool, 
     let exec = wv.exec;
     refuse_mods(ins, &["clamp", "omod"])?;
     let ops = &ins.operands;
+    if matches!(base, "v.cvt.pk.f32.fp8" | "v.cvt.pk.f32.bf8") {
+        // src0_sel WORD_1 (5) converts bytes 2-3, WORD_0 / DWORD bytes 0-1.
+        let word = usize::from(sdwa_int(ins, "src0_sel", 6) == 5);
+        let name = base.trim_start_matches("v.cvt.");
+        super::cvt::pk_f32_small(wv, ins, name, e.facts.fnuz_fp8, word)?;
+        return Ok(true);
+    }
     let vopc = base.starts_with("v.cmp.");
     let unary = matches!(
         base,

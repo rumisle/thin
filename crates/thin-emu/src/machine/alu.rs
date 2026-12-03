@@ -1063,7 +1063,8 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
             let t = (x.tagged || y.tagged).then_some(t);
             wv.vwrite(&ops[0], 0, &out, t.as_deref(), exec)?;
         }
-        "v.pk.add.u16" | "v.pk.add.i16" | "v.pk.max.i16" => {
+        "v.pk.add.u16" | "v.pk.add.i16" | "v.pk.max.i16" | "v.pk.min.i16" | "v.pk.max.u16"
+        | "v.pk.min.u16" => {
             let sel_ok = (0..2).all(|i| list_at(ins, "op_sel", i, 0) == 0)
                 && (0..2).all(|i| list_at(ins, "op_sel_hi", i, 1) == 1)
                 && ins.field("clamp").is_none();
@@ -1075,10 +1076,12 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
                 let mut r = 0u32;
                 for h in 0..2 {
                     let (a, b) = ((x.v[l] >> (16 * h)) as u16, (y.v[l] >> (16 * h)) as u16);
-                    let v = if canon == "v.pk.max.i16" {
-                        (a as i16).max(b as i16) as u16
-                    } else {
-                        a.wrapping_add(b)
+                    let v = match canon {
+                        "v.pk.max.i16" => (a as i16).max(b as i16) as u16,
+                        "v.pk.min.i16" => (a as i16).min(b as i16) as u16,
+                        "v.pk.max.u16" => a.max(b),
+                        "v.pk.min.u16" => a.min(b),
+                        _ => a.wrapping_add(b),
                     };
                     r |= u32::from(v) << (16 * h);
                 }
@@ -1182,6 +1185,13 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
             let s = wv.vread(arg(1)?, 0)?;
             let lane = (wv.sread(arg(2)?)? as usize) & (w - 1);
             wv.vwrite(&ops[0], 0, &s.v, None, 1 << lane)?;
+        }
+        // V_SWAP_B32: the two registers exchange values (and tags) in the active lanes.
+        "v.swap.b32" => {
+            let (a, b) = (wv.vread(&ops[0], 0)?, wv.vread(arg(1)?, 0)?);
+            let (ta, tb): (Vec<_>, Vec<_>) = (0..w).map(|l| (a.tag(l), b.tag(l))).unzip();
+            wv.vwrite(&ops[0], 0, &b.v, b.tagged.then_some(tb.as_slice()), exec)?;
+            wv.vwrite(arg(1)?, 0, &a.v, a.tagged.then_some(ta.as_slice()), exec)?;
         }
         "v.permlane16.b32" => permlane16(wv, ins, false)?,
         "v.permlanex16.b32" => permlane16(wv, ins, true)?,
@@ -2538,6 +2548,13 @@ fn dpp(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, 
     if ops.len() < 2 {
         return Err(fault(format!("{}: operand missing", ins.text)));
     }
+    let base = canon.strip_suffix(".dpp").unwrap_or(canon);
+    if (matches!(base, "v.add.co.u32" | "v.sub.co.u32" | "v.subrev.co.u32") && ops.len() == 4)
+        || (matches!(base, "v.addc.co.u32" | "v.subb.co.u32" | "v.subbrev.co.u32")
+            && ops.len() == 5)
+    {
+        return dpp_carry(wv, ins, base).map(|()| true);
+    }
     let plain0 = Operand {
         base: ops[1].base.clone(),
         neg: false,
@@ -2563,7 +2580,6 @@ fn dpp(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, 
             }
         }
     }
-    let base = canon.strip_suffix(".dpp").unwrap_or(canon);
     if base == "v.cvt.f32.bf16" {
         for v in &mut xs.v[..w] {
             *v = (*v & 0xFFFF) << 16;
@@ -2728,6 +2744,62 @@ fn dpp(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, 
     }
     wv.vwrite(&ops[0], 0, &out, tagged.then_some(t.as_slice()), writes)?;
     Ok(true)
+}
+
+/// VOP2 add / sub with a carry-out under DPP (`v_add_co_u32_dpp vD, vcc, vA, vB`, and the
+/// carry-in forms `v_addc_co_u32_dpp vD, vcc, vA, vB, vcc`): the DPP-selected first source,
+/// the second plain; the carry (borrow) to the mask operand in the lanes written, other
+/// lanes' bits kept.
+fn dpp_carry(wv: &mut Wave, ins: &Ins, base: &str) -> Result<(), EmuError> {
+    let w = wv.w;
+    let ops = &ins.operands;
+    let plain = Operand {
+        base: ops[2].base.clone(),
+        neg: false,
+        abs: false,
+    };
+    let raw = wv.vread(&plain, 0)?;
+    let y = wv.vread(&ops[3], 0)?;
+    let old = wv.vread(&ops[0], 0)?;
+    let set = |k: &str| ins.field(k).is_some_and(|f| field_int(f) != 0);
+    let (bound, fetch_inactive) = (set("bound_ctrl"), set("fi"));
+    let writes = dpp_writes(ins, wv.exec, w);
+    let cin = match ops.get(4) {
+        Some(o) => wv.sread64(o)?,
+        None => 0,
+    };
+    let mut carry = wv.sread64(&ops[1])?;
+    let mut out = [0u32; MAX_W];
+    for l in 0..w {
+        let src =
+            dpp_source(ins, l, w)?.filter(|s| *s < w && (fetch_inactive || mask_bit(wv.exec, *s)));
+        if src.is_none() && !bound {
+            out[l] = old.v[l];
+            continue;
+        }
+        let x = src.map_or(0, |s| raw.v[s]);
+        let ci = u32::from(mask_bit(cin, l));
+        let (r, c) = match base {
+            "v.add.co.u32" | "v.addc.co.u32" => {
+                let r = u64::from(x) + u64::from(y.v[l]) + u64::from(ci);
+                (r as u32, r >> 32 != 0)
+            }
+            "v.sub.co.u32" | "v.subb.co.u32" => {
+                let r = i64::from(x) - i64::from(y.v[l]) - i64::from(ci);
+                (r as u32, r < 0)
+            }
+            _ => {
+                let r = i64::from(y.v[l]) - i64::from(x) - i64::from(ci);
+                (r as u32, r < 0)
+            }
+        };
+        out[l] = r;
+        if mask_bit(writes, l) {
+            carry = (carry & !(1 << l)) | (u64::from(c) << l);
+        }
+    }
+    wv.vwrite(&ops[0], 0, &out, None, writes)?;
+    wv.swrite64(&ops[1], carry)
 }
 
 // --------------------------------------------------------------- scalar
