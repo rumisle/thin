@@ -185,6 +185,83 @@ machine operations and checker events must produce an explicit limit. Use
 ordinary emulation output comparisons and hardware checks alongside this
 checker; never treat its silence as proof of correctness.
 
+## Fingerprints
+
+`launch(field=...)` on a code-object kernel runs a shadow beside the
+machine (`thin_emu::field`, `thin.emu.fingerprint`) that gives every data
+element a value in a finite field, so a kernel's dataflow can be compared
+with its specification evaluated in the same field on the same random
+inputs. It is a test of dataflow, not of numerics: rounding, conversions
+and quantization are the identity on field values.
+
+The shadow keeps the value in the byte tags the machine already moves with
+data, so moves, permutes, lane exchanges, LDS and memory carry it with no
+change. After each modelled arithmetic, selection, conversion and matrix
+instruction it recomputes the destination's values from a snapshot of the
+sources. The global and LDS atomics the machine hands to an `AtomicHook`,
+and the buffer float adds, reach it through the hook's in-order form (each
+such operation lane by lane; another hook in the same run is refused); of
+these, adds, swaps and compare-and-swaps carry field values, and the
+others make their result public. Off, the instruction runs through the machine's usual path.
+
+Each value is a pair `(a mod n, y mod q)`: `q = 2n + 1` a safe prime below
+2^29, `n ≥ 3`, `g` of order `n` (`config`, checked by
+`fingerprint.check_config`). Add, multiply and fused multiply-add act on
+both components; `exp2` maps `(a, _)` to `(⊥, g^a)`, so
+`exp2(x)·exp2(y) = exp2(x + y)` holds and online-softmax rescaling cancels;
+`ldexp`, `frexp` and dyadic values embed exactly (2 is invertible in both
+components; with the default `g = 2`, `g^a` is the embedding of `2^a`);
+`rcp` is the field inverse; `rsq`, `sqrt` and `log` are keyed oracles (a
+`log2` is kept symbolic so that `exp2` of it cancels). Elements are 1, 2,
+4 or 8 bytes. Tag the inputs with random values (`fingerprint.random`),
+evaluate the specification in the same field and compare per output
+(`fingerprint.decode`).
+
+What a match shows. Two expressions that are distinct, defined polynomials
+in independently uniform field inputs agree at a given output with
+probability at most `d / n` per component (`d` the degree, `n ≈ 2^28`);
+single exponentials of distinct exponent polynomials (a generator of order
+`n`) likewise. The bound is about modelled arithmetic only: it says
+nothing of keyed oracle or placeholder values, and a match is no evidence
+for a path through unsupported or publicized values. That covers a wrong element read,
+a dropped or repeated term, a mask or scale applied twice, rows mixed up.
+It does not cover:
+
+- sums of exponentials in general, and expressions that agree modulo the
+  chosen primes;
+- anything below the field's resolution: rounding, quantization, a
+  narrower accumulator, a constant off by an ulp;
+- choices that depend on the data: max, min, med3 and selects follow the
+  machine's float result (a tie between different field values is
+  counted, `select: a tie …`), an exp whose result is zero or non-finite
+  takes the machine's value, and integer data computed from field data (a
+  float-to-int, an exponent taken from bits, an integer atomic) is public,
+  its exact bits its value (`publicized: <op>`);
+- operations the shadow does not model: a matrix form it does not model
+  gets deterministic pseudo-random placeholder values (counted `matrix:
+  …`), so a comparison of the outputs it reaches is inconclusive (the
+  placeholders may collide or cancel); a value that is no whole element is
+  opaque (counted `opaque operand: …`).
+
+Constants. A literal of the instruction stream (or a register an
+instruction loaded with one) may stand for a named constant: a small
+rational, one times `log2 e` or `ln 2`, or a square root of a rational.
+So may data the caller declares (`field={"constants": [...]}`, a scale
+argument the host computed; counted `constant: declared data`). Any other
+public value, loaded or computed, f32 or f64, is its exact value; so is a
+named constant with no value in the field (a denominator that is zero
+modulo `n` or `q`, counted `constant: no field value …`). Arithmetic on
+public values keeps its field value (`log2 e · 1/8`), and an f32 square
+root or reciprocal square root of a public value is the named constant
+its result matches (the f64 forms are keyed oracles).
+
+`Run.field` maps each buffer argument (an array: a copy; a `Buffer` or
+`(Buffer, offset)`: a live `FieldTags` view up to the buffer's end) to its
+tags after the run, and `Run.reports["field"]` holds the shadow's counters.
+Tags given for arguments whose memory overlaps are written in argument
+order, the last write winning.
+`only=` runs a subset of the grid's workgroups.
+
 ## Error classes
 
 What a run reports to a kernel writer, and as which error, is in the

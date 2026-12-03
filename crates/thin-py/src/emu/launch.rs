@@ -340,12 +340,23 @@ impl EmuLaunchSpec {
             firmware,
         );
         let (m, prepared) = r.map_err(|e| emu_error(py, e))?;
-        let d = reports(py, &m.reports)?;
-        // The dynamic hazard check's windows (instruction indices).
-        let windows: Vec<Vec<usize>> = m.reports.windows.values().cloned().collect();
-        d.set_item("windows", windows)?;
-        Ok((d, prepared.notes))
+        Ok((launch_reports(py, &m)?, prepared.notes))
     }
+}
+
+/// A launch's reports: the machine's, the dynamic hazard check's windows
+/// (instruction indices) and the field shadow's counters when it ran.
+fn launch_reports<'py>(
+    py: Python<'py>,
+    m: &thin_emu::machine::run::Machine,
+) -> PyResult<Bound<'py, PyDict>> {
+    let d = reports(py, &m.reports)?;
+    if let Some(f) = &m.field {
+        d.set_item("field", f.stats.clone())?;
+    }
+    let windows: Vec<Vec<usize>> = m.reports.windows.values().cloned().collect();
+    d.set_item("windows", windows)?;
+    Ok(d)
 }
 
 /// Adds this module's classes and functions.

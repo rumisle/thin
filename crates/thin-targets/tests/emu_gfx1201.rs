@@ -929,6 +929,62 @@ fn the_atomic_hook_sees_every_float_add_and_its_tags_win() {
     );
 }
 
+/// A hook that records the old tags it is shown (the default contract).
+struct Seen {
+    olds: std::rc::Rc<std::cell::RefCell<Vec<i64>>>,
+}
+
+impl thin_emu::machine::AtomicHook for Seen {
+    fn atomic(
+        &mut self,
+        op: &str,
+        old: (&[u8], &[i64]),
+        _src: (&[u8], &[i64]),
+        _new: &[u8],
+    ) -> Option<Vec<i64>> {
+        assert_eq!(op, "add.f32");
+        self.olds.borrow_mut().push(old.1[0]);
+        Some(vec![-55; 4])
+    }
+}
+
+#[test]
+fn a_default_atomic_hook_keeps_its_contract() {
+    // integer atomics never reach it; lanes of one float add all see the word's tags from
+    // before the instruction, its tags land after it; a returning add's old value is untagged
+    let t = thin_targets::get(thin_targets::default_name()).unwrap();
+    let body = "v_mov_b32 v1, 1.0\nv_mov_b32 v8, 0\nglobal_atomic_add_u32 v8, v1, s[4:5]\n\
+                global_atomic_add_f32 v2, v8, v1, s[4:5] th:TH_ATOMIC_RETURN\n\
+                s_wait_loadcnt 0\nglobal_store_b32 v9, v2, s[4:5] offset:64\ns_wait_storecnt 0";
+    let text = format!("{HEAD}{body}\ns_endpgm\n");
+    let program = thin_emu::read_program(&text, t).unwrap();
+    let mut mem = Memory::default();
+    let x = mem.alloc("x", 256, true, 0, Meta::default()).unwrap();
+    let kb = mem
+        .alloc("kernarg", 8, false, 0, Default::default())
+        .unwrap();
+    let base = mem.bufs[x].base;
+    mem.bufs[kb].data[..8].copy_from_slice(&base.to_le_bytes());
+    let before = mem.bufs[x].tags.get(0);
+    let olds = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mut machine = Machine::new(program, Facts::of(t), 64, 0, 256).unwrap();
+    machine.atomic_hook = Some(Box::new(Seen { olds: olds.clone() }));
+    let mut c = Cluster::new(
+        vec![machine],
+        vec![vec![mem.bufs[kb].base]],
+        (1, 1),
+        1,
+        Options::default(),
+    );
+    c.run(&mut mem, &mut thin_emu::Tables::default()).unwrap();
+    let olds = olds.borrow();
+    assert_eq!(olds.len(), 32);
+    assert!(olds.iter().all(|t| *t == before));
+    assert_eq!(mem.bufs[x].tags.get(0), -55);
+    // lane 1's returned old value (stored at 64 + 4): no tags
+    assert_eq!(mem.bufs[x].tags.get(68), 0);
+}
+
 #[test]
 fn lanes_storing_one_address_leave_the_highest_active_lanes_bytes_and_tags() {
     // x (32 dwords, its own memory tags) is read lane-wise into v1, then

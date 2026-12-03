@@ -215,6 +215,16 @@ pub(super) struct HostOptions {
     global_races: bool,
     global_races_hb: bool,
     plain_data: bool,
+    field: Option<(u64, u64, u64, u64)>,
+    only: Option<Vec<(u32, u32, u32)>>,
+    field_constants: Vec<u32>,
+}
+
+fn field_config((q, n, g, seed): (u64, u64, u64, u64)) -> PyResult<thin_emu::field::Config> {
+    let c = thin_emu::field::Config { q, n, g, seed };
+    c.validate()
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    Ok(c)
 }
 
 pub(super) fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
@@ -252,6 +262,9 @@ pub(super) fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
         global_races: o.global_races,
         global_races_hb: o.global_races_hb,
         plain_data: o.plain_data,
+        field: o.field.map(field_config).transpose()?,
+        only: o.only,
+        field_constants: o.field_constants,
     })
 }
 

@@ -181,7 +181,7 @@ fn blgp_lane(lane: usize, blgp: usize) -> usize {
 /// Maps input matrix coordinates `(outer_dim, k_dim, blocks, i, k, b)` to `(dword, bit_lo, lane)`.
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn input_loc(
+pub(crate) fn input_loc(
     outer: usize,
     k_dim: usize,
     blocks: usize,
@@ -240,7 +240,14 @@ fn input_loc(
 
 /// Maps output/accumulator coordinates `(m, n, blocks, i, j, b)` to `(dword, lane)`.
 #[inline]
-fn output_loc(m: usize, n: usize, i: usize, j: usize, b: usize, bits: usize) -> (usize, usize) {
+pub(crate) fn output_loc(
+    m: usize,
+    n: usize,
+    i: usize,
+    j: usize,
+    b: usize,
+    bits: usize,
+) -> (usize, usize) {
     let multirows_per_reg = 64 / n;
     let multirow_h = if bits == 64 { 1 } else { 4 };
     let chunk = (n * m) / multirow_h;

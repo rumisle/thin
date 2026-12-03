@@ -91,6 +91,14 @@ pub struct Options {
     pub global_races_hb: bool,
     /// With `global_races`: plain loads and stores are data, never atomic.
     pub plain_data: bool,
+    /// The finite-field fingerprint shadow's field (none: off).
+    pub field: Option<crate::field::Config>,
+    /// Run only these workgroups of the grid (none: every one); the
+    /// dispatch still describes the whole grid.
+    pub only: Option<Vec<(u32, u32, u32)>>,
+    /// The field shadow: f32 bit patterns of data the caller declares to
+    /// stand for named constants (a host-computed scale argument, say).
+    pub field_constants: Vec<u32>,
 }
 
 impl Default for Options {
@@ -118,6 +126,9 @@ impl Default for Options {
             global_races: false,
             global_races_hb: false,
             plain_data: false,
+            field: None,
+            only: None,
+            field_constants: Vec::new(),
         }
     }
 }
@@ -259,6 +270,9 @@ impl Cluster {
         let mut ids: Vec<(u32, u32, u32)> = (0..gz)
             .flat_map(|z| (0..gy).flat_map(move |y| (0..gx).map(move |x| (x, y, z))))
             .collect();
+        if let Some(only) = &self.options.only {
+            ids.retain(|id| only.contains(id));
+        }
         match self.options.order.get(r).or(self.options.order.first()) {
             Some(Order::Reverse) => ids.reverse(),
             Some(Order::Shuffle(seed)) => Rng(*seed ^ r as u64).shuffle(&mut ids),
@@ -333,8 +347,15 @@ impl Cluster {
             self.serial += 1;
             let l2 = x as usize % xcds;
             let vopd_run = self.options.vopd_run;
+            let field = self.options.field;
+            let declared = &self.options.field_constants;
             let m = &mut self.machines[r];
             m.vopd_run |= vopd_run;
+            if let (Some(c), None) = (field, &m.field) {
+                let mut sh = crate::field::Shadow::new(c);
+                sh.declared = declared.iter().copied().collect();
+                m.field = Some(Box::new(sh));
+            }
             let m = &self.machines[r];
             let waves = match self.dispatches.get(r).and_then(|d| d.get(ranks[r].launch)) {
                 Some(d) if m.entry.is_some() => m.enter_waves(d, (x, y, z), serial, l2),
@@ -402,6 +423,23 @@ impl Cluster {
     /// Runs every rank; the machines keep their reports.
     #[allow(clippy::too_many_lines)]
     pub fn run(&mut self, mem: &mut Memory, tables: &mut Tables) -> Result<(), EmuError> {
+        if let Some(c) = &self.options.field {
+            c.validate()
+                .map_err(|m| EmuError::new(Some(Cause::Emulator), m).with_kind(Kind::Launch))?;
+        }
+        if let Some(only) = &self.options.only {
+            let [gx, gy, gz] = self.grid;
+            if let Some(id) = only
+                .iter()
+                .find(|(x, y, z)| *x >= gx || *y >= gy || *z >= gz)
+            {
+                return Err(EmuError::new(
+                    Some(Cause::Emulator),
+                    format!("only: workgroup {id:?} is outside the grid {gx}x{gy}x{gz}"),
+                )
+                .with_kind(Kind::Launch));
+            }
+        }
         // The race shadow lives for one run.
         mem.races = None;
         if self.options.global_races {

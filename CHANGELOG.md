@@ -5,6 +5,18 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator: fingerprints of a code-object launch (`launch(field=...)`,
+  `thin.emu.fingerprint`, `thin_emu::field`): a finite-field value per
+  element carried through the run (exp2 as a power of a generator, so
+  online-softmax rescaling cancels), to compare a kernel's dataflow with
+  its specification evaluated in the same field on random inputs. `only=`
+  runs a subset of the grid's workgroups. Docs: `docs/dev/emulator.md`,
+  "Fingerprints".
+- Emulator: `AtomicHook::in_order` (default off, the contract unchanged):
+  an in-order hook sees every global and LDS atomic lane by lane, each
+  lane's tags applied before the next reads them, and a returning atomic
+  gives its old value the memory's tags. `Buffer.tags_span` reads the tags
+  of a span.
 - Emulator: a static hazard check of loaded code (`KernelSpec.hazards()`,
   `thin_lift::hazard_check`): an instruction whose wait states,
   `s_wait_alu` counts or VALU op the stream does not provide is a `hazard`

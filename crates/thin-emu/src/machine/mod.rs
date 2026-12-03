@@ -141,6 +141,16 @@ pub trait AtomicHook {
         src: (&[u8], &[Tag]),
         new: &[u8],
     ) -> Option<Vec<Tag>>;
+
+    /// Whether the hook takes the in-order contract (default: no, the
+    /// contract above): it is called for every global and LDS atomic (`op`
+    /// the instruction's operation: `add.u32`, `max.i32`, `swap.b32`,
+    /// `cmpswap`, `add.u64`, …), lane by lane, each lane's returned tags
+    /// applied before the next lane reads the word, and a returning atomic
+    /// gives its old value the memory's tags.
+    fn in_order(&self) -> bool {
+        false
+    }
 }
 
 /// What one instruction's semantics reach.

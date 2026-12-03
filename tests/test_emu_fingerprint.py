@@ -1,0 +1,610 @@
+"""The finite-field fingerprint shadow (`launch(field=...)`): field values travel with the data,
+arithmetic acts on them, and a wrong dataflow shows."""
+
+import numpy as np
+import pytest
+
+from tests.test_emu_codeobject import VADD, VADD_ARGS, build
+from thin.emu import fingerprint as ff
+from thin.emu.codeobject import CodeObject
+
+
+def _embed_q(x):
+    m, e = np.frexp(x)
+    mi, e = int(m * (1 << 53)), int(e) - 53
+    return mi * pow(2, e, ff.Q) % ff.Q if e >= 0 else mi * pow((ff.Q + 1) // 2, -e, ff.Q) % ff.Q
+
+
+def _run(body, field, n=200):
+    co = CodeObject.read(build("vadd", body, args=VADD_ARGS, kernarg_size=28))
+    k = co.kernel("vadd")
+    rng = np.random.default_rng(0)
+    x = rng.standard_normal(n).astype(np.float32)
+    y = rng.standard_normal(n).astype(np.float32)
+    out = np.zeros(n, np.float32)
+    run = k.launch(grid=4, block=64, args=[x, y, out, np.int32(n)], field=field(n, rng))
+    return x, y, out, run
+
+
+def _tags(n, rng):
+    ax, yx = rng.integers(0, ff.N, n), rng.integers(0, ff.Q, n)
+    # y public: untagged, its field value the embedding of its float value
+    return {"tags": {0: ff.encode(ax, yx, 4), 1: np.zeros(4 * n, np.int64)}}, yx
+
+
+def test_an_add_adds_field_values_and_embeds_public_ones():
+    held = {}
+
+    def field(n, rng):
+        spec, held["yx"] = _tags(n, rng)
+        return spec
+
+    x, y, out, run = _run(VADD, field)
+    np.testing.assert_array_equal(out, x + y)
+    _, v, st = ff.decode(run.field[2], 4)
+    assert (st == 0).all()
+    want = [(held["yx"][i] + _embed_q(float(y[i]))) % ff.Q for i in range(len(x))]
+    assert [int(t) for t in v] == want
+    assert run.reports["field"] == {}
+
+
+def test_a_wrong_operand_shows():
+    # x + x instead of x + y: the floats of y and x differ, and so do the field values
+    wrong = VADD.replace("v_add_f32_e32 v2, v2, v3", "v_add_f32_e32 v2, v2, v2")
+    held = {}
+
+    def field(n, rng):
+        spec, held["yx"] = _tags(n, rng)
+        return spec
+
+    x, y, _, run = _run(wrong, field)
+    _, v, _ = ff.decode(run.field[2], 4)
+    want = [(held["yx"][i] + _embed_q(float(y[i]))) % ff.Q for i in range(len(x))]
+    assert all(int(v[i]) != want[i] for i in range(len(x)))
+
+
+def test_field_off_changes_nothing():
+    x, y, out, run = _run(VADD, lambda n, rng: None)
+    np.testing.assert_array_equal(out, x + y)
+    assert "field" not in run.reports and run.field == {}
+
+
+def test_encode_decode_round_trip():
+    a = np.array([0, 1, ff.N - 1, ff.BOT])
+    y = np.array([0, 5, ff.Q - 1, 7])
+    for w in (1, 2, 4):
+        a2, y2, st = ff.decode(ff.encode(a, y, w), w)
+        assert (a2 == a).all() and (y2 == y).all() and (st == 0).all()
+    # a bf16 widened into an f32's high half reads as the bf16's value
+    wide = np.zeros((len(a), 4), np.int64)
+    wide[:, 2:] = ff.encode(a, y, 2).reshape(-1, 2)
+    _, y3, st = ff.decode(wide.reshape(-1), 4, np.zeros(4 * len(a), np.uint8))
+    assert (st == 0).all() and (y3 == y).all()
+
+
+def test_an_atomic_add_adds_field_values():
+    # out[i] (preloaded with y[i]'s field value) += x[i] by a global float atomic: the stored
+    # field value is the sum's (the machine's atomic hook)
+    body = VADD.replace(
+        "\tglobal_load_b32 v3, v1, s[6:7]\n\ts_wait_loadcnt 0x0\n\tv_add_f32_e32 v2, v2, v3\n"
+        "\tglobal_store_b32 v1, v2, s[8:9]",
+        "\ts_wait_loadcnt 0x0\n\tglobal_atomic_add_f32 v1, v2, s[8:9]\n\ts_wait_storecnt 0x0",
+    )
+    n = 200
+    co = CodeObject.read(build("vadd", body, args=VADD_ARGS, kernarg_size=28))
+    k = co.kernel("vadd")
+    rng = np.random.default_rng(0)
+    x = rng.standard_normal(n).astype(np.float32)
+    y = rng.standard_normal(n).astype(np.float32)
+    out = y.copy()
+    ax, yx = rng.integers(0, ff.N, n), rng.integers(0, ff.Q, n)
+    ay, yy = rng.integers(0, ff.N, n), rng.integers(0, ff.Q, n)
+    tags = {0: ff.encode(ax, yx, 4), 1: np.zeros(4 * n, np.int64), 2: ff.encode(ay, yy, 4)}
+    run = k.launch(grid=4, block=64, args=[x, y, out, np.int32(n)], field={"tags": tags})
+    np.testing.assert_array_equal(out, y + x)
+    a, v, st = ff.decode(run.field[2], 4)
+    assert (st == 0).all()
+    assert ((v - (yx + yy)) % ff.Q == 0).all() and ((a - (ax + ay)) % ff.N == 0).all()
+
+
+def test_field_options_are_checked():
+    co = CodeObject.read(build("vadd", VADD, args=VADD_ARGS, kernarg_size=28))
+    k = co.kernel("vadd")
+    x = np.zeros(64, np.float32)
+    args = [x, x.copy(), x.copy(), np.int32(64)]
+    for bad in ({"mode": "exact"}, {"modes": "errors"}, {"tags": {7: np.zeros(256, np.int64)}}):
+        try:
+            k.launch(grid=1, block=64, args=args, field=bad)
+        except TypeError:
+            continue
+        raise AssertionError(f"accepted {bad}")
+
+
+def test_only_runs_the_named_workgroups():
+    # workgroups 1 and 3 of 4: the other elements keep their unwritten marker tags
+    n = 256
+    co = CodeObject.read(build("vadd", VADD, args=VADD_ARGS, kernarg_size=28))
+    k = co.kernel("vadd")
+    rng = np.random.default_rng(1)
+    ax, yx, tx = ff.random(n, rng)
+    x = rng.standard_normal(n).astype(np.float32)
+    y = np.zeros(n, np.float32)
+    out = np.full(n, 7.0, np.float32)
+    run = k.launch(
+        grid=4,
+        block=64,
+        args=[x, y, out, np.int32(n)],
+        field={"tags": {0: tx, 1: np.zeros(4 * n, np.int64)}},
+        only=[(1, 0, 0), (3, 0, 0)],
+    )
+    ran = np.zeros(n, bool)
+    ran[64:128] = ran[192:256] = True
+    np.testing.assert_array_equal(out[ran], x[ran])
+    assert (out[~ran] == 7.0).all()
+    a, v, st = ff.decode(run.field[2], 4)
+    assert (st[ran] == 0).all() and (v[ran] == yx[ran]).all() and (a[ran] == ax[ran]).all()
+
+
+WMMA = """\
+\ts_load_b128 s[4:7], s[0:1], 0x0
+\ts_wait_kmcnt 0x0
+\tv_lshlrev_b32_e32 v1, 4, v0
+\tglobal_load_b128 v[2:5], v1, s[4:5]
+\tv_mov_b32_e32 v6, 0x3c003c00
+\tv_mov_b32_e32 v7, 0x3c003c00
+\tv_mov_b32_e32 v8, 0x3c003c00
+\tv_mov_b32_e32 v9, 0x3c003c00
+\ts_wait_loadcnt 0x0
+\tv_wmma_f32_16x16x16_f16 v[10:17], v[2:5], v[6:9], 0
+\tv_lshlrev_b32_e32 v1, 5, v0
+\tglobal_store_b128 v1, v[10:13], s[6:7]
+\tglobal_store_b128 v1, v[14:17], s[6:7] offset:16
+\ts_endpgm"""
+
+
+def test_a_matrix_unit_sums_field_values():
+    # D = A·ones (gfx1201 WMMA layout): row i of A is lane i's eight elements (k 0-7) and lane
+    # i + 16's (k 8-15); D[i][j] is in lane j + 16·(i // 8), dword i % 8. Every output's field
+    # value is its own row's sum.
+    co = CodeObject.read(
+        build(
+            "wmma", WMMA, args=((0, 8, "global_buffer"), (8, 8, "global_buffer")), kernarg_size=16
+        )
+    )
+    k = co.kernel("wmma")
+    rng = np.random.default_rng(3)
+    a = rng.standard_normal(256).astype(np.float16)
+    ax, yx, ta = ff.random(256, rng, width=2)
+    out = np.zeros(256, np.float32)
+    run = k.launch(grid=1, block=32, args=[a, out], field={"tags": {0: ta}})
+    fa, fy, st = ff.decode(run.field[1], 4)
+    assert (st == 0).all()
+    lane = np.arange(256) // 8
+    row = np.arange(256) % 8 + 8 * (lane // 16)
+
+    def rowsum(v, m=None):
+        per_lane = v.reshape(32, 8).sum(1)
+        s = per_lane[:16] + per_lane[16:]
+        return s if m is None else s % m
+
+    np.testing.assert_array_equal(fa, rowsum(ax, ff.N)[row])
+    np.testing.assert_array_equal(fy, rowsum(yx, ff.Q)[row])
+
+
+# ---- review regressions: each a counterexample the shadow once got wrong
+
+# x = in0, y = in1, z = in2 (one f32 per lane, lane = v0) → out = v5
+EW = """\
+\ts_load_b256 s[4:11], s[0:1], 0x0
+\ts_wait_kmcnt 0x0
+\tv_lshlrev_b32_e32 v1, 2, v0
+\tglobal_load_b32 v2, v1, s[4:5]
+\tglobal_load_b32 v3, v1, s[6:7]
+\tglobal_load_b32 v4, v1, s[8:9]
+\ts_wait_loadcnt 0x0
+{body}
+\tglobal_store_b32 v1, v5, s[10:11]
+\ts_endpgm"""
+EW_ARGS = tuple((8 * i, 8, "global_buffer") for i in range(4))
+LANES = 32
+
+
+def _ew(body, xs, mode="fingerprint", tags=None, out=None, store=True, lds=0):
+    """Runs ``body`` over one wave32: inputs x, y, z (f32 arrays or None: zeros), public unless
+    ``tags`` says otherwise; the output array and the run."""
+    src = EW.format(body=body)
+    if not store:
+        src = src.replace("\tglobal_store_b32 v1, v5, s[10:11]\n", "")
+    co = CodeObject.read(
+        build("ew", src, args=EW_ARGS, kernarg_size=32, group_segment_fixed_size=lds)
+    )
+    k = co.kernel("ew")
+    arrs = [
+        np.zeros(LANES, np.float32) if x is None else np.asarray(x).astype(np.float32) for x in xs
+    ]
+    arrs += [np.zeros(LANES, np.float32)] * (3 - len(arrs))
+    arrs = [a.copy() for a in arrs]
+    out = np.zeros(LANES, np.float32) if out is None else out
+    # the output starts public (untagged), not with the allocation's memory tags
+    t = {i: np.zeros(4 * LANES, np.int64) for i in range(4)}
+    t.update(tags or {})
+    run = k.launch(grid=1, block=LANES, args=[*arrs, out], field={"mode": mode, "tags": t})
+    return out, run
+
+
+def _full(x):
+    return np.full(LANES, x, np.float32)
+
+
+def test_same_address_atomic_adds_accumulate_and_return_tags():
+    # every lane adds into word 0: the field value is the sum of all 32, the returned old values
+    # the partial sums in lane order
+    body = """\
+\tv_mov_b32_e32 v6, 0
+\tglobal_atomic_add_f32 v7, v6, v2, s[10:11] th:TH_ATOMIC_RETURN
+\ts_wait_loadcnt 0x0
+\tglobal_store_b32 v1, v7, s[8:9]"""
+    co = CodeObject.read(
+        build(
+            "ew",
+            EW.format(body=body).replace("\tglobal_store_b32 v1, v5, s[10:11]\n", ""),
+            args=EW_ARGS,
+            kernarg_size=32,
+        )
+    )
+    k = co.kernel("ew")
+    ones = np.ones(LANES, np.float32)
+    ret = np.zeros(LANES, np.float32)
+    out = np.zeros(LANES, np.float32)
+    a = np.ones(LANES, np.int64)
+    run = k.launch(
+        grid=1,
+        block=LANES,
+        args=[ones, np.zeros(LANES, np.float32), ret, out],
+        field={"tags": {0: ff.encode(a, a, 4), 3: np.zeros(4 * LANES, np.int64)}},
+    )
+    assert out[0] == 32
+    fa, fy, st = ff.decode(run.field[3][:4], 4)
+    assert st[0] == 0 and fa[0] == 32 and fy[0] == 32
+    ra, _ry, rst = ff.decode(run.field[2], 4)
+    assert rst[0] == 1  # the initial zero, public
+    assert (rst[1:] == 0).all()
+    np.testing.assert_array_equal(np.sort(ra[1:]), np.arange(1, LANES))
+    np.testing.assert_array_equal(np.sort(ret[1:]), np.arange(1, LANES))
+
+
+def test_dot2_sign_modifiers_reach_the_fingerprint():
+    rng = np.random.default_rng(5)
+    x = rng.standard_normal(2 * LANES).astype(np.float16).view(np.float32)
+    y = rng.standard_normal(2 * LANES).astype(np.float16).view(np.float32)
+    _, _, tx = ff.random(2 * LANES, rng, width=2)
+    _, _, ty = ff.random(2 * LANES, rng, width=2)
+    got = []
+    for mods in ("", " neg_lo:[1,0]", " neg_hi:[0,1]"):
+        out, run = _ew(
+            f"\tv_dot2_f32_f16 v5, v2, v3, v4{mods}",
+            [x, y],
+            mode="fingerprint",
+            tags={0: tx, 1: ty},
+        )
+        _a, yv, st = ff.decode(run.field[3], 4)
+        assert (st == 0).all()
+        got.append((out.copy(), yv))
+    assert not np.array_equal(got[0][1], got[1][1]) and not np.array_equal(got[0][1], got[2][1])
+    assert not np.array_equal(got[1][1], got[2][1])
+
+
+F64K = """\
+\ts_load_b256 s[4:11], s[0:1], 0x0
+\ts_wait_kmcnt 0x0
+\tv_lshlrev_b32_e32 v1, 3, v0
+\tglobal_load_b64 v[2:3], v1, s[4:5]
+\tglobal_load_b64 v[4:5], v1, s[6:7]
+\ts_wait_loadcnt 0x0
+\tv_mul_f64 v[6:7], v[2:3], v[4:5]
+\tglobal_store_b64 v1, v[6:7], s[10:11]
+\ts_endpgm"""
+
+
+def test_f64_elements_round_trip():
+    a = np.arange(5, dtype=np.int64)
+    fa, fy, st = ff.decode(ff.encode(a, a + 7, 8), 8)
+    assert (st == 0).all() and (fa == a).all() and (fy == a + 7).all()
+    # an f64 multiply's result: eight tags, positions 0-7 over both dwords
+    co = CodeObject.read(build("f64", F64K, args=EW_ARGS, kernarg_size=32))
+    k = co.kernel("f64")
+    rng = np.random.default_rng(8)
+    x = rng.standard_normal(LANES)
+    ax, yx = rng.integers(0, ff.N, LANES), rng.integers(0, ff.Q, LANES)
+    out = np.zeros(LANES)
+    run = k.launch(
+        grid=1,
+        block=LANES,
+        args=[x, np.full(LANES, 2.0), np.zeros(LANES), out],
+        field={"tags": {0: ff.encode(ax, yx, 8), 1: np.zeros(8 * LANES, np.int64)}},
+    )
+    fa, fy, fst = ff.decode(run.field[3], 8)
+    assert (fst == 0).all() and (fa == 2 * ax % ff.N).all() and (fy == 2 * yx % ff.Q).all()
+
+
+F64C = """\
+\ts_load_b256 s[4:11], s[0:1], 0x0
+\ts_wait_kmcnt 0x0
+\tv_lshlrev_b32_e32 v1, 3, v0
+\tglobal_load_b64 v[2:3], v1, s[4:5]
+\tglobal_load_b64 v[4:5], v1, s[6:7]
+\ts_wait_loadcnt 0x0
+\tv_mul_f64 v[6:7], v[2:3], v[4:5]
+\tv_cvt_f32_f64_e32 v8, v[6:7]
+\tv_lshlrev_b32_e32 v1, 2, v0
+\tglobal_store_b32 v1, v8, s[10:11]
+\ts_endpgm"""
+
+
+def test_loaded_f64_data_is_never_taken_for_a_constant():
+    # 1 and nextafter(f32(1)) loaded as f64, times a tagged x: different field values
+    co = CodeObject.read(build("f64c", F64C, args=EW_ARGS, kernarg_size=32))
+    k = co.kernel("f64c")
+    rng = np.random.default_rng(9)
+    ax, yx = rng.integers(0, ff.N, LANES), rng.integers(0, ff.Q, LANES)
+    ys = []
+    for c in (1.0, float(np.nextafter(np.float32(1), np.float32(2)))):
+        out = np.zeros(LANES, np.float32)
+        run = k.launch(
+            grid=1,
+            block=LANES,
+            args=[np.ones(LANES), np.full(LANES, c), np.zeros(LANES), out],
+            field={
+                "tags": {
+                    0: ff.encode(ax, yx, 8),
+                    1: np.zeros(8 * LANES, np.int64),
+                    3: np.zeros(4 * LANES, np.int64),
+                }
+            },
+        )
+        ys.append(ff.decode(run.field[3], 4)[1])
+    assert not np.array_equal(ys[0], ys[1])
+
+
+def test_loaded_data_is_never_taken_for_a_constant():
+    # x + 1 and x + nextafter(1): different outputs, different field values
+    rng = np.random.default_rng(2)
+    x = rng.standard_normal(LANES).astype(np.float32)
+    _ax, _yx, tx = ff.random(LANES, rng)
+    ys = []
+    for one in (np.float32(1), np.nextafter(np.float32(1), np.float32(2))):
+        _, run = _ew("\tv_add_f32_e32 v5, v2, v3", [x, _full(one)], "fingerprint", {0: tx})
+        ys.append(ff.decode(run.field[3], 4)[1])
+    assert not np.array_equal(ys[0], ys[1])
+    # a literal log2(e) is the named constant; the same bits loaded are their exact value
+    l2e = np.full(LANES, 0x3FB8AA3B, np.uint32).view(np.float32)
+    _, r1 = _ew("\tv_mul_f32_e32 v5, 0x3fb8aa3b, v2", [x], "fingerprint", {0: tx})
+    _, r2 = _ew("\tv_mul_f32_e32 v5, v3, v2", [x, l2e], "fingerprint", {0: tx})
+    assert not np.array_equal(ff.decode(r1.field[3], 4)[1], ff.decode(r2.field[3], 4)[1])
+
+
+def test_bf8_conversions_use_bf8():
+    # 2.265625 as bf8 (E5M2) is 2.5 (code 0x41)
+    body = """\
+\ts_load_dwordx8 s[4:11], s[0:1], 0x0
+\ts_waitcnt lgkmcnt(0)
+\tv_lshlrev_b32_e32 v1, 2, v0
+\tglobal_load_dword v2, v1, s[4:5]
+\tglobal_load_dword v3, v1, s[6:7]
+\tglobal_load_dword v4, v1, s[8:9]
+\ts_waitcnt vmcnt(0)
+\tv_mov_b32_e32 v5, 0
+\tv_cvt_scalef32_pk_bf8_f32 v5, v2, v3, v4
+\tglobal_store_dword v1, v5, s[10:11]
+\ts_endpgm"""
+    co = CodeObject.read(
+        build("bf8", body, args=EW_ARGS, kernarg_size=32, target="gfx950", next_free_vgpr=16)
+    )
+    k = co.kernel("bf8")
+    n = 64
+    x = np.full(n, 2.265625, np.float32)
+    ax, yx, tx = ff.random(n, np.random.default_rng(10))
+    out = np.zeros(n, np.float32)
+    run = k.launch(
+        grid=1,
+        block=n,
+        args=[x, x.copy(), np.ones(n, np.float32), out],
+        field={"tags": {0: tx, 1: tx.copy(), 2: np.zeros(4 * n, np.int64)}},
+    )
+    b = out.view(np.uint8).reshape(n, 4)
+    assert (b[:, 0] == 0x41).all()
+    # a conversion is the identity on field values (times the scale's 2^0)
+    fa, fy, st = ff.decode(run.field[3].reshape(n, 4)[:, :1].reshape(-1), 1)
+    assert (st == 0).all() and (fa == ax).all() and (fy == yx).all()
+
+
+def test_field_configs_and_options_are_checked_before_allocation():
+    co = CodeObject.read(build("vadd", VADD, args=VADD_ARGS, kernarg_size=28))
+    k = co.kernel("vadd")
+    x = np.zeros(64, np.float32)
+    args = [x, x.copy(), x.copy(), np.int32(64)]
+    before = co.memory._native.count()
+    bad = [
+        {"config": ff.CONFIG[:3]},
+        {"config": (*ff.CONFIG, 1)},
+        {"config": (0, 0, 0, 0)},
+        {"config": (7, 3, 2, 1)},  # 2 has order 3 mod 7: fine; q = 7 = 2·3 + 1
+        {"mode": "errors"},
+        {"config": (5, 2, 4, 1)},  # n = 2: 2 is not invertible mod n
+    ]
+    for spec in bad[:3] + bad[4:]:
+        with pytest.raises(TypeError):
+            k.launch(grid=1, block=64, args=args, field=spec)
+    for only in ([(1, 0, 0)], [(0, 0)], [(0.0, 0, 0)]):
+        with pytest.raises(TypeError):
+            k.launch(grid=1, block=64, args=args, field=True, only=only)
+    assert co.memory._native.count() == before
+    k.launch(grid=1, block=64, args=args, field=bad[3])
+    # a caller's buffer keeps its tags when an option is refused
+    buf = co.memory.alloc("x", 256)
+    held = buf.tags_span(0, 256).copy()
+    with pytest.raises(ValueError):
+        k.launch(
+            grid=1,
+            block=64,
+            args=[(buf, 0), x, x.copy(), np.int32(64)],
+            field={"tags": {0: np.full(256, 5, np.int64)}},
+            resident="bad",
+        )
+    np.testing.assert_array_equal(buf.tags_span(0, 256), held)
+
+
+def test_run_field_covers_buffer_arguments():
+    co = CodeObject.read(build("vadd", VADD, args=VADD_ARGS, kernarg_size=28))
+    k = co.kernel("vadd")
+    rng = np.random.default_rng(4)
+    n = 64
+    _, yx, tx = ff.random(n, rng)
+    out = co.memory.alloc("out", 4 * n + 16)
+    x = rng.standard_normal(n).astype(np.float32)
+    run = k.launch(
+        grid=1,
+        block=n,
+        args=[x, np.zeros(n, np.float32), (out, 16), np.int32(n)],
+        field={"tags": {0: tx, 1: np.zeros(4 * n, np.int64)}},
+    )
+    t = run.field[2]
+    assert len(t) == 4 * n
+    assert (ff.decode(t, 4)[1] == yx).all()
+    assert (ff.decode(t[:8], 4)[1] == yx[:2]).all() and t[3] == np.asarray(t)[3]
+
+
+def test_packed_atomic_adds_add_field_values():
+    # every lane adds its two bf16 halves into word 0: each half's field value is the sum
+    body = """\
+\tv_mov_b32_e32 v6, 0
+\ts_mov_b32 s12, s10
+\ts_and_b32 s13, s11, 0xffff
+\ts_mov_b32 s14, 0x100
+\ts_mov_b32 s15, 0
+\tbuffer_atomic_pk_add_bf16 v2, v6, s[12:15], null offen"""
+    rng = np.random.default_rng(11)
+    x = rng.standard_normal(2 * LANES).astype(np.float32)
+    halves = (x.view(np.uint32) >> 16).astype(np.uint16).view(np.float32)
+    ax, yx, tx = ff.random(2 * LANES, rng, width=2)
+    a0, y0, t0 = ff.random(2 * LANES, rng, width=2)
+    out = np.zeros(LANES, np.float32)
+    _, run = _ew(body, [halves], tags={0: tx, 3: t0}, out=out, store=False)
+    fa, fy, st = ff.decode(run.field[3][:4], 2)
+    assert (st == 0).all()
+    for h in range(2):
+        assert fa[h] == (a0[h] + ax[h::2].sum()) % ff.N
+        assert fy[h] == (y0[h] + yx[h::2].sum()) % ff.Q
+
+
+def test_an_sdwa_selection_follows_the_mask():
+    # equal values, different field values: the mask, not the value, picks the operand
+    body = """\
+\ts_load_dwordx8 s[4:11], s[0:1], 0x0
+\ts_waitcnt lgkmcnt(0)
+\tv_lshlrev_b32_e32 v1, 2, v0
+\tglobal_load_dword v2, v1, s[4:5]
+\tglobal_load_dword v3, v1, s[6:7]
+\ts_waitcnt vmcnt(0)
+\tv_cmp_gt_u32_e32 vcc, 32, v0
+\tv_cndmask_b32_sdwa v5, v2, v3, vcc dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:DWORD\
+\tsrc1_sel:DWORD
+\tglobal_store_dword v1, v5, s[10:11]
+\ts_endpgm"""
+    co = CodeObject.read(
+        build("sel", body, args=EW_ARGS, kernarg_size=32, target="gfx950", next_free_vgpr=16)
+    )
+    k = co.kernel("sel")
+    n = 64
+    rng = np.random.default_rng(12)
+    x = rng.standard_normal(n).astype(np.float32)
+    _, y0, t0 = ff.random(n, rng)
+    _, y1, t1 = ff.random(n, rng)
+    out = np.zeros(n, np.float32)
+    run = k.launch(
+        grid=1,
+        block=n,
+        args=[x, x.copy(), np.zeros(n, np.float32), out],
+        field={"tags": {0: t0, 1: t1, 3: np.zeros(4 * n, np.int64)}},
+    )
+    _, fy, st = ff.decode(run.field[3], 4)
+    assert (st == 0).all()
+    np.testing.assert_array_equal(fy[:32], y1[:32])
+    np.testing.assert_array_equal(fy[32:], y0[32:])
+
+
+def test_a_compare_keeps_its_scalar_sources_fingerprint():
+    # s12 is read by the compare, not written: v5 still carries lane 0's value
+    body = """\
+\tv_readfirstlane_b32 s12, v2
+\tv_cmp_gt_f32_e32 vcc_lo, s12, v3
+\tv_add_co_u32 v6, s13, s12, v3
+\tv_mov_b32_e32 v5, s12"""
+    rng = np.random.default_rng(13)
+    x = rng.standard_normal(LANES).astype(np.float32)
+    _, yx, tx = ff.random(LANES, rng)
+    _, run = _ew(body, [x], tags={0: tx})
+    _, fy, st = ff.decode(run.field[3], 4)
+    assert (st == 0).all()
+    assert (fy == yx[0]).all()
+
+
+def test_a_failed_lds_compare_and_swap_keeps_the_old_values_fingerprint():
+    # LDS holds 1 (x's field values); 1 with other field values replaces it where the
+    # comparator matches (lanes below 16): equal bytes either way, the tags tell
+    body = """\
+\tds_store_b32 v1, v2
+\ts_wait_dscnt 0x0
+\tds_cmpstore_rtn_b32 v6, v1, v3, v4
+\ts_wait_dscnt 0x0
+\tds_load_b32 v5, v1
+\ts_wait_dscnt 0x0"""
+    rng = np.random.default_rng(14)
+    _, yx, tx = ff.random(LANES, rng)
+    _, yr, tr = ff.random(LANES, rng)
+    cmp = np.where(np.arange(LANES) < 16, 1.0, 0.0)
+    out, run = _ew(body, [_full(1), _full(1), cmp], tags={0: tx, 1: tr}, lds=4 * LANES)
+    np.testing.assert_array_equal(out, _full(1))
+    _, fy, st = ff.decode(run.field[3], 4)
+    assert (st == 0).all()
+    np.testing.assert_array_equal(fy[:16], yr[:16])
+    np.testing.assert_array_equal(fy[16:], yx[16:])
+    assert run.reports["field"] == {}
+
+
+def test_a_named_constant_with_no_field_value_is_its_exact_value():
+    # 1/7 has no value modulo 7: the rounded literal is its exact value, counted
+    rng = np.random.default_rng(15)
+    x = rng.standard_normal(LANES).astype(np.float32)
+    cfg = (7, 3, 2, 1)
+    tx = ff.encode(rng.integers(0, 3, LANES), rng.integers(1, 7, LANES), 4)
+    co = CodeObject.read(
+        build(
+            "ew",
+            EW.format(body="\tv_mul_f32_e32 v5, 0x3e124925, v2"),
+            args=EW_ARGS,
+            kernarg_size=32,
+        )
+    )
+    out = np.zeros(LANES, np.float32)
+    z = np.zeros(LANES, np.float32)
+    run = co.kernel("ew").launch(
+        grid=1,
+        block=LANES,
+        args=[x, z, z.copy(), out],
+        field={"config": cfg, "tags": {0: tx, 3: np.zeros(4 * LANES, np.int64)}},
+    )
+    _, fy, _ = ff.decode(run.field[3], 4)
+    _, xy, _ = ff.decode(tx, 4)
+    assert (fy != 0).any()
+    assert all(
+        int(f) == int(v) * _embed_mod(float(np.float32(1 / 7)), 7) % 7
+        for f, v in zip(fy, xy, strict=True)
+    )
+    assert any("no field value" in k for k in run.reports["field"])
+
+
+def _embed_mod(x, q):
+    m, e = np.frexp(x)
+    mi, e = int(m * (1 << 53)), int(e) - 53
+    return mi * pow(2, e, q) % q if e >= 0 else mi * pow((q + 1) // 2, -e, q) % q

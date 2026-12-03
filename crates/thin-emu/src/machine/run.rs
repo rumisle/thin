@@ -115,6 +115,8 @@ pub struct Machine {
     pub entry: Option<(EntryState, usize, u32)>,
     /// The MODE register at dispatch (the descriptor's float mode).
     pub mode: u32,
+    /// The finite-field fingerprint shadow (none: off, no cost).
+    pub field: Option<Box<crate::field::Shadow>>,
     serial: u64,
 }
 
@@ -204,6 +206,7 @@ impl Machine {
             same_address_report: false,
             atomic_hook: None,
             cu_mode: false,
+            field: None,
         })
     }
 
@@ -604,19 +607,18 @@ impl Machine {
                 (super::pending::before(w, dest), c, seq, unordered, ordered)
             })
         };
-        let (mut e, program) = self.exec(
-            mem,
-            tables,
-            lds,
-            wg,
-            pc,
-            super::position::of(w.passed, w.signaled),
-        );
-        let ins = &program.ins[pc];
-        let taken = match semantics(&mut e, w, ins, &program.labels, program.pc_layout.as_ref()) {
-            Ok(t) => t,
-            Err(err) => return Err(wrap(err, w.wid, pc, ins)),
+        let position = super::position::of(w.passed, w.signaled);
+        let taken = if self.field.is_none() {
+            // (the shadow off: the instruction alone)
+            let (mut e, program) = self.exec(mem, tables, lds, wg, pc, position);
+            let ins = &program.ins[pc];
+            semantics(&mut e, w, ins, &program.labels, program.pc_layout.as_ref())
+                .map_err(|err| wrap(err, w.wid, pc, ins))
+        } else {
+            self.step_field(w, mem, tables, lds, wg, pc, position)
         };
+        let taken = taken?;
+        let ins = &self.program.ins[pc];
         if let Some((before, c, seq, unordered, ordered)) = landing {
             // A transposing load fills lanes from others' data: all of them.
             let lanes = if ins.canon.split('.').any(|p| p == "tr") {
@@ -1440,5 +1442,46 @@ impl Exec<'_> {
         if w.wid < self.lds.waves.len() {
             self.lds.ds_cover(w.wid, self.epoch, done);
         }
+    }
+}
+
+impl Machine {
+    #[allow(clippy::too_many_arguments)]
+    /// One instruction with the field shadow on: its snapshot before, the
+    /// shadow as the atomic hook (no other hook beside it), its tags after.
+    fn step_field(
+        &mut self,
+        w: &mut Wave,
+        mem: &mut Memory,
+        tables: &mut Tables,
+        lds: &mut Lds,
+        wg: &mut WgState,
+        pc: usize,
+        position: i64,
+    ) -> Result<Option<usize>, EmuError> {
+        let mut field = self.field.take();
+        let snap =
+            (field.as_mut()).and_then(|f| f.before(w, &self.program.ins[pc], &self.facts, mem));
+        let taken = {
+            let (mut e, program) = self.exec(mem, tables, lds, wg, pc, position);
+            let ins = &program.ins[pc];
+            match (field.as_deref_mut(), e.atomic_hook.is_some()) {
+                (Some(_), true) => Err(limit(
+                    "the field shadow and an atomic hook in one run (not supported)".into(),
+                )),
+                (Some(f), false) => {
+                    e.atomic_hook = Some(f);
+                    semantics(&mut e, w, ins, &program.labels, program.pc_layout.as_ref())
+                }
+                (None, _) => semantics(&mut e, w, ins, &program.labels, program.pc_layout.as_ref()),
+            }
+        };
+        let ins = &self.program.ins[pc];
+        let taken = taken.and_then(|t| match (field.as_mut(), snap) {
+            (Some(f), Some(snap)) => f.after(w, ins, snap).map(|()| t),
+            _ => Ok(t),
+        });
+        self.field = field;
+        taken.map_err(|err| wrap(err, w.wid, pc, ins))
     }
 }

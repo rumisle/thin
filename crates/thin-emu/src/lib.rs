@@ -17,6 +17,7 @@
 use std::fmt;
 
 pub mod api;
+pub mod field;
 pub mod gemm;
 pub mod machine;
 pub mod tags;

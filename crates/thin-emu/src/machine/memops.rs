@@ -1650,6 +1650,10 @@ fn atomic(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, op: &str) -> Result<(), Emu
     }
     let mut old = [0u32; MAX_W];
     let mut hooked: Vec<(usize, u64, Vec<Tag>)> = Vec::new();
+    // an in-order hook: every operation, each lane's tags applied at once, the
+    // old value's tags returned
+    let ordered = e.atomic_hook.as_ref().is_some_and(|h| h.in_order());
+    let mut old_tags: Vec<Lane> = vec![[0; 4]; if ordered { wn } else { 0 }];
     for l in active(exec, wn) {
         let (b, o) = lanes[l].unwrap_or((0, 0));
         let buf = &mut e.mem.bufs[b];
@@ -1661,6 +1665,17 @@ fn atomic(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, op: &str) -> Result<(), Emu
                 "umax" | "max" => cur.max(d),
                 _ => cur.wrapping_add(d),
             };
+            if let (Some(h), true) = (e.atomic_hook.as_deref_mut(), ordered) {
+                let ot = buf.tags.slice(o as u64, 8);
+                let mut st = x.tag(l).to_vec();
+                st.extend_from_slice(&x2.as_ref().map_or([0; 4], |s| s.tag(l)));
+                let src = (&d.to_le_bytes()[..], &st[..]);
+                if let Some(t) = h.atomic(op, (&cur.to_le_bytes(), &ot), src, &new.to_le_bytes()) {
+                    for (k, tag) in t.into_iter().take(8).enumerate() {
+                        buf.tags.set(o as u64 + k as u64, tag);
+                    }
+                }
+            }
             buf.data[o..o + 8].copy_from_slice(&new.to_le_bytes());
         } else {
             let cur = u32::from_le_bytes(buf.data[o..o + 4].try_into().unwrap_or([0; 4]));
@@ -1675,12 +1690,18 @@ fn atomic(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, op: &str) -> Result<(), Emu
                 "add.f32" => nan32(f32_of(cur) + f32_of(d), &[d, cur]),
                 _ => return Err(limit(format!("instruction not emulated: {}", ins.text))),
             };
-            if let (Some(h), "add.f32") = (e.atomic_hook.as_deref_mut(), op) {
-                let old_tags = buf.tags.slice(o as u64, 4);
+            if let (Some(h), true) = (e.atomic_hook.as_deref_mut(), ordered || op == "add.f32") {
+                let ot = buf.tags.slice(o as u64, 4);
                 let src = (&d.to_le_bytes()[..], &x.tag(l)[..]);
-                if let Some(t) =
-                    h.atomic(op, (&cur.to_le_bytes(), &old_tags), src, &new.to_le_bytes())
-                {
+                if ordered {
+                    old_tags[l] = std::array::from_fn(|k| ot.get(k).copied().unwrap_or(0));
+                }
+                if let Some(t) = h.atomic(op, (&cur.to_le_bytes(), &ot), src, &new.to_le_bytes()) {
+                    if ordered {
+                        for (k, tag) in t.iter().take(4).enumerate() {
+                            buf.tags.set(o as u64 + k as u64, *tag);
+                        }
+                    }
                     hooked.push((b, o as u64, t));
                 }
             }
@@ -1703,7 +1724,8 @@ fn atomic(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, op: &str) -> Result<(), Emu
     }
     w.progress += 1;
     if returns {
-        w.vwrite(&ops[0], 0, &old, None, exec)?;
+        let tags = (!old_tags.is_empty()).then_some(&old_tags[..]);
+        w.vwrite(&ops[0], 0, &old, tags, exec)?;
     }
     e.vm_issue(w, !returning_form, records);
     Ok(())
@@ -1746,6 +1768,8 @@ fn buffer_float_add(
         || matches!(ins.field("th"), Some(Field::Int(1)));
     let mut records = Vec::new();
     let mut old_vals = [0u32; MAX_W];
+    let in_order = e.atomic_hook.as_ref().is_some_and(|h| h.in_order());
+    let mut ret_tags: Vec<Lane> = vec![[0; 4]; if in_order { wn } else { 0 }];
     for &b in &bufs {
         let lane_ids: Vec<usize> = (0..wn)
             .filter(|l| lanes[*l].is_some_and(|x| x.0 == b))
@@ -1789,7 +1813,9 @@ fn buffer_float_add(
             wave: w.wid,
         };
         let answer = e.checker.atomic(e.tables, &call).map_err(tag_error)?;
-        // The memory's tags before this atomic, for the hook.
+        // The memory's tags before this atomic, for the hook (an in-order
+        // hook sees them as earlier lanes left them).
+        let ordered = e.atomic_hook.as_ref().is_some_and(|h| h.in_order());
         let before: Vec<Vec<Tag>> = if e.atomic_hook.is_some() {
             o.iter()
                 .map(|w| w.iter().map(|k| e.mem.bufs[b].tags.get(*k)).collect())
@@ -1902,9 +1928,22 @@ fn buffer_float_add(
                     FloatAdd::PkF16 => "pk.add.f16",
                     FloatAdd::PkBf16 => "pk.add.bf16",
                 };
-                let old = (&cur.to_le_bytes()[..], &before[k][..]);
+                let now: Vec<Tag> = if ordered {
+                    buf.tags.slice(off as u64, 4)
+                } else {
+                    before[k].clone()
+                };
+                if ordered {
+                    ret_tags[*l] = std::array::from_fn(|i| now.get(i).copied().unwrap_or(0));
+                }
+                let old = (&cur.to_le_bytes()[..], &now[..]);
                 let src = (&x.v[*l].to_le_bytes()[..], &x.tag(*l)[..]);
                 if let Some(t) = h.atomic(op, old, src, &new.to_le_bytes()) {
+                    if ordered {
+                        for (i, tag) in t.iter().take(4).enumerate() {
+                            buf.tags.set(off as u64 + i as u64, *tag);
+                        }
+                    }
                     hooked.push((off as u64, t));
                 }
             }
@@ -1926,7 +1965,8 @@ fn buffer_float_add(
         .is_some_and(|f| ins.field(f).is_some())
         || matches!(ins.field("th"), Some(Field::Int(1)));
     if returns {
-        w.vwrite(&ops[0], 0, &old_vals, None, exec)?;
+        let tags = (!ret_tags.is_empty()).then_some(&ret_tags[..]);
+        w.vwrite(&ops[0], 0, &old_vals, tags, exec)?;
     }
     e.vm_issue(w, !returns, records);
     Ok(())
@@ -2642,6 +2682,8 @@ pub fn ds(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bool
             e.lds
                 .check_write(w.wid, e.epoch, pc, &bytes, None, true, e.texts, &ins.text)?;
             let mut old = [0u32; MAX_W];
+            let ordered = e.atomic_hook.as_ref().is_some_and(|h| h.in_order());
+            let mut lds_ret: Vec<Lane> = vec![[0; 4]; if ordered { wn } else { 0 }];
             // MODE's f32 denormal field (fmode) flushes the LDS adder's
             // inputs and result (measured on gfx1201); its round mode does
             // not apply.
@@ -2675,11 +2717,23 @@ pub fn ds(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bool
                     }
                 };
                 let mut tags = [0 as Tag; 4];
-                if let (Some(h), ("add", "f32")) = (e.atomic_hook.as_deref_mut(), (*op, ty)) {
+                let f32_add = (*op, ty) == ("add", "f32");
+                if let (Some(h), true) = (e.atomic_hook.as_deref_mut(), ordered || f32_add) {
                     let old_tags: Vec<Tag> = e.lds.tags[*addr..*addr + 4].to_vec();
+                    if ordered {
+                        lds_ret[*l] = std::array::from_fn(|k| old_tags[k]);
+                    }
+                    let name = match (*op, ty) {
+                        // whether it wrote: equal bytes alone cannot say
+                        ("cmpstore", _) if y.as_ref().map_or(0, |y| y.v[*l]) == cur => {
+                            "cmpswap.ok".to_owned()
+                        }
+                        ("cmpstore", _) => "cmpswap.fail".to_owned(),
+                        (o, t) => format!("{o}.{t}"),
+                    };
                     let src = (&v.to_le_bytes()[..], &x.tag(*l)[..]);
                     let got = h.atomic(
-                        "add.f32",
+                        &name,
                         (&cur.to_le_bytes(), &old_tags),
                         src,
                         &new.to_le_bytes(),
@@ -2700,7 +2754,8 @@ pub fn ds(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bool
             let seq = w.seq[2];
             w.seq[2] += 1;
             if rtn {
-                w.vwrite(&ops[0], 0, &old, None, exec)?;
+                let tags = (!lds_ret.is_empty()).then_some(&lds_ret[..]);
+                w.vwrite(&ops[0], 0, &old, tags, exec)?;
             }
             e.reports.stats.lds_write_bytes += bytes.len() as u64;
             w.progress += 1;

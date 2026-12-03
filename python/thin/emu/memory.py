@@ -93,6 +93,10 @@ class Buffer:
         """A copy of every byte's tag."""
         return self.mem._native.tags(self.index)
 
+    def tags_span(self, offset: int, n: int) -> np.ndarray:
+        """The tags of ``n`` bytes at an offset (no copy of the rest)."""
+        return self.mem._native.tags_span(self.index, int(offset), int(n))
+
     def get_tags(self, offsets) -> np.ndarray:
         """The tags of these offsets."""
         return self.tags[np.asarray(offsets, dtype=np.int64)]

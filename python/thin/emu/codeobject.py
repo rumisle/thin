@@ -136,6 +136,10 @@ class Run:
     findings: list = field(default_factory=list)
     tainted: bool = False
     """An illegal dual issue ran as if legal (``checks={"vopd": "run"}``)."""
+    field: dict = field(default_factory=dict)
+    """With ``launch(field=...)``: each buffer argument's tags after the run.
+
+    See ``thin.emu.fingerprint``."""
 
 
 _CHECKS = {
@@ -274,9 +278,9 @@ class LaunchSpec:
             )
         blob = bytearray(self._n.kernarg_size)
         buffers = []
-        for a, v in zip(explicit, values, strict=True):
+        for i, (a, v) in enumerate(zip(explicit, values, strict=True)):
             if a["kind"] == "global_buffer":
-                buffers.append((a, v))
+                buffers.append((dict(a, index=i), v))
                 continue
             if a["kind"] != "by_value":
                 raise TypeError(f"{self.symbol}: argument {a['name']}: {a['kind']} not passable")
@@ -292,11 +296,15 @@ class LaunchSpec:
         heap=0,
         preload_firmware=True,
         checks=None,
+        field=None,
         **sched,
     ) -> Run:
         """Runs the kernel over the whole grid (workgroups) on the emulator.
 
-        Array arguments are copied in and written back in place. ``checks``:
+        Array arguments are copied in and written back in place; a
+        ``thin.emu.Buffer`` of the code object's memory (or ``(buffer, byte
+        offset)``) is passed by its address, as it is; ``None`` is a null
+        pointer. ``checks``:
         ``{"vopd": "run"}`` runs an illegal dual issue as if legal, marking the
         run ``tainted``, where by default executing one is an ``encoding``
         error.
@@ -335,15 +343,34 @@ class LaunchSpec:
         an L0, the reader invalidated its cache at a scope covering both. Every
         unordered conflict is then a fatal ``global_race`` naming the missing
         edge.
+        ``field``: runs the finite-field fingerprint shadow
+        (``thin.emu.fingerprint``; docs/dev/emulator.md, "Fingerprints"):
+        ``True``, or a dict with ``config`` (exactly four integers q, n, g, seed, checked by
+        ``thin.emu.fingerprint.check_config``; default
+        ``thin.emu.fingerprint.CONFIG``), ``constants`` (f32 values of data,
+        such as a scale argument the host computed, that may stand for the
+        named constants they match as an instruction's literal does; counted
+        ``constant: declared data``) and ``tags`` (argument name, or its
+        index among the explicit arguments when unnamed → int64 tags, one per
+        byte of the argument, written into its buffer before the run; a
+        buffer not named keeps its memory tags; arguments whose memory overlaps
+        are written in order, the last write winning). ``Run.field`` maps every
+        buffer argument (array, ``Buffer`` or ``(Buffer, offset)``: from the
+        offset to the buffer's end, a live ``FieldTags`` view read on demand
+        (a later launch can change it); a null pointer has none) to its tags
+        after the run; ``Run.reports["field"]`` holds the shadow's counters.
+        ``only=[(x, y, z), ...]`` runs only those workgroups of the grid (the
+        dispatch still describes the whole grid; one outside it is an error).
         """
         from thin.emu.cluster import _options
 
         grid = _dims(grid, "grid")
         block = _dims(block if block is not None else self._default_block(), "block")
         blob, buffers = self._explicit(args)
-        mem = self.co.memory
-        origin = self.co._placed(self._n)
-        backs = _place_buffers(self.symbol, mem, blob, buffers)
+        # everything checked before the arguments are copied in
+        fcfg, ftags, fconsts = _field_spec(self.symbol, field, buffers)
+        if "only" in sched:
+            sched["only"] = _only(sched["only"], grid)
         checks = _checks(checks)
         window, watch = 0, None
         if checks["hazards"] != "off":
@@ -352,6 +379,40 @@ class LaunchSpec:
                 watch = []
             if watch != []:
                 window = _native.emu_hazard_window(self.co.target)
+        options = _options(
+            vopd_run=checks["vopd"] == "run",
+            hazard_window=window,
+            hazard_watch=watch,
+            same_address_report=checks["same_address"] == "report",
+            global_races=checks["global_races"] != "off",
+            global_races_hb=checks["global_races"] == "hb",
+            plain_data=checks["plain_accesses"] == "data",
+            field=fcfg,
+            field_constants=fconsts,
+            **sched,
+        )
+        mem = self.co.memory
+        origin = self.co._placed(self._n)
+        placed = {} if fcfg is not None else None
+        backs = _place_buffers(self.symbol, mem, blob, buffers, placed)
+        try:
+            # every length checked before any tag is written (a caller's buffer is
+            # left as it was when the launch is refused)
+            writes = []
+            for name, tags in ftags.items():
+                buf, off, nbytes = placed[name][:3]
+                t = np.ascontiguousarray(tags, np.int64).reshape(-1)
+                if len(t) != nbytes:
+                    raise TypeError(
+                        f"{self.symbol}: field tags for {name!r}: {len(t)} for {nbytes} bytes"
+                    )
+                writes.append((buf, off, nbytes, t))
+            for buf, off, nbytes, t in writes:
+                buf.set_tags(np.arange(off, off + nbytes), t)
+        except BaseException:
+            for back in backs:
+                back.release()
+            raise
         try:
             reports, notes = self._n.launch(
                 mem._native,
@@ -359,16 +420,7 @@ class LaunchSpec:
                 bytes(blob),
                 (grid, block, int(dynamic_lds), int(heap)),
                 bool(preload_firmware),
-                _options(
-                    vopd_run=checks["vopd"] == "run",
-                    hazard_window=window,
-                    hazard_watch=watch,
-                    same_address_report=checks["same_address"] == "report",
-                    global_races=checks["global_races"] != "off",
-                    global_races_hb=checks["global_races"] == "hb",
-                    plain_data=checks["plain_accesses"] == "data",
-                    **sched,
-                ),
+                options,
             )
         except BaseException:
             for back in backs:
@@ -380,6 +432,15 @@ class LaunchSpec:
             found, checked = self._n.hazards_dynamic(self.co.image, windows)
             reports["findings"] = list(reports["findings"]) + list(found)
             reports["hazards_checked"] = checked
+        tags = {}
+        if fcfg is not None:
+            for name, (buf, off, nbytes, *caller) in placed.items():
+                if caller:
+                    # the caller's buffer outlives the launch: its tags read on demand
+                    tags[name] = FieldTags(buf, off, nbytes)
+                else:
+                    t = buf.tags_span(off, nbytes)
+                    tags[name] = t
         for back in backs:
             back()
         from thin.emu import Detail, Finding
@@ -392,6 +453,7 @@ class LaunchSpec:
             reports=reports,
             findings=findings,
             tainted=reports["tainted"],
+            field=tags,
         )
 
     def _default_block(self):
@@ -424,7 +486,89 @@ def _by_value(symbol, a, v) -> bytes:
     return (v % (1 << (8 * size))).to_bytes(size, "little")
 
 
-def _place_buffers(symbol, mem, blob, buffers) -> list:
+class FieldTags:
+    """``Run.field``'s tags of a ``Buffer`` argument, from its offset to the buffer's end.
+
+    Read from the buffer on demand: index or slice it, or ``numpy.asarray`` it for all of them.
+    """
+
+    def __init__(self, buf, off, n):
+        self.buf, self.off, self.n = buf, off, n
+
+    def __len__(self):
+        return self.n
+
+    def _read(self, lo, hi):
+        return self.buf.tags_span(self.off + lo, max(hi - lo, 0))
+
+    def __getitem__(self, k):
+        if isinstance(k, slice) and k.step in (None, 1):
+            lo, hi, _ = k.indices(self.n)
+            return self._read(lo, hi)
+        if isinstance(k, (int, np.integer)):
+            i = int(k) + (self.n if k < 0 else 0)
+            if not 0 <= i < self.n:
+                raise IndexError(k)
+            return self._read(i, i + 1)[0]
+        return np.asarray(self)[k]
+
+    def __array__(self, dtype=None, copy=None):
+        t = self._read(0, self.n)
+        return t if dtype is None else t.astype(dtype)
+
+
+def _field_spec(symbol, field, buffers):
+    """``launch(field=...)`` checked: the native config (none: off) and the tags by argument."""
+    if field is None or field is False:
+        return None, {}, []
+    from thin.emu import fingerprint as ff
+
+    if field is True:
+        spec = {}
+    elif isinstance(field, dict):
+        spec = dict(field)
+    else:
+        raise TypeError(f"{symbol}: field: True or a dict")
+    unknown = set(spec) - {"mode", "config", "tags", "constants"}
+    if unknown:
+        raise TypeError(f"{symbol}: field: unknown keys {sorted(unknown)}")
+    if spec.get("mode", "fingerprint") != "fingerprint":
+        raise TypeError(f"{symbol}: field mode {spec.get('mode')!r}: only 'fingerprint'")
+    try:
+        config = ff.check_config(spec.get("config", ff.CONFIG))
+    except ValueError as e:
+        raise TypeError(f"{symbol}: {e}") from None
+    names = {
+        a["name"] if a["name"] is not None else a["index"] for a, v in buffers if v is not None
+    }
+    tags = dict(spec.get("tags", {}))
+    for name in tags:
+        if name not in names:
+            raise TypeError(f"{symbol}: field tags for {name!r}: not a buffer argument")
+    consts = []
+    for c in spec.get("constants", ()):
+        if not isinstance(c, (float, int, np.floating, np.integer)) or isinstance(c, bool):
+            raise TypeError(f"{symbol}: field constants: floats, not {c!r}")
+        consts.append(int(np.array(c, np.float32).view(np.uint32)))
+    return config, tags, consts
+
+
+def _only(only, grid):
+    """``only=`` checked: integral workgroup ids inside the grid."""
+    out = []
+    for w in only:
+        ids = tuple(w)
+        if len(ids) != 3 or not all(
+            isinstance(c, (int, np.integer)) and not isinstance(c, bool) for c in ids
+        ):
+            raise TypeError(f"only: {w!r} is not an (x, y, z) of integers")
+        if not all(0 <= c < g for c, g in zip(ids, grid, strict=True)):
+            raise TypeError(f"only: workgroup {ids} is outside the grid {tuple(grid)}")
+        out.append(tuple(int(c) for c in ids))
+    return out
+
+
+def _place_buffers(symbol, mem, blob, buffers, placed=None) -> list:
     """Allocates the buffer arguments (views of one allocation share one buffer).
 
     ``None`` passes a null pointer; a ``thin.emu.Buffer`` of the code object's
@@ -436,12 +580,14 @@ def _place_buffers(symbol, mem, blob, buffers) -> list:
     groups: dict = {}
     order = []
     for a, v in buffers:
-        if v is None:
+        if v is None:  # a null pointer
             blob[a["offset"] : a["offset"] + 8] = bytes(8)
             continue
+        # a buffer already in the code object's memory (or (buffer, byte offset)): its address
         pair = isinstance(v, tuple) and len(v) == 2 and isinstance(v[0], Buffer)
         if isinstance(v, Buffer) or pair:
-            buf, off = (v, 0) if isinstance(v, Buffer) else (v[0], int(v[1]))
+            buf, off = (v, 0) if isinstance(v, Buffer) else v
+            off = int(off)
             if buf.mem is not mem:
                 raise TypeError(f"{symbol}: argument {a['name']}: a buffer of another memory")
             if not 0 <= off <= buf.size:
@@ -449,6 +595,9 @@ def _place_buffers(symbol, mem, blob, buffers) -> list:
                     f"{symbol}: argument {a['name']}: offset {off} outside its {buf.size} bytes"
                 )
             blob[a["offset"] : a["offset"] + 8] = (buf.base + off).to_bytes(8, "little")
+            if placed is not None:
+                key = a["name"] if a["name"] is not None else a["index"]
+                placed[key] = (buf, off, buf.size - off, True)
             continue
         if isinstance(v, int) and not isinstance(v, bool):
             arr, back = np.zeros(v, np.uint8), None
@@ -471,6 +620,9 @@ def _place_buffers(symbol, mem, blob, buffers) -> list:
             buf.write(start - lo, np.ascontiguousarray(arr))
             ptr = buf.base + (start - lo)
             blob[a["offset"] : a["offset"] + 8] = ptr.to_bytes(8, "little")
+            if placed is not None:
+                key = a["name"] if a["name"] is not None else a["index"]
+                placed[key] = (buf, start - lo, arr.nbytes)
         backs.append(_writer(buf, members, lo))
     return backs
 

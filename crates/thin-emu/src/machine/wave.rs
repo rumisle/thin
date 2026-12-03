@@ -716,6 +716,38 @@ impl Wave {
         Ok(())
     }
 
+    /// Replaces the tags of dword `d` of a vector register operand in the
+    /// lanes of `mask`, values untouched (the field shadow's write; nothing
+    /// else of the wave changes).
+    pub(crate) fn set_vtags(&mut self, o: &Operand, d: u32, tags: &[Lane], mask: u64) {
+        let w = self.w;
+        let Base::Reg(f, r, _) = &o.base else { return };
+        let (f, reg, hi) = match f.as_str() {
+            "vh" => ("v", *r as usize, true),
+            _ => (f.as_str(), (*r + d) as usize, false),
+        };
+        let Some((_, ftags)) = self.vfile_mut(f) else {
+            return;
+        };
+        let Some(slot) = ftags.get_mut(reg) else {
+            return;
+        };
+        let dst = slot.get_or_insert_with(|| vec![[0; 4]; w].into_boxed_slice());
+        for (l, lane) in dst.iter_mut().enumerate() {
+            if mask >> l & 1 != 0 {
+                if hi {
+                    lane[2] = tags[l][0];
+                    lane[3] = tags[l][1];
+                } else {
+                    *lane = tags[l];
+                }
+            }
+        }
+        if dst.iter().all(|l| *l == [0; 4]) {
+            *slot = None;
+        }
+    }
+
     /// The tags of one register byte (`file` `v` or `a`).
     pub fn tag_at(&self, file: &str, reg: usize, lane: usize, byte: usize) -> Tag {
         self.vfile(file)

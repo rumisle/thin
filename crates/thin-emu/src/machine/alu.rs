@@ -2309,7 +2309,7 @@ fn pk_f32_op(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result<
 /// `row_bcast:31` reads lane `31` for `l > 31` and self `l` on rows 0..1;
 /// `wave_shl:1` / `wave_shr:1` shift across the wave with OOB at the boundary;
 /// `wave_rol:1` / `wave_ror:1` rotate across `w`).
-fn dpp_source(ins: &Ins, l: usize, w: usize) -> Result<Option<usize>, EmuError> {
+pub(crate) fn dpp_source(ins: &Ins, l: usize, w: usize) -> Result<Option<usize>, EmuError> {
     let (row, col) = (l / 16, l % 16);
     if let Some(Field::List(q)) = ins.field("quad_perm") {
         let sel = q.get(l & 3).copied().unwrap_or(0) as usize & 3;
@@ -2393,7 +2393,7 @@ fn field_int(f: &Field) -> i128 {
 /// The lanes a DPP op writes: the active lanes
 /// whose row is in `row_mask` and whose bank (four lanes of a row) is in
 /// `bank_mask`; the others keep their value.
-fn dpp_writes(ins: &Ins, exec: u64, w: usize) -> u64 {
+pub(crate) fn dpp_writes(ins: &Ins, exec: u64, w: usize) -> u64 {
     let mask = |k: &str| ins.field(k).map_or(0xF, field_int) as u64;
     let (rows, banks) = (mask("row_mask"), mask("bank_mask"));
     (0..w)

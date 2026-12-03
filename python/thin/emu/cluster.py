@@ -38,6 +38,14 @@ def _carry(mode) -> tuple:
     )
 
 
+def _field_tuple(field) -> tuple:
+    """(q, n, g, seed): four integers (checked natively too)."""
+    f = tuple(int(v) for v in field)
+    if len(f) != 4:
+        raise ValueError(f"field: (q, n, g, seed), not {field!r}")
+    return f
+
+
 def _options(
     resident=0,
     quantum=64,
@@ -62,6 +70,9 @@ def _options(
     global_races=False,
     global_races_hb=False,
     plain_data=False,
+    field=None,
+    only=None,
+    field_constants=(),
 ):
     """The cluster's scheduling options, normalised for the native side."""
     carry = [_carry(c) for c in (lds_carry or [lds_seed] * bool(lds_seed))]
@@ -89,6 +100,10 @@ def _options(
             "global_races": bool(global_races),
             "global_races_hb": bool(global_races_hb),
             "plain_data": bool(plain_data),
+            # (q, n, g, seed)
+            "field": None if field is None else _field_tuple(field),
+            "only": None if only is None else [tuple(int(c) for c in w) for w in only],
+            "field_constants": [int(b) & 0xFFFFFFFF for b in field_constants],
         }
     )
 
@@ -179,6 +194,9 @@ class Cluster:
             "global_races": False,
             "global_races_hb": False,
             "plain_data": False,
+            "field": None,
+            "only": None,
+            "field_constants": [],
         }
         counts = (man["vgpr"], man.get("agpr", 0), man.get("lds", 0), man["wgsize"])
         launches = [_launches(k) for k in kernargs]

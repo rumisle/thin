@@ -124,6 +124,22 @@ impl EmuMemory {
         PyArray1::from_vec(py, t)
     }
 
+    /// The tags of `n` bytes at an offset (clipped to the buffer).
+    fn tags_span<'py>(
+        &self,
+        py: Python<'py>,
+        index: usize,
+        offset: u64,
+        n: u64,
+    ) -> Bound<'py, PyArray1<i64>> {
+        let t = self.inner.bufs.get(index).map_or_else(Vec::new, |b| {
+            let size = b.data.len() as u64;
+            let o = offset.min(size);
+            b.tags.slice(o, n.min(size - o))
+        });
+        PyArray1::from_vec(py, t)
+    }
+
     /// Replaces the tags of these offsets.
     fn set_tags(
         &mut self,
