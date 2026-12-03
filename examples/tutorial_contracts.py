@@ -17,12 +17,14 @@ from typing import ClassVar
 
 from thin.opspec import In, Int, Out, Spec
 
-# Tutorial 1's index is a 32-bit ``i * 4`` (``i = wgid * 256 + tid``). That is a real
-# requirement of the kernel, not a prover residual: n * 4 must fit in 32 bits, and the
-# workgroup id that forms i must too. ex_vadd_b256 states a tighter served range; here
-# the contract states exactly the bound the 32-bit index needs.
+# Tutorial 1's index is a 32-bit ``i = wgid * 256 + tid`` and its byte offset ``i * 4``.
+# These are machine-index safety maxima, not prover residuals:
+# - grid.x <= 2^24 bounds the unguarded element index: 256 * (grid.x - 1) + 255 <= 2^32 - 1;
+# - the guard i < n with n <= 2^30 bounds the active byte offsets, the last element's three
+#   upper bytes included (4 * n - 1 <= 2^32 - 1; the inclusive endpoint n = 2^30 is right).
+# They do not promise that the dispatch API can launch every grid up to the maximum, nor
+# that a smaller grid covers the whole array. ex_vadd_b256 states a tighter served range.
 N_TUTORIAL = Int(lo=0, hi=1 << 30)
-# gx ≤ 2^24. With 256 lanes, i = gx*256 + tid still fits the same 32-bit byte offset.
 VADD_MAX_GRID = (1 << 24,)
 # examples/vadd.py: the kernel is compiled for this range, max_grid 2^22.
 N_SERVED = Int(lo=1, hi=(1 << 30) - 1)
@@ -47,10 +49,12 @@ def _vadd():
         def inputs(op, seed):  # noqa: N805
             import numpy as np
 
-            n = int(op.n) if int(op.n) else 1
+            n = int(op.n)  # n = 0 gives empty inputs, as the signature states
             rng = np.random.default_rng(seed)
-            return {"x": rng.standard_normal(n).astype(np.float32),
-                    "y": rng.standard_normal(n).astype(np.float32)}
+            return {
+                "x": rng.standard_normal(n).astype(np.float32),
+                "y": rng.standard_normal(n).astype(np.float32),
+            }
 
         def check(op, inputs, outputs):  # noqa: N805
             return None
@@ -60,7 +64,7 @@ def _vadd():
 
 def _vadd_served():
     class VAddServed(Spec, name="tutorial.vadd_served", distinct=(("x", "z"), ("y", "z"))):
-        """The example vadd kernel: n in 1 .. 2^30-1, one f32 buffer each, z distinct from x and y."""
+        """The example vadd kernel: n in 1 .. 2^30-1, one f32 buffer each, z not x or y."""
 
         n = N_SERVED
 
@@ -71,8 +75,10 @@ def _vadd_served():
             import numpy as np
 
             rng = np.random.default_rng(seed)
-            return {"x": rng.standard_normal(int(op.n)).astype(np.float32),
-                    "y": rng.standard_normal(int(op.n)).astype(np.float32)}
+            return {
+                "x": rng.standard_normal(int(op.n)).astype(np.float32),
+                "y": rng.standard_normal(int(op.n)).astype(np.float32),
+            }
 
         def check(op, inputs, outputs):  # noqa: N805
             return None
@@ -80,17 +86,22 @@ def _vadd_served():
     return VAddServed
 
 
-def _rowsum(cls_name, spec_name, cols_field):
+def _rowsum(cls_name, spec_name, cols_field, multiple):
     class Rowsum(Spec, name=spec_name, distinct=(("x", "out"),)):
         """out[row] is the sum of x[row, :cols]. x and out are different allocations.
 
-        One workgroup a row, at most 4096 (the tutorial's max_grid). x holds that
-        many rows; the kernel hints state the size as ``4*cols*grid.x``.
+        An export annotation for the certified hint file rather than a full launcher: one
+        workgroup a row, at most 4096 rows (the tutorial's max_grid), so x is sized for the
+        largest legal grid. The proof's own contract is the kernel hints: ``4*cols*grid.x``
+        and the ``multiple`` on cols, which this Spec also enforces for a concrete cols.
         """
 
         cols = cols_field
 
         def signature(op):  # noqa: N805
+            # cols must be a multiple of the wave (or of 32 * depth), as the tutorial requires
+            if isinstance(op.cols, int) and op.cols % multiple:
+                raise ValueError(f"{spec_name}: cols = {op.cols} is not a multiple of {multiple}")
             # 4096 is the tutorial's max_grid: the caller allocates a row per legal workgroup.
             # The kernel's hints size the launch as 4*cols*grid.x, which that allocation covers.
             return {"x": In("f32", 4096, op.cols), "out": Out("f32", 4096)}
@@ -99,7 +110,7 @@ def _rowsum(cls_name, spec_name, cols_field):
             import numpy as np
 
             rng = np.random.default_rng(seed)
-            return {"x": rng.standard_normal(int(op.cols)).astype(np.float32)}
+            return {"x": rng.standard_normal((4096, int(op.cols))).astype(np.float32)}
 
         def check(op, inputs, outputs):  # noqa: N805
             return None
@@ -147,7 +158,9 @@ def _transpose(n: int):
 
 
 def _matmul(kind: str, M: int, N: int, K: int):  # noqa: N803 - matrix names
-    class Matmul(Spec, name=f"tutorial.matmul_{kind}_{M}x{N}x{K}", distinct=(("a", "c"), ("bt", "c"))):
+    class Matmul(
+        Spec, name=f"tutorial.matmul_{kind}_{M}x{N}x{K}", distinct=(("a", "c"), ("bt", "c"))
+    ):
         """C (M x N, f32) = A (M x K, f16) · B, given Bᵀ (N x K). C is not A and not Bᵀ.
 
         A and Bᵀ are both only read, so the interface does not require them distinct.
@@ -180,9 +193,9 @@ def _matmul(kind: str, M: int, N: int, K: int):  # noqa: N803 - matrix names
 
 VAdd = _vadd()
 VAddServed = _vadd_served()
-Rowsum = _rowsum("Rowsum", "tutorial.rowsum", COLS)
-RowsumAhead2 = _rowsum("RowsumAhead2", "tutorial.rowsum_ahead2", COLS_AHEAD2)
-RowsumAhead4 = _rowsum("RowsumAhead4", "tutorial.rowsum_ahead4", COLS_AHEAD4)
+Rowsum = _rowsum("Rowsum", "tutorial.rowsum", COLS, 32)
+RowsumAhead2 = _rowsum("RowsumAhead2", "tutorial.rowsum_ahead2", COLS_AHEAD2, 64)
+RowsumAhead4 = _rowsum("RowsumAhead4", "tutorial.rowsum_ahead4", COLS_AHEAD4, 128)
 Columns = _columns()
 Transpose64 = _transpose(64)
 Transpose4096 = _transpose(4096)
