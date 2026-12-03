@@ -879,6 +879,8 @@ pub fn vmem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bo
             }
             store(e, w, ins, &addrs, n, Some((num, offs)), &ops[0])?;
         }
+        ["global", "atomic", "pk", "add", "bf16"] => float_add(e, w, ins, FloatAdd::PkBf16, true)?,
+        ["global", "atomic", "pk", "add", "f16"] => float_add(e, w, ins, FloatAdd::PkF16, true)?,
         ["global", "atomic", rest @ ..] => {
             let op = rest.join(".");
             atomic(e, w, ins, &op)?;
@@ -1739,6 +1741,10 @@ enum FloatAdd {
     F32,
 }
 
+/// The float-add atomics of the buffer form (`buffer_atomic_*`: data and
+/// returned value in the first operand) or, `global`, of the global form
+/// (`global_atomic_*`: `vaddr, vdata[, saddr]`, or `vdst, vaddr, vdata,
+/// saddr` returning the old value).
 #[allow(clippy::too_many_lines)]
 fn buffer_float_add(
     e: &mut Exec<'_>,
@@ -1746,26 +1752,57 @@ fn buffer_float_add(
     ins: &Ins,
     kind: FloatAdd,
 ) -> Result<(), EmuError> {
+    float_add(e, w, ins, kind, false)
+}
+
+#[allow(clippy::too_many_lines)]
+fn float_add(
+    e: &mut Exec<'_>,
+    w: &mut Wave,
+    ins: &Ins,
+    kind: FloatAdd,
+    global: bool,
+) -> Result<(), EmuError> {
     let wn = w.w;
     let exec = w.exec;
     let ops = &ins.operands;
-    let x = w.vread(&ops[0], 0)?;
-    let (base, num, offs) = buffer_addrs(w, ins, &ops[1], &ops[2], ops.get(3))?;
+    let global_returning = global && ops.len() >= 4;
+    let (data_op, dst_op) = match (global, global_returning) {
+        (false, _) => (&ops[0], &ops[0]),
+        (true, true) => (&ops[2], &ops[0]),
+        (true, false) => (&ops[1], &ops[1]),
+    };
+    let x = w.vread(data_op, 0)?;
     let mut lanes = vec![None; wn];
-    for l in active(exec, wn) {
-        if offs[l] + 4 <= num {
-            lanes[l] = Some(e.mem.access(base.wrapping_add(offs[l]), 4, true)?);
+    if global {
+        let (vaddr, saddr) = if global_returning {
+            (&ops[1], ops.get(3))
+        } else {
+            (&ops[0], ops.get(2))
+        };
+        let addrs = global_addrs(w, ins, vaddr, saddr)?;
+        for l in active(exec, wn) {
+            lanes[l] = Some(e.mem.access(addrs[l], 4, true)?);
+        }
+    } else {
+        let (base, num, offs) = buffer_addrs(w, ins, &ops[1], &ops[2], ops.get(3))?;
+        for l in active(exec, wn) {
+            if offs[l] + 4 <= num {
+                lanes[l] = Some(e.mem.access(base.wrapping_add(offs[l]), 4, true)?);
+            }
         }
     }
     let bufs = bufs_of(&lanes);
     e.check_ipc(ins, &bufs, None)?;
     let site = e.site(w);
-    let returns = e
-        .facts
-        .scope
-        .returns
-        .is_some_and(|f| ins.field(f).is_some())
-        || matches!(ins.field("th"), Some(Field::Int(1)));
+    let returns = global_returning
+        || (!global
+            && (e
+                .facts
+                .scope
+                .returns
+                .is_some_and(|f| ins.field(f).is_some())
+                || matches!(ins.field("th"), Some(Field::Int(1)))));
     let mut records = Vec::new();
     let mut old_vals = [0u32; MAX_W];
     let in_order = e.atomic_hook.as_ref().is_some_and(|h| h.in_order());
@@ -1958,15 +1995,17 @@ fn buffer_float_add(
         }
     }
     w.progress += 1;
-    let returns = e
-        .facts
-        .scope
-        .returns
-        .is_some_and(|f| ins.field(f).is_some())
-        || matches!(ins.field("th"), Some(Field::Int(1)));
+    let returns = global_returning
+        || (!global
+            && (e
+                .facts
+                .scope
+                .returns
+                .is_some_and(|f| ins.field(f).is_some())
+                || matches!(ins.field("th"), Some(Field::Int(1)))));
     if returns {
         let tags = (!ret_tags.is_empty()).then_some(&ret_tags[..]);
-        w.vwrite(&ops[0], 0, &old_vals, tags, exec)?;
+        w.vwrite(dst_op, 0, &old_vals, tags, exec)?;
     }
     e.vm_issue(w, !returns, records);
     Ok(())

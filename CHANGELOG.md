@@ -47,6 +47,8 @@ versioning; before 1.0 a breaking release raises the minor version.
   op_sel_hi[2] (bits that select nothing, which an assembler drops) decodes,
   prints the third bit and encodes back to its bytes (it was refused, which
   left such code unloaded and unchecked).
+- Emulator, gfx942 and gfx950: `global_atomic_pk_add_bf16` / `_f16` run
+  (returning and not), as their buffer forms do.
 - Emulator, gfx942 and gfx950: `v_mul_u32_u24` and `v_mul_i32_i24` with DPP,
   `ds_permute_b32`, and `v_add_i32` / `v_sub_i32` (with clamp) run (they
   stopped as not emulated). A code object's VGPR at or past ACCUM_OFFSET is

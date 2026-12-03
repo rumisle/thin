@@ -892,3 +892,37 @@ def test_gfx950_vgprs_past_accum_offset_are_the_accumulation_registers():
     out = np.zeros(4, np.uint32)
     k.launch(grid=1, block=64, args=[src, out])
     assert out.tolist() == [12, 13, 11, 13]
+
+
+def test_gfx950_global_atomic_pk_add_bf16_and_f16():
+    # Each half adds with one RNE rounding; the returning form gives the old word.
+    body = "\n".join(
+        [
+            "\ts_load_dwordx4 s[4:7], s[0:1], 0x0",
+            "\tv_lshlrev_b32 v1, 2, v0",
+            "\tv_mov_b32 v2, 0x3f803f80",  # bf16 (1.0, 1.0); f16 (1.875, 1.875)
+            "\ts_waitcnt lgkmcnt(0)",
+            "\tglobal_atomic_pk_add_bf16 v1, v2, s[4:5]",
+            "\tglobal_atomic_pk_add_f16 v3, v1, v2, s[6:7] sc0",
+            "\ts_waitcnt vmcnt(0)",
+            "\tglobal_store_dword v1, v3, s[6:7] offset:256",
+            "\ts_endpgm",
+        ]
+    )
+    k = CodeObject.read(
+        build(
+            "pkadd",
+            body,
+            target="gfx950",
+            args=((0, 8, "global_buffer"), (8, 8, "global_buffer")),
+            kernarg_size=16,
+        )
+    ).kernel()
+    a = np.full(64, 0x40004000, np.uint32)  # bf16 (2.0, 2.0)
+    b = np.zeros(128, np.uint32)
+    b[:64] = 0x3C003C00  # f16 (1.0, 1.0)
+    k.launch(grid=1, block=64, args=[a, b])
+    assert (a == 0x40404040).all()  # bf16 3.0
+    # f16 1.0 + 1.875 = 2.875 = 0x41c0; the old word comes back
+    assert (b[:64] == 0x41C041C0).all()
+    assert (b[64:] == 0x3C003C00).all()
