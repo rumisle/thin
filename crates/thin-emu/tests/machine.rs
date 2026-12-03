@@ -395,8 +395,12 @@ fn stall_rounds_end_a_run_without_progress() {
     let e = c.run(&mut mem, &mut Tables::default()).unwrap_err();
     assert_eq!(e.cause, Some(Cause::Deadlock));
     assert!(
-        e.message
-            .starts_with("no progress for 7 rounds: rank 0 wg 0 wave 0 at "),
+        // the loop counts: its registers change, so the report says a poll may
+        // still be counting (or the loop never ends)
+        e.message.starts_with(
+            "no store, LDS write or matrix op for 7 rounds (stall_rounds), but the waves' \
+             registers still change"
+        ) && e.message.contains("rank 0 wg 0 wave 0 at "),
         "{}",
         e.message
     );

@@ -504,6 +504,7 @@ impl Cluster {
         let mut wave_jitter = self.options.wave_jitter.map(Rng);
         let mut hog_on = self.options.hog.is_some();
         let mut stall = 0u64;
+        let mut counting_sig: Vec<u64> = Vec::new();
         let mut timeouts = 0u32;
         let ended: Vec<usize> = vec![0; n];
         let mut ended = ended;
@@ -691,7 +692,27 @@ impl Cluster {
             if hog_on && stall >= self.options.stall_rounds.min(self.options.hog_stall) {
                 hog_on = false;
             }
+            // One round before the limit, each live wave's registers; at the limit,
+            // whether any changed since (a wave still counting, as a bounded poll's
+            // round counter does, is no proven deadlock).
+            let sig = |ranks: &[Rank]| -> Vec<u64> {
+                ranks
+                    .iter()
+                    .flat_map(|rk| rk.live.iter().flat_map(|l| l.waves.iter()))
+                    .filter(|w| !w.done)
+                    .map(|w| {
+                        use std::hash::{Hash, Hasher};
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        (w.pc, &w.s, w.exec, &w.v).hash(&mut h);
+                        h.finish()
+                    })
+                    .collect()
+            };
+            if stall + 1 == self.options.stall_rounds {
+                counting_sig = sig(&ranks);
+            }
             if stall >= self.options.stall_rounds {
+                let counting = sig(&ranks) != counting_sig;
                 let places: Vec<String> = ranks
                     .iter()
                     .enumerate()
@@ -702,12 +723,19 @@ impl Cluster {
                     })
                     .map(|(r, l, w)| self.place(r, l, w))
                     .collect();
-                return Err(deadlock(format!(
-                    "no progress for {} rounds: {}",
-                    self.options.stall_rounds,
-                    places.join("; ")
-                ))
-                .with_kind(Kind::Limit));
+                let what = if counting {
+                    format!(
+                        "no store, LDS write or matrix op for {} rounds (stall_rounds), but the \
+                         waves' registers still change: a bounded poll may still be counting \
+                         (a larger stall_rounds waits longer), or a loop never ends",
+                        self.options.stall_rounds
+                    )
+                } else {
+                    format!("no progress for {} rounds", self.options.stall_rounds)
+                };
+                return Err(
+                    deadlock(format!("{what}: {}", places.join("; "))).with_kind(Kind::Limit)
+                );
             }
         }
         Ok(())

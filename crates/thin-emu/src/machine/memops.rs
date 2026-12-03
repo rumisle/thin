@@ -1036,9 +1036,14 @@ fn load(
     };
     let mut lanes: Vec<Option<(usize, u64)>> = vec![None; wn];
     for l in active(exec, wn) {
-        let any = (0..n as u64).step_by(elem as usize).any(|k| in_range(l, k));
-        if any {
-            lanes[l] = Some(e.mem.access(addrs[l], n as u64, false)?);
+        // the in-range elements, a prefix: only those bytes are fetched
+        let span = (0..n as u64)
+            .step_by(elem as usize)
+            .filter(|&k| in_range(l, k))
+            .map(|k| k + elem)
+            .max();
+        if let Some(span) = span {
+            lanes[l] = Some(e.mem.access(addrs[l], span, false)?);
         }
     }
     let bufs = bufs_of(&lanes);
@@ -1227,11 +1232,14 @@ fn load_lds(
     };
     let mut lanes: Vec<Option<(usize, u64)>> = vec![None; wn];
     for l in active(exec, wn) {
-        let any = (0..u64::from(n))
+        // the in-range elements, a prefix: only those bytes are fetched
+        let span = (0..u64::from(n))
             .step_by(elem as usize)
-            .any(|k| in_range(l, k));
-        if any {
-            lanes[l] = Some(e.mem.access(addrs[l], u64::from(n), false)?);
+            .filter(|&k| in_range(l, k))
+            .map(|k| k + elem)
+            .max();
+        if let Some(span) = span {
+            lanes[l] = Some(e.mem.access(addrs[l], span, false)?);
         }
     }
     let bufs = bufs_of(&lanes);
@@ -1397,8 +1405,14 @@ fn store_from(
     };
     let mut lanes: Vec<Option<(usize, u64)>> = vec![None; wn];
     for l in active(exec, wn) {
-        if (0..n as u64).step_by(elem as usize).any(|k| in_range(l, k)) {
-            lanes[l] = Some(e.mem.access(addrs[l], n as u64, true)?);
+        // the in-range elements, a prefix: only those bytes are written
+        let span = (0..n as u64)
+            .step_by(elem as usize)
+            .filter(|&k| in_range(l, k))
+            .map(|k| k + elem)
+            .max();
+        if let Some(span) = span {
+            lanes[l] = Some(e.mem.access(addrs[l], span, true)?);
         }
     }
     let bufs = bufs_of(&lanes);
