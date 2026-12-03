@@ -1814,14 +1814,8 @@ fn float_add(
     let bufs = bufs_of(&lanes);
     e.check_ipc(ins, &bufs, None)?;
     let site = e.site(w);
-    let returns = global_returning
-        || (!global
-            && (e
-                .facts
-                .scope
-                .returns
-                .is_some_and(|f| ins.field(f).is_some())
-                || matches!(ins.field("th"), Some(Field::Int(1)))));
+    // A buffer atomic returns by its hint (the target's returning rule).
+    let returns = global_returning || (!global && e.facts.atomic_returns(ins) == Some(true));
     let mut records = Vec::new();
     let mut old_vals = [0u32; MAX_W];
     let in_order = e.atomic_hook.as_ref().is_some_and(|h| h.in_order());
@@ -2014,14 +2008,8 @@ fn float_add(
         }
     }
     w.progress += 1;
-    let returns = global_returning
-        || (!global
-            && (e
-                .facts
-                .scope
-                .returns
-                .is_some_and(|f| ins.field(f).is_some())
-                || matches!(ins.field("th"), Some(Field::Int(1)))));
+    // A buffer atomic returns by its hint (the target's returning rule).
+    let returns = global_returning || (!global && e.facts.atomic_returns(ins) == Some(true));
     if returns {
         let tags = (!ret_tags.is_empty()).then_some(&ret_tags[..]);
         w.vwrite(dst_op, 0, &old_vals, tags, exec)?;

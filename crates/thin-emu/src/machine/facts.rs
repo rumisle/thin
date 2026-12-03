@@ -135,6 +135,26 @@ pub struct Facts {
     /// Per emulator counter, the count field of the target counter covering it
     /// (empty for none), for messages.
     pub counter_names: [String; 4],
+    /// The atomics by (canonical op, operand count), and whether such an
+    /// instruction returns its old value: its form writes its first operand
+    /// (a global or flat atomic with a destination), or, where a returning
+    /// and a non-returning form share the operands (buffer atomics), when
+    /// one of [`Facts::returning_hints`] is set.
+    pub atomics: Vec<((String, usize), Returns)>,
+    /// The field values that make a [`Returns::ByHint`] atomic return:
+    /// (field, value), a flag field's value 1.
+    pub returning_hints: Vec<(String, i128)>,
+}
+
+/// Whether an atomic of one canonical op and operand count returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Returns {
+    /// Never (no destination).
+    Never,
+    /// Always (a destination operand).
+    Always,
+    /// When a returning hint is set.
+    ByHint,
 }
 
 /// Every access at system scope, no temporal policy: for a target with no
@@ -260,6 +280,43 @@ impl Facts {
             .chain(def.hazards.delay_hint)
             .filter_map(canon_of)
             .collect();
+        let mut atomics: Vec<((String, usize), Returns)> = Vec::new();
+        let mut returning_hints: Vec<(String, i128)> = Vec::new();
+        for f in target.forms() {
+            if !f.flags.has(Flags::ATOMIC) || f.mem.is_none() {
+                continue;
+            }
+            let writes = f.slots.first().is_some_and(|s| s.role & 2 != 0);
+            let key = (f.canon.clone(), f.arity);
+            let mine = if writes {
+                Returns::Always
+            } else {
+                Returns::Never
+            };
+            match atomics.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, r)) if *r != mine => *r = Returns::ByHint,
+                Some(_) => {}
+                None => atomics.push((key, mine)),
+            }
+            if f.returning {
+                // The hint symbols the target's returning rule accepts.
+                for field in f.fields.iter().filter(|x| !x.choices.is_empty()) {
+                    for c in &field.choices {
+                        if hooks.returning(&f.op, Some(c)) {
+                            if let Some(v) = hooks.symbol(field.name, c) {
+                                let h = (field.name.to_owned(), v);
+                                if !returning_hints.contains(&h) {
+                                    returning_hints.push(h);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(flag) = hooks.scope_rule().and_then(|r| r.returns) {
+            returning_hints.push((flag.to_owned(), 1));
+        }
         let ns = target
             .file('s')
             .map_or(def.chip.sgprs, |f| f.size.max(def.chip.sgprs));
@@ -303,6 +360,8 @@ impl Facts {
             matrix,
             lands,
             counter_names,
+            atomics,
+            returning_hints,
         }
     }
 
@@ -338,6 +397,30 @@ impl Facts {
                 (n, 0, 2)
             }
             _ => return None,
+        })
+    }
+
+    /// Whether `ins` is an atomic that returns its old value (by its form,
+    /// and for a [`Returns::ByHint`] one by its hint fields); `None` when it
+    /// is no atomic.
+    pub fn atomic_returns(&self, ins: &crate::Ins) -> Option<bool> {
+        let canon = ins.canon.as_str();
+        let n = ins.operands.len();
+        let (_, r) = self
+            .atomics
+            .iter()
+            .find(|((c, a), _)| c == canon && *a == n)?;
+        Some(match r {
+            Returns::Never => false,
+            Returns::Always => true,
+            Returns::ByHint => self
+                .returning_hints
+                .iter()
+                .any(|(f, v)| match ins.field(f) {
+                    Some(crate::Field::True) => *v == 1,
+                    Some(crate::Field::Int(x)) => x == v,
+                    _ => false,
+                }),
         })
     }
 

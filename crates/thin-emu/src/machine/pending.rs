@@ -213,7 +213,7 @@ pub fn issues(facts: &Facts, ins: &Ins) -> Option<usize> {
         "ds" => Some(role::DS),
         "vmem" => {
             let c = ins.canon.as_str();
-            let store = !(c.contains(".load") || c.contains(".atomic") && ins.operands.len() >= 4);
+            let store = !(c.contains(".load") || facts.atomic_returns(ins) == Some(true));
             Some(if store {
                 facts.store_counter
             } else {
@@ -252,9 +252,7 @@ pub fn landing(facts: &Facts, ins: &Ins) -> Option<(usize, bool, Dest)> {
                 return None;
             }
             let load = c.contains(".load");
-            let atomic = c.contains(".atomic")
-                && ins.operands.len() >= 4
-                && facts.scope.returns.is_none_or(|f| ins.field(f).is_some());
+            let atomic = facts.atomic_returns(ins) == Some(true);
             if !(load || atomic) {
                 return None;
             }
