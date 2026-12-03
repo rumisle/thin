@@ -211,10 +211,16 @@ fn write_half_into(
     wv.vwrite(dst, 0, &out, tagged.then_some(t.as_slice()), wv.exec)
 }
 
+/// MODE.FP16_OVFL (MODE[23]).
+fn fp16_ovfl(wv: &Wave) -> bool {
+    wv.mode >> 23 & 1 == 1
+}
+
 /// Runs a conversion; `Ok(false)` when `canon` is not one.
 #[allow(clippy::too_many_lines)]
 pub fn cvt(wv: &mut Wave, ins: &Ins, canon: &str, fnuz: bool) -> Result<bool, EmuError> {
     let w = wv.w;
+    let ovfl = fp16_ovfl(wv);
     let ops = &ins.operands;
     let exec = wv.exec;
     let arg = |k: usize| {
@@ -360,7 +366,8 @@ pub fn cvt(wv: &mut Wave, ins: &Ins, canon: &str, fnuz: bool) -> Result<bool, Em
             let (x, rand) = (wv.vread(arg(1)?, 0)?, wv.vread(arg(2)?, 0)?);
             let mut st = [0i64; MAX_W];
             for l in 0..w {
-                out[l] = num::down_sr(f64::from(f32_of(x.v[l])), rand.v[l], ONE, fmt);
+                let xf = f64::from(f32_of(x.v[l]));
+                out[l] = num::ovfl_clamp(num::down_sr(xf, rand.v[l], ONE, fmt), xf, ONE, fmt, ovfl);
                 st[l] = dword_src(&x.tag(l));
             }
             let byte_idx = ((hw >> 2) & 3) as usize;
@@ -421,6 +428,7 @@ pub fn cvt(wv: &mut Wave, ins: &Ins, canon: &str, fnuz: bool) -> Result<bool, Em
 #[allow(clippy::too_many_lines)]
 fn cvt_scalef32(wv: &mut Wave, ins: &Ins, rest: &str, fnuz: bool) -> Result<bool, EmuError> {
     let w = wv.w;
+    let ovfl = fp16_ovfl(wv);
     let ops = &ins.operands;
     let exec = wv.exec;
     let arg = |k: usize| {
@@ -447,8 +455,9 @@ fn cvt_scalef32(wv: &mut Wave, ins: &Ins, rest: &str, fnuz: bool) -> Result<bool
             let mut vals = [0u32; MAX_W];
             let mut st = [[0i64; 2]; MAX_W];
             for l in 0..w {
-                let b0 = num::down(f64::from(f32_of(x.v[l])), sc.v[l], fmt);
-                let b1 = num::down(f64::from(f32_of(y.v[l])), sc.v[l], fmt);
+                let (xf, yf) = (f64::from(f32_of(x.v[l])), f64::from(f32_of(y.v[l])));
+                let b0 = num::ovfl_clamp(num::down(xf, sc.v[l], fmt), xf, sc.v[l], fmt, ovfl);
+                let b1 = num::ovfl_clamp(num::down(yf, sc.v[l], fmt), yf, sc.v[l], fmt, ovfl);
                 vals[l] = (b0 & 0xFF) | ((b1 & 0xFF) << 8);
                 st[l] = [dword_src(&x.tag(l)), dword_src(&y.tag(l))];
             }
@@ -465,8 +474,8 @@ fn cvt_scalef32(wv: &mut Wave, ins: &Ins, rest: &str, fnuz: bool) -> Result<bool
             for l in 0..w {
                 let v0 = half16_to_f64(x.v[l] & 0xFFFF, bf16);
                 let v1 = half16_to_f64(x.v[l] >> 16, bf16);
-                let b0 = num::down(v0, sc.v[l], fmt);
-                let b1 = num::down(v1, sc.v[l], fmt);
+                let b0 = num::ovfl_clamp(num::down(v0, sc.v[l], fmt), v0, sc.v[l], fmt, ovfl);
+                let b1 = num::ovfl_clamp(num::down(v1, sc.v[l], fmt), v1, sc.v[l], fmt, ovfl);
                 vals[l] = (b0 & 0xFF) | ((b1 & 0xFF) << 8);
                 let xt = x.tag(l);
                 st[l] = [dword_src(&xt[0..2]), dword_src(&xt[2..4])];
@@ -484,7 +493,14 @@ fn cvt_scalef32(wv: &mut Wave, ins: &Ins, rest: &str, fnuz: bool) -> Result<bool
             let tagged = if src_ty == "f32" {
                 let x = wv.vread(arg(1)?, 0)?;
                 for l in 0..w {
-                    vals[l] = num::down_sr(f64::from(f32_of(x.v[l])), rand.v[l], sc.v[l], fmt);
+                    let xf = f64::from(f32_of(x.v[l]));
+                    vals[l] = num::ovfl_clamp(
+                        num::down_sr(xf, rand.v[l], sc.v[l], fmt),
+                        xf,
+                        sc.v[l],
+                        fmt,
+                        ovfl,
+                    );
                     st[l] = dword_src(&x.tag(l));
                 }
                 x.tagged
@@ -493,7 +509,13 @@ fn cvt_scalef32(wv: &mut Wave, ins: &Ins, rest: &str, fnuz: bool) -> Result<bool
                 let x = read_half16(wv, arg(1)?, (hw & 1) as usize, bf16)?;
                 for l in 0..w {
                     let v = half16_to_f64(x.v[l], bf16);
-                    vals[l] = num::down_sr(v, rand.v[l], sc.v[l], fmt);
+                    vals[l] = num::ovfl_clamp(
+                        num::down_sr(v, rand.v[l], sc.v[l], fmt),
+                        v,
+                        sc.v[l],
+                        fmt,
+                        ovfl,
+                    );
                     st[l] = dword_src(&x.tag(l)[0..2]);
                 }
                 x.tagged
@@ -802,11 +824,13 @@ fn pack8(
     h: usize,
 ) -> Result<(), EmuError> {
     let w = wv.w;
+    let ovfl = fp16_ovfl(wv);
     let mut out = [0u32; MAX_W];
     let mut t = old.tags(w).to_vec();
     for l in 0..w {
-        let a = num::down(f64::from(f32_of(x.v[l])), ONE, fmt);
-        let b = num::down(f64::from(f32_of(y.v[l])), ONE, fmt);
+        let (xf, yf) = (f64::from(f32_of(x.v[l])), f64::from(f32_of(y.v[l])));
+        let a = num::ovfl_clamp(num::down(xf, ONE, fmt), xf, ONE, fmt, ovfl);
+        let b = num::ovfl_clamp(num::down(yf, ONE, fmt), yf, ONE, fmt, ovfl);
         out[l] = put_byte(put_byte(old.v[l], 2 * h, a), 2 * h + 1, b);
         t[l][2 * h] = dword_src(&x.tag(l));
         t[l][2 * h + 1] = dword_src(&y.tag(l));

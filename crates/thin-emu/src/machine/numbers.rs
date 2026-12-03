@@ -372,6 +372,25 @@ impl Small {
     }
 }
 
+/// MODE.FP16_OVFL on an f32/f16/bf16 → fp8/bf8 conversion's `code` of `x`
+/// (CDNA 4 ISA §7.3, "CVT_*FP8_F32 and CVT*_BF8_F32 FP16_OVFL rule"): with
+/// the flag set, a finite value past the largest magnitude, and ±∞ into e4m3,
+/// become ±largest finite instead of NaN (e4m3) or ±∞ (e5m2); NaN stays NaN
+/// and ±∞ into e5m2 stays ±∞ (the flag preserves true infinities). FNUZ
+/// codes (no ∞) clamp the same way. Other formats unchanged.
+pub fn ovfl_clamp(code: u32, x: f64, scale: u32, fmt: Small, ovfl: bool) -> u32 {
+    if !ovfl || x.is_nan() || scale_e(scale) == 255 {
+        return code;
+    }
+    let sign = u32::from(x.is_sign_negative()) << 7;
+    match fmt {
+        Small::E4M3 if code & 0x7F == 0x7F => 0x7E | sign,
+        Small::E5M2 if code & 0x7F == 0x7C && !x.is_infinite() => 0x7B | sign,
+        Small::E4M3Fnuz | Small::E5M2Fnuz if code == 0x80 => 0x7F | sign,
+        _ => code,
+    }
+}
+
 /// The scale exponent E of a scale operand.
 pub fn scale_e(scale: u32) -> i32 {
     ((scale >> 23) & 0xFF) as i32

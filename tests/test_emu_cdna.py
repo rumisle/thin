@@ -251,3 +251,58 @@ def test_the_alu_golden_cases_match_the_reference_model():
         text=True,
     )
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def _cvt8(ovfl):
+    """v_cvt_pk_{fp8,bf8}_f32 of (x, y) lane by lane, MODE.FP16_OVFL = ovfl; (fp8, bf8) words."""
+    text = (
+        LOAD2
+        + "\ts_load_dwordx2 s[12:13], s[0:1], 0x18\n\ts_waitcnt lgkmcnt(0)\n"
+        + f"\ts_setreg_imm32_b32 hwreg(HW_REG_MODE, 23, 1), {ovfl}\n"
+        + "\tv_cvt_pk_fp8_f32 v2, v18, v19\n\tv_cvt_pk_bf8_f32 v3, v18, v19\n"
+        + "\ts_setreg_imm32_b32 hwreg(HW_REG_MODE, 23, 1), 0\n"
+        + "\tglobal_store_dword v20, v2, s[8:9]\n"
+        + "\tglobal_store_dword v20, v3, s[12:13]\n\ts_endpgm\n"
+    )
+    inf, nan = np.float32("inf"), np.float32("nan")
+    x = _f32([1000.0, inf, nan, 2.0] * 16)
+    y = _f32([-1e6, -inf, 448.0, -57344.0] * 16)
+    got, _ = _run(text, [x, y, np.zeros(64, np.uint32), np.zeros(64, np.uint32)])
+    return got[2][:4] & 0xFFFF, got[3][:4] & 0xFFFF
+
+
+def test_fp16_ovfl_clamps_conversions_to_fp8_and_bf8():
+    """CDNA 4 ISA §7.3 FP16_OVFL rule: set, past-max values (and ±inf into
+    e4m3) become ±max finite; NaN stays NaN; ±inf into e5m2 stays ±inf."""
+    fp8, bf8 = _cvt8(1)
+    #           x: 1000, inf, nan, 2     y: -1e6, -inf, 448, -57344
+    assert [hex(v) for v in fp8] == ["0xfe7e", "0xfe7e", "0x7eff", "0xfe40"]
+    assert [hex(v) for v in bf8] == ["0xfb64", "0xfc7c", "0x5ffe", "0xfb40"]
+    fp8, bf8 = _cvt8(0)  # cleared: NaN (e4m3) / inf (e5m2) on overflow
+    assert [hex(v) for v in fp8] == ["0xff7f", "0xff7f", "0x7eff", "0xff40"]
+    assert [hex(v) for v in bf8] == ["0xfc64", "0xfc7c", "0x5ffe", "0xfb40"]
+
+
+def test_an_f16_result_under_fp16_ovfl_is_refused():
+    from thin.emu import EmuError
+
+    text = (
+        LOAD2
+        + "\ts_setreg_imm32_b32 hwreg(HW_REG_MODE, 23, 1), 1\n\tv_add_f16_e32 v2, v18, v19\n"
+        + "\tglobal_store_dword v20, v2, s[8:9]\n\ts_endpgm\n"
+    )
+    with pytest.raises(EmuError, match="FP16_OVFL is set: clamping f16 results"):
+        _run(text, [np.zeros(64, np.uint32)] * 3)
+
+
+def test_vcc_hi_is_the_high_half_of_the_wave64_mask():
+    text = (
+        "\ts_load_dwordx2 s[4:5], s[0:1], 0x0\n\tv_lshlrev_b32_e32 v1, 2, v0\n"
+        "\ts_mov_b32 vcc_lo, 1\n\ts_mov_b32 vcc_hi, 2\n\tv_cndmask_b32_e32 v2, 5, 7, vcc\n"
+        "\ts_mov_b32 s8, vcc_hi\n\tv_add_u32_e32 v2, s8, v2\n"
+        "\ts_waitcnt lgkmcnt(0)\n\tglobal_store_dword v1, v2, s[4:5]\n\ts_endpgm\n"
+    )
+    got, _ = _run(text, [np.zeros(64, np.uint32)])
+    want = np.full(64, 7, np.uint32)
+    want[[0, 33]] = 9
+    assert np.array_equal(got[0], want)

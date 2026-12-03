@@ -353,11 +353,19 @@ pub fn salu(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, EmuError> {
             let field = (mask64(size) << off) as u32;
             let new = (wv.mode & !field) | ((value << off) & field);
             const MODE: u32 = 1;
-            if id != MODE || field & !0xFF != 0 {
+            // FP16_OVFL (MODE[23]): taken as written; fp8/bf8 conversions
+            // clamp by it, and an op writing an f16 result while it is set
+            // is refused (that clamp is not modelled).
+            const FP16_OVFL: u32 = 1 << 23;
+            if id != MODE || field & !(0xFF | FP16_OVFL) != 0 {
                 return Err(limit(format!(
-                    "{}: only the MODE register's FP_ROUND and FP_DENORM fields are modelled",
+                    "{}: only the MODE register's FP_ROUND, FP_DENORM and FP16_OVFL fields are modelled",
                     ins.text
                 )));
+            }
+            if field & 0xFF == 0 {
+                wv.mode = new;
+                return Ok(true);
             }
             if wv.float_mode {
                 // Every round and denormal mode (fmode).
@@ -1005,7 +1013,10 @@ fn sdwa(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, base: &str) -> Result<bool, 
     refuse_mods(ins, &["clamp", "omod"])?;
     let ops = &ins.operands;
     let vopc = base.starts_with("v.cmp.");
-    let unary = matches!(base, "v.cvt.f32.f16" | "v.mov.b32" | "v.not.b32");
+    let unary = matches!(
+        base,
+        "v.cvt.f32.f16" | "v.cvt.f16.f32" | "v.mov.b32" | "v.not.b32"
+    );
     let first = 1;
     let n_src = if unary { 1 } else { 2 };
     let mut srcs: Vec<Src> = Vec::new();
@@ -1091,6 +1102,7 @@ fn sdwa(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, base: &str) -> Result<bool, 
             "v.mov.b32" => a,
             "v.not.b32" => !a,
             "v.cvt.f32.f16" => num::f32_of_f16(a),
+            "v.cvt.f16.f32" => num::f16_of_f32(a),
             _ => return Ok(false),
         };
     }

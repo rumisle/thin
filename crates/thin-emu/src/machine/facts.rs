@@ -293,14 +293,13 @@ impl Facts {
     pub fn named_reg(&self, name: &str) -> Option<(&'static str, u32, u32)> {
         // On a 32-lane wave VCC is vcc_lo and vcc_hi is an SGPR of its
         // own (`vcc`, the pair, names both: a 64-bit operand); on a 64-lane
-        // one VCC is the pair.
-        let wide = self.w == 64;
+        // one VCC is the pair and vcc_hi its high half (lanes 32-63).
         Some(match name {
             "exec_lo" => ("exec", 0, 1),
             "exec_hi" => ("exec", 1, 1),
             "exec" => ("exec", 0, 2),
             "vcc_lo" => ("vcc", 0, 1),
-            "vcc_hi" if !wide => ("vcc", 1, 1),
+            "vcc_hi" => ("vcc", 1, 1),
             "vcc" => ("vcc", 0, 2),
             "m0" => ("m0", 0, 1),
             "scc" => ("scc", 0, 1),

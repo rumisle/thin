@@ -392,6 +392,12 @@ pub fn valu(
     ins: &Ins,
     canon: &str,
 ) -> Option<Result<(), EmuError>> {
+    if wv.mode >> 23 & 1 == 1 && f16_result(canon) {
+        return Some(Err(limit(format!(
+            "{}: MODE.FP16_OVFL is set: clamping f16 results to +/-MAX_FP16 is not modelled",
+            ins.text
+        ))));
+    }
     let r = valu_inner(e, wv, ins, canon);
     match r {
         Ok(true) => Some(Ok(())),
@@ -406,6 +412,19 @@ pub fn valu(
         }
         Err(err) => Some(Err(err)),
     }
+}
+
+/// Whether a vector op writes an f16 result (its first type is `f16`), the
+/// results MODE.FP16_OVFL clamps; compares write masks.
+fn f16_result(canon: &str) -> bool {
+    const TYPES: [&str; 16] = [
+        "f16", "bf16", "f32", "f64", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "b16",
+        "b32", "b64", "fp8",
+    ];
+    if canon.starts_with("v.cmp") {
+        return false;
+    }
+    canon.split('.').find(|t| TYPES.contains(t) || *t == "bf8") == Some("f16")
 }
 
 /// Vector operations used by shipped kernels (see docs/dev/lift.md): untagged

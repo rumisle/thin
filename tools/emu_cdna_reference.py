@@ -1675,6 +1675,21 @@ def _vector_cases():
             },
         )
 
+    # V_CVT_F16_F32 under SDWA: the f16 (RNE) placed by dst_sel, the rest kept.
+    f32s = [0x3F800000, 0x40490FDB, 0xC0000000, 0x33800000, 0x7F800000, 0x477FE000, 0x3EAAAAAB, 0]
+    _case(
+        "v_cvt_f16_f32_sdwa WORD_1 preserve",
+        "v_cvt_f16_f32_sdwa v1, v8 dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:DWORD",
+        v={X: f32s * 2, 1: [0xAAAA_AAAA] * LANES},
+        out={
+            "v1": [
+                (0xAAAA) | (h << 16)
+                for h in [0x3C00, 0x4248, 0xC000, 0x0001, 0x7C00, 0x7BFF, 0x3555, 0]
+            ]
+            * 2
+        },
+    )
+
     # S_SETVSKIP: VSKIP = S0[S1[4:0]]; while set, vector instructions do not issue.
     _case(
         "s_setvskip skips vector instructions",

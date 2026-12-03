@@ -10773,6 +10773,71 @@
    }
   },
   {
+   "name": "v_cvt_f16_f32_sdwa WORD_1 preserve",
+   "target": "gfx950",
+   "text": [
+    "v_cvt_f16_f32_sdwa v1, v8 dst_sel:WORD_1 dst_unused:UNUSED_PRESERVE src0_sel:DWORD"
+   ],
+   "v": {
+    "8": [
+     "0x3f800000",
+     "0x40490fdb",
+     "0xc0000000",
+     "0x33800000",
+     "0x7f800000",
+     "0x477fe000",
+     "0x3eaaaaab",
+     "0x00000000",
+     "0x3f800000",
+     "0x40490fdb",
+     "0xc0000000",
+     "0x33800000",
+     "0x7f800000",
+     "0x477fe000",
+     "0x3eaaaaab",
+     "0x00000000"
+    ],
+    "1": [
+     "0xaaaaaaaa",
+     "0xaaaaaaaa",
+     "0xaaaaaaaa",
+     "0xaaaaaaaa",
+     "0xaaaaaaaa",
+     "0xaaaaaaaa",
+     "0xaaaaaaaa",
+     "0xaaaaaaaa",
+     "0xaaaaaaaa",
+     "0xaaaaaaaa",
+     "0xaaaaaaaa",
+     "0xaaaaaaaa",
+     "0xaaaaaaaa",
+     "0xaaaaaaaa",
+     "0xaaaaaaaa",
+     "0xaaaaaaaa"
+    ]
+   },
+   "out": {
+    "v1": [
+     "0x3c00aaaa",
+     "0x4248aaaa",
+     "0xc000aaaa",
+     "0x0001aaaa",
+     "0x7c00aaaa",
+     "0x7bffaaaa",
+     "0x3555aaaa",
+     "0x0000aaaa",
+     "0x3c00aaaa",
+     "0x4248aaaa",
+     "0xc000aaaa",
+     "0x0001aaaa",
+     "0x7c00aaaa",
+     "0x7bffaaaa",
+     "0x3555aaaa",
+     "0x0000aaaa"
+    ]
+   }
+  },
+  {
    "name": "s_setvskip skips vector instructions",
    "target": "gfx950",
    "text": [
