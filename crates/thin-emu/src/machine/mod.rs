@@ -199,6 +199,9 @@ pub struct Exec<'a> {
     /// Report lanes of one store writing different values to one byte
     /// (`same_address_store`, not fatal).
     pub same_address: bool,
+    /// Report buffer accesses past num_records inside their allocation
+    /// (`buffer_range_short`).
+    pub buffer_range: bool,
     /// The float atomics' hook, if any.
     pub atomic_hook: Option<&'a mut (dyn AtomicHook + 'static)>,
     /// This instruction's access in the race shadow, once made.

@@ -65,6 +65,15 @@ impl Value for i32 {
     }
 }
 
+impl Value for u8 {
+    fn implicit(implicit: Implicit<u8>, _o: u64) -> u8 {
+        match implicit {
+            Implicit::Const(t) => t,
+            Implicit::MemTag(_) => unreachable!("memory tags are i64"),
+        }
+    }
+}
+
 impl Value for u64 {
     fn implicit(implicit: Implicit<u64>, _o: u64) -> u64 {
         match implicit {

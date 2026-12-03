@@ -102,6 +102,9 @@ pub struct Machine {
     /// poisoned (registers POISON, LDS bytes the POISON pattern), instead of
     /// the run stopping at it.
     pub keep_going: bool,
+    /// Report buffer accesses past num_records inside their allocation
+    /// (`buffer_range_short`, not fatal).
+    pub buffer_range_report: bool,
     /// With `keep_going`: poison what a finding leaves undefined (the
     /// default); off, a missing wait's load lands and a raced LDS access
     /// goes ahead as if the program were right there ("assume"), so that the
@@ -225,6 +228,7 @@ impl Machine {
             hazard_watch: None,
             same_address_report: false,
             keep_going: false,
+            buffer_range_report: false,
             keep_going_poison: true,
             atomic_hook: None,
             cu_mode: false,
@@ -448,6 +452,7 @@ impl Machine {
                 pc,
                 clock: &mut self.clock,
                 same_address: self.same_address_report,
+                buffer_range: self.buffer_range_report,
                 atomic_hook: self.atomic_hook.as_deref_mut(),
                 cur_access: None,
             },

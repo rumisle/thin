@@ -155,6 +155,7 @@ _CHECKS = {
     "global_races": ("off", "base", "hb"),
     "plain_accesses": ("ambiguous", "data"),
     "fatal": ("stop", "continue", "assume"),
+    "buffer_range": ("off", "report"),
 }
 
 
@@ -305,6 +306,7 @@ class LaunchSpec:
         checks=None,
         field=None,
         fresh=0,
+        unwritten=(),
         **sched,
     ) -> Run:
         """Runs the kernel over the whole grid (workgroups) on the emulator.
@@ -354,6 +356,21 @@ class LaunchSpec:
         for and a raced LDS access goes ahead, unpoisoned (a skipped instruction's
         destination is still POISON), so that what remains are the findings
         independent of the earlier ones.
+
+        ``{"buffer_range": "report"}`` adds a ``buffer_range_short`` finding, not
+        fatal (a warning), once per instruction, for a buffer access past its
+        descriptor's num_records whose address still lies in the allocation of the
+        descriptor's base: legal (a read gives zero, a write is dropped), but
+        usually a size truncated to 32 bits or computed short. A kernel that pads
+        by reading past an exact logical size inside a larger allocation also gets
+        it, hence a warning.
+
+        Fresh buffers: a buffer passed by its size, and the buffer arguments named
+        in ``unwritten`` (argument names or explicit-argument indices: their
+        contents, a poisoned array say, count as never written), are tracked; the
+        kernel's first read (a load or an atomic) of a byte nothing wrote since is
+        an ``uninitialized_read`` finding, not fatal, once per instruction and
+        buffer.
 
         ``fresh``: the bytes of a buffer passed by its size (an int argument):
         0 (default) or another byte value, or ``"poison"`` for the POISON
@@ -425,6 +442,7 @@ class LaunchSpec:
             same_address_report=checks["same_address"] == "report",
             keep_going=checks["fatal"] != "stop",
             keep_going_poison=checks["fatal"] == "continue",
+            buffer_range_report=checks["buffer_range"] == "report",
             global_races=checks["global_races"] != "off",
             global_races_hb=checks["global_races"] == "hb",
             plain_data=checks["plain_accesses"] == "data",
@@ -436,7 +454,7 @@ class LaunchSpec:
         mem = self.co.memory
         origin = self.co._placed(self._n)
         placed = {} if fcfg is not None else None
-        backs = _place_buffers(self.symbol, mem, blob, buffers, placed, fresh)
+        backs = _place_buffers(self.symbol, mem, blob, buffers, placed, fresh, set(unwritten))
         try:
             # every length checked before any tag is written (a caller's buffer is
             # left as it was when the launch is refused)
@@ -623,7 +641,7 @@ def _only(only, grid):
     return out
 
 
-def _place_buffers(symbol, mem, blob, buffers, placed=None, fresh=0) -> list:
+def _place_buffers(symbol, mem, blob, buffers, placed=None, fresh=0, unwritten=frozenset()) -> list:
     """Allocates the buffer arguments (views of one allocation share one buffer).
 
     ``None`` passes a null pointer; a ``thin.emu.Buffer`` of the code object's
@@ -656,6 +674,7 @@ def _place_buffers(symbol, mem, blob, buffers, placed=None, fresh=0) -> list:
             continue
         if isinstance(v, int) and not isinstance(v, bool):
             arr, back = filled(v, fresh), None
+            unwritten = unwritten | {a["name"], a["index"]}
         else:
             arr, back = _as_array(v)
         start = arr.__array_interface__["data"][0]
@@ -678,6 +697,13 @@ def _place_buffers(symbol, mem, blob, buffers, placed=None, fresh=0) -> list:
             if placed is not None:
                 key = a["name"] if a["name"] is not None else a["index"]
                 placed[key] = (buf, start - lo, arr.nbytes)
+        fresh_members = [m for m in members if {m[0]["name"], m[0]["index"]} & unwritten]
+        if fresh_members:
+            # tracked as unwritten; the other members' bytes are written again
+            mem.mark_fresh(buf)
+            for a, arr, start, _, _ in members:
+                if not any(a is m[0] for m in fresh_members):
+                    buf.write(start - lo, np.ascontiguousarray(arr))
         backs.append(_writer(buf, members, lo))
     return backs
 

@@ -310,6 +310,7 @@ impl Exec<'_> {
         atomic: bool,
         new: Option<&[u8]>,
     ) -> Result<(), EmuError> {
+        self.fresh(w, ins, buf, offs, write, atomic);
         let Some(hb) = self.mem.races.as_ref().map(|r| r.hb) else {
             return Ok(());
         };
@@ -402,6 +403,136 @@ impl Exec<'_> {
             }
         }
         Ok(())
+    }
+
+    /// A fresh buffer (`Buffer.written`): a read (a load, an atomic) of a
+    /// byte nothing wrote since the buffer was allocated is an
+    /// `uninitialized_read` finding (not fatal), once per instruction and
+    /// buffer; a store or atomic marks its bytes written.
+    fn fresh(&mut self, w: &Wave, ins: &Ins, buf: usize, offs: &[u64], write: bool, atomic: bool) {
+        let Some(wr) = self.mem.bufs[buf].written.as_ref() else {
+            return;
+        };
+        if !write || atomic {
+            let unwritten: Vec<u64> = offs.iter().copied().filter(|&o| wr.get(o) == 0).collect();
+            let name = self.mem.bufs[buf].name.clone();
+            let pc = self.pc;
+            let dup = self.reports.findings.iter().any(|f| {
+                f.kind == Kind::UninitializedRead
+                    && f.site.as_ref().is_some_and(|s| s.index == pc)
+                    && f.detail.buffer.as_deref() == Some(name.as_str())
+            });
+            if let (Some(&first), false) = (unwritten.first(), dup) {
+                let what = if atomic { "an atomic reads" } else { "reads" };
+                self.reports.findings.push(crate::Finding {
+                    kind: Kind::UninitializedRead,
+                    site: Some(crate::Site {
+                        index: pc,
+                        offset: None,
+                        text: ins.text.clone(),
+                        line: (ins.line > 0).then_some(ins.line),
+                        rank: self.rank,
+                        workgroup: w.wgid,
+                        wave: w.wid,
+                        lanes: None,
+                    }),
+                    detail: crate::Detail {
+                        address: Some(self.mem.bufs[buf].base + first),
+                        buffer: Some(name.clone()),
+                        offset: Some(first),
+                        bytes: Some(unwritten.len() as u64),
+                        other: None,
+                    },
+                    message: format!(
+                        "wave {} `{}`: {what} {name}[{first}] ({} bytes) that nothing wrote since the \
+                         buffer was allocated (on the GPU: whatever was there before)",
+                        w.wid,
+                        ins.text,
+                        unwritten.len()
+                    ),
+                });
+            }
+        }
+        if write {
+            if let Some(wr) = self.mem.bufs[buf].written.as_mut() {
+                for &o in offs {
+                    wr.set(o, 1);
+                }
+            }
+        }
+    }
+
+    /// A `buffer_range_short` finding (not fatal), once per instruction: lane
+    /// elements past the descriptor's num_records whose addresses lie in the
+    /// allocation of the descriptor's base. `addrs[l]` is base + `offs[l]`.
+    #[allow(clippy::too_many_arguments)]
+    fn range_short(
+        &mut self,
+        w: &Wave,
+        ins: &Ins,
+        addrs: &[u64],
+        offs: &[u64; MAX_W],
+        num: u64,
+        n: u64,
+        elem: u64,
+    ) {
+        if !self.buffer_range {
+            return;
+        }
+        let pc = self.pc;
+        if self.reports.findings.iter().any(|f| {
+            f.kind == Kind::BufferRangeShort && f.site.as_ref().is_some_and(|s| s.index == pc)
+        }) {
+            return;
+        }
+        for l in active(w.exec, w.w) {
+            let base = addrs[l].wrapping_sub(offs[l]);
+            let Some((bi, _)) = self.mem.resolve(base) else {
+                continue;
+            };
+            for k in (0..n).step_by(elem as usize) {
+                if offs[l] + k + elem <= num {
+                    continue;
+                }
+                let Some((b2, off)) = self.mem.resolve(addrs[l] + k) else {
+                    continue;
+                };
+                if b2 != bi || self.mem.bufs[bi].data.len() as u64 <= off {
+                    continue;
+                }
+                let name = self.mem.bufs[bi].name.clone();
+                self.reports.findings.push(crate::Finding {
+                    kind: Kind::BufferRangeShort,
+                    site: Some(crate::Site {
+                        index: pc,
+                        offset: None,
+                        text: ins.text.clone(),
+                        line: (ins.line > 0).then_some(ins.line),
+                        rank: self.rank,
+                        workgroup: w.wgid,
+                        wave: w.wid,
+                        lanes: Some(1 << l),
+                    }),
+                    detail: crate::Detail {
+                        address: Some(addrs[l] + k),
+                        buffer: Some(name.clone()),
+                        offset: Some(off),
+                        bytes: Some(elem),
+                        other: None,
+                    },
+                    message: format!(
+                        "wave {} lane {l} `{}`: byte {} past the descriptor's num_records ({num}) is still \
+                         inside {name} (offset {off} of {} bytes): the access is dropped (a read gives \
+                         zero), but the range looks shorter than the buffer (a truncated or short size?)",
+                        w.wid,
+                        ins.text,
+                        offs[l] + k,
+                        self.mem.bufs[bi].data.len()
+                    ),
+                });
+                return;
+            }
+        }
     }
 
     /// A `same_address_store` finding (not fatal) for this store, once per
@@ -1056,6 +1187,10 @@ fn load(
     let mut tagged = false;
     // Per lane, the in-range elements (per dword, per element for sub-dword).
     let elem = n.min(4) as u64;
+    if let Some((num, offs)) = &range {
+        let (num, offs) = (*num, *offs);
+        e.range_short(w, ins, addrs, &offs, num, u64::from(n), elem);
+    }
     let in_range = |l: usize, k: u64| -> bool {
         match &range {
             Some((num, offs)) => offs[l] + k + elem <= *num,
@@ -1252,6 +1387,10 @@ fn load_lds(
     let mut vals = vec![[0u32; MAX_W]; lds_dwords];
     let mut tags = vec![[[0 as Tag; 4]; MAX_W]; lds_dwords];
     let elem = n.min(4) as u64;
+    if let Some((num, offs)) = &range {
+        let (num, offs) = (*num, *offs);
+        e.range_short(w, ins, addrs, &offs, num, u64::from(n), elem);
+    }
     let in_range = |l: usize, k: u64| -> bool {
         match &range {
             Some((num, offs)) => offs[l] + k + elem <= *num,
@@ -1425,6 +1564,10 @@ fn store_from(
         }
     }
     let elem = n.min(4) as u64;
+    if let Some((num, offs)) = &range {
+        let (num, offs) = (*num, *offs);
+        e.range_short(w, ins, addrs, &offs, num, u64::from(n), elem);
+    }
     let in_range = |l: usize, k: u64| -> bool {
         match &range {
             Some((num, offs)) => offs[l] + k + elem <= *num,

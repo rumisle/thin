@@ -474,6 +474,7 @@ set `kind` and `detail`; the step loop fills `site` once.
 | `deadlock` | no progress, barrier mismatch | yes |
 | `limit` | `max_ins`, stall budget | yes |
 | `same_address_store` | report mode (11) | no |
+| `buffer_range_short` | report mode: a buffer access past num_records inside its allocation | no (a warning) |
 | `ipc_policy`, `scope` | as today | yes |
 
 `site`: image offset, instruction index, text, listing line, rank, launch,
@@ -512,6 +513,18 @@ Fresh memory can be poisoned the same way, so that a kernel reading bytes no
 one wrote shows it in its results: `launch(fresh="poison")` for the buffers
 passed by their size, `Memory.alloc(fill="poison")`, and `thin.emu.poisoned(shape,
 dtype)` for host arrays (outputs, scratch). Tests: `tests/test_emu_continue.py`.
+
+Two warnings about global buffers, not fatal. With `checks={"buffer_range":
+"report"}`, a buffer access past its descriptor's num_records whose address still
+lies in the allocation of the descriptor's base is a `buffer_range_short` finding,
+once per instruction: legal (a read gives zero, a write is dropped), but usually a
+size truncated to 32 bits or computed short; a kernel that pads by reading past an
+exact logical size inside a larger allocation gets it too. And a fresh buffer (one
+passed by its size, an argument named in `launch(unwritten=[...])`, or
+`Memory.alloc(fresh=True)`) tracks which of its bytes were written (by the host or
+a kernel, paged: untouched pages cost nothing): a kernel's first read, a load or an
+atomic, of a byte nothing wrote is an `uninitialized_read` finding, once per
+instruction and buffer. Tests: `tests/test_emu_buffer_checks.py`.
 
 The kernel's entry is checked at load before anything else in the descriptor:
 the descriptor's address plus its `kernel_code_entry_byte_offset` must be the

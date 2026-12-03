@@ -48,6 +48,12 @@ impl EmuMemory {
             .map_err(|e| emu_error(py, e))
     }
 
+    /// Tracks a buffer as fresh: its first read of a byte nothing wrote
+    /// since is an `uninitialized_read` finding.
+    fn mark_fresh(&mut self, index: usize) {
+        self.inner.mark_fresh(index);
+    }
+
     fn release(&mut self, index: usize) {
         self.inner.release(index);
     }

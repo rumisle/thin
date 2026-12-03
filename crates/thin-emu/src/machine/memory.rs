@@ -46,6 +46,10 @@ pub struct Buffer {
     pub version: u64,
     /// Released: its range is unmapped.
     pub released: bool,
+    /// A fresh buffer's written bytes (1 written, 0 not; none: not tracked):
+    /// a kernel's first read of a byte nothing wrote is an
+    /// `uninitialized_read` finding.
+    pub written: Option<Paged<u8>>,
 }
 
 impl Buffer {
@@ -153,11 +157,20 @@ impl Memory {
             meta,
             version: 0,
             released: false,
+            written: None,
         });
         if let Some(t) = &mut self.traffic {
             t.segments.push(vec![0; size.div_ceil(64) as usize]);
         }
         Ok(index)
+    }
+
+    /// Tracks a buffer as fresh from now on: none of its bytes written yet
+    /// (what the host or a kernel writes from here on is).
+    pub fn mark_fresh(&mut self, index: usize) {
+        if let Some(b) = self.bufs.get_mut(index) {
+            b.written = Some(Paged::new(b.data.len() as u64, Implicit::Const(0)));
+        }
     }
 
     /// Frees a buffer's bytes and unmaps its range.
@@ -222,6 +235,11 @@ impl Memory {
             let end = (off + bytes.len()).min(x.data.len());
             x.data[start..end].copy_from_slice(&bytes[..end - start]);
             x.version += 1;
+            if let Some(wr) = &mut x.written {
+                for o in start..end {
+                    wr.set(o as u64, 1);
+                }
+            }
         }
     }
 

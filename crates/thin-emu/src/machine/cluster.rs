@@ -88,6 +88,8 @@ pub struct Options {
     /// Continue past the kernel's fatal findings, poisoning what they
     /// leave undefined (`Machine::keep_going`).
     pub keep_going: bool,
+    /// Report buffer accesses past num_records inside their allocation.
+    pub buffer_range_report: bool,
     /// With `keep_going`: poison what a finding leaves undefined
     /// (`Machine::keep_going_poison`).
     pub keep_going_poison: bool,
@@ -132,6 +134,7 @@ impl Default for Options {
             hazard_watch: None,
             same_address_report: false,
             keep_going: false,
+            buffer_range_report: false,
             keep_going_poison: true,
             global_races: false,
             global_races_hb: false,
@@ -253,6 +256,7 @@ impl Cluster {
             m.hazard_window = options.hazard_window;
             m.same_address_report = options.same_address_report;
             m.keep_going = options.keep_going;
+            m.buffer_range_report = options.buffer_range_report;
             m.keep_going_poison = options.keep_going_poison;
             m.hazard_watch = options.hazard_watch.as_ref().map(|w| {
                 let mut on = vec![false; m.program.ins.len()];

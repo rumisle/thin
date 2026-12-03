@@ -83,11 +83,16 @@ pub enum Kind {
     /// Executed ops whose semantics on this target are not measured on it
     /// (not fatal): the outputs that depend on them are as unverified.
     UnverifiedSemantics,
+    /// A buffer access past its descriptor's num_records whose address lies
+    /// inside the same allocation (not fatal, a warning): legal (a read gives
+    /// zero, a write is dropped), but usually a size truncated or computed
+    /// short.
+    BufferRangeShort,
 }
 
 impl Kind {
     /// Every kind, in order.
-    pub const ALL: [Kind; 17] = [
+    pub const ALL: [Kind; 18] = [
         Kind::Unsupported,
         Kind::Launch,
         Kind::Encoding,
@@ -105,6 +110,7 @@ impl Kind {
         Kind::Scope,
         Kind::Fault,
         Kind::UnverifiedSemantics,
+        Kind::BufferRangeShort,
     ];
 
     /// Its name (`out_of_bounds`).
@@ -127,6 +133,7 @@ impl Kind {
             Kind::Scope => "scope",
             Kind::Fault => "fault",
             Kind::UnverifiedSemantics => "unverified_semantics",
+            Kind::BufferRangeShort => "buffer_range_short",
         }
     }
 

@@ -171,11 +171,15 @@ class Memory:
         self._meta: list[dict] = []
         self.flight = _Flight(self)
 
-    def alloc(self, name, size, tagged=True, fill=0, **meta) -> Buffer:
+    def alloc(self, name, size, tagged=True, fill=0, fresh=False, **meta) -> Buffer:
         """Allocates a buffer: tagged with its own memory tags, or untagged.
 
         ``fill``: its bytes, a byte value or ``"poison"`` (the poison pattern,
-        ``POISON``'s bytes repeated from the buffer's start).
+        ``POISON``'s bytes repeated from the buffer's start). ``fresh``: track
+        its bytes as unwritten (the fill is not a write): a kernel's first read
+        of a byte nothing wrote since is an ``uninitialized_read`` finding (not
+        fatal); what the host writes (``Buffer.write``) or a kernel stores is
+        written.
         """
         filled(0, fill)  # checks it
         flags = (bool(meta.get("ipc")), bool(meta.get("cached")), bool(meta.get("uncached")))
@@ -185,7 +189,13 @@ class Memory:
         buf = Buffer(self, index, meta)
         if fill == "poison":
             buf.write(0, _pattern(buf.size))
+        if fresh:
+            self.mark_fresh(buf)
         return buf
+
+    def mark_fresh(self, b: Buffer) -> None:
+        """Tracks a buffer's bytes as unwritten from now on (``alloc(fresh=True)``)."""
+        self._native.mark_fresh(b.index)
 
     def release(self, b: Buffer) -> None:
         """Frees a buffer and unmaps its range."""

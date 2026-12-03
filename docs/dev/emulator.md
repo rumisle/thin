@@ -393,7 +393,8 @@ Each of these carries `.finding`, a `thin.emu.Finding`: `kind` (one of
 `unsupported`, `launch`, `out_of_bounds`, `lds_race`, `missing_wait`,
 `uninitialized_read`, `deadlock`, `limit`, `ipc_policy`, `scope`, `fault`,
 and, from the checks that report them, `encoding`, `hazard`, `global_race`,
-`global_race_unverified`, `same_address_store`, `unverified_semantics`),
+`global_race_unverified`, `same_address_store`, `unverified_semantics`,
+`buffer_range_short`),
 `site` (the instruction's
 index, its byte offset in the code object, text, listing line, and the rank,
 workgroup and wave running it; none outside an instruction), `detail` (the
