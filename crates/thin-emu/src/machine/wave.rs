@@ -133,6 +133,8 @@ pub struct Wave {
     /// One unified VGPR file (a code-object launch on CDNA 3 / 4): a `v`
     /// dword past the architected VGPRs is the accumulation register there.
     pub unified: bool,
+    /// MODE.VSKIP (`s_setvskip`): vector instructions do not issue.
+    pub vskip: bool,
     /// The epochs of its last vector-cache invalidate of scope SE or wider
     /// and its last scalar-cache invalidate (−1: none), for the race shadow.
     pub vinv_epoch: i64,
@@ -247,6 +249,7 @@ impl Wave {
             read_flush: None,
             float_mode: false,
             unified: false,
+            vskip: false,
             vinv_epoch: -1,
             sinv_epoch: -1,
             pc: 0,

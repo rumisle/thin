@@ -1675,6 +1675,21 @@ def _vector_cases():
             },
         )
 
+    # S_SETVSKIP: VSKIP = S0[S1[4:0]]; while set, vector instructions do not issue.
+    _case(
+        "s_setvskip skips vector instructions",
+        [
+            "s_mov_b32 s2, 4",
+            "s_setvskip s2, 2",
+            "v_mov_b32 v1, 5",
+            "s_mov_b32 s3, 9",
+            "s_setvskip 0, 0",
+            "v_mov_b32 v2, 7",
+        ],
+        v={1: 0x11, 2: 0x22},
+        out={"v1": [0x11] * 16, "v2": [7] * 16, "s3": 9},
+    )
+
     # ds_permute_b32 (forward permute, no LDS memory): each active lane sends its
     # data to lane (address + offset) / 4 mod 64, the highest-numbered sender
     # winning; a lane nothing was sent to gets 0. The data is the lane id + 0x100.

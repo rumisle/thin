@@ -1098,6 +1098,19 @@ fn semantics_of(
         }
     }
     let canon = ins.canon.trim_end_matches(".e64").trim_end_matches(".e32");
+    // CDNA4 S_SETVSKIP: VSKIP = S0.u32[S1.u32[4:0]]; while it is set no
+    // VOP*/MUBUF/MIMG/DS/FLAT instruction issues (nor touches a counter).
+    if canon == "s.setvskip" {
+        let (a, b) = (
+            w.sread(&ins.operands[0])? as u32,
+            w.sread(&ins.operands[1])? as u32,
+        );
+        w.vskip = (a >> (b & 31)) & 1 != 0;
+        return Ok(None);
+    }
+    if w.vskip && matches!(ins.kind.as_str(), "valu" | "vmem" | "ds" | "matrix") {
+        return Ok(None);
+    }
     if super::pc::is_pc(canon) {
         return super::pc::execute(canon, w, ins, pc_layout, e.pc);
     }
