@@ -670,6 +670,12 @@ fn int_modifier(line: &Line, key: &str) -> Result<Option<i128>, String> {
 
 /// Scalar memory.
 fn smem(word: &mut Word<'_>, op: &Op, mnemonic: &str, line: &Line) -> Refusal {
+    // S_DCACHE_INV: no operands; every field 0, as llvm-mc writes it.
+    if op.operands.is_empty() && mnemonic == "s_dcache_inv" {
+        count(line, 0)?;
+        word.put("soffset", 0)?;
+        return Ok(());
+    }
     let (Some(data), Some(base)) = (op.operand("sdata"), op.operand("sbase")) else {
         return Err("not a scalar load".into());
     };

@@ -212,6 +212,7 @@ pub(super) struct HostOptions {
     hazard_window: usize,
     pub(super) hazard_watch: Option<Vec<u64>>,
     same_address_report: bool,
+    global_races: bool,
 }
 
 pub(super) fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
@@ -246,6 +247,7 @@ pub(super) fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
         // Addresses: the launch maps them to instructions.
         hazard_watch: None,
         same_address_report: o.same_address_report,
+        global_races: o.global_races,
     })
 }
 

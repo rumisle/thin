@@ -142,11 +142,12 @@ _CHECKS = {
     "vopd": ("refuse", "run"),
     "hazards": ("auto", "dynamic", "off"),
     "same_address": ("off", "report"),
+    "global_races": ("off", "base"),
 }
 
 
 def _checks(checks) -> dict:
-    """``checks`` with defaults: ``vopd`` "refuse", ``hazards`` "auto", ``same_address`` "off"."""
+    """``checks`` with their defaults (each value's first choice in ``_CHECKS``)."""
     out = {k: v[0] for k, v in _CHECKS.items()}
     for k, v in dict(checks or {}).items():
         if k not in _CHECKS or v not in _CHECKS[k]:
@@ -316,6 +317,17 @@ class LaunchSpec:
         gfx950), its tags with it. ``{"same_address": "report"}`` adds a
         ``same_address_store`` finding, not fatal, for each store instruction
         whose lanes write different values to one byte.
+
+        ``{"global_races": "base"}`` checks global memory for races (design
+        12.1): accesses of different waves to one byte, one a write, not both
+        atomic, ordered neither by a launch boundary nor, within a workgroup,
+        by a barrier after the earlier one completed (and, for a read, the
+        reader's cache invalidate after it: ``s_dcache_inv`` for a scalar load,
+        ``global_inv`` of scope SE or wider for a vector load in WGP mode). A
+        conflict no synchronisation could order (no atomic or cache
+        write-back / invalidate after the earlier access or before the later)
+        is a fatal ``global_race``; otherwise a ``global_race_unverified``
+        finding, once per instruction pair.
         """
         from thin.emu.cluster import _options
 
@@ -345,6 +357,7 @@ class LaunchSpec:
                     hazard_window=window,
                     hazard_watch=watch,
                     same_address_report=checks["same_address"] == "report",
+                    global_races=checks["global_races"] == "base",
                     **sched,
                 ),
             )
@@ -422,7 +435,7 @@ def _place_buffers(symbol, mem, blob, buffers) -> list:
         members = groups[key]
         lo = min(m[2] for m in members)
         hi = max(m[2] + m[1].nbytes for m in members)
-        name = "+".join(str(m[0]["name"]) for m in members)
+        name = "+".join(m[0]["name"] or f"arg@{m[0]['offset']}" for m in members)
         buf = mem.alloc(name, max(hi - lo, 16))
         for a, arr, start, _, _ in members:
             buf.write(start - lo, np.ascontiguousarray(arr))

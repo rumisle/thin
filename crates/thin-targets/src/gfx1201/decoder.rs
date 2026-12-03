@@ -971,6 +971,13 @@ impl Cx<'_, '_> {
     }
 
     fn smem(&mut self) -> R<()> {
+        if self.info.mnemonic == "s_dcache_inv" {
+            // No operands; the encoder writes every field 0.
+            if self.take(SOFFSET) != 0 {
+                return Err(self.err(Why::Field, Some("soffset"), "thin writes 0".into()));
+            }
+            return Ok(());
+        }
         let (Some(_), Some(base)) = (self.info.opd[SDATA], self.info.opd[SBASE]) else {
             return Err(self.err(
                 Why::Form,

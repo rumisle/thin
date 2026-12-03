@@ -74,6 +74,8 @@ pub struct VmOp {
     pub store: bool,
     /// The write records it made.
     pub records: Vec<usize>,
+    /// Its access in the race shadow (0: none).
+    pub access: u32,
 }
 
 /// One wave's state.
@@ -128,6 +130,11 @@ pub struct Wave {
     /// MODE's round and denormal fields are modelled (a code-object launch
     /// on a target with the measured layout): float ops follow them.
     pub float_mode: bool,
+    /// The epochs of its last vector-cache invalidate of scope SE or wider
+    /// and its last scalar-cache invalidate (−1: none), for the race shadow.
+    pub vinv_epoch: i64,
+    /// See `vinv_epoch`.
+    pub sinv_epoch: i64,
     /// The next instruction's index.
     pub pc: usize,
     /// Ended.
@@ -226,6 +233,8 @@ impl Wave {
             mode_strict: false,
             read_flush: None,
             float_mode: false,
+            vinv_epoch: -1,
+            sinv_epoch: -1,
             pc: 0,
             done: false,
             at_barrier: false,

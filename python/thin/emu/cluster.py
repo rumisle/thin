@@ -59,6 +59,7 @@ def _options(
     hazard_window=0,
     hazard_watch=None,
     same_address_report=False,
+    global_races=False,
 ):
     """The cluster's scheduling options, normalised for the native side."""
     carry = [_carry(c) for c in (lds_carry or [lds_seed] * bool(lds_seed))]
@@ -83,6 +84,7 @@ def _options(
             "hazard_window": hazard_window,
             "hazard_watch": None if hazard_watch is None else [int(a) for a in hazard_watch],
             "same_address_report": bool(same_address_report),
+            "global_races": bool(global_races),
         }
     )
 
@@ -170,6 +172,7 @@ class Cluster:
             "hazard_window": 0,
             "hazard_watch": None,
             "same_address_report": False,
+            "global_races": False,
         }
         counts = (man["vgpr"], man.get("agpr", 0), man.get("lds", 0), man["wgsize"])
         launches = [_launches(k) for k in kernargs]

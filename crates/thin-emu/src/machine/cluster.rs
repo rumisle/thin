@@ -85,6 +85,8 @@ pub struct Options {
     /// Report same-address lanes of one store writing different values
     /// (`same_address_store`, not fatal).
     pub same_address_report: bool,
+    /// The global race shadow, base mode (design 12.1).
+    pub global_races: bool,
 }
 
 impl Default for Options {
@@ -109,6 +111,7 @@ impl Default for Options {
             hazard_window: 0,
             hazard_watch: None,
             same_address_report: false,
+            global_races: false,
         }
     }
 }
@@ -393,6 +396,22 @@ impl Cluster {
     /// Runs every rank; the machines keep their reports.
     #[allow(clippy::too_many_lines)]
     pub fn run(&mut self, mem: &mut Memory, tables: &mut Tables) -> Result<(), EmuError> {
+        // The race shadow lives for one run.
+        mem.races = None;
+        if self.options.global_races {
+            // A workgroup processor in WGP mode: two CUs, two L0s.
+            let split = self
+                .machines
+                .first()
+                .is_some_and(|m| !m.facts.has_a && !m.cu_mode);
+            mem.races = Some(super::grace::Races::new(split));
+        }
+        let r = self.run_all(mem, tables);
+        mem.races = None;
+        r
+    }
+
+    fn run_all(&mut self, mem: &mut Memory, tables: &mut Tables) -> Result<(), EmuError> {
         for (r, m) in self.machines.iter().enumerate() {
             match self.dispatches.get(r) {
                 Some(ds) if m.entry.is_some() => {
@@ -544,6 +563,9 @@ impl Cluster {
                     ended[r] = rank.launch + 1;
                     rank.prev_by = std::mem::take(&mut rank.by);
                     rank.launch += 1;
+                    if let Some(races) = &mut mem.races {
+                        races.next_launch(r);
+                    }
                     rank.started = false;
                     if rank.launch >= self.launches[r].len() {
                         rank.done = true;

@@ -835,3 +835,9 @@ fn vopd_legality_agrees_with_llvm_mc() {
         differ[..differ.len().min(30)].join("\n")
     );
 }
+
+/// S_DCACHE_INV: no operands.
+#[test]
+fn scalar_cache_invalidate_round_trips() {
+    agree_with_llvm_mc(&[("s_dcache_inv", "002004f400000000")]);
+}

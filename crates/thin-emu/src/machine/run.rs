@@ -95,6 +95,8 @@ pub struct Machine {
     pub same_address_report: bool,
     /// The float atomics' hook (none: no cost).
     pub atomic_hook: Option<Box<dyn super::AtomicHook>>,
+    /// The descriptor asks for CU mode (a workgroup on one CU).
+    pub cu_mode: bool,
     /// The reports.
     pub reports: Reports,
     /// The clock the clock reads advance.
@@ -197,6 +199,7 @@ impl Machine {
             hazard_watch: None,
             same_address_report: false,
             atomic_hook: None,
+            cu_mode: false,
         })
     }
 
@@ -232,6 +235,7 @@ impl Machine {
         };
         m.entry = Some((entry, start, r.private));
         m.mode = launch::mode_of(spec.float_mode);
+        m.cu_mode = spec.resources.cu_mode;
         m.origin = origin;
         m.illegal.clone_from(&spec.illegal);
         Ok(m)
@@ -378,6 +382,7 @@ impl Machine {
                 clock: &mut self.clock,
                 same_address: self.same_address_report,
                 atomic_hook: self.atomic_hook.as_deref_mut(),
+                cur_access: None,
             },
             &self.program,
         )
@@ -1268,6 +1273,11 @@ fn wait(e: &mut Exec<'_>, w: &mut Wave, counter: usize, n: u64) {
         .into_iter()
         .partition(|o| o.counter == counter && o.seq < done);
     w.vm_ops = keep;
+    if let Some(r) = &mut e.mem.races {
+        for o in cov.iter().filter(|o| o.access != 0) {
+            r.done(o.access, e.epoch);
+        }
+    }
     if cov.is_empty() {
         return;
     }

@@ -756,6 +756,25 @@ epoch began": an atomic or fence sequence of scope ≥ agent):
 Atomic-atomic pairs are never reported; equal-value writes pass by default
 and are reported in strict mode, as for LDS.
 
+*Implemented* (`thin_emu::machine::grace`, `launch(checks={"global_races":
+"base"})`). Each executed memory instruction of a wave is an access; a wait
+that retires it records the epoch it completed in; per byte a paged shadow
+keeps the last writer and the last reader. Ordered: different launches of a
+rank; within a workgroup, a barrier after the earlier access completed and,
+for a read after a write, the reader's invalidate after it (`s_dcache_inv`
+for a scalar load; `global_inv` of scope SE or wider for a vector load on a
+workgroup processor in WGP mode; nothing in CU mode or on gfx942 / gfx950,
+whose workgroups share one L1). The definite criterion is stronger than the
+text above and still sound: a conflict is definite when neither side is an
+atomic and the *earlier* side's wave issued no atomic or cache write-back /
+invalidate after its access, since any happens-before edge from it needs a
+release by that wave. `s_dcache_inv` decodes and runs on gfx1201 (it did not
+before). Limits: only the last reader is kept (a write may miss an older
+reader); a scalar load counts as complete at issue; strict equal-value
+reporting is not done yet. Checked without findings: the whole-kernel
+bundle's 60 cases and thin's gfx942 / gfx950 GEMMs (overhead within noise).
+Tests: `tests/test_emu_global_races.py`, `grace` unit tests.
+
 ### 12.2 Scoped happens-before
 
 Vector clocks per wave (FastTrack-style epochs on the shadow: a write epoch

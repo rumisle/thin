@@ -19,6 +19,13 @@ versioning; before 1.0 a breaking release raises the minor version.
   the default; `"dynamic"` also watches code the static check could not
   rebuild; `"off"`). Static-clean code costs nothing; `Run.reports` gains
   `hazards_checked`.
+- Emulator: a global-memory race check, `launch(checks={"global_races":
+  "base"})`: within a workgroup a barrier after a completed access orders
+  it (a read also needs the reader's cache invalidate: `s_dcache_inv` for a
+  scalar load, `global_inv` of scope SE or wider in WGP mode); a conflict
+  no synchronisation could order is a fatal `global_race`, an undecided one
+  a `global_race_unverified` finding. `s_dcache_inv` now decodes and runs
+  on gfx1201.
 - Emulator: lanes of one store writing the same bytes leave the highest
   active lane's value and tags (as measured on gfx1201);
   `launch(checks={"same_address": "report"})` adds a non-fatal

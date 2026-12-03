@@ -16,6 +16,7 @@ pub mod ext;
 pub mod facts;
 pub mod flight;
 pub mod fmode;
+pub mod grace;
 pub mod launch;
 pub mod lds;
 pub mod memops;
@@ -152,4 +153,6 @@ pub struct Exec<'a> {
     pub same_address: bool,
     /// The float atomics' hook, if any.
     pub atomic_hook: Option<&'a mut (dyn AtomicHook + 'static)>,
+    /// This instruction's access in the race shadow, once made.
+    pub cur_access: Option<u32>,
 }

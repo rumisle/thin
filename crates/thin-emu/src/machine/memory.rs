@@ -82,6 +82,8 @@ pub struct Memory {
     pub flight: Flight,
     /// The scope model, when on (clusters).
     pub scope: Option<Scope>,
+    /// The global race shadow, when on (`checks={"global_races": "base"}`).
+    pub races: Option<super::grace::Races>,
 }
 
 impl Default for Memory {
@@ -116,6 +118,7 @@ impl Memory {
             traffic: None,
             flight: Flight::default(),
             scope: None,
+            races: None,
         }
     }
 

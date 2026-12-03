@@ -1419,3 +1419,8 @@ fn sdwa_matches_llvm_mc_and_round_trips() {
         assert!(t.hooks().encode(refused).is_err(), "{refused}");
     }
 }
+
+#[test]
+fn scalar_cache_maintenance_matches_llvm_mc() {
+    agree_with_llvm_mc(&["s_dcache_inv", "s_dcache_wb"]);
+}

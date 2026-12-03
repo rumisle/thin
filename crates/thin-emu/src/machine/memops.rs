@@ -125,6 +125,7 @@ impl Exec<'_> {
             seq,
             store,
             records,
+            access: self.cur_access.unwrap_or(0),
         });
         seq
     }
@@ -155,7 +156,10 @@ impl Exec<'_> {
         ins: &Ins,
         buf: usize,
         offs: &[u64],
-    ) -> (Vec<u8>, Vec<Tag>) {
+    ) -> Result<(Vec<u8>, Vec<Tag>), EmuError> {
+        if !ins.canon.contains("atomic") {
+            self.race(w, ins, buf, offs, false, false, None)?;
+        }
         let b = &self.mem.bufs[buf];
         w.watch.entry(buf).or_insert(b.version);
         let mut data: Vec<u8> = offs.iter().map(|o| b.data[*o as usize]).collect();
@@ -210,7 +214,116 @@ impl Exec<'_> {
             }
             self.mem.flight.observe(reader, buf, offs);
         }
-        (data, tags)
+        Ok((data, tags))
+    }
+
+    /// The race shadow's check of this instruction's access to bytes
+    /// `offs` of buffer `buf` (`new`: a store's bytes, for equal-value
+    /// writes): a definite race is an error, an undecided one a finding.
+    #[allow(clippy::too_many_arguments)]
+    fn race(
+        &mut self,
+        w: &Wave,
+        ins: &Ins,
+        buf: usize,
+        offs: &[u64],
+        write: bool,
+        atomic: bool,
+        new: Option<&[u8]>,
+    ) -> Result<(), EmuError> {
+        let Some(races) = self.mem.races.as_mut() else {
+            return Ok(());
+        };
+        let key = (self.rank, self.wg.serial, w.wid);
+        let scalar = ins.kind == "smem";
+        let id = match self.cur_access {
+            Some(id) => id,
+            None => {
+                let a = super::grace::Access {
+                    key,
+                    launch: races.launch_of(self.rank),
+                    epoch: self.epoch,
+                    pc: self.pc,
+                    write,
+                    atomic,
+                    scalar,
+                    sync_at: races.synced(key),
+                    inv: (w.vinv_epoch, w.sinv_epoch),
+                    // A scalar load completes at issue for this check.
+                    done: if scalar { self.epoch } else { i64::MAX },
+                };
+                let id = races.begin(a);
+                self.cur_access = Some(id);
+                id
+            }
+        };
+        let b = &self.mem.bufs[buf];
+        let same = |k: usize| new.is_some_and(|n| b.data.get(offs[k] as usize) == n.get(k));
+        let found = races.access(id, buf, b.size(), offs, same);
+        for (a, me, ord, bf, off) in found {
+            let x = races.get(a).clone();
+            let name = &self.mem.bufs[bf].name;
+            let who = |k: (usize, usize, usize)| {
+                format!("wave {} of workgroup {} (rank {})", k.2, k.1, k.0)
+            };
+            let other = format!(
+                "{} `{}`",
+                who(x.key),
+                self.texts.get(x.pc).map_or("?", String::as_str)
+            );
+            let kind = match (x.write, write) {
+                (true, true) => "write after write",
+                (true, false) => "read after write",
+                _ => "write after read",
+            };
+            let _ = me;
+            if ord == super::grace::Order::Definite {
+                return Err(EmuError::new(
+                    Some(Cause::Fault),
+                    format!(
+                        "{} `{}` and {other} access {name}[{off}] unordered ({kind}): no barrier after a completed access orders them, and neither side issued an atomic or cache write-back / invalidate that could synchronise",
+                        who(key),
+                        ins.text
+                    ),
+                )
+                .with_kind(Kind::GlobalRace)
+                .with_detail(crate::Detail {
+                    address: None,
+                    buffer: Some(name.clone()),
+                    offset: Some(off),
+                    bytes: None,
+                    other: Some(other),
+                }));
+            }
+            if races.first_report(x.pc, self.pc) {
+                self.reports.findings.push(crate::Finding {
+                    kind: Kind::GlobalRaceUnverified,
+                    site: Some(crate::Site {
+                        index: self.pc,
+                        offset: None,
+                        text: ins.text.clone(),
+                        line: (ins.line > 0).then_some(ins.line),
+                        rank: self.rank,
+                        workgroup: w.wgid,
+                        wave: w.wid,
+                        lanes: None,
+                    }),
+                    detail: crate::Detail {
+                        address: None,
+                        buffer: Some(name.clone()),
+                        offset: Some(off),
+                        bytes: None,
+                        other: Some(other.clone()),
+                    },
+                    message: format!(
+                        "{} `{}` and {other} access {name}[{off}] ({kind}) unordered by barriers; synchronisation by atomics may order them (happens-before would decide)",
+                        who(key),
+                        ins.text
+                    ),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// A `same_address_store` finding (not fatal) for this store, once per
@@ -583,6 +696,19 @@ fn bufs_of(lanes: &[Option<(usize, u64)>]) -> Vec<usize> {
 #[allow(clippy::too_many_lines)]
 pub fn vmem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, EmuError> {
     let mut parts: Vec<&str> = canon.split('.').collect();
+    // The race shadow: atomics and cache write-backs / invalidates may
+    // synchronise; an invalidate of scope SE or wider refreshes the L0.
+    if let Some(r) = &mut e.mem.races {
+        let maint = matches!(parts.as_slice(), ["global", "wb" | "inv" | "wbinv"]);
+        if maint || canon.contains(".atomic") {
+            r.sync_event((e.rank, e.wg.serial, w.wid));
+        }
+        if matches!(parts.as_slice(), ["global", "inv" | "wbinv"])
+            && e.facts.scope.code_of(&field_value(ins)) >= 1
+        {
+            w.vinv_epoch = e.epoch;
+        }
+    }
     let ops = &ins.operands;
     let is_lds = has(ins, "lds");
     let d16 = if is_lds { None } else { d16_load(&mut parts) };
@@ -850,7 +976,7 @@ fn load(
             0,
             e.rank,
         );
-        let (data, t) = e.read_global(w, ins, b, &offs);
+        let (data, t) = e.read_global(w, ins, b, &offs)?;
         let mut k = 0;
         for l in 0..wn {
             if let Some((bb, _)) = lanes[l] {
@@ -1038,7 +1164,7 @@ fn load_lds(
             0,
             e.rank,
         );
-        let (data, t) = e.read_global(w, ins, b, &offs);
+        let (data, t) = e.read_global(w, ins, b, &offs)?;
         let mut k = 0;
         for l in 0..wn {
             if let Some((bb, _)) = lanes[l] {
@@ -1214,6 +1340,7 @@ fn store_from(
                 e.same_address_store(w, ins, Some(name), o, mask);
             }
         }
+        e.race(w, ins, b, &offs, true, false, Some(&bytes))?;
         let uncached = e.mem.bufs[b].uncached();
         let lvl = level(e, ins, false, uncached);
         let site = e.site(w);
@@ -1407,7 +1534,7 @@ fn atomic(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, op: &str) -> Result<(), Emu
             s.atomic(b, size, &name, &offs, site, &ins.text)?;
         }
         if returns {
-            let _ = e.read_global(w, ins, b, &offs);
+            let _ = e.read_global(w, ins, b, &offs)?;
         }
     }
     let mut records = Vec::new();
@@ -1416,6 +1543,7 @@ fn atomic(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, op: &str) -> Result<(), Emu
             .filter_map(|l| lanes[l].filter(|x| x.0 == b))
             .flat_map(|(_, o)| (0..n).map(move |k| o + k))
             .collect();
+        e.race(w, ins, b, &offs, true, true, None)?;
         records.push(e.record_write(w, ins, b, offs.clone(), true, true, false));
         e.mem.count(
             b,
@@ -1541,8 +1669,9 @@ fn buffer_float_add(
             s.atomic(b, size, &name, &offs, site, &ins.text)?;
         }
         if returns {
-            let _ = e.read_global(w, ins, b, &offs);
+            let _ = e.read_global(w, ins, b, &offs)?;
         }
+        e.race(w, ins, b, &offs, true, true, None)?;
         records.push(e.record_write(w, ins, b, offs.clone(), true, true, false));
         let o: Vec<Vec<u64>> = lane_ids
             .iter()
@@ -1725,6 +1854,15 @@ pub fn smem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bo
     // the poll report counts it.
     let polls = level(e, ins, false, false) >= Level::Agent;
     match parts.as_slice() {
+        // S_DCACHE_INV: the scalar cache is invalidated (it is not
+        // coherent with vector memory); for the race shadow, a scalar load
+        // after it sees other waves' completed stores.
+        ["s", "dcache", "inv"] | ["s", "dcache", "inv", "vol"] => {
+            w.sinv_epoch = e.epoch;
+            if let Some(r) = &mut e.mem.races {
+                r.sync_event((e.rank, e.wg.serial, w.wid));
+            }
+        }
         // S_BUFFER_LOAD: a raw buffer (stride 0) of NUM_RECORDS bytes at
         // the descriptor's base; a dword past it reads 0 (measured on
         // gfx1201: a dword is read when its offset + 4 <= NUM_RECORDS).
@@ -1778,7 +1916,7 @@ pub fn smem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bo
                     e.check_ipc(ins, &[b], Some(false))?;
                     e.mem.count(b, boff, 4, 0, e.rank);
                     let offs: Vec<u64> = (0..4).map(|k| boff + k).collect();
-                    let (data, _) = e.read_global(w, ins, b, &offs);
+                    let (data, _) = e.read_global(w, ins, b, &offs)?;
                     u32::from_le_bytes([data[0], data[1], data[2], data[3]])
                 } else {
                     0
@@ -1814,7 +1952,7 @@ pub fn smem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bo
             }
             let offs: Vec<u64> = (0..u64::from(n)).map(|k| off + k).collect();
             e.mem.count(b, off, u64::from(n), 0, e.rank);
-            let (data, _) = e.read_global(w, ins, b, &offs);
+            let (data, _) = e.read_global(w, ins, b, &offs)?;
             let Base::Reg(f, r, _) = &ops[0].base else {
                 return Err(fault(format!("scalar dest {}", ops[0].spelling())));
             };
