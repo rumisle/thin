@@ -477,7 +477,14 @@ pub fn valu(
     ins: &Ins,
     canon: &str,
 ) -> Option<Result<(), EmuError>> {
-    if wv.mode >> 23 & 1 == 1 && f16_result(canon) {
+    // The scaled small-format to f16 conversions clamp themselves (cvt.rs).
+    const CLAMPED: [&str; 4] = [
+        "v.cvt.scalef32.pk.f16.fp8",
+        "v.cvt.scalef32.pk.f16.bf8",
+        "v.cvt.scalef32.f16.fp8",
+        "v.cvt.scalef32.f16.bf8",
+    ];
+    if wv.mode >> 23 & 1 == 1 && f16_result(canon) && !CLAMPED.contains(&canon) {
         return Some(Err(limit(format!(
             "{}: MODE.FP16_OVFL is set: clamping f16 results to +/-MAX_FP16 is not modelled",
             ins.text
@@ -1064,19 +1071,27 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
             wv.vwrite(&ops[0], 0, &out, t.as_deref(), exec)?;
         }
         "v.pk.add.u16" | "v.pk.add.i16" | "v.pk.sub.u16" | "v.pk.sub.i16" | "v.pk.max.i16"
-        | "v.pk.min.i16" | "v.pk.max.u16" | "v.pk.min.u16" => {
-            let sel_ok = (0..2).all(|i| list_at(ins, "op_sel", i, 0) == 0)
-                && (0..2).all(|i| list_at(ins, "op_sel_hi", i, 1) == 1)
-                && ins.field("clamp").is_none();
-            if !sel_ok {
-                return Err(limit(format!("{}: op_sel / clamp not modelled", ins.text)));
+        | "v.pk.min.i16" | "v.pk.max.u16" | "v.pk.min.u16" | "v.pk.mul.lo.u16" => {
+            if ins.field("clamp").is_some() {
+                return Err(limit(format!("{}: clamp not modelled", ins.text)));
             }
+            // VOP3P: the low result half takes source i's half op_sel[i], the
+            // high one its half op_sel_hi[i] (0: low, 1: high).
+            let sel = |h: usize, i: usize| -> u32 {
+                let (field, default) = if h == 0 {
+                    ("op_sel", 0)
+                } else {
+                    ("op_sel_hi", 1)
+                };
+                16 * list_at(ins, field, i, default) as u32
+            };
             let (x, y) = (wv.vread(arg(1)?, 0)?, wv.vread(arg(2)?, 0)?);
             for l in 0..w {
                 let mut r = 0u32;
                 for h in 0..2 {
-                    let (a, b) = ((x.v[l] >> (16 * h)) as u16, (y.v[l] >> (16 * h)) as u16);
+                    let (a, b) = ((x.v[l] >> sel(h, 0)) as u16, (y.v[l] >> sel(h, 1)) as u16);
                     let v = match canon {
+                        "v.pk.mul.lo.u16" => a.wrapping_mul(b),
                         "v.pk.max.i16" => (a as i16).max(b as i16) as u16,
                         "v.pk.min.i16" => (a as i16).min(b as i16) as u16,
                         "v.pk.max.u16" => a.max(b),
@@ -1293,7 +1308,7 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
         "v.fma.mix.f32" => fma_mix(e, wv, ins, None)?,
         "v.fma.mixlo.f16" => fma_mix(e, wv, ins, Some(0))?,
         "v.fma.mixhi.f16" => fma_mix(e, wv, ins, Some(1))?,
-        "v.mul.f64" | "v.fma.f64" => f64_op(e, wv, ins, canon)?,
+        "v.mul.f64" | "v.fma.f64" | "v.fmac.f64" => f64_op(e, wv, ins, canon)?,
         "v.pk.fma.f32" | "v.pk.mul.f32" | "v.pk.add.f32" | "v.pk.mov.b32" => {
             pk_f32_op(e, wv, ins, canon)?;
         }
@@ -1977,14 +1992,16 @@ fn src64(wv: &Wave, o: &Operand, text: &str) -> Result<([u64; MAX_W], Vec<Lane>)
 fn f64_op(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result<(), EmuError> {
     let w = wv.w;
     let ops = &ins.operands;
-    let fma = canon == "v.fma.f64";
-    if ops.len() != if fma { 4 } else { 3 } {
+    // V_FMAC_F64: fma(S0, S1, D), the destination the addend.
+    let fmac = canon == "v.fmac.f64";
+    let fma = canon == "v.fma.f64" || fmac;
+    if ops.len() != if canon == "v.fma.f64" { 4 } else { 3 } {
         return Err(fault(format!("{}: operand count", ins.text)));
     }
     let (x, xt) = src64(wv, &ops[1], &ins.text)?;
     let (y, yt) = src64(wv, &ops[2], &ins.text)?;
     let z = if fma {
-        Some(src64(wv, &ops[3], &ins.text)?)
+        Some(src64(wv, &ops[if fmac { 0 } else { 3 }], &ins.text)?)
     } else {
         None
     };
@@ -3089,6 +3106,26 @@ fn salu_inner(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, EmuError> {
                 d & !(1 << b)
             };
             wv.swrite64(&ops[0], r)?;
+        }
+        // S_FLBIT_I32_B32 / _B64: the leading zeros before the first 1 from the
+        // MSB, -1 for a zero source.
+        "s.flbit.i32.b32" | "s.flbit.i32.b64" => {
+            let r = if canon.ends_with("b64") {
+                let v = r64(wv, 1)?;
+                if v == 0 {
+                    0xFFFF_FFFF
+                } else {
+                    u64::from(v.leading_zeros())
+                }
+            } else {
+                let v = r32(wv, 1)?;
+                if v == 0 {
+                    0xFFFF_FFFF
+                } else {
+                    u64::from(v.leading_zeros())
+                }
+            };
+            wv.swrite(&ops[0], r)?;
         }
         "s.ff1.i32.b64" | "s.ff1.i32.b32" => {
             let v = if canon.ends_with("b64") {

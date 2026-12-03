@@ -1101,6 +1101,9 @@ fn sdwa(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, base: &str) -> Result<bool, 
             "v.add.u32" => a.wrapping_add(b),
             "v.sub.u32" => a.wrapping_sub(b),
             "v.mul.u32.u24" => (a & 0xFF_FFFF).wrapping_mul(b & 0xFF_FFFF),
+            "v.mul.hi.u32.u24" => {
+                ((u64::from(a & 0xFF_FFFF) * u64::from(b & 0xFF_FFFF)) >> 32) as u32
+            }
             // CDNA4's 16-bit integer ops: the low half of the result on
             // the selected (extended) sources, the high half zero.
             "v.mul.lo.u16" => a.wrapping_mul(b) & 0xFFFF,

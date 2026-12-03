@@ -23,7 +23,15 @@ versioning; before 1.0 a breaking release raises the minor version.
   load: the loader reads them as thin writes them (`as_written` on CDNA), as
   it already did on gfx1201. Together these were 517 of 14262 kernels of a
   set of compiled HIP objects that did not load; all of them load now.
-
+- Emulator, CDNA: MODE.FP16_OVFL on the scaled fp8/bf8 to f16 conversions
+  (`v_cvt_scalef32_[pk_]f16_{fp8,bf8}`): an overflow is ±MAX_FP16, an
+  infinite source stays infinite ("an overflowed FP16 result is clamped to
+  +/- MAX_FP16, regardless of round mode, while still preserving true INF
+  values"); other f16 results under FP16_OVFL are still refused. Returning
+  64-bit atomics (`global_atomic_add_x2 ... sc0`: the old value in both
+  dwords), `op_sel` / `op_sel_hi` on the packed 16-bit integer ops and
+  `v_pk_mul_lo_u16`, `s_flbit_i32_b32` / `_b64`, `v_fmac_f64`, and the SDWA
+  form of `v_mul_hi_u32_u24`.
 - Code objects: loading a kernel decoded every function of the image and read
   its text back twice (each function alone, then all together), for each
   kernel loaded: about 0.9 s and 145 MB per kernel of an image with 649

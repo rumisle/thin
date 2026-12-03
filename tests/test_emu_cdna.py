@@ -283,6 +283,28 @@ def test_fp16_ovfl_clamps_conversions_to_fp8_and_bf8():
     assert [hex(v) for v in bf8] == ["0xfc64", "0xfc7c", "0x5ffe", "0xfb40"]
 
 
+def test_fp16_ovfl_clamps_a_scaled_conversion_to_f16_but_keeps_a_true_infinity():
+    """CDNA 4 ISA, MODE.FP16_OVFL: "an overflowed FP16 result is clamped to +/- MAX_FP16,
+    regardless of round mode, while still preserving true INF values". bf8 57344 (0x7b)
+    times the scale 2.0 overflows f16; bf8 inf (0x7c) is an infinity either way."""
+
+    def run(ovfl):
+        text = (
+            LOAD2
+            + f"\ts_setreg_imm32_b32 hwreg(HW_REG_MODE, 23, 1), {ovfl}\n"
+            + "\tv_cvt_scalef32_pk_f16_bf8 v2, v18, 2.0\n"
+            + "\ts_setreg_imm32_b32 hwreg(HW_REG_MODE, 23, 1), 0\n"
+            + "\tglobal_store_dword v20, v2, s[8:9]\n\ts_endpgm\n"
+        )
+        x = np.full(64, 0xFC7C, np.uint32)  # bytes: 0x7c (inf), 0xfc (-inf)
+        x[1::2] = 0xFB7B  # 57344, -57344
+        got, _ = _run(text, [x, np.zeros(64, np.uint32), np.zeros(64, np.uint32)])
+        return [hex(v) for v in got[2][:2]]
+
+    assert run(1) == ["0xfc007c00", "0xfbff7bff"]
+    assert run(0) == ["0xfc007c00", "0xfc007c00"]
+
+
 def test_an_f16_result_under_fp16_ovfl_is_refused():
     from thin.emu import EmuError
 
@@ -373,3 +395,49 @@ def test_buffer_integer_atomics_add_and_return_the_old_value():
     inside = lane * 4 + 4 <= 0xF0
     np.testing.assert_array_equal(got[2], np.where(inside, x, 0))  # the old values
     np.testing.assert_array_equal(got[0], np.where(inside, np.maximum(x + 2, 5), x))
+
+
+def test_a_returning_64_bit_atomic_add_returns_the_old_value_in_both_dwords():
+    text = (
+        "\ts_load_dwordx2 s[4:5], s[0:1], 0x0\n\ts_load_dwordx2 s[8:9], s[0:1], 0x8\n"
+        "\tv_lshlrev_b32_e32 v20, 3, v0\n\tv_mov_b32_e32 v2, 1\n\tv_mov_b32_e32 v3, 1\n"
+        "\ts_waitcnt lgkmcnt(0)\n"
+        "\tglobal_atomic_add_x2 v[4:5], v20, v[2:3], s[4:5] sc0\n\ts_waitcnt vmcnt(0)\n"
+        "\tglobal_store_dwordx2 v20, v[4:5], s[8:9]\n\ts_endpgm\n"
+    )
+    x = (np.arange(64, dtype=np.uint64) << 32 | 0xFFFFFFFF).view(np.uint32)
+    got, _ = _run(text, [x.copy(), np.zeros(128, np.uint32)])
+    old = got[1].view(np.uint64)
+    np.testing.assert_array_equal(old, x.view(np.uint64))
+    np.testing.assert_array_equal(got[0].view(np.uint64), x.view(np.uint64) + (1 << 32 | 1))
+
+
+def test_packed_u16_mul_lo_with_op_sel_hi_and_s_flbit_and_v_fmac_f64():
+    """v_pk_mul_lo_u16 v2, v2, 10 op_sel_hi:[1,0]: the high half multiplies by the literal's
+    low half too; s_flbit_i32_b32: leading zeros, -1 for 0; v_fmac_f64: fma into D;
+    v_mul_hi_u32_u24 (SDWA): bits 47:32 of the 24-bit product."""
+    text = (
+        LOAD2
+        + "\tv_mov_b32_e32 v2, 0x00070003\n\tv_pk_mul_lo_u16 v2, v2, 10 op_sel_hi:[1,0]\n"
+        + "\ts_mov_b32 s12, 0x00100000\n\ts_flbit_i32_b32 s13, s12\n\ts_mov_b32 s14, 0\n"
+        + "\ts_flbit_i32_b32 s15, s14\n\tv_mov_b32_e32 v3, s13\n\tv_mov_b32_e32 v4, s15\n"
+        + "\tv_mov_b32_e32 v6, 0\n\tv_mov_b32_e32 v7, 0x40080000\n"  # 3.0
+        + "\tv_mov_b32_e32 v8, 0\n\tv_mov_b32_e32 v9, 0x40000000\n"  # 2.0
+        + "\tv_mov_b32_e32 v10, 0\n\tv_mov_b32_e32 v11, 0x3ff00000\n"  # 1.0
+        + "\tv_fmac_f64_e32 v[10:11], v[6:7], v[8:9]\n"  # 1 + 3 * 2 = 7
+        + "\tv_mov_b32_e32 v12, 0xffffff\n\tv_mov_b32_e32 v13, 0x1ffffff\n"
+        + "\tv_mul_hi_u32_u24_sdwa v14, v12, v13 dst_sel:DWORD dst_unused:UNUSED_PAD"
+        + " src0_sel:DWORD src1_sel:DWORD\n"
+        + "\tv_lshlrev_b32_e32 v20, 5, v0\n"
+        + "\tglobal_store_dwordx4 v20, v[2:5], s[8:9]\n"
+        + "\tglobal_store_dwordx4 v20, v[10:13], s[8:9] offset:16\n"
+        + "\tglobal_store_dword v20, v14, s[8:9] offset:28\n\ts_endpgm\n"
+    )
+    got, _ = _run(
+        text, [np.zeros(64, np.uint32), np.zeros(64, np.uint32), np.zeros(512, np.uint32)]
+    )
+    r = got[2][:8]
+    assert hex(r[0]) == hex(70 << 16 | 30)
+    assert (r[1], r[2]) == (11, 0xFFFFFFFF)
+    assert r[4:6].view(np.float64)[0] == 7.0
+    assert r[7] == (0xFFFFFF * 0xFFFFFF) >> 32

@@ -463,6 +463,18 @@ pub fn cvt(
     Ok(true)
 }
 
+/// MODE.FP16_OVFL (MODE[23]) on an f16 result `h` converted from the small-format `code`:
+/// an overflow is +/-MAX_FP16, an infinite source stays infinite (CDNA 4 ISA, the MODE
+/// register: "If set, an overflowed FP16 result is clamped to +/- MAX_FP16, regardless of
+/// round mode, while still preserving true INF values").
+fn f16_ovfl(h: u32, code: u32, fmt: Small, on: bool) -> u32 {
+    if on && h & 0x7FFF == 0x7C00 && !fmt.value(code).is_infinite() {
+        (h & 0x8000) | 0x7BFF
+    } else {
+        h
+    }
+}
+
 /// CDNA 4 `v_cvt_scalef32_*` instructions (`rest` has `"v.cvt.scalef32."` stripped).
 #[allow(clippy::too_many_lines)]
 /// V_CVT_PK_F32_{FP8,BF8}: the two bytes of a source word (`word` 1: bytes 2-3) to two
@@ -631,6 +643,7 @@ fn cvt_scalef32(wv: &mut Wave, ins: &Ins, rest: &str, fnuz: bool) -> Result<bool
                 }
             } else {
                 let bf16 = dst_ty == "bf16";
+                let ovfl = wv.mode >> 23 & 1 == 1;
                 let mut out = [0u32; MAX_W];
                 let mut t = vec![[0; 4]; w];
                 for l in 0..w {
@@ -638,7 +651,11 @@ fn cvt_scalef32(wv: &mut Wave, ins: &Ins, rest: &str, fnuz: bool) -> Result<bool
                     let b1 = (x.v[l] >> (16 * src_word + 8)) & 0xFF;
                     let u0 = num::up_bits(num::up(b0, sc.v[l], fmt));
                     let u1 = num::up_bits(num::up(b1, sc.v[l], fmt));
-                    let (h0, h1) = if bf16 { (u0.1, u1.1) } else { (u0.2, u1.2) };
+                    let (h0, h1) = if bf16 {
+                        (u0.1, u1.1)
+                    } else {
+                        (f16_ovfl(u0.2, b0, fmt, ovfl), f16_ovfl(u1.2, b1, fmt, ovfl))
+                    };
                     out[l] = (h0 & 0xFFFF) | ((h1 & 0xFFFF) << 16);
                     let xt = x.tag(l);
                     let (t0, t1) = (xt[2 * src_word], xt[2 * src_word + 1]);
@@ -663,11 +680,13 @@ fn cvt_scalef32(wv: &mut Wave, ins: &Ins, rest: &str, fnuz: bool) -> Result<bool
                 }
                 wv.vwrite(&ops[0], 0, &out, x.tagged.then_some(t.as_slice()), exec)?;
             } else {
+                let ovfl = wv.mode >> 23 & 1 == 1;
                 let mut vals = [0u32; MAX_W];
                 let mut st = [[0i64; 2]; MAX_W];
                 for l in 0..w {
                     let code = (x.v[l] >> (8 * src_byte)) & 0xFF;
-                    vals[l] = num::up_bits(num::up(code, sc.v[l], fmt)).2;
+                    vals[l] =
+                        f16_ovfl(num::up_bits(num::up(code, sc.v[l], fmt)).2, code, fmt, ovfl);
                     let tb = x.tag(l)[src_byte];
                     st[l] = [tb, tb];
                 }

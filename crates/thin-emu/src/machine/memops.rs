@@ -1742,9 +1742,10 @@ fn atomic_of(
     };
     let returns =
         returning_form && (buffer || e.facts.scope.returns.is_none_or(|f| ins.field(f).is_some()));
-    if wide && returning_form {
+    let ordered = e.atomic_hook.as_ref().is_some_and(|h| h.in_order());
+    if wide && returns && ordered {
         return Err(limit(format!(
-            "{}: only the non-returning form is modelled",
+            "{}: a returning 64-bit atomic under an in-order hook is not modelled",
             ins.text
         )));
     }
@@ -1887,10 +1888,10 @@ fn atomic_of(
         );
     }
     let mut old = [0u32; MAX_W];
+    let mut old_hi = [0u32; MAX_W];
     let mut hooked: Vec<(usize, u64, Vec<Tag>)> = Vec::new();
     // an in-order hook: every operation, each lane's tags applied at once, the
     // old value's tags returned
-    let ordered = e.atomic_hook.as_ref().is_some_and(|h| h.in_order());
     let mut old_tags: Vec<Lane> = vec![[0; 4]; if ordered { wn } else { 0 }];
     for l in live.iter().copied() {
         let (b, o) = lanes[l].unwrap_or((0, 0));
@@ -1915,6 +1916,7 @@ fn atomic_of(
                 }
             }
             buf.data[o..o + 8].copy_from_slice(&new.to_le_bytes());
+            (old[l], old_hi[l]) = (cur as u32, (cur >> 32) as u32);
         } else {
             let cur = u32::from_le_bytes(buf.data[o..o + 4].try_into().unwrap_or([0; 4]));
             let d = x.v[l];
@@ -1969,6 +1971,9 @@ fn atomic_of(
     if returns {
         let tags = (!old_tags.is_empty()).then_some(&old_tags[..]);
         w.vwrite(&ops[0], 0, &old, tags, exec)?;
+        if wide {
+            w.vwrite(&ops[0], 1, &old_hi, None, exec)?;
+        }
     }
     e.vm_issue(w, !returning_form, records);
     Ok(())
