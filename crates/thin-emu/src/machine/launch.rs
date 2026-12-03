@@ -255,8 +255,8 @@ pub struct LaunchSpec {
     /// The kernel descriptor's virtual address.
     pub descriptor: u64,
     /// The decoded code: every decoded function, with byte layout in
-    /// image virtual addresses.
-    pub code: Program,
+    /// image virtual addresses (shared by the kernels of one image).
+    pub code: std::sync::Arc<Program>,
     /// The instruction where a wave starts.
     pub entry: usize,
     /// The instruction where a wave starts when the firmware skips a

@@ -5,6 +5,7 @@
 //! nothing is silently ignored. See docs/dev/emu-code-objects.md.
 
 use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
 
 use thin_emu::machine::launch::{
     Arg, ArgKind, EntryState, Fixup, Hidden, Image, LaunchSpec, Preload, Resources, Segment,
@@ -659,21 +660,20 @@ pub fn load_listed(
     let text = img
         .get(text_section.offset as usize..(text_section.offset + text_section.size) as usize)
         .ok_or_else(|| LoadError("the code section lies past the image".into()))?;
-    let decoder = thin_targets::decoder(o.target).map_err(|e| LoadError(e.to_string()))?;
     let base = text_section.addr;
-    let mut functions = Vec::new();
-    for f in o
-        .kernels
-        .iter()
-        .filter(|f| (base..base + text_section.size).contains(&f.addr))
-    {
-        let start = (f.addr - base) as usize;
-        let end = start + f.code.len();
-        functions.push(decode_function(
-            o.target, decoder, text, &f.name, start, end, &mut notes,
-        ));
-    }
-    functions.sort_by_key(|f| f.start);
+    // Decoding the section and reading its text back is the bulk of a load and
+    // the same for every kernel of the image: done once per image, shared.
+    let decoded = decoded_section(
+        img,
+        &o,
+        target,
+        text_section.offset,
+        base,
+        text,
+        text_section.size,
+    )?;
+    notes.extend(decoded.notes.iter().cloned());
+    let functions = &decoded.functions;
     // The entry: the descriptor's address plus its signed entry offset.
     let kd = format!("{}.kd", k.name);
     let kd_addr = o
@@ -691,13 +691,6 @@ pub fn load_listed(
         ));
     }
     let entry_off = (entry_vaddr - base) as usize;
-    // A function whose decoded text the emulator does not read is
-    // undecodable code like any other.
-    for f in &mut functions {
-        if let Err(e) = reads_back(target, f) {
-            f.decoded = Err(format!("the emulator does not read it: {e}"));
-        }
-    }
     let mine = functions
         .iter()
         .find(|f| f.start <= entry_off && entry_off < f.end.max(f.start + 1))
@@ -705,7 +698,7 @@ pub fn load_listed(
     if let Err(e) = &mine.decoded {
         return refuse(format!("the kernel's own code does not decode: {e}"));
     }
-    for f in &functions {
+    for f in functions {
         if let Err(e) = &f.decoded {
             notes.push(format!(
                 "undecodable code in {} (not reachable from the entry at load): {e}",
@@ -713,9 +706,9 @@ pub fn load_listed(
             ));
         }
     }
-    let mut code = program(target, base, &functions)?;
+    let mut code = Arc::clone(&decoded.code);
     if let Some(asm) = listing {
-        crate::listing::attach(&mut code, target, base, text, asm)?;
+        crate::listing::attach(Arc::make_mut(&mut code), target, base, text, asm)?;
     }
     // Illegal dual issues: an `encoding` finding at load, and their
     // instructions, which may not execute.
@@ -725,7 +718,7 @@ pub fn load_listed(
         .pc_layout
         .as_ref()
         .map_or_else(Vec::new, |l| l.ranges.iter().map(|r| r.0).collect());
-    for f in &functions {
+    for f in functions {
         for (off, size, what, why) in &f.illegal {
             let (lo, hi) = (base + *off as u64, base + (*off + *size) as u64);
             let first = starts.partition_point(|&s| s < lo);
@@ -999,6 +992,86 @@ fn reads_back(target: &Target, f: &Function) -> Result<(), String> {
     thin_emu::read_program(&src, target)
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+/// A code section decoded and read back: its functions and their program.
+struct Decoded {
+    functions: Vec<Function>,
+    code: Arc<Program>,
+    /// The decoder's notes (illegal dual issues).
+    notes: Vec<String>,
+}
+
+/// Images decoded lately, by (length, hash, section offset): the kernels of
+/// one image are loaded one after another.
+type Cache = Vec<((usize, u64, u64), Arc<Decoded>)>;
+static DECODED: Mutex<Cache> = Mutex::new(Vec::new());
+const DECODED_KEEP: usize = 4;
+
+/// The image's code section decoded into its functions and read back as one
+/// program, from the cache when the same image was decoded lately.
+fn decoded_section(
+    img: &[u8],
+    o: &Object,
+    target: &Target,
+    offset: u64,
+    base: u64,
+    text: &[u8],
+    size: u64,
+) -> Result<Arc<Decoded>, LoadError> {
+    let key = {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(img, &mut h);
+        (img.len(), std::hash::Hasher::finish(&h), offset)
+    };
+    if let Some((_, d)) = DECODED
+        .lock()
+        .ok()
+        .and_then(|c| c.iter().find(|(k, _)| *k == key).cloned())
+    {
+        return Ok(d);
+    }
+    let decoder = thin_targets::decoder(o.target).map_err(|e| LoadError(e.to_string()))?;
+    let mut notes = Vec::new();
+    let mut functions = Vec::new();
+    for f in o
+        .kernels
+        .iter()
+        .filter(|f| (base..base + size).contains(&f.addr))
+    {
+        let start = (f.addr - base) as usize;
+        let end = start + f.code.len();
+        functions.push(decode_function(
+            o.target, decoder, text, &f.name, start, end, &mut notes,
+        ));
+    }
+    functions.sort_by_key(|f| f.start);
+    // The whole section reads back in one go, or a function whose decoded
+    // text the emulator does not read is found and made undecodable code like
+    // any other.
+    let code = match program(target, base, &functions) {
+        Ok(p) => p,
+        Err(_) => {
+            for f in &mut functions {
+                if let Err(e) = reads_back(target, f) {
+                    f.decoded = Err(format!("the emulator does not read it: {e}"));
+                }
+            }
+            program(target, base, &functions)?
+        }
+    };
+    let d = Arc::new(Decoded {
+        functions,
+        code: Arc::new(code),
+        notes,
+    });
+    if let Ok(mut c) = DECODED.lock() {
+        if c.len() >= DECODED_KEEP {
+            c.remove(0);
+        }
+        c.push((key, Arc::clone(&d)));
+    }
+    Ok(d)
 }
 
 /// The decoded functions as one program, with byte layout in virtual

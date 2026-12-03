@@ -5,6 +5,13 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Code objects: loading a kernel decoded every function of the image and read
+  its text back twice (each function alone, then all together), for each
+  kernel loaded: about 0.9 s and 145 MB per kernel of an image with 649
+  kernels. The image's code is now decoded and read back once (one read, the
+  per-function reads only to find a function that does not read back) and
+  shared by the kernels' launch specs (`LaunchSpec.code` is an `Arc`): the
+  first kernel 0.47 s, each further one 0.02 s, 100 kernels in 507 MB.
 - CDNA: `s_call_b64 sdst, label` decodes, assembles (the branch offset in
   SIMM16, like SOPP branches) and runs in the emulator (the next
   instruction's address into SDST, then the branch; `s_setpc_b64` returns).

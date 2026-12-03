@@ -280,7 +280,7 @@ impl Machine {
         dynamic_lds: u32,
         firmware: bool,
     ) -> Result<Machine, EmuError> {
-        let mut program = spec.code.clone();
+        let mut program = (*spec.code).clone();
         if let Some(l) = &mut program.pc_layout {
             for r in &mut l.ranges {
                 *r = (r.0 + origin, r.1 + origin);
