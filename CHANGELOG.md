@@ -5,6 +5,7 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator, CDNA: `ds_wrxchg_rtn_b32` (the data written, the old word returned).
 - Emulator, CDNA: `s_bfm_b64` (((1 << S0[5:0]) - 1) << S1[5:0], e.g. into EXEC).
 - Emulator: GPR index mode found the operand roles only for unsuffixed
   spellings; an `_e32` / `_e64` spelling (`v_cvt_f32_i32_e32`, as compiled

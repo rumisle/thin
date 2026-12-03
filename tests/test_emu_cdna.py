@@ -461,3 +461,17 @@ def test_packed_u16_mul_lo_with_op_sel_hi_and_s_flbit_and_v_fmac_f64():
     assert (r[1], r[2]) == (11, 0xFFFFFFFF)
     assert r[4:6].view(np.float64)[0] == 7.0
     assert r[7] == (0xFFFFFF * 0xFFFFFF) >> 32
+
+
+def test_ds_wrxchg_rtn_b32_swaps_and_returns_the_old_word():
+    text = (
+        "\ts_load_dwordx2 s[4:5], s[0:1], 0x0\n\tv_lshlrev_b32_e32 v1, 2, v0\n"
+        "\tv_add_u32_e32 v2, 100, v0\n\tds_write_b32 v1, v2\n\ts_waitcnt lgkmcnt(0)\n"
+        "\tv_add_u32_e32 v3, 7, v0\n\tds_wrxchg_rtn_b32 v4, v1, v3\n\ts_waitcnt lgkmcnt(0)\n"
+        "\tds_read_b32 v5, v1\n\ts_waitcnt lgkmcnt(0)\n\tv_lshlrev_b32_e32 v6, 3, v0\n"
+        "\tglobal_store_dwordx2 v6, v[4:5], s[4:5]\n\ts_endpgm\n"
+    )
+    got, _ = _run(text, [np.zeros(128, np.uint32)], lds=256)
+    lane = np.arange(64)
+    np.testing.assert_array_equal(got[0][0::2], lane + 100)
+    np.testing.assert_array_equal(got[0][1::2], lane + 7)

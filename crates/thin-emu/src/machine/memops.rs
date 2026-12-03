@@ -3121,7 +3121,8 @@ pub fn ds(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bool
             w.progress += 1;
             e.lds.record_write(w.wid, e.epoch, pc, seq, bytes, false);
         }
-        ["ds", op @ ("add" | "or" | "cmpstore" | "max" | "min"), rest @ ..] => {
+        ["ds", op @ ("add" | "or" | "cmpstore" | "max" | "min" | "wrxchg" | "storexchg"), rest @ ..] =>
+        {
             let rtn = rest.first() == Some(&"rtn");
             let ty = rest.last().copied().unwrap_or("u32");
             let base = usize::from(rtn);
@@ -3182,6 +3183,9 @@ pub fn ds(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bool
                     }
                     ("add", _) => cur.wrapping_add(v),
                     ("or", _) => cur | v,
+                    // DS_WRXCHG_RTN_B32 (RDNA4 DS_STOREXCHG_RTN_B32): the data
+                    // written, the old value returned.
+                    ("wrxchg" | "storexchg", _) => v,
                     ("max", "u32") => cur.max(v),
                     ("min", "u32") => cur.min(v),
                     ("max", _) => (cur as i32).max(v as i32) as u32,
