@@ -182,10 +182,21 @@ struct Entry {
 }
 
 /// Interned sets of access ids (0: the empty set), newest first.
+/// The interned access sets the shadow's bytes hold, counted: a set no
+/// byte holds any more is freed (a chunk read by k waves passes through
+/// sets of 1 .. k readers; kept, they cost k² per chunk).
 #[derive(Debug)]
 struct Sets {
     list: Vec<Vec<u32>>,
     index: HashMap<Vec<u32>, u32>,
+    /// Per set, the shadow bytes holding it (set 0, the empty one, is the
+    /// implicit value and never counted or freed).
+    refs: Vec<u64>,
+    /// Freed ids, for reuse.
+    free: Vec<u32>,
+    /// Sets whose count fell to 0 during an update: freed at its end if
+    /// still unheld.
+    dead: Vec<u32>,
 }
 
 impl Default for Sets {
@@ -193,6 +204,9 @@ impl Default for Sets {
         let mut s = Sets {
             list: Vec::new(),
             index: HashMap::new(),
+            refs: Vec::new(),
+            free: Vec::new(),
+            dead: Vec::new(),
         };
         s.intern(Vec::new());
         s
@@ -204,10 +218,47 @@ impl Sets {
         if let Some(&i) = self.index.get(&v) {
             return i;
         }
-        let i = self.list.len() as u32;
-        self.index.insert(v.clone(), i);
-        self.list.push(v);
+        let i = match self.free.pop() {
+            Some(i) => {
+                self.list[i as usize] = v.clone();
+                i
+            }
+            None => {
+                self.list.push(v.clone());
+                self.refs.push(0);
+                (self.list.len() - 1) as u32
+            }
+        };
+        self.index.insert(v, i);
         i
+    }
+
+    fn hold(&mut self, i: u32) {
+        if i != 0 {
+            self.refs[i as usize] += 1;
+        }
+    }
+
+    fn release(&mut self, i: u32) {
+        if i != 0 {
+            let r = &mut self.refs[i as usize];
+            *r -= 1;
+            if *r == 0 {
+                self.dead.push(i);
+            }
+        }
+    }
+
+    /// Frees the sets released to 0 and not held again since (after an
+    /// update, so ids it cached stay valid while it runs).
+    fn sweep(&mut self) {
+        for i in std::mem::take(&mut self.dead) {
+            if self.refs[i as usize] == 0 && !self.list[i as usize].is_empty() {
+                let v = std::mem::take(&mut self.list[i as usize]);
+                self.index.remove(&v);
+                self.free.push(i);
+            }
+        }
     }
 }
 
@@ -867,8 +918,15 @@ impl Races {
                 moved.insert((ws, rs), n);
                 n
             };
-            page.set(o, u64::from(nw) | u64::from(nr) << 32);
+            if (nw, nr) != (ws, rs) {
+                self.sets.hold(nw);
+                self.sets.hold(nr);
+                self.sets.release(ws);
+                self.sets.release(rs);
+                page.set(o, u64::from(nw) | u64::from(nr) << 32);
+            }
         }
+        self.sets.sweep();
         self.shadow.insert(buf, page);
         if !write {
             // A read of a byte two writes gave the same value: if the later
