@@ -98,7 +98,7 @@ def test_float_ops_under_each_mode_give_the_gpus_results(probe, case):
 def test_a_float_op_whose_mode_effect_is_not_modelled_is_refused():
     body = (
         "\ts_mov_b32 s2, 0\n\ts_setreg_b32 hwreg(HW_REG_WAVE_MODE, 0, 8), s2\n"
-        "\tv_mov_b32 v1, 1.0\n\tv_div_fixup_f32 v2, v1, v1, v1\n\ts_endpgm"
+        "\tv_mov_b32 v1, 1.0\n\tv_minmax_num_f32 v2, v1, v1, v1\n\ts_endpgm"
     )
     k = CodeObject.read(build("k", body)).kernel("k")
     with pytest.raises(EmuLimit, match="under MODE 0x0"):

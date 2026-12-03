@@ -967,6 +967,15 @@ impl Hooks for CdnaTarget {
         self.spec.fnuz_fp8
     }
 
+    // The MODE register's round and denormal fields: the CDNA 3/4 guides
+    // give gfx1201's layout (FP_ROUND [3:0], FP_DENORM [7:4]: per format bit 0
+    // keeps input denormals, bit 1 output ones) and "IEEE compliant, supports
+    // denormals, round mode" for the VALU float ops; the ops whose rules
+    // differ (DOT2, MFMA, scaled conversions) are the emulator's per op.
+    fn float_mode(&self) -> bool {
+        true
+    }
+
     // GFX9 VOP1/VOP2 16-bit results zero D[31:16]. The CDNA 3/4 guides
     // give only `D0.u16 = ...` (V_ADD_U16, V_ASHRREV_I16, ...); LLVM's
     // `GCNSubtarget::zeroesHigh16BitsOfDest` says GFX9 zeroes, GFX10+

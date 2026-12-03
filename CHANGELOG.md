@@ -5,6 +5,16 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator, CDNA: denormal flushing and round modes. MODE's FP_DENORM and
+  FP_ROUND (the descriptor's FLOAT_MODE, `s_setreg`) act on gfx942 and gfx950
+  as on gfx1201, with the CDNA guides' layout and per-op rules: packed f32 ops
+  (op_sel / neg_lo / neg_hi), DPP f32 add / sub / mul, `v_cvt_pk_f16_f32`
+  (rounds by MODE), f32 to bf16 and f16 to f32, `v_max3/min3/med3_f32`, the f32
+  division steps; MFMA ignores MODE except `V_MFMA_F32_*_F32` (refused under a
+  flushing mode); any other float op under a non-default MODE is refused. A
+  kernel whose descriptor flushes denormals now loads instead of being
+  refused. DSL launches start from MODE's defaults and `s_setreg` changes it
+  there too (it was accepted and ignored).
 - CDNA: the encoder refuses a 32-bit literal that a 64-bit integer operand
   would read as another value (zero-extended for an unsigned or binary operand,
   sign-extended for a signed one: `s_and_b64 s[0:1], s[2:3], -256`,

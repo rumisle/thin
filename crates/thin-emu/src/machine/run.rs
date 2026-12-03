@@ -356,6 +356,9 @@ impl Machine {
         (0..waves)
             .map(|k| {
                 let mut wave = Wave::new(k, &self.facts, self.nv.max(1), self.na);
+                // MODE starts at its defaults; s_setreg changes it under the
+                // target's modelled float modes.
+                wave.float_mode = self.facts.float_mode;
                 // Bodies retain the historical s[0:1] ABI. A descriptor
                 // can disable or relocate the kernarg pointer.
                 let kernarg_sgpr = self

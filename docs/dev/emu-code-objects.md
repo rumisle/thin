@@ -71,7 +71,7 @@ cannot hold, and every fact both carry is cross-checked. Along the way:
 | thin's metadata | codegen | `.args` is one opaque `by_value` blob of the kernarg size — the cooperative launch depends on that (H2); `amdhsa.version [1, 2]` beside `.amdhsa_code_object_version 6` |
 | Preload (CDNA) | `cdna/code_object.rs`, `thin-dsl` entry | preload length up to 16, no compatibility block; used only by golden tests, never by a shipped or hardware-tested kernel |
 | Errors | `EmuError {cause, message}` | six causes; context only in text (~216 sites) |
-| Float mode | — | RNE, denormals kept; `s_setreg` MODE.FP_DENORM accepted and ignored (refused in a code-object launch) |
+| Float mode | `machine/fmode.rs` | the descriptor's FLOAT_MODE and `s_setreg` of MODE[7:0] act on every launch, gfx1201 and CDNA (section 10) |
 | Same-address lanes | `memops.rs` | ascending lane order, so the highest lane wins by accident |
 | Memory | `memory.rs` | `data` plus one `i64` tag per byte, eager for tagged buffers (the default): a 414 MB buffer costs 4.1 GB RSS tagged, 0.85 GB untagged |
 | Cross-workgroup memory | `flight.rs`, `scope.rs` | flight model (flag-first, data-late adversary, records with frontiers and kept previous bytes; stale reads are warnings), scope model for IPC buffers; no per-byte race shadow |
@@ -733,8 +733,27 @@ initialised from rsrc1, changed by `s_setreg*` on MODE, `s_round_mode`,
 - thin's kernels are unaffected: the writer sets denorm 3 / round 0, which is
   what the emulator does today.
 
-*Implemented on gfx1201* (`thin_emu::machine::fmode`, a code-object launch
-on a target whose `Hooks::float_mode()` says its MODE layout is measured).
+*Implemented on gfx1201 and CDNA* (`thin_emu::machine::fmode`, every launch
+on a target whose `Hooks::float_mode()` says its MODE layout is known; a
+launch starts from the descriptor's FLOAT_MODE, a DSL launch from the
+defaults).
+
+*CDNA (gfx942, gfx950)*, from the CDNA 3/4 ISA guides (not measured): MODE's
+layout is gfx1201's (6.4: FP_ROUND [3:0], FP_DENORM [7:4], per format bit 0
+keeps input denormals, bit 1 output ones), and the VALU float ops are "IEEE
+compliant, supports denormals, round mode" — the rounding core above, with
+gfx1201's measured tininess. Per op: the packed f32 ops (`v_pk_add/mul/fma_f32`,
+op_sel / op_sel_hi / neg_lo / neg_hi) and the DPP f32 add / sub / mul run under
+the f32 fields; `v_cvt_pk_f16_f32` rounds by MODE (f32 input field, f16 output
+field, FP16_OVFL clamp); f32 to bf16 takes the f32 input field (a kept input
+under a flushed output is refused); f16 to f32 depends on the f16 input field
+only; `v_max3/min3/med3_f32` flush their inputs for the comparison; the
+division steps (`v_div_scale/fmas/fixup_f32`) and `v_rcp/rsq/sqrt/exp/log_f32`
+flush inputs and results (round modes refused for the division steps); MFMA
+and SMFMAC ignore MODE ("Ignores Denorm Control from MODE and keep Input/Output
+Denorms", RNE), except `V_MFMA_F32_*_F32`, which honours it for A and B and is
+refused under a flushing mode. Any other float op under a non-default MODE is
+refused, not run with denormals kept.
 The descriptor's FLOAT_MODE, `s_setreg*` of MODE[7:0], `s_round_mode` and
 `s_denorm_mode` set the wave's MODE. Measured over every MODE[7:0] on a
 gfx1201 GPU (a probe of 33 VALU ops, the f16 WMMA and LDS and global f32

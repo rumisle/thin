@@ -507,3 +507,39 @@ def test_sdwa_v_mul_i32_i24_sign_extends_the_selected_24_bits():
     )
     p = -2 * -8388605
     assert (got[2][0], got[2][1]) == (p & 0xFFFFFFFF, (p >> 32) & 0xFFFFFFFF)
+
+
+def test_cdna_ops_under_a_flushing_mode_set_by_s_setreg():
+    """CDNA 4 ISA 6.4 / 7.x under MODE.FP_DENORM set at run time: f32 flush (mode 0xc0) on
+    v_pk_mul_f32 (op_sel_hi:[1,0]: both halves times s12), a DPP v_add_f32, f32 to bf16;
+    f16 output flush (mode 0x30) on v_cvt_pk_f16_f32; MFMA-free; the mode put back to
+    keep denormals for the stores."""
+    d = 0x00080000  # 2^-130, an f32 denormal
+    text = (
+        LOAD2
+        + f"\ts_mov_b32 s12, 1.0\n\tv_mov_b32 v2, {d:#x}\n\tv_mov_b32 v3, 0x3f800000\n"
+        + "\ts_setreg_imm32_b32 hwreg(HW_REG_MODE, 4, 4), 0xc\n"  # f32 flush, f16 keep
+        + "\tv_pk_mul_f32 v[4:5], v[2:3], s[12:13] op_sel_hi:[1,0]\n"
+        + "\tv_add_f32_dpp v6, v2, v2 row_ror:1 row_mask:0xf bank_mask:0xf bound_ctrl:1\n"
+        + "\tv_cvt_pk_bf16_f32 v7, v2, v3\n"
+        + "\ts_setreg_imm32_b32 hwreg(HW_REG_MODE, 4, 4), 0x3\n"  # f32 keep, f16 flush
+        + "\tv_mov_b32 v8, 0x33800000\n"  # 2^-24: an f16 denormal
+        + "\tv_cvt_pk_f16_f32 v9, v8, v3\n"
+        + "\ts_setreg_imm32_b32 hwreg(HW_REG_MODE, 4, 4), 0xf\n"
+        + "\tv_lshlrev_b32_e32 v20, 5, v0\n"
+        + "\tglobal_store_dwordx4 v20, v[4:7], s[8:9]\n"
+        + "\tglobal_store_dword v20, v7, s[8:9] offset:16\n"
+        + "\tglobal_store_dword v20, v9, s[8:9] offset:20\n\ts_endpgm\n"
+    )
+    got, _ = _run(text, [np.zeros(64, np.uint32)] * 2 + [np.zeros(512, np.uint32)])
+    r = got[2][:6]
+    # pk_mul: the denormal half flushed to +0, 1.0 * 1.0 kept; DPP add of two denormals: +0;
+    # bf16 of the denormal: +0 (low half), of 1.0: 0x3f80 (high half); f16 of 2^-24: +0.
+    assert [hex(v) for v in r] == [
+        "0x0",
+        "0x3f800000",
+        "0x0",
+        "0x3f800000",
+        "0x3f800000",
+        "0x3c000000",
+    ]

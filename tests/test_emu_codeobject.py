@@ -417,13 +417,25 @@ def test_an_illegal_dual_issue_is_an_encoding_finding_and_refused_when_it_runs()
     assert list(out) == [3] * 32
 
 
-def test_a_float_round_mode_is_refused_where_mode_is_not_modelled():
-    with pytest.raises(ValueError, match="round mode"):
-        CodeObject.read(build("rz", "\ts_endpgm", target="gfx950", float_round_mode_32=3)).kernel()
-    with pytest.raises(ValueError, match="denormal flushing"):
-        CodeObject.read(
-            build("ftz", "\ts_endpgm", target="gfx950", float_denorm_mode_32=0)
-        ).kernel()
+def test_a_gfx950_descriptor_s_denormal_flushing_applies_from_dispatch():
+    """CDNA's MODE is modelled too (CDNA 4 ISA 6.4): FLOAT_DENORM_32 = 0 flushes f32 input
+    and output denormals: 2^-130 + 0 reads as +0, and 2^-70 * 2^-70 is a signed zero."""
+    body = """\
+\ts_load_dwordx2 s[2:3], s[0:1], 0x0
+\tv_mov_b32 v1, 0x00080000
+\tv_add_f32 v2, v1, 0
+\tv_mov_b32 v3, 0x1c800000
+\tv_mul_f32 v4, v3, v3
+\tv_mov_b32 v5, 0
+\ts_waitcnt lgkmcnt(0)
+\tglobal_store_dwordx2 v5, v[2:3], s[2:3]
+\tglobal_store_dword v5, v4, s[2:3] offset:8
+\ts_endpgm"""
+    for denorm, want in ((0, [0, 0]), (3, [0x00080000, 0x200])):
+        co = CodeObject.read(build("ftz", body, target="gfx950", float_denorm_mode_32=denorm))
+        out = np.zeros(3, np.uint32)
+        co.kernel().launch(grid=1, block=64, args=[out])
+        assert [int(out[0]), int(out[2])] == want, denorm
 
 
 def test_a_denorm_mode_that_flushes_loads_where_mode_is_modelled():

@@ -444,6 +444,8 @@ enum Place {
     Packed,
     /// Two dwords (an f64).
     Qword,
+    /// Two f32 dwords (a packed f32 op): `[lo, hi]`.
+    Pair,
 }
 
 /// The mode path's plan for one instruction: the results the machine's
@@ -455,6 +457,8 @@ pub(super) struct Plan {
     /// `flush_out`.
     vals: Vec<[Option<u64>; 2]>,
     flush_out: bool,
+    /// Lanes the op leaves as they are (a DPP op's unwritten lanes).
+    keep: u64,
 }
 
 /// The default NaN (measured on gfx1201: sign set, quiet).
@@ -547,6 +551,21 @@ pub(super) fn prepare(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<Option<Pl
         "row_mask",
         "sdwa",
     ];
+    // The DPP forms of the f32 add / sub / mul: source 0 read across lanes as
+    // the machine reads it (alu::dpp), the lanes it does not write kept.
+    if let Some(base) = canon.strip_suffix(".dpp") {
+        if matches!(
+            base,
+            "v.add.f32" | "v.sub.f32" | "v.subrev.f32" | "v.mul.f32"
+        ) && ins.field("dpp8").is_none()
+        {
+            return dpp_f32(wv, ins, base, m32);
+        }
+    }
+    // f16 to f32 is exact and never denormal: only the f16 input field acts.
+    if canon.starts_with("v.cvt.f32.f16") && !m16.flush_in {
+        return Ok(None);
+    }
     if modifiers.iter().any(|m| ins.field(m).is_some()) {
         return refuse("an output modifier, DPP or SDWA");
     }
@@ -575,6 +594,9 @@ pub(super) fn prepare(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<Option<Pl
                 | "max3.num"
                 | "min3.num"
                 | "med3.num"
+                | "max3"
+                | "min3"
+                | "med3"
                 | "frexp.mant"
                 | "frexp.exp.i32"
                 | "frexp.exp.i16"
@@ -608,6 +630,7 @@ pub(super) fn prepare(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<Option<Pl
             fmt,
             vals,
             flush_out: false,
+            keep: 0,
         }))
     };
     let t32 = m32.to(F32);
@@ -616,6 +639,60 @@ pub(super) fn prepare(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<Option<Pl
     const S32: u32 = 0x8000_0000;
     const S16: u32 = 0x8000;
     match canon {
+        // CDNA's packed f32 ops (VOP3P): each half under the f32 modes; the low
+        // result takes source i's dword op_sel[i], the high one op_sel_hi[i]
+        // (default 1), negated by neg_lo[i] / neg_hi[i].
+        "v.pk.add.f32" | "v.pk.mul.f32" | "v.pk.fma.f32" => {
+            if ins.field("clamp").is_some() {
+                return refuse("clamp");
+            }
+            let n = if canon == "v.pk.fma.f32" { 3 } else { 2 };
+            let mut srcs = Vec::new();
+            for k in 1..=n {
+                srcs.push([src(wv, ins, k, 0)?, src(wv, ins, k, 1)?]);
+            }
+            let fi = m32.flush_in;
+            let pick = |h: usize, i: usize, l: usize| -> u32 {
+                let sel = if h == 0 {
+                    list(ins, "op_sel", i)
+                } else {
+                    super::alu::list_at(ins, "op_sel_hi", i, 1)
+                };
+                let neg = list(ins, if h == 0 { "neg_lo" } else { "neg_hi" }, i) != 0;
+                srcs[i][usize::from(sel != 0)][l] ^ if neg { S32 } else { 0 }
+            };
+            let vals = lanes(&|l| {
+                let half = |h: usize| {
+                    let raw: Vec<u32> = (0..n).map(|i| pick(h, i, l)).collect();
+                    let v: Vec<Val> = raw.iter().map(|&x| v32(x, fi)).collect();
+                    let fl = |x: u32| F32.flush(u64::from(x), fi);
+                    Some(match canon {
+                        "v.pk.add.f32" => add(t32, v[0], v[1])
+                            .unwrap_or_else(|| nan_first(F32, &[fl(raw[0]), fl(raw[1])])),
+                        "v.pk.mul.f32" => mul(t32, v[0], v[1])
+                            .unwrap_or_else(|| nan_first(F32, &[fl(raw[0]), fl(raw[1])])),
+                        _ => fma(t32, v[0], v[1], v[2], 0)
+                            .unwrap_or_else(|| nan_fma(F32, fl(raw[0]), fl(raw[1]), fl(raw[2]))),
+                    })
+                };
+                [half(0), half(1)]
+            });
+            plan(Place::Pair, F32, vals)
+        }
+        // f32 to bf16 ("Conversion from F32 supports MODE-based denormal
+        // control"): bf16 has f32's exponent range, so a denormal result comes
+        // only from a denormal input, which the f32 input field decides; a kept
+        // input under a flushed output (which field?) and other round modes are
+        // not modelled.
+        "v.cvt.pk.bf16.f32" => {
+            if m32.rm != Round::Rne || (m32.flush_out && !m32.flush_in) {
+                return refuse("an f32 to bf16 conversion");
+            }
+            if m32.flush_in {
+                wv.read_flush = Some(F32);
+            }
+            Ok(None)
+        }
         "v.add.f32" | "v.sub.f32" | "v.subrev.f32" | "v.mul.f32" => {
             let (a, b) = (src(wv, ins, 1, 0)?, src(wv, ins, 2, 0)?);
             let fi = m32.flush_in;
@@ -670,13 +747,20 @@ pub(super) fn prepare(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<Option<Pl
             });
             plan(Place::Dword, F32, vals)
         }
-        "v.cvt.f16.f32" | "v.cvt.pk.rtz.f16.f32" => {
+        // The f32 input under the f32 fields, the f16 result under the f16 / f64
+        // ones ("Flush denorms on output if specified based on DP denorm mode"),
+        // an overflow clamped under MODE.FP16_OVFL. CDNA's v_cvt_pk_f16_f32
+        // rounds by MODE; v_cvt_pk_rtz toward zero.
+        "v.cvt.f16.f32" | "v.cvt.pk.rtz.f16.f32" | "v.cvt.pkrtz.f16.f32" | "v.cvt.pk.f16.f32" => {
             let a = src(wv, ins, 1, 0)?;
             let mut to = m16.to(F16);
+            to.clamp = wv.mode >> 23 & 1 == 1;
             let place = if canon == "v.cvt.f16.f32" {
                 Place::Low16
             } else {
-                to.rm = Round::Rtz;
+                if canon != "v.cvt.pk.f16.f32" {
+                    to.rm = Round::Rtz;
+                }
                 Place::Packed
             };
             let b = if place == Place::Packed {
@@ -844,7 +928,15 @@ pub(super) fn prepare(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<Option<Pl
             });
             plan(Place::Dword, F32, vals)
         }
-        "v.rcp.f32" | "v.rsq.f32" | "v.sqrt.f32" | "v.exp.f32" | "v.log.f32" => {
+        // The division steps too (LLVM's f32 division turns denormals on around
+        // v_div_fmas when the kernel flushes; v_div_scale and v_div_fixup run in
+        // the kernel's mode): denormal inputs read as zeros, a denormal result
+        // flushed.
+        "v.rcp.f32" | "v.rsq.f32" | "v.sqrt.f32" | "v.exp.f32" | "v.log.f32"
+        | "v.div.scale.f32" | "v.div.fmas.f32" | "v.div.fixup.f32" | "v.rcp.iflag.f32" => {
+            if canon.starts_with("v.div.") && m32.rm != Round::Rne {
+                return refuse("a division step under a round mode");
+            }
             if m32.flush_in {
                 wv.read_flush = Some(F32);
             }
@@ -853,12 +945,21 @@ pub(super) fn prepare(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<Option<Pl
                 fmt: F32,
                 vals: Vec::new(),
                 flush_out: m32.flush_out,
+                keep: 0,
             }))
         }
         // Measured on gfx1201 under every MODE[7:0]: v_dot2_f32_f16 and the
         // f16 WMMA do not depend on MODE; LDS's f32 add flushes per MODE
         // (memops) with no round mode.
         "v.dot2.f32.f16" | "v.wmma.f32.16x16x16.f16" | "ds.add.f32" | "ds.add.rtn.f32" => Ok(None),
+        // CDNA 4 ISA 7.1 (dense and sparse MFMA, F8F6F4 and scaled MFMA): "Ignores
+        // Denorm Control from MODE and keep Input/Output Denorms", RNE; except
+        // "V_MFMA_F32_*_F32 instructions, which take 32-bit inputs, honor the
+        // denormal-handling flags in MODE" (A and B; matrix C and the result do
+        // not flush): that one is not modelled.
+        c if ins.kind == "matrix" && !(c.starts_with("v.mfma.f32.") && c.ends_with(".f32")) => {
+            Ok(None)
+        }
         // Mode-independent: a class test reads the raw encoding; byte
         // conversions are exact integers.
         c if c.contains("class") || c.contains("ubyte") => Ok(None),
@@ -871,6 +972,81 @@ pub(super) fn prepare(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<Option<Pl
         }
         _ => Ok(None),
     }
+}
+
+/// A DPP f32 add / sub / subrev / mul under the f32 modes.
+fn dpp_f32(wv: &mut Wave, ins: &Ins, base: &str, m32: Fields) -> Result<Option<Plan>, EmuError> {
+    use super::alu::{dpp_source, dpp_writes};
+    let w = wv.w;
+    let ops = &ins.operands;
+    if ops.len() != 3 || ins.field("clamp").is_some() || ins.field("omod").is_some() {
+        return Err(limit(format!(
+            "{}: this DPP form under MODE {:#x} is not modelled",
+            ins.text,
+            wv.mode & 0xFF
+        )));
+    }
+    let set = |k: &str| {
+        ins.field(k)
+            .is_some_and(|f| !matches!(f, crate::Field::Int(0)))
+    };
+    let (bound, fetch_inactive) = (set("bound_ctrl"), set("fi"));
+    let raw = wv.vread(
+        &Operand {
+            base: ops[1].base.clone(),
+            neg: false,
+            abs: false,
+        },
+        0,
+    )?;
+    let y = wv.vread(&ops[2], 0)?.v;
+    let writes = dpp_writes(ins, wv.exec, w);
+    let fi = m32.flush_in;
+    let to = m32.to(F32);
+    let mut keep = 0u64;
+    let mut vals = vec![[None, None]; w];
+    for l in 0..w {
+        let s =
+            dpp_source(ins, l, w)?.filter(|s| *s < w && (fetch_inactive || wv.exec >> s & 1 == 1));
+        let mut a = match s {
+            Some(s) => raw.v[s],
+            None if bound => 0,
+            None => {
+                keep |= 1 << l;
+                continue;
+            }
+        };
+        if writes >> l & 1 == 0 {
+            keep |= 1 << l;
+            continue;
+        }
+        if ops[1].abs {
+            a &= 0x7FFF_FFFF;
+        }
+        if ops[1].neg {
+            a ^= 0x8000_0000;
+        }
+        let b = y[l];
+        let (x, yv) = (unpack(F32, u64::from(a), fi), unpack(F32, u64::from(b), fi));
+        let fl = |v: u32| F32.flush(u64::from(v), fi);
+        const S: u32 = 0x8000_0000;
+        let r = match base {
+            "v.add.f32" => add(to, x, yv).unwrap_or_else(|| nan_first(F32, &[fl(a), fl(b)])),
+            "v.sub.f32" => add(to, x, unpack(F32, u64::from(b ^ S), fi))
+                .unwrap_or_else(|| nan_first(F32, &[fl(a), fl(b ^ S)])),
+            "v.subrev.f32" => add(to, yv, unpack(F32, u64::from(a ^ S), fi))
+                .unwrap_or_else(|| nan_first(F32, &[fl(a ^ S), fl(b)])),
+            _ => mul(to, x, yv).unwrap_or_else(|| nan_first(F32, &[fl(a), fl(b)])),
+        };
+        vals[l] = [Some(r), None];
+    }
+    Ok(Some(Plan {
+        place: Place::Dword,
+        fmt: F32,
+        vals,
+        flush_out: false,
+        keep,
+    }))
 }
 
 /// The mode path after the machine's semantics ran: the planned results
@@ -910,13 +1086,13 @@ pub(super) fn finish(plan: Plan, wv: &mut Wave, ins: &Ins) -> Result<(), EmuErro
         return wv.vwrite(&dst, 0, &out[..w], lo.tagged.then(|| lo.tags(w)), exec);
     }
     let mut hi_out = [0u32; MAX_W];
-    let hi = if plan.place == Place::Qword {
+    let hi = if matches!(plan.place, Place::Qword | Place::Pair) {
         Some(wv.vread(&dst, 1)?)
     } else {
         None
     };
     for l in 0..w {
-        if exec >> l & 1 == 0 {
+        if exec >> l & 1 == 0 || plan.keep >> l & 1 == 1 {
             continue;
         }
         let [a, b] = plan.vals[l];
@@ -930,6 +1106,10 @@ pub(super) fn finish(plan: Plan, wv: &mut Wave, ins: &Ins) -> Result<(), EmuErro
                 let x = pick(a, u64::from(out[l] & 0xFFFF)) as u32;
                 let y = pick(b, u64::from(out[l] >> 16)) as u32;
                 out[l] = x | y << 16;
+            }
+            Place::Pair => {
+                out[l] = pick(a, u64::from(out[l])) as u32;
+                hi_out[l] = pick(b, u64::from(hi.as_ref().map_or(0, |h| h.v[l]))) as u32;
             }
             Place::Qword => {
                 let had = u64::from(out[l]) | u64::from(hi.as_ref().map_or(0, |h| h.v[l])) << 32;

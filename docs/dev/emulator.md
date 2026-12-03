@@ -189,8 +189,10 @@ provisional (no gfx950 silicon has checked it):
   denormals, near-overflow, specials).
 - `v_rcp_f64`, `v_sqrt_f64`: correctly rounded; `v_rsq_f64`: `1 / sqrt`
   with two roundings. The guide promises only about 2^29 ulp accuracy.
-- Writing MODE's FP_DENORM field (`s_setreg_imm32_b32`) is accepted and
-  ignored: denormals are never flushed. Any other `s_setreg` is refused.
+- MODE's FP_ROUND and FP_DENORM fields (the descriptor's FLOAT_MODE,
+  `s_setreg_imm32_b32`) act on gfx1201 and CDNA (emu-code-objects.md section
+  10); a float op whose dependence on them is not modelled is refused. Any
+  other `s_setreg` field than FP16_OVFL is refused.
 - `v_mov_b64` with a 32-bit literal zero-extends it (an f64 source takes
   it as the high dword, CDNA4 §6.2.1.1).
 
