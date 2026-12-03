@@ -183,6 +183,13 @@ pub trait Hooks: Syntax + Send + Sync {
     fn zeroes_high16(&self) -> bool {
         false
     }
+    /// Whether VMEM loads of one type (buffer, global, scratch; not generic
+    /// FLAT) write their destination VGPRs in issue order, so two writing
+    /// the same VGPR need no wait between them (LLVM's
+    /// `vmem-write-vgpr-in-order`: GFX9 to GFX11, not GFX12).
+    fn vmem_writes_in_order(&self) -> bool {
+        false
+    }
     /// Whether the MODE register's round and denormal fields (MODE[7:0])
     /// have the measured layout the emulator models (f32 round [1:0],
     /// f16/f64 round [3:2], f32 denormals [5:4], f16/f64 denormals [7:6]).

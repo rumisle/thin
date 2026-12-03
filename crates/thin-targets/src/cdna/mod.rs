@@ -815,6 +815,12 @@ impl Syntax for CdnaTarget {
 }
 
 impl Hooks for CdnaTarget {
+    // LLVM's vmem-write-vgpr-in-order (GFX9): same-type VMEM loads write
+    // their VGPRs in issue order; hipcc relies on it.
+    fn vmem_writes_in_order(&self) -> bool {
+        true
+    }
+
     fn mem_of(&self, mnemonic: &str) -> Option<Mem> {
         match self.isa.ops.get(mnemonic)?.class.as_str() {
             "DS" => Some(Mem::Ds),

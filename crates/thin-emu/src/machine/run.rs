@@ -523,12 +523,13 @@ impl Machine {
         // instruction (the waits excepted); a landing op's write is kept.
         let landing = {
             let ins = &self.program.ins[pc];
+            let ordered = super::pending::in_order(&self.facts, ins);
             if !ins.canon.starts_with("s.wait") {
-                super::pending::check(w, ins).map_err(|err| wrap(err, w.wid, pc, ins))?;
+                super::pending::check(w, ins, ordered).map_err(|err| wrap(err, w.wid, pc, ins))?;
             }
             super::pending::landing(&self.facts, ins).map(|(c, unordered, dest)| {
                 let seq = w.seq.get(c).copied().unwrap_or(0);
-                (super::pending::before(w, dest), c, seq, unordered)
+                (super::pending::before(w, dest), c, seq, unordered, ordered)
             })
         };
         let (mut e, program) = self.exec(mem, tables, lds, wg, pc);
@@ -537,8 +538,8 @@ impl Machine {
             Ok(t) => t,
             Err(err) => return Err(wrap(err, w.wid, pc, ins)),
         };
-        if let Some((before, c, seq, unordered)) = landing {
-            super::pending::record(w, before, pc, &ins.text, c, seq, unordered);
+        if let Some((before, c, seq, unordered, ordered)) = landing {
+            super::pending::record(w, before, pc, &ins.text, c, seq, unordered, ordered);
         }
         // An edge claim poisons its registers when its edge is taken.
         if let Some(regs) = self.claims.edges.get(&(pc, w.pc)) {

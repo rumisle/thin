@@ -19,6 +19,10 @@ versioning; before 1.0 a breaking release raises the minor version.
   the default; `"dynamic"` also watches code the static check could not
   rebuild; `"off"`). Static-clean code costs nothing; `Run.reports` gains
   `hazards_checked`.
+- Emulator, gfx942 / gfx950: a VMEM load (buffer, global, scratch) may
+  write VGPRs an earlier one of its kind still has in flight; the writes
+  land in issue order, as LLVM's `vmem-write-vgpr-in-order` assumes on GFX9
+  (no wait between them). gfx1201, without that property, still refuses it.
 - Emulator memory: a buffer costs its data once. The scope model's
   per-byte state is paged (created only where stores land; a 540 MB buffer
   cost about 12 extra bytes per byte when touched), a launch writes results

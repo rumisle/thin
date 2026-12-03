@@ -76,6 +76,9 @@ pub struct Facts {
     /// Whether MODE's round and denormal fields are modelled (a measured
     /// layout): float ops of a code-object launch follow them.
     pub float_mode: bool,
+    /// Same-type VMEM loads write their VGPRs in issue order (a second
+    /// load of a VGPR with one in flight is no missing wait).
+    pub vmem_in_order: bool,
     /// V_DIV_SCALE_F32 by exponents (measured on gfx1201).
     pub div_scale_by_exponents: bool,
     /// The f64 transcendentals are the hardware's approximation, not
@@ -251,6 +254,7 @@ impl Facts {
             fnuz_fp8: hooks.fnuz_fp8(),
             zeroes_high16: hooks.zeroes_high16(),
             float_mode: hooks.float_mode(),
+            vmem_in_order: hooks.vmem_writes_in_order(),
             div_scale_by_exponents: hooks.div_scale_by_exponents(),
             f64_trans_approximate: hooks.f64_trans_approximate(),
             apertures: hooks.apertures(),

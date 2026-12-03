@@ -41,6 +41,9 @@ pub struct Pending {
     pub seq: u64,
     /// Retired only by a count of 0 (gfx1201's scalar loads).
     pub unordered: bool,
+    /// A VMEM load whose write lands in issue order with others of its
+    /// type ([`in_order`]).
+    pub in_order: bool,
     /// The registers and values it writes when it lands.
     pub result: Saved,
 }
@@ -208,8 +211,19 @@ pub fn landing(facts: &Facts, ins: &Ins) -> Option<(usize, bool, Dest)> {
     ))
 }
 
-/// RegisterInFlight if an instruction touches a pending register.
-pub fn check(w: &Wave, ins: &Ins) -> Result<(), EmuError> {
+/// Whether `ins` is a VMEM load (buffer, global, scratch) on a target whose
+/// such loads write their VGPRs in issue order.
+pub fn in_order(facts: &Facts, ins: &Ins) -> bool {
+    facts.vmem_in_order
+        && ins.kind == "vmem"
+        && !ins.canon.starts_with("flat.")
+        && landing(facts, ins).is_some_and(|(c, ..)| c == role::LOAD)
+}
+
+/// RegisterInFlight if an instruction touches a pending register; a load
+/// writing in order (`ordered`, [`in_order`]) may write over the VGPRs of
+/// an earlier one of its kind still in flight: they land in issue order.
+pub fn check(w: &Wave, ins: &Ins, ordered: bool) -> Result<(), EmuError> {
     if w.pending.is_empty() {
         return Ok(());
     }
@@ -226,7 +240,7 @@ pub fn check(w: &Wave, ins: &Ins) -> Result<(), EmuError> {
         };
         for p in &w.pending {
             let (pf, pr, pn) = (p.result.file, p.result.first, p.result.count);
-            if pf != file || bytes & p.result.bytes == 0 {
+            if pf != file || bytes & p.result.bytes == 0 || (k == 0 && ordered && p.in_order) {
                 continue;
             }
             let (lo, hi) = (r.max(pr), (r + n).min(pr + pn));
@@ -246,6 +260,7 @@ pub fn check(w: &Wave, ins: &Ins) -> Result<(), EmuError> {
 
 /// Records a pending write: the op has run (its registers written), so
 /// they are put back and the result kept.
+#[allow(clippy::too_many_arguments)]
 pub fn record(
     w: &mut Wave,
     before: Saved,
@@ -254,6 +269,7 @@ pub fn record(
     counter: usize,
     seq: u64,
     unordered: bool,
+    in_order: bool,
 ) {
     let after = save(w, before.file, before.first, before.count, before.bytes);
     put(w, &before);
@@ -263,6 +279,7 @@ pub fn record(
         counter,
         seq,
         unordered,
+        in_order,
         result: after,
     });
 }

@@ -753,3 +753,35 @@ def test_a_launch_frees_its_copies_of_the_arguments():
     # A failed launch frees them too.
     with pytest.raises(TypeError):
         co.kernel().launch(grid=1, block=64, args=[a, b, out, "x"])
+
+
+def test_vmem_loads_of_one_vgpr_land_in_issue_order_on_gfx950():
+    # LLVM's vmem-write-vgpr-in-order (GFX9): no wait between two loads
+    # writing one VGPR; the later wins. v[2:3] then v2: v2 from the second.
+    body = """\
+\ts_load_dwordx2 s[2:3], s[0:1], 0x0
+\tv_mov_b32 v1, 0
+\ts_waitcnt lgkmcnt(0)
+\tglobal_load_dwordx2 v[2:3], v1, s[2:3]
+\tglobal_load_dword v2, v1, s[2:3] offset:8
+\ts_waitcnt vmcnt(0)
+\tglobal_store_dwordx2 v1, v[2:3], s[2:3] offset:16
+\ts_endpgm"""
+    k = CodeObject.read(build("waw", body, target="gfx950")).kernel()
+    out = np.array([10, 11, 12, 13, 0, 0], np.uint32)
+    k.launch(grid=1, block=64, args=[out])
+    assert list(out[4:]) == [12, 11]
+
+
+def test_a_second_load_of_a_vgpr_in_flight_is_refused_on_gfx1201():
+    # gfx12 has no in-order VGPR writes (LLVM waits there).
+    body = (
+        "\ts_load_b64 s[2:3], s[0:1], 0x0\n\tv_mov_b32 v1, 0\n\ts_wait_kmcnt 0\n"
+        "\tglobal_load_b32 v2, v1, s[2:3]\n\tglobal_load_b32 v2, v1, s[2:3] offset:4\n"
+        "\ts_wait_loadcnt 0\n\ts_endpgm"
+    )
+    k = CodeObject.read(build("waw", body)).kernel()
+    from thin.emu import RegisterInFlight
+
+    with pytest.raises(RegisterInFlight):
+        k.launch(grid=1, block=32, args=[np.zeros(4, np.uint32)])
