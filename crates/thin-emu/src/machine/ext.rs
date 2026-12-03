@@ -1022,7 +1022,14 @@ fn sdwa(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, base: &str) -> Result<bool, 
     let vopc = base.starts_with("v.cmp.");
     let unary = matches!(
         base,
-        "v.cvt.f32.f16" | "v.cvt.f16.f32" | "v.mov.b32" | "v.not.b32"
+        "v.cvt.f32.f16"
+            | "v.cvt.f16.f32"
+            | "v.mov.b32"
+            | "v.not.b32"
+            | "v.cvt.i32.f32"
+            | "v.cvt.u32.f32"
+            | "v.cvt.f32.i32"
+            | "v.cvt.f32.u32"
     );
     let first = 1;
     let n_src = if unary { 1 } else { 2 };
@@ -1112,6 +1119,10 @@ fn sdwa(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, base: &str) -> Result<bool, 
             "v.not.b32" => !a,
             "v.cvt.f32.f16" => num::f32_of_f16(a),
             "v.cvt.f16.f32" => num::f16_of_f32(a),
+            "v.cvt.i32.f32" => num::i32_of_f32(a),
+            "v.cvt.u32.f32" => num::u32_of_f32(a),
+            "v.cvt.f32.i32" => (a as i32 as f32).to_bits(),
+            "v.cvt.f32.u32" => (a as f32).to_bits(),
             _ => return Ok(false),
         };
     }

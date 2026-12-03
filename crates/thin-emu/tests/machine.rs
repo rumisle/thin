@@ -832,6 +832,38 @@ fn sdwa_pk_f32_fp8_selects_a_word() {
 }
 
 #[test]
+fn sdwa_cvt_i32_f32_places_a_byte() {
+    use thin_emu::machine::program::read_program;
+    let t = thin_targets::names()
+        .iter()
+        .map(|n| thin_targets::get(n).unwrap())
+        .find(|t| t.hooks().fnuz_fp8())
+        .expect("a target with fnuz_fp8");
+    // truncates toward zero; byte 1 of the destination, the rest preserved
+    let asm = "\tv_cvt_i32_f32_sdwa v1, v0 dst_sel:BYTE_1 dst_unused:UNUSED_PRESERVE src0_sel:DWORD\n\ts_endpgm\n";
+    let prog = read_program(asm, t).expect(asm);
+    let mut m = Machine::new(prog, Facts::of(t), 64, 0, 0).unwrap();
+    let mut mem = Memory::default();
+    let mut tables = Tables::default();
+    let (mut ws, _) = m
+        .run_wg(
+            &mut mem,
+            &mut tables,
+            0,
+            (0, 0),
+            1,
+            0,
+            Some(&mut |w| {
+                w.v[0] = (-3.75f32).to_bits();
+                w.v[w.w] = 0x1122_3344;
+            }),
+        )
+        .unwrap();
+    let w = ws.remove(0);
+    assert_eq!(w.v[w.w], 0x1122_FD44); // -3 = 0xFD in byte 1
+}
+
+#[test]
 fn wave64_all_matrix_forms_execute_in_agpr_and_vgpr() {
     use thin_emu::machine::program::read_program;
     let w64_targets: Vec<_> = thin_targets::names()
