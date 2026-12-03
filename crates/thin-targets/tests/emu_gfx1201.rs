@@ -867,3 +867,105 @@ fn load_tr_b128_transposes_eight_lane_groups() {
         }
     }
 }
+
+/// Counts the float atomics it sees and tags each result with `mark`.
+struct Hook {
+    calls: std::rc::Rc<std::cell::Cell<usize>>,
+    mark: i64,
+}
+
+impl thin_emu::machine::AtomicHook for Hook {
+    fn atomic(
+        &mut self,
+        op: &str,
+        old: (&[u8], &[i64]),
+        src: (&[u8], &[i64]),
+        new: &[u8],
+    ) -> Option<Vec<i64>> {
+        assert_eq!(op, "add.f32");
+        let f = |b: &[u8]| f32::from_le_bytes(b.try_into().unwrap());
+        assert_eq!(f(old.0) + f(src.0), f(new));
+        assert_eq!((old.1.len(), src.1.len()), (4, 4));
+        self.calls.set(self.calls.get() + 1);
+        Some(vec![self.mark; 4])
+    }
+}
+
+#[test]
+fn the_atomic_hook_sees_every_float_add_and_its_tags_win() {
+    let t = thin_targets::get(thin_targets::default_name()).unwrap();
+    let body = "v_mov_b32 v1, 1.0\nglobal_atomic_add_f32 v9, v1, s[4:5]\n\
+                ds_store_b32 v9, v1\ns_wait_dscnt 0\nds_add_f32 v9, v1\ns_wait_dscnt 0\n\
+                s_wait_storecnt 0";
+    let text = format!("{HEAD}{body}\ns_endpgm\n");
+    let program = thin_emu::read_program(&text, t).unwrap();
+    let mut mem = Memory::default();
+    let x = mem.alloc("x", 128, true, 0, Meta::default()).unwrap();
+    let kb = mem
+        .alloc("kernarg", 8, false, 0, Default::default())
+        .unwrap();
+    let base = mem.bufs[x].base;
+    mem.bufs[kb].data[..8].copy_from_slice(&base.to_le_bytes());
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let mut machine = Machine::new(program, Facts::of(t), 64, 0, 256).unwrap();
+    machine.atomic_hook = Some(Box::new(Hook {
+        calls: calls.clone(),
+        mark: -77,
+    }));
+    let mut c = Cluster::new(
+        vec![machine],
+        vec![vec![mem.bufs[kb].base]],
+        (1, 1),
+        1,
+        Options::default(),
+    );
+    c.run(&mut mem, &mut thin_emu::Tables::default()).unwrap();
+    // 32 global lanes and 32 LDS lanes.
+    assert_eq!(calls.get(), 64);
+    assert!((0..128).all(|o| mem.bufs[x].tags.get(o) == -77));
+    assert_eq!(
+        f32::from_le_bytes(mem.bufs[x].data[..4].try_into().unwrap()),
+        1.0
+    );
+}
+
+#[test]
+fn lanes_storing_one_address_leave_the_highest_active_lanes_bytes_and_tags() {
+    // x (32 dwords, its own memory tags) is read lane-wise into v1, then
+    // lanes 0..23 store v1 to x[0]: lane 23's value and tags remain.
+    let t = thin_targets::get(thin_targets::default_name()).unwrap();
+    let body = "global_load_b32 v1, v9, s[4:5]\ns_wait_loadcnt 0\nv_mov_b32 v2, 0\n\
+                s_mov_b32 exec_lo, 0xffffff\nglobal_store_b32 v2, v1, s[4:5]\ns_wait_storecnt 0";
+    let text = format!("{HEAD}{body}\ns_endpgm\n");
+    let program = thin_emu::read_program(&text, t).unwrap();
+    let mut mem = Memory::default();
+    let x = mem.alloc("x", 128, true, 0, Meta::default()).unwrap();
+    for i in 0..32u32 {
+        mem.bufs[x].data[4 * i as usize..4 * i as usize + 4]
+            .copy_from_slice(&(100 + i).to_le_bytes());
+    }
+    let kb = mem
+        .alloc("kernarg", 8, false, 0, Default::default())
+        .unwrap();
+    let base = mem.bufs[x].base;
+    mem.bufs[kb].data[..8].copy_from_slice(&base.to_le_bytes());
+    let machine = Machine::new(program, Facts::of(t), 64, 0, 256).unwrap();
+    let mut c = Cluster::new(
+        vec![machine],
+        vec![vec![mem.bufs[kb].base]],
+        (1, 1),
+        1,
+        Options::default(),
+    );
+    c.run(&mut mem, &mut thin_emu::Tables::default()).unwrap();
+    assert_eq!(
+        u32::from_le_bytes(mem.bufs[x].data[..4].try_into().unwrap()),
+        123
+    );
+    for k in 0..4 {
+        assert_eq!(
+            mem.bufs[x].tags.get(k),
+            thin_emu::tags::mem_tag(x, 23 * 4 + k)
+        );
+    }
+}

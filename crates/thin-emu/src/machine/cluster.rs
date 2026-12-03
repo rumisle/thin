@@ -82,6 +82,9 @@ pub struct Options {
     pub hazard_window: usize,
     /// The instructions whose windows are kept (none: every one).
     pub hazard_watch: Option<Vec<usize>>,
+    /// Report same-address lanes of one store writing different values
+    /// (`same_address_store`, not fatal).
+    pub same_address_report: bool,
 }
 
 impl Default for Options {
@@ -105,6 +108,7 @@ impl Default for Options {
             vopd_run: false,
             hazard_window: 0,
             hazard_watch: None,
+            same_address_report: false,
         }
     }
 }
@@ -216,6 +220,7 @@ impl Cluster {
         let mut machines = machines;
         for m in &mut machines {
             m.hazard_window = options.hazard_window;
+            m.same_address_report = options.same_address_report;
             m.hazard_watch = options.hazard_watch.as_ref().map(|w| {
                 let mut on = vec![false; m.program.ins.len()];
                 for &pc in w {

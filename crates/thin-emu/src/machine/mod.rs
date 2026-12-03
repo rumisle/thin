@@ -32,7 +32,7 @@ pub mod trans32;
 pub mod wave;
 pub mod wmma;
 
-use crate::tags::{Checker, Tables};
+use crate::tags::{Checker, Tables, Tag};
 
 /// The value every register starts as: a bf16 NaN in both halves,
 /// an f32 NaN, an address far out of range.
@@ -100,6 +100,21 @@ pub struct WgState {
     pub barrier_marks: Vec<i64>,
 }
 
+/// A hook on the float atomic adds (global, buffer and LDS): called per
+/// lane with the memory's old bytes and tags, the source's, and the new
+/// bytes; tags it returns replace those the machine gives the new bytes.
+/// No cost when no hook is set.
+pub trait AtomicHook {
+    /// One lane's atomic `op` (`add.f32`, `pk.add.f16`, `pk.add.bf16`).
+    fn atomic(
+        &mut self,
+        op: &str,
+        old: (&[u8], &[Tag]),
+        src: (&[u8], &[Tag]),
+        new: &[u8],
+    ) -> Option<Vec<Tag>>;
+}
+
 /// What one instruction's semantics reach.
 pub struct Exec<'a> {
     /// The target facts.
@@ -132,4 +147,9 @@ pub struct Exec<'a> {
     pub pc: usize,
     /// The machine's clock.
     pub clock: &'a mut u64,
+    /// Report lanes of one store writing different values to one byte
+    /// (`same_address_store`, not fatal).
+    pub same_address: bool,
+    /// The float atomics' hook, if any.
+    pub atomic_hook: Option<&'a mut (dyn AtomicHook + 'static)>,
 }

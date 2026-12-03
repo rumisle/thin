@@ -138,11 +138,15 @@ class Run:
     """An illegal dual issue ran as if legal (``checks={"vopd": "run"}``)."""
 
 
-_CHECKS = {"vopd": ("refuse", "run"), "hazards": ("auto", "dynamic", "off")}
+_CHECKS = {
+    "vopd": ("refuse", "run"),
+    "hazards": ("auto", "dynamic", "off"),
+    "same_address": ("off", "report"),
+}
 
 
 def _checks(checks) -> dict:
-    """``checks`` with its defaults: ``vopd`` "refuse", ``hazards`` "auto"."""
+    """``checks`` with defaults: ``vopd`` "refuse", ``hazards`` "auto", ``same_address`` "off"."""
     out = {k: v[0] for k, v in _CHECKS.items()}
     for k, v in dict(checks or {}).items():
         if k not in _CHECKS or v not in _CHECKS[k]:
@@ -306,6 +310,12 @@ class LaunchSpec:
         static check could not rebuild the code (slower: a fixed cost per
         distinct window); ``"off"`` checks nothing.
         ``Run.reports["hazards_checked"]`` counts the instructions checked.
+
+        Lanes of one store writing the same bytes: each byte takes the highest
+        active lane's value (measured on gfx1201; provisional on gfx942 and
+        gfx950), its tags with it. ``{"same_address": "report"}`` adds a
+        ``same_address_store`` finding, not fatal, for each store instruction
+        whose lanes write different values to one byte.
         """
         from thin.emu.cluster import _options
 
@@ -334,6 +344,7 @@ class LaunchSpec:
                     vopd_run=checks["vopd"] == "run",
                     hazard_window=window,
                     hazard_watch=watch,
+                    same_address_report=checks["same_address"] == "report",
                     **sched,
                 ),
             )

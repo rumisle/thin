@@ -58,6 +58,7 @@ def _options(
     vopd_run=False,
     hazard_window=0,
     hazard_watch=None,
+    same_address_report=False,
 ):
     """The cluster's scheduling options, normalised for the native side."""
     carry = [_carry(c) for c in (lds_carry or [lds_seed] * bool(lds_seed))]
@@ -81,6 +82,7 @@ def _options(
             "vopd_run": vopd_run,
             "hazard_window": hazard_window,
             "hazard_watch": None if hazard_watch is None else [int(a) for a in hazard_watch],
+            "same_address_report": bool(same_address_report),
         }
     )
 
@@ -167,6 +169,7 @@ class Cluster:
             "vopd_run": False,
             "hazard_window": 0,
             "hazard_watch": None,
+            "same_address_report": False,
         }
         counts = (man["vgpr"], man.get("agpr", 0), man.get("lds", 0), man["wgsize"])
         launches = [_launches(k) for k in kernargs]

@@ -91,6 +91,10 @@ pub struct Machine {
     pub hazard_window: usize,
     /// The instructions whose windows are kept, by index (none: every one).
     pub hazard_watch: Option<Vec<bool>>,
+    /// Report same-address lanes of one store writing different values.
+    pub same_address_report: bool,
+    /// The float atomics' hook (none: no cost).
+    pub atomic_hook: Option<Box<dyn super::AtomicHook>>,
     /// The reports.
     pub reports: Reports,
     /// The clock the clock reads advance.
@@ -191,6 +195,8 @@ impl Machine {
             vopd_run: false,
             hazard_window: 0,
             hazard_watch: None,
+            same_address_report: false,
+            atomic_hook: None,
         })
     }
 
@@ -370,6 +376,8 @@ impl Machine {
                 serial: self.serial,
                 pc,
                 clock: &mut self.clock,
+                same_address: self.same_address_report,
+                atomic_hook: self.atomic_hook.as_deref_mut(),
             },
             &self.program,
         )

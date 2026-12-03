@@ -211,6 +211,7 @@ pub(super) struct HostOptions {
     vopd_run: bool,
     hazard_window: usize,
     pub(super) hazard_watch: Option<Vec<u64>>,
+    same_address_report: bool,
 }
 
 pub(super) fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
@@ -244,6 +245,7 @@ pub(super) fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
         hazard_window: o.hazard_window,
         // Addresses: the launch maps them to instructions.
         hazard_watch: None,
+        same_address_report: o.same_address_report,
     })
 }
 

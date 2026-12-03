@@ -697,6 +697,24 @@ every lane. `checks={"same_address": "report"}` adds a non-fatal
 `same_address_store` finding where lanes write different values. gfx942 and
 gfx950 use the same rule, provisional.
 
+*Implemented.* The stores apply lanes in ascending order, so each byte, and
+its tags, end as the highest active lane's; the flight model keeps the
+bytes' previous values, so a stale read is served the value before the
+store. DMA to LDS and scratch cannot collide within one instruction (an
+address per lane, private per lane). `ds_store_2addr` follows the same order
+(a lane's second address after its first), not measured.
+`launch(checks={"same_address": "report"})` adds one `same_address_store`
+finding per store instruction whose lanes write different values to a byte
+(site lanes: those lanes; detail: the buffer, or none for LDS, and the
+offset). Tests: `tests/test_emu_same_address.py`,
+`lanes_storing_one_address_leave_the_highest_active_lanes_bytes_and_tags`.
+
+The float atomic adds (global and buffer `add_f32`, packed f16 / bf16, LDS
+`add_f32`) call `thin_emu::machine::AtomicHook` when a machine has one
+(`Machine.atomic_hook`): per lane, the memory's old bytes and tags, the
+source's, and the new bytes; tags it returns replace the machine's. No cost
+without a hook.
+
 ## 12. Global-memory races
 
 Off by default (cost); `checks={"global_races": "base" | "hb"}`. Both share

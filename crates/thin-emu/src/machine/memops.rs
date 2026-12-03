@@ -213,6 +213,59 @@ impl Exec<'_> {
         (data, tags)
     }
 
+    /// A `same_address_store` finding (not fatal) for this store, once per
+    /// instruction: lanes `mask` write different values to the byte at
+    /// `offset` (of `buffer`, or LDS).
+    fn same_address_store(
+        &mut self,
+        w: &Wave,
+        ins: &Ins,
+        buffer: Option<String>,
+        offset: u64,
+        mask: u64,
+    ) {
+        let pc = self.pc;
+        let dup = self.reports.findings.iter().any(|f| {
+            f.kind == Kind::SameAddressStore && f.site.as_ref().is_some_and(|s| s.index == pc)
+        });
+        if dup {
+            return;
+        }
+        let place = buffer
+            .as_ref()
+            .map_or_else(|| "LDS".to_owned(), Clone::clone);
+        let lanes: Vec<String> = (0..64)
+            .filter(|l| mask >> l & 1 != 0)
+            .map(|l| l.to_string())
+            .collect();
+        self.reports.findings.push(crate::Finding {
+            kind: Kind::SameAddressStore,
+            site: Some(crate::Site {
+                index: pc,
+                offset: None,
+                text: ins.text.clone(),
+                line: (ins.line > 0).then_some(ins.line),
+                rank: self.rank,
+                workgroup: w.wgid,
+                wave: w.wid,
+                lanes: Some(mask),
+            }),
+            detail: crate::Detail {
+                address: None,
+                buffer,
+                offset: Some(offset),
+                bytes: None,
+                other: None,
+            },
+            message: format!(
+                "wave {} `{}`: lanes {} write different values to {place}[{offset}]; the highest active lane's is kept",
+                w.wid,
+                ins.text,
+                lanes.join(", ")
+            ),
+        });
+    }
+
     /// Records a global write before its bytes change.
     #[allow(clippy::too_many_arguments)]
     fn record_write(
@@ -243,6 +296,23 @@ impl Exec<'_> {
         };
         self.mem.flight.write(write)
     }
+}
+
+/// Lanes of one store writing different values to one byte: the first such
+/// byte and the lanes involved, from `(lane, offset, value)` in store order.
+fn same_address(writes: impl Iterator<Item = (usize, u64, u8)>) -> Option<(u64, u64)> {
+    let mut seen: std::collections::HashMap<u64, (usize, u8)> = std::collections::HashMap::new();
+    let (mut first, mut mask) = (None, 0u64);
+    for (l, o, v) in writes {
+        if let Some(&(pl, pv)) = seen.get(&o) {
+            if pl != l && pv != v {
+                first.get_or_insert(o);
+                mask |= 1 << pl | 1 << l;
+            }
+        }
+        seen.insert(o, (l, v));
+    }
+    first.map(|o| (o, mask))
 }
 
 /// The per-lane global addresses of a global op: (vaddr operand, saddr
@@ -1114,6 +1184,7 @@ fn store_from(
         let mut bytes = Vec::with_capacity(wn * n as usize);
         let mut btags = Vec::with_capacity(wn * n as usize);
         let mut ends = Vec::with_capacity(wn);
+        let mut run_lanes = Vec::with_capacity(wn);
         for l in 0..wn {
             let Some((bb, o)) = lanes[l] else { continue };
             if bb != b {
@@ -1128,7 +1199,20 @@ fn store_from(
                 bytes.push((srcs[d].v[l] >> (8 * byte)) as u8);
                 btags.push(srcs[d].tag(l)[byte]);
             }
+            run_lanes.push(l);
             ends.push(offs.len());
+        }
+        if e.same_address {
+            let mut start = 0;
+            let mut runs = Vec::with_capacity(offs.len());
+            for (&end, &l) in ends.iter().zip(&run_lanes) {
+                runs.extend((start..end).map(|k| (l, offs[k], bytes[k])));
+                start = end;
+            }
+            if let Some((o, mask)) = same_address(runs.into_iter()) {
+                let name = e.mem.bufs[b].name.clone();
+                e.same_address_store(w, ins, Some(name), o, mask);
+            }
         }
         let uncached = e.mem.bufs[b].uncached();
         let lvl = level(e, ins, false, uncached);
@@ -1342,6 +1426,7 @@ fn atomic(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, op: &str) -> Result<(), Emu
         );
     }
     let mut old = [0u32; MAX_W];
+    let mut hooked: Vec<(usize, u64, Vec<Tag>)> = Vec::new();
     for l in active(exec, wn) {
         let (b, o) = lanes[l].unwrap_or((0, 0));
         let buf = &mut e.mem.bufs[b];
@@ -1367,6 +1452,15 @@ fn atomic(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, op: &str) -> Result<(), Emu
                 "add.f32" => nan32(f32_of(cur) + f32_of(d), &[d, cur]),
                 _ => return Err(limit(format!("instruction not emulated: {}", ins.text))),
             };
+            if let (Some(h), "add.f32") = (e.atomic_hook.as_deref_mut(), op) {
+                let old_tags = buf.tags.slice(o as u64, 4);
+                let src = (&d.to_le_bytes()[..], &x.tag(l)[..]);
+                if let Some(t) =
+                    h.atomic(op, (&cur.to_le_bytes(), &old_tags), src, &new.to_le_bytes())
+                {
+                    hooked.push((b, o as u64, t));
+                }
+            }
             buf.data[o..o + 4].copy_from_slice(&new.to_le_bytes());
             old[l] = cur;
         }
@@ -1377,6 +1471,11 @@ fn atomic(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, op: &str) -> Result<(), Emu
             for k in 0..4 {
                 e.mem.bufs[b].tags.set(o + k, lane[k as usize]);
             }
+        }
+    }
+    for (b, o, t) in hooked {
+        for (k, tag) in t.into_iter().enumerate() {
+            e.mem.bufs[b].tags.set(o + k as u64, tag);
         }
     }
     w.progress += 1;
@@ -1466,6 +1565,15 @@ fn buffer_float_add(
             wave: w.wid,
         };
         let answer = e.checker.atomic(e.tables, &call).map_err(tag_error)?;
+        // The memory's tags before this atomic, for the hook.
+        let before: Vec<Vec<Tag>> = if e.atomic_hook.is_some() {
+            o.iter()
+                .map(|w| w.iter().map(|k| e.mem.bufs[b].tags.get(*k)).collect())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut hooked: Vec<(u64, Vec<Tag>)> = Vec::new();
         let tagged = t.iter().flatten().any(|v| *v < -1)
             || o.iter()
                 .flatten()
@@ -1563,9 +1671,27 @@ fn buffer_float_add(
                 };
                 new |= v << (16 * h);
             }
+            if let Some(h) = e.atomic_hook.as_deref_mut() {
+                let k = lane_ids.iter().position(|x| x == l).unwrap_or(0);
+                let op = match kind {
+                    FloatAdd::F32 => "add.f32",
+                    FloatAdd::PkF16 => "pk.add.f16",
+                    FloatAdd::PkBf16 => "pk.add.bf16",
+                };
+                let old = (&cur.to_le_bytes()[..], &before[k][..]);
+                let src = (&x.v[*l].to_le_bytes()[..], &x.tag(*l)[..]);
+                if let Some(t) = h.atomic(op, old, src, &new.to_le_bytes()) {
+                    hooked.push((off as u64, t));
+                }
+            }
             buf.data[off..off + 4].copy_from_slice(&new.to_le_bytes());
             buf.version += 1;
             old_vals[*l] = cur;
+        }
+        for (off, t) in hooked {
+            for (k, tag) in t.into_iter().enumerate() {
+                e.mem.bufs[b].tags.set(off + k as u64, tag);
+            }
         }
     }
     w.progress += 1;
@@ -2138,6 +2264,14 @@ pub fn ds(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bool
                 e.texts,
                 &ins.text,
             )?;
+            if e.same_address {
+                let per = 2 * n as usize;
+                let ls: Vec<usize> = active(exec, wn).collect();
+                let it = (0..bytes.len()).map(|k| (ls[k / per], u64::from(bytes[k]), vals[k]));
+                if let Some((o, mask)) = same_address(it) {
+                    e.same_address_store(w, ins, None, o, mask);
+                }
+            }
             for l in active(exec, wn) {
                 for (base_addr, srcs) in [(addrs0[l], &srcs0), (addrs1[l], &srcs1)] {
                     for k in 0..n as usize {
@@ -2205,6 +2339,14 @@ pub fn ds(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bool
                 e.texts,
                 &ins.text,
             )?;
+            if e.same_address {
+                let per = n as usize;
+                let ls: Vec<usize> = active(exec, wn).collect();
+                let it = (0..bytes.len()).map(|k| (ls[k / per], u64::from(bytes[k]), vals[k]));
+                if let Some((o, mask)) = same_address(it) {
+                    e.same_address_store(w, ins, None, o, mask);
+                }
+            }
             for l in active(exec, wn) {
                 for k in 0..n as usize {
                     let (j, b) = (addrs[l] as usize + k, k + from);
@@ -2292,9 +2434,25 @@ pub fn ds(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bool
                         }
                     }
                 };
+                let mut tags = [0 as Tag; 4];
+                if let (Some(h), ("add", "f32")) = (e.atomic_hook.as_deref_mut(), (*op, ty)) {
+                    let old_tags: Vec<Tag> = e.lds.tags[*addr..*addr + 4].to_vec();
+                    let src = (&v.to_le_bytes()[..], &x.tag(*l)[..]);
+                    let got = h.atomic(
+                        "add.f32",
+                        (&cur.to_le_bytes(), &old_tags),
+                        src,
+                        &new.to_le_bytes(),
+                    );
+                    if let Some(t) = got {
+                        for (k, tag) in t.into_iter().take(4).enumerate() {
+                            tags[k] = tag;
+                        }
+                    }
+                }
                 e.lds.data[*addr..*addr + 4].copy_from_slice(&new.to_le_bytes());
                 for k in 0..4 {
-                    e.lds.tags[*addr + k] = 0;
+                    e.lds.tags[*addr + k] = tags[k];
                     e.lds.epoch[*addr + k] = e.epoch;
                 }
                 old[*l] = cur;

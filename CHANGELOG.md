@@ -19,6 +19,13 @@ versioning; before 1.0 a breaking release raises the minor version.
   the default; `"dynamic"` also watches code the static check could not
   rebuild; `"off"`). Static-clean code costs nothing; `Run.reports` gains
   `hazards_checked`.
+- Emulator: lanes of one store writing the same bytes leave the highest
+  active lane's value and tags (as measured on gfx1201);
+  `launch(checks={"same_address": "report"})` adds a non-fatal
+  `same_address_store` finding where their values differ.
+  `thin_emu::machine::AtomicHook` (`Machine.atomic_hook`) sees every float
+  atomic add's old, source and new bytes and tags and may set the result's
+  tags.
 - Emulator, gfx942 / gfx950: a VMEM load (buffer, global, scratch) may
   write VGPRs an earlier one of its kind still has in flight; the writes
   land in issue order, as LLVM's `vmem-write-vgpr-in-order` assumes on GFX9
