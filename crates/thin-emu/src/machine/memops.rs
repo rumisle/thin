@@ -711,16 +711,30 @@ fn buffer_addrs(
     let d: Vec<u32> = (0..4)
         .map(|k| w.s.get(r + k).copied().unwrap_or(POISON))
         .collect();
-    // An index term (idxen) needs the descriptor's stride and its index
-    // range checks: not modelled.
-    if ins
+    // An index term (idxen): the index from VADDR, the offset (offen) from
+    // VADDR+1; linear addressing only (CDNA4 guide 9.1.5: stride * index +
+    // offset; a structured buffer's range check is index >= num_records).
+    let idxen = ins
         .field("idxen")
-        .is_some_and(|f| !matches!(f, crate::Field::Int(0)))
-    {
-        return Err(limit(format!("{}: idxen is not modelled", ins.text)));
+        .is_some_and(|f| !matches!(f, crate::Field::Int(0)));
+    let stride = u64::from(d[1] >> 16 & 0x3FFF);
+    if idxen {
+        let swizzle = d[1] >> 31 & 1 != 0;
+        let add_tid = d[3] >> 23 & 1 != 0;
+        if swizzle || add_tid || stride == 0 {
+            return Err(limit(format!(
+                "{}: idxen with a swizzled, add-tid or stride-0 descriptor is not modelled",
+                ins.text
+            )));
+        }
     }
     let offen = ins.field("offen").is_some();
-    let v = if offen { Some(w.vread(voff, 0)?) } else { None };
+    let index = if idxen { Some(w.vread(voff, 0)?) } else { None };
+    let v = if offen {
+        Some(w.vread(voff, u32::from(idxen))?)
+    } else {
+        None
+    };
     let any = w.exec != 0;
     if any {
         let poison_desc = d.contains(&POISON);
@@ -731,8 +745,9 @@ fn buffer_addrs(
         let poison_soff =
             matches!(soff.map(|o| &o.base), Some(Base::Reg(f, _, _)) if f == "s") && so == POISON;
         let poison_lane = v
-            .as_ref()
-            .is_some_and(|v| (0..w.w).any(|l| w.exec >> l & 1 != 0 && v.v[l] == POISON));
+            .iter()
+            .chain(index.iter())
+            .any(|v| (0..w.w).any(|l| w.exec >> l & 1 != 0 && v.v[l] == POISON));
         if poison_desc || poison_soff || poison_lane {
             let which = if poison_desc {
                 format!("its descriptor s[{r}:{}]", r + 3)
@@ -758,6 +773,16 @@ fn buffer_addrs(
     let mut out = [0u64; MAX_W];
     for (l, o) in out.iter_mut().enumerate().take(w.w) {
         *o = v.as_ref().map_or(0, |v| u64::from(v.v[l])) + fo + so;
+    }
+    if let Some(index) = index {
+        // In range by index: the byte check passes for any offset under the
+        // (unreachable) limit; a lane past num_records sits at the limit.
+        const ALL: u64 = 1 << 62;
+        for (l, o) in out.iter_mut().enumerate().take(w.w) {
+            let i = u64::from(index.v[l]);
+            *o = if i < num { *o + stride * i } else { ALL };
+        }
+        return Ok((base, ALL, out));
     }
     Ok((base, num, out))
 }
