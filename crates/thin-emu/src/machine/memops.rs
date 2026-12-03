@@ -2103,6 +2103,128 @@ pub fn smem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bo
                 }
             }
         }
+        // S_DCACHE_WB(_VOL): the scalar cache's dirty lines written back. The
+        // scalar stores below write memory at once (write-through), so
+        // nothing is left to do.
+        ["s", "dcache", "wb"] | ["s", "dcache", "wb", "vol"] => {}
+        // S_STORE (GFX9): SDATA's dwords to the address, at once.
+        ["s", "store", last] => {
+            let Some((n, _)) = width(last) else {
+                return Ok(false);
+            };
+            let a = addr(w)?;
+            let data: Vec<u8> = (0..n / 4)
+                .flat_map(|d| sdword(w, &ops[0], d).to_le_bytes())
+                .collect();
+            scalar_write(e, w, ins, a, &data, false)?;
+        }
+        // S_ATOMIC_<op>(_X2) (GFX9): a read-modify-write of one (or two)
+        // dwords; with GLC the old value returns to SDATA.
+        ["s", "atomic", op, rest @ ..] => {
+            let wide = rest.contains(&"x2") || op.ends_with("x2");
+            let op = op.trim_end_matches("x2");
+            let n: u64 = if wide { 8 } else { 4 };
+            let a = addr(w)?;
+            let Some((b, off)) = e.mem.resolve(a) else {
+                return Err(oob(format!("atomic on unmapped address {a:#x}")));
+            };
+            if off + n > e.mem.bufs[b].size() {
+                return Err(fault(format!(
+                    "{}: a scalar atomic past the end of {}",
+                    ins.text, e.mem.bufs[b].name
+                )));
+            }
+            let offs: Vec<u64> = (0..n).map(|k| off + k).collect();
+            let (old_b, _) = e.read_global(w, ins, b, &offs)?;
+            let get = |v: &[u8]| {
+                let mut x = [0u8; 8];
+                x[..v.len()].copy_from_slice(v);
+                u64::from_le_bytes(x)
+            };
+            let old = get(&old_b);
+            let src = sdword(w, &ops[0], 0) as u64
+                | if wide {
+                    (sdword(w, &ops[0], 1) as u64) << 32
+                } else {
+                    0
+                };
+            let mask = if wide { u64::MAX } else { 0xFFFF_FFFF };
+            let sx = |v: u64| {
+                if wide {
+                    v as i64
+                } else {
+                    v as u32 as i32 as i64
+                }
+            };
+            let new = match op {
+                "add" => old.wrapping_add(src),
+                "sub" => old.wrapping_sub(src),
+                "swap" => src,
+                "and" => old & src,
+                "or" => old | src,
+                "xor" => old ^ src,
+                "umin" => old.min(src),
+                "umax" => old.max(src),
+                "smin" => {
+                    if sx(old) <= sx(src) {
+                        old
+                    } else {
+                        src
+                    }
+                }
+                "smax" => {
+                    if sx(old) >= sx(src) {
+                        old
+                    } else {
+                        src
+                    }
+                }
+                // inc / dec wrap at the data value (the ISA's pseudocode)
+                "inc" => {
+                    if old >= src {
+                        0
+                    } else {
+                        old + 1
+                    }
+                }
+                "dec" => {
+                    if old == 0 || old > src {
+                        src
+                    } else {
+                        old - 1
+                    }
+                }
+                "cmpswap" => {
+                    // SDATA holds (src, cmp): two dwords, or two pairs for _X2
+                    let cmp = if wide {
+                        sdword(w, &ops[0], 2) as u64 | (sdword(w, &ops[0], 3) as u64) << 32
+                    } else {
+                        sdword(w, &ops[0], 1) as u64
+                    };
+                    if old == cmp {
+                        src
+                    } else {
+                        old
+                    }
+                }
+                _ => return Err(limit(format!("instruction not emulated: {}", ins.text))),
+            } & mask;
+            let bytes = new.to_le_bytes()[..n as usize].to_vec();
+            scalar_write(e, w, ins, a, &bytes, true)?;
+            if ins.field("glc").is_some() {
+                let Base::Reg(f, r, _) = &ops[0].base else {
+                    return Err(fault(format!("scalar data {}", ops[0].spelling())));
+                };
+                for d in 0..(n / 4) as u32 {
+                    let one = Operand {
+                        base: Base::Reg(f.clone(), r + d, 1),
+                        neg: false,
+                        abs: false,
+                    };
+                    w.swrite(&one, (old >> (32 * d)) & 0xFFFF_FFFF)?;
+                }
+            }
+        }
         ["s", "load", last] => {
             let Some((n, _)) = width(last) else {
                 return Ok(false);
@@ -2158,6 +2280,76 @@ pub fn smem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bo
         _ => return Ok(false),
     }
     Ok(true)
+}
+
+/// Dword `d` of a scalar operand (a register range).
+fn sdword(w: &Wave, o: &Operand, d: u32) -> u32 {
+    match &o.base {
+        Base::Reg(f, r, _) => w
+            .sread(&Operand {
+                base: Base::Reg(f.clone(), r + d, 1),
+                neg: false,
+                abs: false,
+            })
+            .unwrap_or(0) as u32,
+        _ => w.sread(o).unwrap_or(0) as u32,
+    }
+}
+
+/// A scalar store's or atomic's bytes written to global memory at once,
+/// untagged (scalar data carries no tags), through the race and flight
+/// models as a vector store's are.
+fn scalar_write(
+    e: &mut Exec<'_>,
+    w: &mut Wave,
+    ins: &Ins,
+    a: u64,
+    bytes: &[u8],
+    atomic: bool,
+) -> Result<(), EmuError> {
+    let n = bytes.len() as u64;
+    let Some((b, off)) = e.mem.resolve(a) else {
+        return Err(oob(format!("store to unmapped address {a:#x}")));
+    };
+    if off + n > e.mem.bufs[b].size() {
+        return Err(fault(format!(
+            "{}: a scalar store past the end of {}",
+            ins.text, e.mem.bufs[b].name
+        )));
+    }
+    e.check_ipc(ins, &[b], if atomic { None } else { Some(true) })?;
+    let offs: Vec<u64> = (0..n).map(|k| off + k).collect();
+    e.race(w, ins, b, &offs, true, atomic, (!atomic).then_some(bytes))?;
+    let uncached = e.mem.bufs[b].uncached();
+    let lvl = level(e, ins, false, uncached);
+    let site = e.site(w);
+    let size = e.mem.bufs[b].data.len();
+    let name = e.mem.bufs[b].name.clone();
+    if let (false, Some(s)) = (uncached, &mut e.mem.scope) {
+        if atomic {
+            s.atomic(b, size, &name, &offs, site, &ins.text)?;
+        } else {
+            s.store(b, size, &offs, lvl, site);
+        }
+    }
+    let _ = e.record_write(
+        w,
+        ins,
+        b,
+        offs.clone(),
+        atomic,
+        atomic || lvl >= Level::Agent,
+        false,
+    );
+    e.mem.count(b, off, n, if atomic { 2 } else { 1 }, e.rank);
+    let buf = &mut e.mem.bufs[b];
+    for (k, o) in offs.iter().enumerate() {
+        buf.data[*o as usize] = bytes[k];
+        buf.tags.set(*o, 0);
+    }
+    buf.version += 1;
+    w.progress += 1;
+    Ok(())
 }
 
 /// The source lane of lane `i` under a `ds_swizzle_b32` offset.

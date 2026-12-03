@@ -926,3 +926,39 @@ def test_gfx950_global_atomic_pk_add_bf16_and_f16():
     # f16 1.0 + 1.875 = 2.875 = 0x41c0; the old word comes back
     assert (b[:64] == 0x41C041C0).all()
     assert (b[64:] == 0x3C003C00).all()
+
+
+def test_gfx950_scalar_stores_and_atomics_write_memory():
+    # S_STORE_DWORD(X2) write SDATA at once; S_ATOMIC_<op> GLC return the old value (dec wraps
+    # at the data: old == 0 or old > data gives data); S_DCACHE_WB has nothing left to do.
+    body = """\
+\ts_load_dwordx2 s[2:3], s[0:1], 0x0
+\ts_waitcnt lgkmcnt(0)
+\ts_mov_b32 s4, 7
+\ts_mov_b32 s5, 9
+\ts_store_dwordx2 s[4:5], s[2:3], 0x0 glc
+\ts_mov_b32 s6, 5
+\ts_atomic_dec s6, s[2:3], 0x0 glc
+\ts_mov_b32 s7, 3
+\ts_atomic_dec s7, s[2:3], 0x4 glc
+\ts_mov_b32 s8, 2
+\ts_atomic_add s8, s[2:3], 0x8 glc
+\ts_mov_b32 s10, 10
+\ts_mov_b32 s11, 0
+\ts_atomic_cmpswap s[10:11], s[2:3], 0xc glc
+\ts_dcache_wb
+\ts_waitcnt lgkmcnt(0)
+\tv_mov_b32 v1, 0
+\tv_mov_b32 v2, s6
+\tv_mov_b32 v3, s7
+\tv_mov_b32 v4, s8
+\tv_mov_b32 v5, s10
+\tglobal_store_dwordx4 v1, v[2:5], s[2:3] offset:16
+\ts_endpgm"""
+    k = CodeObject.read(build("sst", body, target="gfx950")).kernel()
+    out = np.zeros(8, np.uint32)
+    out[2] = 40
+    k.launch(grid=1, block=64, args=[out])
+    # word 0: 7 then dec by 5 (7 > 5: 5); word 1: 9 then dec by 3 (9 > 3: 3); word 2: 40 + 2;
+    # word 3: 0 == cmp 0: swapped to 10; returns: 7, 9, 40, 0
+    assert out.tolist() == [5, 3, 42, 10, 7, 9, 40, 0]
