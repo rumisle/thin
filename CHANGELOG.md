@@ -5,6 +5,12 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator: a 32-bit literal on a 64-bit scalar operand is zero-extended, as the
+  ISA manual says for unsigned integers ("64-bit unsigned integer: zero extended
+  to 64 bits; 64-bit signed integer: sign extended"), and sign-extended only for
+  the signed ops (`s_ashr_i64`, `s_bfe_i64`'s source). It was sign-extended for
+  every op: `s_mov_b64 s[0:1], 0x80000000` (how compiled code writes the pair
+  (-0.0, +0.0)) gave s1 = 0xffffffff, a NaN, and everything downstream NaN.
 - Emulator, CDNA: `ds_wrxchg_rtn_b32` (the data written, the old word returned).
 - Emulator, CDNA: `s_bfm_b64` (((1 << S0[5:0]) - 1) << S1[5:0], e.g. into EXEC).
 - Emulator: GPR index mode found the operand roles only for unsuffixed

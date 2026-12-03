@@ -198,7 +198,12 @@ pub fn salu(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, EmuError> {
         }
         // CDNA4 S_BFE_U64 / S_BFE_I64: offset S1[5:0], width S1[22:16].
         "s.bfe.u64" | "s.bfe.i64" => {
-            let (x, y) = (r64(wv, 1)?, r32(wv, 2)?);
+            let x = if canon == "s.bfe.i64" {
+                wv.sread64_signed(&ops[1])?
+            } else {
+                r64(wv, 1)?
+            };
+            let y = r32(wv, 2)?;
             let (off, width) = (y & 63, (y >> 16) & 0x7F);
             let d = if canon == "s.bfe.u64" {
                 (x >> off) & mask64(width)
@@ -210,7 +215,7 @@ pub fn salu(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, EmuError> {
         }
         // CDNA4 S_ASHR_I64: D = S0.i64 >> S1[5:0]; SCC = D != 0.
         "s.ashr.i64" => {
-            let d = ((r64(wv, 1)? as i64) >> (r32(wv, 2)? & 63)) as u64;
+            let d = ((wv.sread64_signed(&ops[1])? as i64) >> (r32(wv, 2)? & 63)) as u64;
             wv.swrite64(&ops[0], d)?;
             wv.scc = d != 0;
         }

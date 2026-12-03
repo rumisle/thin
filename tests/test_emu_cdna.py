@@ -475,3 +475,18 @@ def test_ds_wrxchg_rtn_b32_swaps_and_returns_the_old_word():
     lane = np.arange(64)
     np.testing.assert_array_equal(got[0][0::2], lane + 100)
     np.testing.assert_array_equal(got[0][1::2], lane + 7)
+
+
+def test_a_32_bit_literal_on_a_64_bit_scalar_operand_is_zero_extended_unless_signed():
+    """CDNA 4 ISA §6.2.1.1: a literal for a 64-bit unsigned integer is zero-extended, for a
+    signed one sign-extended; an inline integer is its 64-bit value."""
+    text = (
+        "\ts_load_dwordx2 s[4:5], s[0:1], 0x0\n"
+        "\ts_mov_b64 s[6:7], 0x80000000\n\ts_mov_b64 s[8:9], -1\n"
+        "\ts_ashr_i64 s[10:11], 0x80000000, 4\n\ts_bfe_i64 s[12:13], 0x80000000, 0x200000\n"
+        "\tv_mov_b32_e32 v2, s7\n\tv_mov_b32_e32 v3, s9\n\tv_mov_b32_e32 v4, s11\n"
+        "\tv_mov_b32_e32 v5, s13\n\tv_lshlrev_b32_e32 v1, 4, v0\n\ts_waitcnt lgkmcnt(0)\n"
+        "\tglobal_store_dwordx4 v1, v[2:5], s[4:5]\n\ts_endpgm\n"
+    )
+    got, _ = _run(text, [np.zeros(256, np.uint32)])
+    assert [hex(v) for v in got[0][:4]] == ["0x0", "0xffffffff", "0xffffffff", "0xffffffff"]

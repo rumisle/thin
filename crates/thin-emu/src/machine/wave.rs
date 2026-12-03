@@ -460,9 +460,22 @@ impl Wave {
         })
     }
 
-    /// A scalar read of 64 bits.
+    /// A signed 64-bit scalar read: a 32-bit literal sign-extended.
+    pub fn sread64_signed(&self, o: &Operand) -> Result<u64, EmuError> {
+        match &o.base {
+            Base::Literal(v, _) => Ok(i64::from(*v as i32) as u64),
+            _ => self.sread64(o),
+        }
+    }
+
+    /// A scalar read of 64 bits. A 32-bit literal is zero-extended: "Literal
+    /// constants are 32-bits ... 64-bit unsigned integer: zero extended to 64
+    /// bits; 64-bit signed integer: sign extended to 64 bits" (CDNA 4 ISA
+    /// §6.2.1.1); the signed ops read by [`Wave::sread64_signed`]. (LLVM emits
+    /// `s_mov_b64 sN, lit` only for values whose high dword is zero.)
     pub fn sread64(&self, o: &Operand) -> Result<u64, EmuError> {
         match &o.base {
+            Base::Literal(v, text) if !is_inline_int(text) => Ok(u64::from(*v)),
             Base::Literal(v, _) => Ok(if *v >= 0x8000_0000 {
                 u64::from(*v) | 0xFFFF_FFFF_0000_0000
             } else {
@@ -850,4 +863,10 @@ fn past(file: &str, r: u32) -> EmuError {
         Some(Cause::Emulator),
         format!("register {file}{r} is past its file (internal)"),
     )
+}
+
+/// Whether a literal's text is an inline integer constant (-16..=64): its
+/// 64-bit value is the integer itself.
+fn is_inline_int(text: &str) -> bool {
+    text.parse::<i64>().is_ok_and(|k| (-16..=64).contains(&k))
 }
