@@ -208,7 +208,7 @@ def test_a_scoped_store_and_load_are_a_release_and_an_acquire():
                 "release": "\tglobal_store_b32 v1, v4, s[4:5] offset:8 scope:SCOPE_SE",
                 "poll": "\tglobal_load_b32 v3, v1, s[4:5] offset:8 scope:SCOPE_DEV",
             },
-            "no release after it was acquired",
+            "no release covering it was acquired",
         ),
     ],
     ids=["no_inv", "inv_too_narrow", "no_wait_before_release", "workgroup_scope_release"],
@@ -230,11 +230,11 @@ def test_hb_keeps_the_barrier_rule_within_a_workgroup():
     k.launch(block=64, args=[out], checks=HB)
     assert out[1] == 7
     k, out = two_waves()
-    with pytest.raises(EmuError, match="did not invalidate its cache after it"):
+    with pytest.raises(EmuError, match="did not see past its cache after it"):
         k.launch(block=64, args=[out], checks=HB)
 
 
-def cdna_flag(acquire):
+def cdna_flag(acquire, wb="\tbuffer_wbl2 sc1"):
     body = f"""\ts_load_dwordx2 s[4:5], s[0:1], 0x0
 \ts_waitcnt lgkmcnt(0)
 \ts_mov_b64 exec, 1
@@ -245,7 +245,7 @@ def cdna_flag(acquire):
 \ts_cmp_eq_u32 s2, 0
 \ts_cbranch_scc0 .Lpoll
 \tglobal_store_dword v1, v2, s[4:5]
-\tbuffer_wbl2 sc1
+{wb}
 \ts_waitcnt vmcnt(0)
 \tglobal_atomic_add v1, v4, s[4:5] offset:8
 \ts_branch .Lend

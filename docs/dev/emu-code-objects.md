@@ -757,23 +757,31 @@ Atomic-atomic pairs are never reported; equal-value writes pass by default
 and are reported in strict mode, as for LDS.
 
 *Implemented* (`thin_emu::machine::grace`, `launch(checks={"global_races":
-"base"})`). Each executed memory instruction of a wave is an access; a wait
-that retires it records the epoch it completed in; per byte a paged shadow
-keeps the last writer and the last reader. Ordered: different launches of a
-rank; within a workgroup, a barrier after the earlier access completed and,
-for a read after a write, the reader's invalidate after it (`s_dcache_inv`
-for a scalar load; `global_inv` of scope SE or wider for a vector load on a
-workgroup processor in WGP mode; nothing in CU mode or on gfx942 / gfx950,
-whose workgroups share one L1). The definite criterion is stronger than the
-text above and still sound: a conflict is definite when neither side is an
-atomic and the *earlier* side's wave issued no atomic or cache write-back /
-invalidate after its access, since any happens-before edge from it needs a
-release by that wave. `s_dcache_inv` decodes and runs on gfx1201 (it did not
-before). Limits: only the last reader is kept (a write may miss an older
-reader); a scalar load counts as complete at issue; strict equal-value
-reporting is not done yet. Checked without findings: the whole-kernel
-bundle's 60 cases and thin's gfx942 / gfx950 GEMMs (overhead within noise).
-Tests: `tests/test_emu_global_races.py`, `grace` unit tests.
+"base"})`; revised after review, see 12.3). Each executed memory instruction
+of a wave is an access; a wait that retires it records the barrier position
+(12.3) at which it completed (a scalar load: at a KM wait of 0; every
+counter at `s_wait_idle`). Per byte a paged shadow keeps the set of writes
+and the set of reads (one per wave) not known to be ordered before a later
+write; an exempted write (equal value, possibly atomic) keeps its
+predecessors. Ordered: sequential launches of a rank; within a workgroup a
+barrier after the earlier access's completion (its wave's signal) and
+before the later one (its wave's wait), and, for a read after a write, the
+reader's cache seen past after it (`s_dcache_inv` for a scalar load; in
+WGP mode `global_inv` of scope SE or wider, or the load itself of scope SE
+or wider; nothing in CU mode or on gfx942 / gfx950). Atomicity: an RMW is
+atomic; a plain load or store of at most 8 bytes a lane is *possibly
+atomic* (LLVM lowers atomic loads and stores to plain instructions), unless
+`checks={"plain_accesses": "data"}`. Two RMWs of one width never race within
+an agent (they execute in the L2's atomic units, RDNA4 1.2.3); a conflict
+whose sides could both be atomic at scopes covering both waves is
+`global_race_unverified`. Definite (fatal `global_race`): otherwise, when
+neither side is an RMW and no synchronising operation (an RMW, a cache
+write-back / invalidate, a possibly atomic store of agent scope or wider)
+followed the earlier access in its wave (within the workgroup) or in any
+wave of its workgroup (across workgroups: a barrier can hand it to another
+wave that releases). `s_dcache_inv` decodes and runs on gfx1201. Tests:
+`tests/test_emu_global_races.py`, `tests/test_emu_memory_model.py`, `grace`
+unit tests.
 
 ### 12.2 Scoped happens-before
 
@@ -817,57 +825,86 @@ part. The existing flight model (flag-first adversary) remains as a separate
 `stale_reads` mode and is folded into HB where they overlap.
 
 *Implemented* (`thin_emu::machine::grace`, `launch(checks={"global_races":
-"hb"})`), on top of 12.1's shadow. Each wave has a vector clock whose own
-component advances with every access, so an access is one (wave, clock).
+"hb"})`), revised after review (12.3). It checks an observed trace at the
+ISA level: completion (counter waits), cache write-back and invalidate, and
+the scopes the instructions name. It is a bug finder: a clean run shows
+that this trace, under the emulator's inputs, schedule and reads-from
+choices, has no race it can decide; it does not establish race freedom
+(DRF-SC above needs every access classified, which the ISA bits cannot do).
 
-- **Synchronisation accesses**: atomics, and loads and stores whose scope
-  bits are nonzero (gfx1201 `scope:` SE or wider; CDNA `sc0`/`sc1`). They
-  are outside the data set, never checked as data.
-- **Release**: a synchronisation write at workgroup scope or wider. Its
-  scope is the plain-access table's for loads and stores and the atomic
-  table's for atomics (agent or wider). It carries the wave's clock over its
-  accesses *retired so far* (a counter wait retired them), so it covers
-  exactly the accesses a release sequence's waits would. On the bytes it
-  writes, an atomic adds its release to those already there (a release
-  sequence: grid-barrier counters work); a plain store replaces them, and a
-  plain store that is not a release clears them.
-- **Acquire**: a synchronisation read (a scoped load or a returning atomic)
-  of bytes carrying releases whose scope and its own both cover the two
-  waves (workgroup: one workgroup; agent: one rank; system: all). The
-  releaser's clock is joined once the read retired (a wait) and, unless the
-  two waves share an L0 (one workgroup in CU mode, or on gfx942 / gfx950),
-  the acquirer then invalidated its vector cache at a scope covering both:
-  `global_inv` / `buffer_inv` of scope SE / `sc0` or wider within a
-  workgroup, agent (`scope:SCOPE_DEV`, `sc1`) within a rank, system across
-  ranks.
-- **Barriers** join the members' clocks over their retired accesses, so a
-  barrier and another wave's release carry a wave's data on. Within a
-  workgroup 12.1's barrier rule still decides first, including its
-  invalidate requirement for a read.
-- Launch boundaries order as in 12.1.
+- **Clocks.** Each wave of each launch has a vector clock; each access
+  advances the wave's own component. A component is a clock with *holes*:
+  a snapshot covers the wave's accesses up to it that had retired, so an
+  older load still out does not hide a retired store. A rank's later launch
+  starts from everything its earlier launches did.
+- **Synchronisation scope** of an access: on gfx12 the scope field (CU: the
+  workgroup in CU mode, the wave in WGP mode; SE: the workgroup; DEV: the
+  agent; SYS: the system), as LLVM's GFX12 scope table maps syncscopes; on
+  CDNA the rule's tables (an RMW: agent, `sc1` system).
+- **Release.** A store or RMW that could be atomic, at workgroup scope or
+  wider. It covers the wave's accesses retired before it and, where the
+  scope needs a cache write-back (gfx12: system, `global_wb scope:SCOPE_SYS`;
+  CDNA: agent `buffer_wbl2 sc1`, system `sc0 sc1`), only those a retired
+  write-back of that scope issued after them; without one it reaches only
+  the scope below. The release is recorded on each lane's chunk of bytes
+  (offset and width) with the write that wrote it; an RMW over the same
+  chunk continues its release sequence; any other write ends it.
+- **Acquire.** A synchronising read (a possibly atomic load, or an RMW,
+  returning or not) of a chunk all of whose bytes hold the write heading
+  releases, at the same width: each release whose scope and the read's
+  both cover the two waves joins once the read retired (its counter: an
+  RMW without return on the store counter) and, unless the waves share an
+  L0, a cache invalidate covering both followed (`global_inv` / `buffer_inv`
+  of the workgroup in WGP mode, the agent across workgroups, the system
+  across ranks). A scalar load ordered only by an acquire needs an
+  `s_dcache_inv` after it, else it is undecided.
+- **Barriers.** A barrier's clock is the join of its members' clocks at
+  their signals; each member joins it at its wait.
+- **Decisions.** An unordered conflict is a fatal `global_race` naming the
+  missing edge, except: both sides could be atomic at covering scopes
+  (undecided); within a workgroup both waves used LDS since (LDS-carried
+  synchronisation is not modelled; undecided). Two RMWs of one width never
+  race within an agent.
 
-An unordered conflict is a fatal `global_race` naming both instructions and
-the missing edge: the earlier wave made no release after the access; the
-later wave read a release but did not complete the acquire (wait,
-invalidate); a barrier without the reader's invalidate; or no release
-acquired at a covering scope.
+Not modelled (each is either undecided or a documented miss): LDS atomics
+as flags and fence sequences carried through LDS; a VMEM-to-LDS DMA's LDS
+destination in the global clocks; `global_wbinv` as one store-counted
+operation (its write-back and invalidate are taken at issue); CDNA thread
+group split mode; the flight model's stale reads as a reads-from source
+(an acquire reads the newest write); mixed-width atomics on one object
+(their conflicts are undecided, not exempt). Tests:
+`tests/test_emu_memory_model.py` (the review's litmus programs, each correct
+and broken), `tests/test_emu_global_races.py`, `grace` unit tests. Checked
+without definite findings: the bundle's 60 cases, thin's gfx942 / gfx950
+GEMMs (overhead about 10 %), and the test suite with the check forced on
+(two deliberately racy test kernels fail).
 
-Differences from the text above: `global_wb` is not required before a
-release (the release only requires the wave's earlier accesses retired;
-gfx1201 needs `global_wb` only for system scope); an access is classified by
-its scope bits, not by recognising whole fence sequences, and a fence alone
-(`global_inv` without a preceding acquire read) does nothing. Limits: only
-the last reader per byte is kept, as in 12.1; a workgroup-scope atomic load
-or store with scope bits zero counts as plain data; a scalar data read after
-an acquire is treated like a vector one (`s_dcache_inv` is not required);
-mixed atomic / plain conflicts are not reported. Checked without findings:
-the bundle's 60 cases, thin's gfx942 / gfx950 GEMMs, and the whole test
-suite with the check forced on (only two deliberately racy test kernels
-fail). Tests: `tests/test_emu_global_races.py` (flag protocols across
-workgroups on gfx1201 and gfx950, and the missing-edge cases: no
-invalidate, too narrow an invalidate, no wait before the release, a
-workgroup-scope release; a barrier then another wave's release), `grace`
-unit tests.
+### 12.3 Review of steps 8–11 and the split barrier
+
+A review of the race checks (scale-mission `fv-docs/REVIEW-EMU-RACES.md`)
+found, and this revision fixes: scope bits taken for atomicity and every
+scoped write for a release (now: possibly atomic, undecided; releases need
+completion and the scope's write-back); acquires not tied to the write
+read (now: the chunk's last write, same width); one reader and one writer
+per byte (now: sets); the split barrier completing at the waits (now: at
+the signals; positions below); base mode's definite verdict after a
+barrier relay (now: any wave of the workgroup's synchronisation counts);
+scalar loads complete at issue; snapshots truncated at the oldest pending
+access; launch order not transitive; `s_wait_idle` a no-op.
+
+Barrier positions: a wave's position is `2 e` between its wait of barrier
+`e - 1` and its signal of barrier `e`, `2 e + 1` between that signal and its
+wait (gfx1201's split barrier). An access (or its retirement) at an odd
+position is neither before nor after barrier `e`: `p` precedes `q` iff `q`
+rounded down to even minus `p` rounded up to even is at least 2
+(`machine::position`). A barrier generation completes when every live wave
+signalled it; a wait returns once its generation completed (a wave may run
+on past its signal and its wait while another has not reached its wait).
+A wait with no signal of its wave before it is a deadlock; a signal other
+than the workgroup barrier's (-1), or a second signal before the wait, is
+refused (`limit`); a workgroup of one wave has no barrier. The flight
+model's frontier and the barrier's clock are each wave's at its signal.
+Limit: the LDS check keeps one position's covered reads per byte.
 
 ## 13. Memory footprint
 
@@ -968,54 +1005,60 @@ over `launch`.
 
 *Implemented* (`thin.emu.hunt`, `thin.emu.hunting`). `hunt(kernel,
 make_args, shapes, schedules=, checks=, reference=)` launches a
-`LaunchSpec` once per (shape, schedule); `make_args(shape)` gives fresh
-arguments. Checks default to every one on (`CHECKS`: dynamic hazard check
-over all executed code where the static check cannot rebuild it, scoped
-happens-before, same-address report). Schedules (`SCHEDULES`): default,
-reverse, shuffled (seeded order), jittered, one resident workgroup,
-lockstep. Shapes: `Shape(name, grid, block, items, extra)`;
-`builtin_shapes(kernel, block, items)` gives the 1-D built-ins (base, one
-item, a partial wave, wave ± 1, block ± 1, a partial last workgroup, the
-largest given); `shapes_from_json` reads a launch file. A finding is keyed
-by (kind, instruction, other party), not by offset: one bug under another
-shape touches other bytes. With a `reference` kernel each run's arrays are
-compared with the reference's on the same arguments (a `mismatch` finding).
-Output: `Hunt.hits` (each: first finding, fatal, shapes, schedules, count)
-and `Hunt.jsonl()`.
+`LaunchSpec` once per (shape, schedule); `make_args(shape)` is called once
+per shape and its arrays copied for each run (and the reference's), so a
+random fill is the same everywhere. Checks default to every one on
+(`CHECKS`: dynamic hazard check over all executed code where the static
+check cannot rebuild it, scoped happens-before, same-address report).
+Schedules (`SCHEDULES`): default, reverse, shuffled (seeded order),
+jittered, one resident workgroup (a protocol that needs co-resident
+workgroups may stop progressing there: a property of that schedule, not
+necessarily a bug). Shapes: `Shape(name, grid, block, items, extra)`;
+`builtin_shapes(kernel, block, items)` gives 1-D masked tails of full
+workgroups (base, one item, a partial wave, wave ± 1, block ± 1, a partial
+last workgroup, the largest given); with `partial_blocks=True`, for a
+kernel that takes any block size, workgroups that are themselves partial
+(one work item, half a wave, a wave + 1); `shapes_from_json` reads a launch
+file. A finding is keyed by (kind, instruction, other party), not by
+offset; `Hit.runs` keeps every (shape, schedule, fatal) that hit it. With a
+`reference` kernel each run's arrays are compared byte for byte with the
+reference's (`mismatch`): order-dependent results (a float atomic sum)
+need a semantic oracle instead.
+
+What a hunt shows: the findings of the runs made, under the emulator's
+model, these inputs and these schedules. A clean hunt is not a proof that
+a kernel is race-free or correct elsewhere.
 
 Negative controls: `mutants(text)` yields one-change mutants of a `.s` (a
-barrier dropped, gfx1201's signal with its wait; a counter wait dropped or
-weakened by one; a `v_cmp` / `v_cmpx` bound shifted by one; a cache
+barrier dropped, gfx1201's signal with the next wait in the text; a
+counter wait (`s_wait_idle` too) dropped or weakened by one within its
+field; a `v_cmp` / `v_cmpx` comparison's strictness flipped; a cache
 write-back or invalidate dropped). `controls(text, build, make_args, shapes,
-...)` hunts each with the original as reference; a mutant is detected when
-a hit the original's hunt lacks appears. The tests kill every mutant of
-four kernels written here (a bounded vector add, an LDS exchange across a
-barrier, a release / acquire flag protocol). Over 11 LLVM-compiled kernels
-of the whole-kernel bundle (302 mutants, each kernel's case geometry and
-smaller sizes, three schedules, 140 s) 135 are detected. By reading the
-survivors, 159 are equivalent (they change nothing observable): waits
-between volatile private-memory accesses (130), barriers and waits of a
-tree reduction's single-wave stages, cache invalidates in kernels sharing
-data only through LDS, and comparisons on lanes whose results are never
-read. The other 8 need inputs the run did not have: bound shifts of a
-transpose reachable only at sizes off the tried ones, and a modulo's
-correction step reachable only by particular values. 135 of the 143
-non-equivalent mutants are detected (94 %).
+...)` hunts each with the original as reference; a mutant counts as
+detected when a hit appears that the original's hunt lacks, compared by
+instruction text (a deletion shifts indexes). They are text edits, not
+proven bugs: a dropped wait may be redundant, a flipped comparison may be
+unreachable or change the algorithm rather than a bound, the signal / wait
+pairing ignores control flow. A detection says the injected change was
+seen; an undetected mutant is unexplained until shown otherwise. The tests
+kill every mutant of four kernels written here (a bounded vector add, an
+LDS exchange across a barrier, a release / acquire flag protocol). Over 11
+LLVM-compiled kernels of the whole-kernel bundle (302 mutants, each
+kernel's case geometry and smaller sizes, three schedules) 135 were
+detected. Of the rest, by reading each with its context (not by a
+witness run): 130 waits between volatile private-memory accesses, the
+barriers and waits of a tree reduction's single-wave stages, cache
+invalidates in kernels sharing data only through LDS and comparisons on
+lanes whose results are never read look redundant in this code (159); 8
+need inputs the runs did not have (transpose bounds reachable only at
+other sizes, a modulo's correction step reachable only by particular
+values). These numbers describe these controls, not the checker's
+sensitivity in general.
 
-Found by the controls: the emulator treated gfx1201's `s_barrier_wait` as
-the whole barrier and `s_barrier_signal` as a no-op, so a dropped signal
-went unnoticed. A wait with no signal of the wave before it is now a
-`deadlock` (the hardware's barrier never completes), and the split barrier
-is modelled in the LDS and global race checks: their epochs are barrier
-*positions*, `2 e` between a wave's wait of barrier `e - 1` and its signal
-of barrier `e`, `2 e + 1` between that signal and its wait. An access (or
-its retirement by a wait) at an odd position is not before barrier `e` and
-not after it: `p` is ordered before `q` iff `q` rounded down to even minus
-`p` rounded up to even is at least 2 (`machine::position`). The flight
-model's barrier frontier and the happens-before barrier join take each
-wave's state at its signal. Limit: the LDS check keeps one epoch's covered
-reads per byte, so covers at two positions of one barrier keep only the
-later. Tests: `tests/test_emu_split_barrier.py`.
+The controls found that the emulator treated gfx1201's `s_barrier_wait` as
+the whole barrier and `s_barrier_signal` as a no-op: the split barrier is
+now modelled (12.3). Tests: `tests/test_emu_split_barrier.py`,
+`tests/test_emu_hunt.py`.
 
 ## 16. Plan
 

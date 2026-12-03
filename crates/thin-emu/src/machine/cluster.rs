@@ -89,6 +89,8 @@ pub struct Options {
     pub global_races: bool,
     /// With `global_races`: scoped happens-before (design 12.2).
     pub global_races_hb: bool,
+    /// With `global_races`: plain loads and stores are data, never atomic.
+    pub plain_data: bool,
 }
 
 impl Default for Options {
@@ -115,6 +117,7 @@ impl Default for Options {
             same_address_report: false,
             global_races: false,
             global_races_hb: false,
+            plain_data: false,
         }
     }
 }
@@ -407,7 +410,16 @@ impl Cluster {
                 .machines
                 .first()
                 .is_some_and(|m| !m.facts.has_a && !m.cu_mode);
-            let r = super::grace::Races::new(split);
+            // A release needs a cache write-back from the system scope on
+            // gfx12, from the agent scope on CDNA (its L2 per XCD).
+            let cdna = self.machines.first().is_some_and(|m| m.facts.has_a);
+            let wb_from = if cdna {
+                super::grace::Level::Agent
+            } else {
+                super::grace::Level::System
+            };
+            let mut r = super::grace::Races::new(split, wb_from);
+            r.plain_data = self.options.plain_data;
             mem.races = Some(if self.options.global_races_hb {
                 r.with_hb()
             } else {
@@ -532,13 +544,9 @@ impl Cluster {
                             ran = true;
                         }
                     }
-                    if result.is_ok() {
-                        let all = live.waves.iter().all(|w| w.done || w.at_barrier);
-                        let some = live.waves.iter().any(|w| w.at_barrier && !w.done);
-                        if all && some {
-                            result = m.release(&mut live.waves, &mut live.lds, &mut live.wg, mem);
-                            moved = true;
-                        }
+                    if result.is_ok() && Machine::barrier_complete(&live.waves, &live.wg) {
+                        result = m.release(&mut live.waves, &mut live.lds, &mut live.wg, mem);
+                        moved = true;
                     }
                     let finished = result.is_ok() && live.waves.iter().all(|w| w.done);
                     if finished {

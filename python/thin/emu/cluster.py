@@ -61,6 +61,7 @@ def _options(
     same_address_report=False,
     global_races=False,
     global_races_hb=False,
+    plain_data=False,
 ):
     """The cluster's scheduling options, normalised for the native side."""
     carry = [_carry(c) for c in (lds_carry or [lds_seed] * bool(lds_seed))]
@@ -87,6 +88,7 @@ def _options(
             "same_address_report": bool(same_address_report),
             "global_races": bool(global_races),
             "global_races_hb": bool(global_races_hb),
+            "plain_data": bool(plain_data),
         }
     )
 
@@ -176,6 +178,7 @@ class Cluster:
             "same_address_report": False,
             "global_races": False,
             "global_races_hb": False,
+            "plain_data": False,
         }
         counts = (man["vgpr"], man.get("agpr", 0), man.get("lds", 0), man["wgsize"])
         launches = [_launches(k) for k in kernargs]

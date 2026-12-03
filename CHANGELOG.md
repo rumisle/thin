@@ -19,12 +19,26 @@ versioning; before 1.0 a breaking release raises the minor version.
   the default; `"dynamic"` also watches code the static check could not
   rebuild; `"off"`). Static-clean code costs nothing; `Run.reports` gains
   `hazards_checked`.
+- Emulator: the global race checks revised. A plain load or store is only
+  *possibly* atomic (its scope bits do not say): a conflict of two possible
+  atomics at covering scopes is undecided, never exempt
+  (`checks={"plain_accesses": "data"}` treats plain accesses as data). A
+  release needs its wave's accesses retired and, where its scope needs one,
+  a retired cache write-back after them (gfx12: system; CDNA: agent and
+  system); an acquire reads the write heading the releases on the same
+  bytes at the same width. Per byte the shadow keeps every unordered reader
+  and writer. A gfx1201 barrier completes when every wave signalled it, and
+  its clock is taken at the signals. Base mode's definite verdict accounts
+  for a hand-off through another wave of the workgroup. Scalar loads
+  complete at a KM wait of 0; `s_wait_idle` waits for every counter; a
+  rank's sequential launches order transitively; two RMWs of one width never
+  race within an agent.
 - Emulator: a hunt driver, `thin.emu.hunt(kernel, make_args, shapes)`:
   launches over shapes and schedules with every check on, findings
   deduplicated by (kind, instruction, other party), results compared with
   a reference kernel; `thin.emu.hunting.mutants` / `controls` run one-change
-  mutants of a kernel's assembly as negative controls and report which
-  were detected.
+  mutants of a kernel's assembly as negative controls (text edits that
+  usually inject a bug) and report which were detected.
 - Emulator: on gfx1201 an `s_barrier_wait` with no `s_barrier_signal` of
   its wave before it is a deadlock (it was taken as a whole barrier).
 - Emulator: gfx1201's split barrier in the LDS and global race checks: an

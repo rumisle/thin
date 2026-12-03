@@ -1,8 +1,17 @@
 """The hunt driver (design 15) and its negative controls.
 
 A loaded kernel's launches over shapes and schedules with every check on,
-findings deduplicated; and mutants of a kernel's assembly whose detection
-rate says what the driver can find.
+findings deduplicated; and mutants of a kernel's assembly.
+
+What a hunt shows: the findings of the runs it made, under the emulator's
+model, these inputs and these schedules. A clean hunt is not a proof that
+the kernel is race-free or correct on other inputs, schedules or hardware.
+The mutants are negative controls: text edits that usually inject a bug
+(not always: a dropped wait may be redundant, a changed comparison may be
+unreachable or change the algorithm rather than a bound, a barrier's
+signal and wait are paired textually, not through control flow); an
+undetected mutant is unexplained until its effect is shown, not
+equivalent by default.
 
 ``hunt(kernel, make_args, shapes, schedules=..., checks=...)`` launches
 ``kernel`` (a ``thin.emu.codeobject.LaunchSpec``) once per (shape, schedule)
@@ -41,7 +50,6 @@ SCHEDULES = {
     "shuffled": {"order": 7},
     "jittered": {"jitter": 11, "wave_jitter": 13},
     "one_resident": {"resident": 1},
-    "lockstep": {"lockstep": True},
 }
 
 #: Non-fatal findings that describe the launch, not the kernel.
@@ -63,13 +71,16 @@ class Shape:
     extra: dict = field(default_factory=dict, hash=False, compare=False)
 
 
-def builtin_shapes(kernel, block, items, largest=None) -> list[Shape]:
+def builtin_shapes(kernel, block, items, largest=None, partial_blocks=False) -> list[Shape]:
     """The built-in shapes of a 1-D kernel.
 
     The base problem of ``items`` work items in workgroups of ``block``, one
     work item, a partial wave, a wave ± 1, a block ± 1, a partial last
     workgroup and, given ``largest`` items, the largest problem. The grid
-    covers the items.
+    covers the items in workgroups of ``block``: these are masked tails of
+    full workgroups. ``partial_blocks`` adds workgroups that are themselves
+    partial (``block:`` shapes: one work item, half a wave, a wave + 1),
+    for kernels that take any block size.
     """
     wave = kernel.resources["wave"]
     sizes = {
@@ -90,6 +101,13 @@ def builtin_shapes(kernel, block, items, largest=None) -> list[Shape]:
             continue
         seen.add(n)
         out.append(Shape(name, (-(-n // block),), (block,), n))
+    if partial_blocks and not kernel.resources.get("reqd_workgroup_size"):
+        for name, b in (
+            ("block:1", 1),
+            ("block:half_wave", max(1, wave // 2)),
+            ("block:wave+1", wave + 1),
+        ):
+            out.append(Shape(name, (1,), (b,), b))
     return out
 
 
@@ -113,13 +131,17 @@ def shapes_from_json(path) -> list[Shape]:
 
 @dataclass
 class Hit:
-    """One deduplicated finding: its first occurrence, where it occurred."""
+    """One deduplicated finding: its first occurrence, where it occurred.
+
+    ``runs``: each (shape, schedule, fatal) that hit it.
+    """
 
     finding: Finding
     fatal: bool
     shapes: list = field(default_factory=list)
     schedules: list = field(default_factory=list)
     count: int = 0
+    runs: list = field(default_factory=list)
 
     def record(self) -> dict:
         """As a JSON-able dict."""
@@ -133,6 +155,7 @@ class Hit:
             "shapes": self.shapes,
             "schedules": self.schedules,
             "count": self.count,
+            "runs": self.runs,
         }
 
 
@@ -160,6 +183,27 @@ class Hunt:
 def _key(f: Finding) -> tuple:
     site = None if f.site is None else f.site.index
     return (f.kind, site, f.detail.other, f.message if site is None else None)
+
+
+def _stable_key(f: Finding) -> tuple:
+    """A finding's key across programs whose instructions shift (mutants).
+
+    The kind, the instruction's text, the other party's instruction text.
+    """
+    other = f.detail.other or ""
+    other = other.split("`")[1] if other.count("`") >= 2 else other
+    if f.site is None:
+        return (f.kind, None, other, f.message)
+    return (f.kind, f.site.text, other, None)
+
+
+def _copy(args):
+    """Fresh arguments equal to `args` (arrays copied)."""
+    if isinstance(args, dict):
+        return {
+            k: np.array(v, copy=True) if isinstance(v, np.ndarray) else v for k, v in args.items()
+        }
+    return [np.array(v, copy=True) if isinstance(v, np.ndarray) else v for v in args]
 
 
 def _arrays(args) -> list:
@@ -210,15 +254,19 @@ def hunt(
     def add(f: Finding, fatal: bool, shape: Shape, sched: str):
         h = hits.setdefault(_key(f), Hit(f, fatal))
         h.count += 1
+        h.runs.append((shape.name, sched, fatal))
         if shape.name not in h.shapes:
             h.shapes.append(shape.name)
         if sched not in h.schedules:
             h.schedules.append(sched)
 
     for shape in shapes:
+        # One set of arguments a shape, copied for each run: a random fill
+        # is the same in every run and in the reference's.
+        frozen = make_args(shape)
         want = None
         if reference is not None:
-            args = make_args(shape)
+            args = _copy(frozen)
             reference.launch(
                 grid=shape.grid,
                 block=shape.block,
@@ -228,7 +276,7 @@ def hunt(
             )
             want = _arrays(args)
         for name, knobs in schedules.items():
-            args = make_args(shape)
+            args = _copy(frozen)
             runs += 1
             try:
                 r = kernel.launch(
@@ -255,8 +303,21 @@ def hunt(
 
 
 _WAIT = re.compile(
-    r"^\s*(s_waitcnt\b|s_wait_(loadcnt|storecnt|dscnt|kmcnt|samplecnt|bvhcnt|expcnt|loadcnt_dscnt|storecnt_dscnt)\b)"
+    r"^\s*(s_waitcnt\b|s_wait_idle\b|"
+    r"s_wait_(loadcnt|storecnt|dscnt|kmcnt|samplecnt|bvhcnt|expcnt|loadcnt_dscnt|storecnt_dscnt)\b)"
 )
+# The largest count each wait field encodes.
+_CAP = {
+    "vmcnt": 63,
+    "lgkmcnt": 15,
+    "expcnt": 7,
+    "loadcnt": 63,
+    "storecnt": 63,
+    "dscnt": 63,
+    "kmcnt": 31,
+    "samplecnt": 63,
+    "bvhcnt": 7,
+}
 _CMP = re.compile(r"\b(v_cmpx?_)(gt|lt|ge|le)(_[iu](32|64))")
 _MAINT = re.compile(
     r"^\s*(global_inv|global_wb|global_wbinv|buffer_inv|buffer_wbl2|buffer_wbinvl1\w*|s_dcache_inv)\b"
@@ -273,12 +334,15 @@ def _weaken(line: str) -> str | None:
     code = _code(line)
     if "s_waitcnt" in code:
         m = re.search(r"(vmcnt|lgkmcnt|expcnt)\((\d+)\)", code)
-        if not m:
+        if not m or int(m.group(2)) + 1 > _CAP[m.group(1)]:
             return None
         return line.replace(m.group(0), f"{m.group(1)}({int(m.group(2)) + 1})", 1)
     m = re.search(r"(s_wait_\w+\s+)(0x[0-9a-fA-F]+|\d+)\b", code)
     if not m or "cnt_" in m.group(1):
         # A combined wait packs two counts: not weakened.
+        return None
+    field = m.group(1).strip()[len("s_wait_") :]
+    if int(m.group(2), 0) + 1 > _CAP.get(field, 0):
         return None
     return line.replace(m.group(0), f"{m.group(1)}{int(m.group(2), 0) + 1}", 1)
 
@@ -345,7 +409,8 @@ def controls(
     """
     original = build(text)
     base = hunt(original, make_args, shapes, schedules, checks, **kw)
-    known = {_key(h.finding) for h in base.hits}
+    # Keyed by instruction text: a mutant's deletions shift the indexes.
+    known = {_stable_key(h.finding) for h in base.hits}
     out = []
     for name, mutated in mutants(text):
         if lines is not None and int(name.split("@")[1]) not in lines:
@@ -356,7 +421,7 @@ def controls(
             out.append(Control(name, False, False))
             continue
         h = hunt(k, make_args, shapes, schedules, checks, reference=original, **kw)
-        new = [x for x in h.hits if _key(x.finding) not in known]
+        new = [x for x in h.hits if _stable_key(x.finding) not in known]
         out.append(Control(name, True, bool(new), sorted({x.finding.kind for x in new})))
     return out
 

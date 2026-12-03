@@ -365,7 +365,7 @@ impl Machine {
         lds: &'a mut Lds,
         wg: &'a mut WgState,
         pc: usize,
-        signaled: bool,
+        position: i64,
     ) -> (Exec<'a>, &'a Program) {
         self.serial += 1;
         (
@@ -376,7 +376,7 @@ impl Machine {
                 sum_mode: self.sum_records,
                 mem,
                 lds,
-                epoch: super::position::of(wg.epoch, signaled),
+                epoch: position,
                 rank: self.rank,
                 reports: &mut self.reports,
                 texts: &self.texts,
@@ -520,18 +520,30 @@ impl Machine {
         }
         match self.classes[pc] {
             Class::Barrier => {
-                // A split barrier completes once every wave signalled it: a
-                // wait with no signal before it never returns.
-                // (The abstract `barrier` of target-neutral programs is whole.)
+                // A split barrier (gfx1201): its generation completes once
+                // every live wave signalled it; a wait returns once its
+                // generation completed. A wait with no signal before it
+                // never returns. A workgroup of one wave: no barrier. (The
+                // abstract `barrier` of target-neutral programs is whole.)
                 let split = self.texts[pc].starts_with("s_barrier_wait");
-                if split && !std::mem::take(&mut w.signaled) {
-                    return Err(EmuError::new(
-                        Some(Cause::Deadlock),
-                        format!(
-                            "wave {} at {pc} `{}`: no s_barrier_signal of this wave before it, so the barrier never completes",
-                            w.wid, self.texts[pc]
-                        ),
-                    ));
+                if split {
+                    if wg.barrier_marks.len() <= 1 {
+                        w.signaled = false;
+                        return Ok(Yield::Go);
+                    }
+                    if !w.signaled {
+                        return Err(EmuError::new(
+                            Some(Cause::Deadlock),
+                            format!(
+                                "wave {} at {pc} `{}`: no s_barrier_signal of this wave before it, so the barrier never completes",
+                                w.wid, self.texts[pc]
+                            ),
+                        ));
+                    }
+                    if wg.epoch > w.signal_gen {
+                        Self::pass_barrier(w, mem, (self.rank, wg.serial, w.wid));
+                        return Ok(Yield::Go);
+                    }
                 }
                 w.at_barrier = true;
                 w.at_fence = self.program.ins[pc].comment.starts_with("LDS_FENCE")
@@ -542,13 +554,32 @@ impl Machine {
                 self.wave_end(w, mem, lds, wg);
                 return Ok(Yield::Done);
             }
+            Class::Signal if wg.barrier_marks.len() <= 1 => {}
             Class::Signal => {
+                let t = self.texts[pc].trim_end();
+                if !t.ends_with(" -1") {
+                    return Err(limit(format!(
+                        "`{t}`: only the workgroup barrier (-1) is modelled"
+                    )));
+                }
+                if w.signaled {
+                    return Err(limit(format!(
+                        "wave {} `{t}`: a second signal before its wait is not modelled",
+                        w.wid
+                    )));
+                }
                 w.signaled = true;
+                w.signal_gen = wg.epoch;
                 // The frontier and the happens-before clock the barrier
                 // passes on are this wave's at its signal.
                 w.signal_mark = Some(w.mark);
                 if let Some(r) = mem.races.as_mut().filter(|r| r.hb) {
-                    let pending: Vec<u32> = w.vm_ops.iter().map(|o| o.access).collect();
+                    let pending: Vec<u32> = w
+                        .vm_ops
+                        .iter()
+                        .map(|o| o.access)
+                        .chain(w.smem_accesses.iter().copied())
+                        .collect();
                     r.signal((self.rank, wg.serial, w.wid), &pending);
                 }
             }
@@ -573,7 +604,14 @@ impl Machine {
                 (super::pending::before(w, dest), c, seq, unordered, ordered)
             })
         };
-        let (mut e, program) = self.exec(mem, tables, lds, wg, pc, w.signaled);
+        let (mut e, program) = self.exec(
+            mem,
+            tables,
+            lds,
+            wg,
+            pc,
+            super::position::of(w.passed, w.signaled),
+        );
         let ins = &program.ins[pc];
         let taken = match semantics(&mut e, w, ins, &program.labels, program.pc_layout.as_ref()) {
             Ok(t) => t,
@@ -662,7 +700,7 @@ impl Machine {
     }
 
     /// A wave's end.
-    pub fn wave_end(&mut self, w: &mut Wave, mem: &mut Memory, lds: &mut Lds, wg: &WgState) {
+    pub fn wave_end(&mut self, w: &mut Wave, mem: &mut Memory, lds: &mut Lds, _wg: &WgState) {
         if w.done {
             return;
         }
@@ -671,7 +709,7 @@ impl Machine {
         super::pending::retire_all(w); // Every pending write lands.
         self.reports.stats.wave_ins_max = self.reports.stats.wave_ins_max.max(w.nins);
         if w.wid < lds.waves.len() {
-            lds.wave_end(w.wid, super::position::of(wg.epoch, w.signaled));
+            lds.wave_end(w.wid, super::position::of(w.passed, w.signaled));
         }
         let pending: Vec<usize> = w
             .vm_ops
@@ -716,13 +754,19 @@ impl Machine {
         wg: &mut WgState,
         mem: &mut Memory,
     ) -> Result<(), EmuError> {
-        // Happens-before: a barrier joins the members' completed accesses.
+        // Happens-before: a barrier joins the members' completed accesses
+        // (at their signals), each at its wait.
         if let Some(r) = mem.races.as_mut().filter(|r| r.hb) {
             let members: Vec<_> = waves
                 .iter()
                 .filter(|w| !w.done)
                 .map(|w| {
-                    let pending = w.vm_ops.iter().map(|o| o.access).collect();
+                    let pending = w
+                        .vm_ops
+                        .iter()
+                        .map(|o| o.access)
+                        .chain(w.smem_accesses.iter().copied())
+                        .collect();
                     ((self.rank, wg.serial, w.wid), pending)
                 })
                 .collect();
@@ -738,8 +782,11 @@ impl Machine {
             lds.fence(wg.epoch + 1, &waiting, &self.texts)?;
         }
         for w in waves.iter_mut() {
-            w.at_barrier = false;
-            w.at_fence = false;
+            if w.at_barrier {
+                w.at_barrier = false;
+                w.at_fence = false;
+                Self::pass_barrier(w, mem, (self.rank, wg.serial, w.wid));
+            }
         }
         wg.epoch += 1;
         wg.barrier_marks = waves
@@ -747,6 +794,24 @@ impl Machine {
             .map(|w| w.signal_mark.take().unwrap_or(w.mark))
             .collect();
         self.check_uniform(waves)
+    }
+
+    /// A wave passes a barrier's wait.
+    fn pass_barrier(w: &mut Wave, mem: &mut Memory, key: (usize, usize, usize)) {
+        w.signaled = false;
+        w.passed += 1;
+        if let Some(r) = mem.races.as_mut() {
+            r.pass(key);
+        }
+    }
+
+    /// Whether a workgroup's barrier generation is complete: every live
+    /// wave arrived (signalled it, or waits at a whole barrier) and one
+    /// is live.
+    pub fn barrier_complete(waves: &[Wave], wg: &WgState) -> bool {
+        let here =
+            |w: &Wave| (w.signaled && w.signal_gen == wg.epoch) || (w.at_barrier && !w.signaled);
+        waves.iter().all(|w| w.done || here(w)) && waves.iter().any(|w| !w.done && here(w))
     }
 
     /// The uniform claims' check: the k-th record of every wave
@@ -859,7 +924,7 @@ impl Machine {
             if ws.iter().all(|w| w.done) {
                 break;
             }
-            if ws.iter().all(|w| w.done || w.at_barrier) {
+            if Self::barrier_complete(&ws, &wg) {
                 self.release(&mut ws, &mut lds, &mut wg, mem)?;
                 continue;
             }
@@ -1077,6 +1142,9 @@ fn semantics_of(
             for &r in roles {
                 if r == role::SMEM {
                     super::pending::retire(w, r, n, 0);
+                    if n == 0 {
+                        retire_smem(e, w);
+                    }
                 } else {
                     wait(e, w, r, n);
                     let issued = w.seq[r];
@@ -1112,8 +1180,18 @@ fn semantics_of(
         c if e.facts.no_ops.iter().any(|n| n == c) => return Ok(None),
         // s_clause groups the memory instructions after it for issue: no
         // effect on what they do.
-        "v.nop" | "s.nop" | "s.sleep" | "s.setprio" | "s.wait.idle" | "s.wait.expcnt"
-        | "s.clause" => {
+        // S_WAIT_IDLE: every counter at zero.
+        "s.wait.idle" => {
+            for r in [role::LOAD, e.facts.store_counter, role::DS] {
+                wait(e, w, r, 0);
+                let issued = w.seq[r];
+                super::pending::retire(w, r, 0, issued);
+            }
+            super::pending::retire(w, role::SMEM, 0, 0);
+            retire_smem(e, w);
+            return Ok(None);
+        }
+        "v.nop" | "s.nop" | "s.sleep" | "s.setprio" | "s.wait.expcnt" | "s.clause" => {
             return Ok(None);
         }
         // Waits on counters of ops the machine does not run (image samples,
@@ -1306,6 +1384,16 @@ fn semantics_of(
         return Err(limit(format!("instruction not emulated: {}", ins.text)));
     }
     Ok(None)
+}
+
+/// A KM wait of 0: the wave's scalar loads complete.
+fn retire_smem(e: &mut Exec<'_>, w: &mut Wave) {
+    let ids = std::mem::take(&mut w.smem_accesses);
+    if let Some(r) = &mut e.mem.races {
+        for id in ids {
+            r.done(id, e.epoch);
+        }
+    }
 }
 
 /// A wait with count n on a counter.

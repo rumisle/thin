@@ -145,6 +145,12 @@ pub struct Wave {
     pub at_fence: bool,
     /// It signalled a split barrier it has not waited on yet.
     pub signaled: bool,
+    /// The barriers it passed (its barrier position's epoch).
+    pub passed: i64,
+    /// The workgroup barrier generation it signalled.
+    pub signal_gen: i64,
+    /// Its scalar loads' race-shadow accesses not yet retired.
+    pub smem_accesses: Vec<u32>,
     /// Its `mark` at that signal.
     pub signal_mark: Option<i64>,
     /// Issue counts per counter (0: VMEM or load, 1: store, 2: DS).
@@ -244,6 +250,9 @@ impl Wave {
             at_barrier: false,
             at_fence: false,
             signaled: false,
+            passed: 0,
+            signal_gen: 0,
+            smem_accesses: Vec::new(),
             signal_mark: None,
             seq: [0; 3],
             vm_ops: Vec::new(),

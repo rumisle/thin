@@ -214,6 +214,7 @@ pub(super) struct HostOptions {
     same_address_report: bool,
     global_races: bool,
     global_races_hb: bool,
+    plain_data: bool,
 }
 
 pub(super) fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
@@ -250,6 +251,7 @@ pub(super) fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
         same_address_report: o.same_address_report,
         global_races: o.global_races,
         global_races_hb: o.global_races_hb,
+        plain_data: o.plain_data,
     })
 }
 

@@ -143,6 +143,7 @@ _CHECKS = {
     "hazards": ("auto", "dynamic", "off"),
     "same_address": ("off", "report"),
     "global_races": ("off", "base", "hb"),
+    "plain_accesses": ("ambiguous", "data"),
 }
 
 
@@ -365,6 +366,7 @@ class LaunchSpec:
                     same_address_report=checks["same_address"] == "report",
                     global_races=checks["global_races"] != "off",
                     global_races_hb=checks["global_races"] == "hb",
+                    plain_data=checks["plain_accesses"] == "data",
                     **sched,
                 ),
             )

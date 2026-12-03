@@ -70,8 +70,11 @@ def global_kernel(between):
 
 @pytest.mark.parametrize("mode", ["base", "hb"])
 def test_a_global_store_between_signal_and_wait_is_not_ordered(mode):
+    # CU mode: default-scope accesses could be workgroup atomics; declared
+    # data here.
+    checks = {"global_races": mode, "plain_accesses": "data"}
     out = np.zeros(4, np.uint32)
-    global_kernel(False).launch(block=64, args=[out], checks={"global_races": mode})
+    global_kernel(False).launch(block=64, args=[out], checks=checks)
     assert out[1] == 7
     with pytest.raises(EmuError, match="unordered"):
-        global_kernel(True).launch(block=64, args=[out], checks={"global_races": mode})
+        global_kernel(True).launch(block=64, args=[out], checks=checks)
