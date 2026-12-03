@@ -50,6 +50,7 @@ SCHEDULES = {
     "shuffled": {"order": 7},
     "jittered": {"jitter": 11, "wave_jitter": 13},
     "one_resident": {"resident": 1},
+    "fine_grained": {"quantum": 4},
 }
 
 #: Non-fatal findings that describe the launch, not the kernel.
@@ -198,17 +199,54 @@ def _stable_key(f: Finding) -> tuple:
 
 
 def _copy(args):
-    """Fresh arguments equal to `args` (arrays copied)."""
-    if isinstance(args, dict):
-        return {
-            k: np.array(v, copy=True) if isinstance(v, np.ndarray) else v for k, v in args.items()
-        }
-    return [np.array(v, copy=True) if isinstance(v, np.ndarray) else v for v in args]
+    """Fresh arguments equal to `args`, and the new buffers to release.
+
+    Arrays copied; a ``thin.emu.Buffer`` (alone or as ``(buffer, offset)``)
+    copied into a new buffer of its memory, once however many arguments
+    name it.
+    """
+    from thin.emu.memory import Buffer
+
+    fresh: dict = {}
+
+    def buf(b):
+        if id(b) not in fresh:
+            n = b.size
+            c = b.mem.alloc(f"{b.name}'", n)
+            step = 1 << 24
+            for o in range(0, n, step):
+                c.write(o, b.read(o, min(step, n - o)))
+            fresh[id(b)] = c
+        return fresh[id(b)]
+
+    def one(v):
+        if isinstance(v, np.ndarray):
+            return np.array(v, copy=True)
+        if isinstance(v, Buffer):
+            return buf(v)
+        if isinstance(v, tuple) and len(v) == 2 and isinstance(v[0], Buffer):
+            return (buf(v[0]), v[1])
+        return v
+
+    out = {k: one(v) for k, v in args.items()} if isinstance(args, dict) else [one(v) for v in args]
+    return out, list(fresh.values())
 
 
 def _arrays(args) -> list:
+    """The arrays (and buffers' bytes) of arguments, copied."""
+    from thin.emu.memory import Buffer
+
     vals = args.values() if isinstance(args, dict) else args
-    return [np.array(a, copy=True) for a in vals if isinstance(a, np.ndarray)]
+    out, seen = [], set()
+    for a in vals:
+        b = a[0] if isinstance(a, tuple) and len(a) == 2 and isinstance(a[0], Buffer) else a
+        if isinstance(b, Buffer):
+            if id(b) not in seen:
+                seen.add(id(b))
+                out.append(np.frombuffer(b.read(0, b.size), np.uint8).copy())
+        elif isinstance(a, np.ndarray):
+            out.append(np.array(a, copy=True))
+    return out
 
 
 def _mismatch(got: list, want: list) -> str | None:
@@ -266,7 +304,7 @@ def hunt(
         frozen = make_args(shape)
         want = None
         if reference is not None:
-            args = _copy(frozen)
+            args, fresh = _copy(frozen)
             reference.launch(
                 grid=shape.grid,
                 block=shape.block,
@@ -275,8 +313,10 @@ def hunt(
                 stall_rounds=stall_rounds,
             )
             want = _arrays(args)
+            for b in fresh:
+                b.mem.release(b)
         for name, knobs in schedules.items():
-            args = _copy(frozen)
+            args, fresh = _copy(frozen)
             runs += 1
             try:
                 r = kernel.launch(
@@ -291,6 +331,8 @@ def hunt(
             except EmuError as e:
                 f = e.finding or Finding(e.cause, None, Detail(), str(e))
                 add(f, True, shape, name)
+                for b in fresh:
+                    b.mem.release(b)
                 continue
             for f in r.findings:
                 if f.kind not in QUIET:
@@ -299,6 +341,8 @@ def hunt(
                 why = _mismatch(_arrays(args), want)
                 if why:
                     add(Finding("mismatch", None, Detail(), why), True, shape, name)
+            for b in fresh:
+                b.mem.release(b)
     return Hunt(list(hits.values()), runs)
 
 

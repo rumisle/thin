@@ -811,3 +811,19 @@ def test_loads_of_one_vgpr_under_disjoint_exec_land_only_their_lanes_on_gfx950()
     k.launch(grid=1, block=64, args=[out])
     lanes = np.arange(64)
     assert list(out[128:]) == list(np.where(lanes < 32, lanes, 64 + lanes))
+
+
+def test_a_buffer_of_the_code_objects_memory_passes_as_is_and_none_as_null():
+    co = CodeObject.read(build("vadd", VADD, args=VADD_ARGS, kernarg_size=28))
+    k = co.kernel()
+    flat = co.memory.alloc("flat", 3 * 4096)
+    a = np.arange(64, dtype=np.float32)
+    flat.write(0, a.view(np.uint8))
+    flat.write(4096, (2 * a).view(np.uint8))
+    k.launch(grid=1, block=64, args=[flat, (flat, 4096), (flat, 8192), 64])
+    got = np.frombuffer(flat.read(8192, 256), np.float32)
+    assert list(got) == list(3 * a)
+    from thin.emu import EmuError
+
+    with pytest.raises(EmuError, match="unmapped"):
+        k.launch(grid=1, block=64, args=[None, flat, flat, 64])

@@ -19,6 +19,11 @@ versioning; before 1.0 a breaking release raises the minor version.
   the default; `"dynamic"` also watches code the static check could not
   rebuild; `"off"`). Static-clean code costs nothing; `Run.reports` gains
   `hazards_checked`.
+- Emulator: a code object launch takes `None` for a null pointer and a
+  `thin.emu.Buffer` of the code object's memory (or `(buffer, offset)`) as
+  a pointer passed as is; the hunt driver copies such buffers for each run.
+  The hunt's schedules add a fine-grained one (four instructions a turn)
+  and drop lockstep.
 - Emulator: the global race checks revised. A plain load or store is only
   *possibly* atomic (its scope bits do not say): a conflict of two possible
   atomics at covering scopes is undecided, never exempt

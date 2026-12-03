@@ -425,10 +425,31 @@ def _by_value(symbol, a, v) -> bytes:
 
 
 def _place_buffers(symbol, mem, blob, buffers) -> list:
-    """Allocates the buffer arguments (views of one allocation share one buffer)."""
+    """Allocates the buffer arguments (views of one allocation share one buffer).
+
+    ``None`` passes a null pointer; a ``thin.emu.Buffer`` of the code object's
+    memory, or ``(buffer, byte offset)``, passes its address as is (no copy,
+    no write-back: the caller reads it).
+    """
+    from thin.emu.memory import Buffer
+
     groups: dict = {}
     order = []
     for a, v in buffers:
+        if v is None:
+            blob[a["offset"] : a["offset"] + 8] = bytes(8)
+            continue
+        pair = isinstance(v, tuple) and len(v) == 2 and isinstance(v[0], Buffer)
+        if isinstance(v, Buffer) or pair:
+            buf, off = (v, 0) if isinstance(v, Buffer) else (v[0], int(v[1]))
+            if buf.mem is not mem:
+                raise TypeError(f"{symbol}: argument {a['name']}: a buffer of another memory")
+            if not 0 <= off <= buf.size:
+                raise TypeError(
+                    f"{symbol}: argument {a['name']}: offset {off} outside its {buf.size} bytes"
+                )
+            blob[a["offset"] : a["offset"] + 8] = (buf.base + off).to_bytes(8, "little")
+            continue
         if isinstance(v, int) and not isinstance(v, bool):
             arr, back = np.zeros(v, np.uint8), None
         else:

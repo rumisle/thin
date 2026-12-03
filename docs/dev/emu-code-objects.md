@@ -583,10 +583,16 @@ scheduler emits must pass.
 llvm-mc 22 disassembles) agrees except where noted: SGPRs count by distinct
 register (one both halves read, and two cndmasks' VCC, count once); one VGPR
 both halves read on the SRC0 or SRC1 port is legal, as the guide's "or be
-the same VGPR and same sized operand" says, though llvm-mc 22's assembler
-refuses it: LLVM's code generator emits such a pair (an LLVM-compiled layernorm
-kernel in the whole-kernel bundle) and gfx1201 runs it to the emulator's
-outputs. A pair whose halves each read the other's destination is refused
+the same VGPR and same sized operand" says (its sub-bullets restate the
+bank rule without that exception). LLVM agrees from May 2026: its code
+generator allows it on GFX12 since `c510ee553e20` ("VOPD: AllowSameVGPR on
+GFX12", "the hardware allows this"; before, only gfx1250) and its
+assembler since `12e784083f9c`; llvm-mc 22.1 predates both and refuses it.
+LLVM's VOPD pairing (`df10cc9b0566`) treats such a pair as taking more than
+one cycle to issue and does not combine it with OPY overwriting an OPX
+source; thin's checker does not make that distinction (an open point). An
+LLVM 23 compiled layernorm kernel in the whole-kernel bundle has one and
+gives the emulator's outputs on gfx1201: consistent, not the basis. A pair whose halves each read the other's destination is refused
 at load as not modelled (no order runs it as two operations). The bundle's
 38 LLVM kernels load with no `encoding` finding. An illegal VOPD is a kernel bug, not an emulator
 limit: an `encoding` finding, non-fatal at load (a kernel whose illegal VOPD
@@ -1011,7 +1017,7 @@ random fill is the same everywhere. Checks default to every one on
 (`CHECKS`: dynamic hazard check over all executed code where the static
 check cannot rebuild it, scoped happens-before, same-address report).
 Schedules (`SCHEDULES`): default, reverse, shuffled (seeded order),
-jittered, one resident workgroup (a protocol that needs co-resident
+jittered, fine-grained (four instructions a turn), one resident workgroup (a protocol that needs co-resident
 workgroups may stop progressing there: a property of that schedule, not
 necessarily a bug). Shapes: `Shape(name, grid, block, items, extra)`;
 `builtin_shapes(kernel, block, items)` gives 1-D masked tails of full
