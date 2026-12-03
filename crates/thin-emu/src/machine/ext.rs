@@ -1108,6 +1108,7 @@ fn sdwa(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, base: &str) -> Result<bool, 
             "v.sub.u16" => a.wrapping_sub(b) & 0xFFFF,
             "v.lshlrev.b16" => (b << (a & 15)) & 0xFFFF,
             "v.lshrrev.b16" => (b & 0xFFFF) >> (a & 15),
+            "v.ashrrev.i16" => ((b as u16 as i16) >> (a & 15)) as u16 as u32,
             "v.cndmask.b32" => {
                 if vcc.unwrap_or(0) >> l & 1 != 0 {
                     b

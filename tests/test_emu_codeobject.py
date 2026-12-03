@@ -721,7 +721,9 @@ def test_gfx950_sdwa_forms_load_and_run():
             f"\tv_mul_lo_u16_sdwa v5, sext(v2), v3 {sel}",
             "\tv_cmp_ne_u32_sdwa vcc, v2, v3 src0_sel:BYTE_1 src1_sel:WORD_1",
             "\tv_cndmask_b32_e64 v6, 0, 1, vcc",
-            "\tv_mov_b32 v7, 0",
+            "\tv_mov_b32 v8, 2",
+            "\tv_ashrrev_i16_sdwa v7, v8, sext(v2) dst_sel:DWORD dst_unused:UNUSED_PAD"
+            " src0_sel:DWORD src1_sel:BYTE_3",
             "\tv_mov_b32 v1, 0",
             "\ts_waitcnt lgkmcnt(0)",
             "\tglobal_store_dwordx4 v1, v[4:7], s[2:3]",
@@ -738,6 +740,8 @@ def test_gfx950_sdwa_forms_load_and_run():
     assert hex(out[1]) == hex(0x0200)
     # byte 1 of v2 (0xff) != word 1 of v3 (0x0001).
     assert out[2] == 1
+    # sext(0x81) = -127 as i16, arithmetic shift right 2 = -32: the low half 0xffe0.
+    assert hex(out[3]) == "0xffe0"
 
 
 def test_a_launch_frees_its_copies_of_the_arguments():

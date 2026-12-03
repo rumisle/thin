@@ -5,6 +5,8 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator, CDNA: the SDWA form of `v_ashrrev_i16` (the selected, extended
+  source shifted as an i16; the low half of the result).
 - Emulator: an LDS load may write over the registers of an earlier LDS load
   of its wave still in flight, as VMEM loads already could on targets that
   write VGPRs in order: LDS ops of a wave return in issue order, so the later
