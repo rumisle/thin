@@ -44,8 +44,14 @@ pub enum Carry {
 /// The cluster's options.
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// Workgroups a rank holds at once, per rank (0: all).
+    /// Workgroups a rank holds at once, per rank (0: all); none given: as
+    /// many as the target's chip holds ([`Facts::resident`]).
+    ///
+    /// [`Facts::resident`]: super::facts::Facts::resident
     pub resident: Vec<usize>,
+    /// A cooperative launch: under the chip's residency, a grid past what
+    /// the chip holds at once is refused (as the runtime refuses it).
+    pub cooperative: bool,
     /// Instructions a wave runs per turn.
     pub quantum: u64,
     /// Dispatch order per rank.
@@ -115,6 +121,7 @@ impl Default for Options {
     fn default() -> Options {
         Options {
             resident: Vec::new(),
+            cooperative: false,
             quantum: 64,
             order: Vec::new(),
             skew: Vec::new(),
@@ -299,18 +306,23 @@ impl Cluster {
     }
 
     fn resident(&self, r: usize) -> usize {
-        let n = self
+        match self
             .options
             .resident
             .get(r)
             .or(self.options.resident.first())
-            .copied()
-            .unwrap_or(0);
-        if n == 0 {
-            usize::MAX
-        } else {
-            n
+        {
+            Some(0) => usize::MAX,
+            Some(&n) => n,
+            None => self.chip_resident(r).unwrap_or(usize::MAX),
         }
+    }
+
+    /// The workgroups rank `r`'s chip holds at once for its kernel.
+    fn chip_resident(&self, r: usize) -> Option<usize> {
+        let m = self.machines.get(r)?;
+        let (nv, na) = (u32::try_from(m.nv).ok()?, u32::try_from(m.na).ok()?);
+        m.facts.resident(self.waves, nv, na, m.lds_bytes as u64)
     }
 
     fn carry(&self, r: usize) -> &Carry {
@@ -450,6 +462,27 @@ impl Cluster {
 
     #[allow(clippy::too_many_lines)]
     fn run_ranks(&mut self, mem: &mut Memory, tables: &mut Tables) -> Result<(), EmuError> {
+        if self.options.cooperative && self.options.resident.is_empty() {
+            let wgs = self
+                .grid
+                .iter()
+                .map(|&g| u64::from(g.max(1)))
+                .product::<u64>();
+            for r in 0..self.machines.len() {
+                if let Some(n) = self.chip_resident(r) {
+                    if wgs > n as u64 {
+                        return Err(EmuError::new(
+                            Some(Cause::Fault),
+                            format!(
+                                "invalid launch: a cooperative launch of {wgs} workgroups; the \
+                                 chip holds {n} of this kernel's at once"
+                            ),
+                        )
+                        .with_kind(Kind::Launch));
+                    }
+                }
+            }
+        }
         if let Some(c) = &self.options.field {
             c.validate()
                 .map_err(|m| EmuError::new(Some(Cause::Emulator), m).with_kind(Kind::Launch))?;

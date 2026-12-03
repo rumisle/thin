@@ -25,6 +25,19 @@ used. Rank clusters model cooperating kernels and their progress; lack of
 progress is reported as deadlock rather than silently completing. A workgroup of more
 work-items than the target holds (1024 on every target) is refused.
 
+A rank holds as many workgroups at once as the target's chip does unless the
+schedule's `resident` says otherwise (`0`: every workgroup at once): per unit
+(a CU, or a gfx1201 WGP) the least of its wave slots (SIMDs x waves a SIMD),
+its VGPR file (the waves' allocations, VGPRs and AGPRs together where they
+share it) and its LDS, at least one, times the units — gfx950 256 CUs with
+160 KiB LDS each, gfx942 304 CUs with 64 KiB, gfx1201 32 WGPs with 128 KiB;
+4 SIMDs each, 8 waves a SIMD on CDNA, 16 on gfx1201. That is the manifest's
+`resident` per CU times the CUs (thin-codegen's rule). SGPRs, barriers and
+scratch are not counted, and a grid past it runs in rounds as on the GPU, so
+a kernel that waits for a workgroup not yet dispatched deadlocks. A
+cooperative launch (`bind(..., co_resident=True)`) past it is refused, as
+the runtime refuses it.
+
 Instruction counts, bank counts and supported clock observations are model
 outputs, not hardware latency estimates. Scheduling, caches and arbitrary
 cross-workgroup interleavings are not simulated exhaustively.

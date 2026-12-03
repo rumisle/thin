@@ -203,6 +203,7 @@ pub(super) struct EmuCluster {
 #[derive(FromPyObject)]
 pub(super) struct HostOptions {
     resident: Vec<usize>,
+    cooperative: bool,
     quantum: u64,
     order: Vec<String>,
     skew: Vec<u64>,
@@ -240,6 +241,7 @@ fn field_config((q, n, g, seed): (u64, u64, u64, u64)) -> PyResult<thin_emu::fie
     Ok(c)
 }
 
+/// The options; `hazard_watch` holds addresses the launch maps to instructions.
 pub(super) fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
     let order: Result<_, _> = o.order.iter().map(|t| api::order(t)).collect();
     let carry = o
@@ -249,6 +251,7 @@ pub(super) fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
         .collect::<Result<_, _>>();
     Ok(Options {
         resident: o.resident,
+        cooperative: o.cooperative,
         quantum: o.quantum,
         order: order.map_err(|e| emu_error(py, e))?,
         skew: o.skew,
@@ -265,7 +268,6 @@ pub(super) fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
         lds_strict_ww: o.lds_strict_ww,
         vopd_run: o.vopd_run,
         hazard_window: o.hazard_window,
-        // Addresses: the launch maps them to instructions.
         hazard_watch: None,
         same_address_report: o.same_address_report,
         keep_going: o.keep_going,

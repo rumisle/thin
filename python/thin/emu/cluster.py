@@ -47,7 +47,8 @@ def _field_tuple(field) -> tuple:
 
 
 def _options(
-    resident=0,
+    resident=None,
+    cooperative=False,
     quantum=64,
     skew=None,
     jitter=None,
@@ -83,6 +84,7 @@ def _options(
     return _Options(
         {
             "resident": _per_rank(resident),
+            "cooperative": bool(cooperative),
             "quantum": quantum,
             "order": _order(order),
             "skew": _per_rank(skew),
@@ -154,7 +156,7 @@ class Cluster:
         kernargs,
         grid=(1,),
         hooks=None,
-        resident=0,
+        resident=None,
         quantum=64,
         skew=None,
         jitter=None,
@@ -181,6 +183,7 @@ class Cluster:
         carry = [_carry(c) for c in (lds_carry or [lds_seed] * bool(lds_seed))]
         options = {
             "resident": _per_rank(resident),
+            "cooperative": False,
             "quantum": quantum,
             "order": _order(order),
             "skew": _per_rank(skew),

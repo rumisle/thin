@@ -1520,3 +1520,23 @@ def test_a_copy_behind_a_groups_queued_launch_lands_after_it():
     b.wait()
     assert shared.emu.runs == [["k rank 0", "k rank 1"]]
     assert shared.emu.read(dst, 0, 4) == b"\x07" * 4
+
+
+def test_emulate_co_resident_past_what_the_chip_holds_is_refused(no_store):
+    """Without a sched residency the emulator holds what the chip holds (vadd: 8 waves a
+    workgroup, so 8 workgroups on each of gfx1201's 32 units' 4 x 16 wave slots): a
+    cooperative launch past that is refused, as the runtime refuses it, not deadlocked."""
+    import numpy as np
+
+    import thin
+    from examples.vadd import build_vadd
+    from thin.runtime.errors import LaunchError
+
+    k = thin.compile(build_vadd)
+    n = 257 * 256
+    x = np.zeros(n, np.float32)
+    args = {"x": x, "y": x, "z": np.zeros(n, np.float32), "n": n}
+    with pytest.raises(
+        LaunchError, match="cooperative launch of 257 workgroups; the chip holds 256"
+    ):
+        k.bind(grid=257, args=args, co_resident=True).emulate()

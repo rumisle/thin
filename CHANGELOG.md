@@ -5,6 +5,11 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator: a launch holds as many workgroups at once as the target's chip
+  does (per CU or WGP the least of wave slots, VGPRs and LDS, times the
+  CUs: the manifest's `resident` rule) unless the schedule sets `resident`;
+  `resident=0` still holds every workgroup at once. A cooperative launch
+  past the chip's residency is refused instead of deadlocking.
 - Line syntax: `neg(c)` is the neg modifier on a constant (`-1` stays the
   constant -1), as LLVM writes it. The decoders no longer refuse an
   instruction with the neg bit on an inline constant or literal; it prints

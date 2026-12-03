@@ -2162,7 +2162,9 @@ workgroup was still writing, with nothing ordering the two, are reported
 as a `StaleReads` warning. `sched=` sets how the emulator interleaves
 workgroups and waves (`order`, `skew`, `speed`, `jitter`, `wave_jitter`,
 `quantum`, `resident`, `wg_speed`, `lockstep`): a race shows under some
-schedules only, and one call runs one schedule, so a clean run is not a
+schedules only (`resident` defaults to what the chip holds for the kernel,
+the manifest's `resident` per CU times the CUs; `0` holds every workgroup at
+once), and one call runs one schedule, so a clean run is not a
 proof that a kernel has none. gfx1201 has no LDS bank model in thin: the
 emulator reports no bank conflicts for it. `thin.emu` is the emulator's
 own API (programs, memories, clusters of ranks); its design is in

@@ -109,7 +109,11 @@ class Emulator:
                 queues,
                 geometry,
                 True,
-                _options(stall_rounds=stall_rounds, **options),
+                _options(
+                    stall_rounds=stall_rounds,
+                    cooperative=any(len(x) > 6 and x[6] for x in launches),
+                    **options,
+                ),
             )
             # A staged copy takes its bytes as its rank's first launch starts:
             # later launches find what the earlier ones left in it.
@@ -250,7 +254,7 @@ class EmulatedDevice(Device):
                 f"{what}: a cooperative launch of {workgroups} workgroups; the group's residency "
                 f"{resident}"
             )
-        self.shared.queue.append((self.rank, key, code, grid, bytes(kernarg), what))
+        self.shared.queue.append((self.rank, key, code, grid, bytes(kernarg), what, cooperative))
         if self.shared.world == 1:
             self._drain()
 
@@ -260,7 +264,7 @@ class EmulatedDevice(Device):
             return
         whats = "; ".join(x[5] for x in queue)
         rank0, key, code, grid = queue[0][:4]
-        for rank, key2, code2, grid2, _, _ in queue[1:]:
+        for rank, key2, code2, grid2, *_ in queue[1:]:
             if (key2, grid2) != (key, grid):
                 raise LaunchError(
                     f"{whats}: one kernel and one grid a group's run, not {key2} at {grid2} "

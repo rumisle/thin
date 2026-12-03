@@ -57,6 +57,10 @@ pub struct Residency {
     /// Whether VGPRs and AGPRs share the file (the AGPRs after the VGPRs
     /// rounded up to 4).
     pub unified: bool,
+    /// Units (WGPs, or CUs) of the chip.
+    pub units: u32,
+    /// A unit's LDS bytes.
+    pub lds: u32,
 }
 
 /// The facts of one target.
@@ -212,6 +216,30 @@ fn roles_of(def: &thin_target::Definition, c: &thin_target::Counter) -> Vec<usiz
 }
 
 impl Facts {
+    /// The workgroups the chip holds at once, of `waves` waves each
+    /// allocating (vgpr, agpr) and `lds` bytes of LDS per workgroup: per unit
+    /// the least of its wave slots, its VGPR file and its LDS (thin's
+    /// manifest `resident` per CU, the same rule), times the units; at least
+    /// one. `None` for a target without these facts.
+    pub fn resident(&self, waves: usize, vgpr: u32, agpr: u32, lds: u64) -> Option<usize> {
+        let c = &self.chip;
+        if c.units == 0 || c.simds == 0 || c.wave_slots == 0 {
+            return None;
+        }
+        let waves = u64::try_from(waves.max(1)).unwrap_or(u64::MAX);
+        let simds = u64::from(c.simds);
+        let total = u64::from(self.allocated_vgprs(vgpr, agpr));
+        let mut per_unit = simds * u64::from(c.wave_slots) / waves;
+        if total > 0 && c.vgprs_per_lane > 0 {
+            per_unit = per_unit.min(simds * (u64::from(c.vgprs_per_lane) / total) / waves);
+        }
+        if lds > 0 && c.lds > 0 {
+            per_unit = per_unit.min(u64::from(c.lds) / lds);
+        }
+        let n = per_unit.max(1) * u64::from(c.units);
+        Some(usize::try_from(n).unwrap_or(usize::MAX))
+    }
+
     /// The VGPRs a wave of (vgpr, agpr) allocates.
     pub fn allocated_vgprs(&self, vgpr: u32, agpr: u32) -> u32 {
         let total = if self.chip.unified {
@@ -371,6 +399,8 @@ impl Facts {
                 wave_slots: def.chip.wave_slots,
                 granule: target.file('v').map_or(1, |f| f.granule.max(1)),
                 unified: target.file('a').is_some(),
+                units: def.chip.cus,
+                lds: def.chip.lds,
             },
             store_counter,
             caps,
