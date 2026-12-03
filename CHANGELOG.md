@@ -15,6 +15,13 @@ versioning; before 1.0 a breaking release raises the minor version.
 - CDNA: `s_call_b64 sdst, label` decodes, assembles (the branch offset in
   SIMM16, like SOPP branches) and runs in the emulator (the next
   instruction's address into SDST, then the branch; `s_setpc_b64` returns).
+- Emulator: the happens-before race check (`global_races: "hb"`) no longer
+  costs waves² memory. A vector clock was dense over every wave of the launch
+  (wave i's clock had i components, almost all empty: ~28 GB at 42k waves);
+  it now keeps only the waves it synchronised with. A wave's clock is freed at
+  its end (folded into its rank's launch frontier, all that reads it later),
+  and a release's clock is shared by every chunk and RMW that carries it
+  instead of copied. 16k waves through a barrier each: 4.3 GB → 0.4 GB.
 - Emulator, CDNA: the SDWA form of `v_ashrrev_i16` (the selected, extended
   source shifted as an i16; the low half of the result).
 - Emulator: an LDS load may write over the registers of an earlier LDS load

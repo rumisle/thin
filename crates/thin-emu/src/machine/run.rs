@@ -890,7 +890,7 @@ impl Machine {
     }
 
     /// A wave's end.
-    pub fn wave_end(&mut self, w: &mut Wave, mem: &mut Memory, lds: &mut Lds, _wg: &WgState) {
+    pub fn wave_end(&mut self, w: &mut Wave, mem: &mut Memory, lds: &mut Lds, wg: &WgState) {
         if w.done {
             return;
         }
@@ -907,6 +907,9 @@ impl Machine {
             .flat_map(|o| o.records.iter().copied())
             .collect();
         mem.flight.wave_end(&pending);
+        if let Some(r) = mem.races.as_mut() {
+            r.wave_end((self.rank, wg.serial, w.wid));
+        }
     }
 
     /// Runs a wave until it stops at a barrier, ends or parks; with a

@@ -144,29 +144,70 @@ impl Comp {
     }
 }
 
-type Clock = Vec<Comp>;
+/// A vector clock over the waves (by index), sparse: the components that
+/// are not the default (`c` 0: no access), in index order. A wave's clock
+/// names the few waves it synchronised with, not every wave of the launch
+/// before it (dense, a launch's clocks cost waves²).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Clock(Vec<(usize, Comp)>);
+
+impl Clock {
+    fn get(&self, i: usize) -> Option<&Comp> {
+        self.0
+            .binary_search_by_key(&i, |e| e.0)
+            .ok()
+            .map(|k| &self.0[k].1)
+    }
+
+    fn set(&mut self, i: usize, c: Comp) {
+        match self.0.binary_search_by_key(&i, |e| e.0) {
+            Ok(k) => self.0[k].1 = c,
+            Err(k) => self.0.insert(k, (i, c)),
+        }
+    }
+}
 
 fn join_into(dst: &mut Clock, src: &Clock, skip: usize) {
-    if dst.len() < src.len() {
-        dst.resize(src.len(), Comp::default());
-    }
-    for (k, s) in src.iter().enumerate() {
-        if k == skip {
-            continue;
-        }
-        // A later snapshot of one wave covers all an earlier one does.
-        let d = &mut dst[k];
+    // A later snapshot of one wave covers all an earlier one does.
+    let join = |d: &mut Comp, s: &Comp| {
         if s.c > d.c {
             *d = s.clone();
         } else if s.c == d.c {
             d.holes.retain(|h| s.holes.contains(h));
         }
+    };
+    let mut out = Vec::with_capacity(dst.0.len().max(src.0.len()));
+    let mut a = std::mem::take(&mut dst.0).into_iter().peekable();
+    let mut b = src.0.iter().filter(|e| e.0 != skip).peekable();
+    loop {
+        match (a.peek(), b.peek()) {
+            (Some(x), Some(y)) if x.0 == y.0 => {
+                let (i, mut d) = a.next().unwrap();
+                join(&mut d, &b.next().unwrap().1);
+                out.push((i, d));
+            }
+            (Some(x), Some(y)) if x.0 < y.0 => out.push(a.next().unwrap()),
+            (Some(_), None) => out.push(a.next().unwrap()),
+            (_, Some(_)) => {
+                let (i, s) = b.next().unwrap();
+                let mut d = Comp::default();
+                join(&mut d, s);
+                if d != Comp::default() {
+                    out.push((*i, d));
+                }
+            }
+            (None, None) => break,
+        }
     }
+    dst.0 = out;
 }
 
+/// A release: the clock it hands on (shared: every chunk of the write and
+/// every RMW continuing its sequence carries the one clock, a vector over
+/// the launch's waves), its scope and its wave.
 #[derive(Clone, Debug, PartialEq)]
 struct Release {
-    clock: Clock,
+    clock: std::sync::Arc<Clock>,
     scope: Level,
     by: WaveKey,
     idx: usize,
@@ -285,6 +326,9 @@ struct Hb {
     vc: Vec<Clock>,
     /// Per rank what its earlier launches did (all of it).
     frontier: HashMap<usize, Clock>,
+    /// Per rank what the waves of its current launch that ended did (their
+    /// clocks are freed at their end; the next launch starts after them).
+    ended: HashMap<usize, Clock>,
     /// Per buffer, per chunk offset, the releases it carries.
     released: HashMap<usize, HashMap<u64, Entry>>,
     /// Per wave its acquires not yet joined: (read, release, invalidate
@@ -409,19 +453,50 @@ impl Races {
                 let (k, l) = self.hbs.keys[i];
                 if k.0 == rank && l == launch {
                     let mut full = self.hbs.vc[i].clone();
-                    if full.len() <= i {
-                        full.resize(i + 1, Comp::default());
-                    }
-                    full[i] = Comp {
-                        c: self.hbs.next[i] - 1,
-                        holes: Vec::new(),
-                    };
+                    full.set(
+                        i,
+                        Comp {
+                            c: self.hbs.next[i] - 1,
+                            holes: Vec::new(),
+                        },
+                    );
                     join_into(&mut f, &full, usize::MAX);
                 }
+            }
+            if let Some(e) = self.hbs.ended.remove(&rank) {
+                join_into(&mut f, &e, usize::MAX);
             }
             self.hbs.frontier.insert(rank, f);
         }
         *self.launch.entry(rank).or_default() += 1;
+    }
+
+    /// Wave `key` ended: what it did and knew joins its rank's launch
+    /// frontier, and its own clock and acquire state are freed. Nothing
+    /// reads them after its end (barriers take the waves still running;
+    /// its accesses and releases carry their own clocks), and a clock is a
+    /// vector over every wave of the launch: kept, they cost waves².
+    pub fn wave_end(&mut self, key: WaveKey) {
+        if !self.hb {
+            return;
+        }
+        let launch = self.launch_of(key.0);
+        let Some(&i) = self.hbs.ids.get(&(key, launch)) else {
+            return;
+        };
+        let mut full = std::mem::take(&mut self.hbs.vc[i]);
+        full.set(
+            i,
+            Comp {
+                c: self.hbs.next[i] - 1,
+                holes: Vec::new(),
+            },
+        );
+        join_into(self.hbs.ended.entry(key.0).or_default(), &full, usize::MAX);
+        self.hbs.signals.remove(&i);
+        self.hbs.deferred.remove(&i);
+        self.hbs.pending.remove(&i);
+        self.hbs.wbs.remove(&i);
     }
 
     fn idx(&mut self, key: WaveKey) -> usize {
@@ -472,10 +547,7 @@ impl Races {
             .filter(|&h| h <= c)
             .collect();
         let mut v = self.hbs.vc[i].clone();
-        if v.len() <= i {
-            v.resize(i + 1, Comp::default());
-        }
-        v[i] = Comp { c, holes };
+        v.set(i, Comp { c, holes });
         v
     }
 
@@ -532,12 +604,12 @@ impl Races {
         }
         let clock = self.snapshot(i, pending, limit);
         let c = self.hbs.covered.entry(i).or_default();
-        c.push(clock[i].clone());
+        c.push(clock.get(i).cloned().unwrap_or_default());
         if c.len() > 16 {
             c.remove(0);
         }
         Release {
-            clock,
+            clock: std::sync::Arc::new(clock),
             scope,
             by: key,
             idx: i,
@@ -722,7 +794,7 @@ impl Races {
         if !self.hb {
             return;
         }
-        let mut all: Clock = Vec::new();
+        let mut all = Clock::default();
         for (k, p) in waves {
             let i = self.idx(*k);
             let s = match self.hbs.signals.remove(&i) {
@@ -1146,6 +1218,38 @@ mod tests {
         // Launch 1 of rank 0 releases at system scope (written back);
         // rank 1 acquires and reads x.
         assert_eq!(mp_from_launch(&mut r), Order::Ordered);
+    }
+
+    #[test]
+    fn an_ended_waves_launch_still_happens_before_the_next_and_its_clock_is_freed() {
+        let mut r = Races::new(false, Level::System).with_hb();
+        let d = hb_acc(&mut r, (0, 0, 0), true, false, Level::Wave);
+        r.access(d, 0, 64, &[0, 1, 2, 3], |_| false);
+        r.done(d, 0);
+        r.wave_end((0, 0, 0));
+        assert_eq!(r.hbs.vc[0], Clock::default());
+        r.next_launch(0);
+        assert_eq!(mp_from_launch(&mut r), Order::Ordered);
+    }
+
+    #[test]
+    fn a_waves_clock_names_only_the_waves_it_synchronised_with() {
+        // 1000 workgroups of 2 waves, each pair through a barrier: every
+        // wave's clock has the other wave's component (its own is its
+        // next clock), not one per earlier wave.
+        let mut r = Races::new(false, Level::System).with_hb();
+        for g in 0..1000 {
+            let (a, b) = ((0, g, 0), (0, g, 1));
+            for k in [a, b] {
+                let x = hb_acc(&mut r, k, true, false, Level::Wave);
+                r.done(x, 0);
+            }
+            r.barrier(&[(a, vec![]), (b, vec![])]);
+            r.pass(a);
+            r.pass(b);
+        }
+        let most = r.hbs.vc.iter().map(|c| c.0.len()).max().unwrap();
+        assert_eq!(most, 1);
     }
 
     fn mp_from_launch(r: &mut Races) -> Order {
