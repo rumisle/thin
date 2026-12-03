@@ -123,6 +123,19 @@ pub enum Summation {
         /// The fraction bits kept below a group's top reference exponent.
         fraction: i32,
     },
+    /// Products in groups of `group` consecutive k, each truncated toward
+    /// zero to a multiple of `2^(E - fraction)`, `E` the group's largest sum
+    /// of its two elements' exponents as their fields give them (a
+    /// subnormal at its format's least exponent; a block scale's exponent
+    /// added); the group's exact sum rounded to f32 and added to the
+    /// accumulator (from C) with one f32 add per group, in k order
+    /// (measured on gfx950 for its f8f6f4 forms).
+    GroupAdds {
+        /// Products per group.
+        group: u32,
+        /// The bits kept below a group's largest exponent sum.
+        fraction: i32,
+    },
     /// gfx1201's dot unit (thin_emu `machine::dot`): steps of four (16-bit
     /// inputs) or eight (8-bit) products, each step's exact products
     /// aligned in two groups by floor and rounded once into the

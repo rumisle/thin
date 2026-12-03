@@ -122,10 +122,18 @@ fn mfma_form(mnemonic: &str) -> Option<MatrixForm> {
         };
         let sum = if d.integer() {
             Summation::Ordered
+        } else if f8f6f4 {
+            // Measured on gfx950 (16x16x128 e4m3 sums of randn-shaped
+            // operands: 4058 of 4096 dwords bit for bit, the rest within 32
+            // ulp).
+            Summation::GroupAdds {
+                group: 8,
+                fraction: 13,
+            }
         } else {
             Summation::Grouped {
                 group_half: 8,
-                group_byte: if f8f6f4 { 32 } else { 16 },
+                group_byte: 16,
                 fraction: 24,
             }
         };

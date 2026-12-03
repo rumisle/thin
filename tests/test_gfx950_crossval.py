@@ -10,13 +10,15 @@ Sources of truth cross-checked here without MI350X/MI355X hardware:
    `float4_e2m1fn`, `float8_e8m0fnu`).
 
 Note: AMD's `matrix_calculator.py` has no `cdna4` architecture data; all new CDNA 4
-matrix layouts and grouped-summation numerics are derived from the ISA manual (`provisional=True`).
+matrix layouts are derived from the ISA manual (`provisional=True`); the f8f6f4 summation follows
+the model measured on gfx950 (`Summation::GroupAdds`), re-derived independently here.
 """
 
 from __future__ import annotations
 
 import gzip
 import json
+import math
 from pathlib import Path
 
 import ml_dtypes
@@ -646,132 +648,46 @@ def test_cdna4_ocp_formats_and_scaled_cvt_against_independent_and_ml_dtypes_ref(
         )
 
 
-def _exact_dyadic(x: float) -> tuple[int, int]:
-    """Decompose finite non-zero float `x` into exact `(signed_int_mant, exp2)` (`x = m * 2^e`)."""
-    m_f, e = np.frexp(np.float64(x))
-    m_int = int(np.ldexp(m_f, 53))
-    return m_int, int(e) - 53
+def _field_exponents(vals: np.ndarray, least: int) -> np.ndarray:
+    """Each element's exponent as its field gives it (a subnormal at the
+    format's least exponent `least`); -inf for a zero."""
+    with np.errstate(divide="ignore"):
+        e = np.floor(np.log2(np.abs(vals)))
+    return np.where(vals != 0, np.maximum(e, least), -np.inf)
 
 
-def _rne_int_ldexp_f32(m: int, e: int) -> int:
-    """Round exact dyadic integer `m * 2^e` to IEEE binary32 RNE bit pattern."""
-    if m == 0:
-        return 0
-    sign = 1 if m < 0 else 0
-    a = -m if m < 0 else m
-    msb = a.bit_length() - 1
-    unbiased = msb + e
-    if unbiased < -126:
-        # Subnormal step `2^-149`: shift `a * 2^e` relative to `2^-149` -> shift = `e + 149`
-        sh = -149 - e
-        q = a >> sh
-        rem = a & ((1 << sh) - 1)
-        half = 1 << (sh - 1)
-        if rem > half or (rem == half and (q & 1)):
-            q += 1
-        if q >= (1 << 23):
-            return (sign << 31) | (1 << 23)
-        return (sign << 31) | q
-    # Normal step `2^(unbiased - 23)`: shift = `(unbiased - 23) - e = msb - 23`
-    sh = msb - 23
-    if sh <= 0:
-        q = a << (-sh)
-    else:
-        q = a >> sh
-        rem = a & ((1 << sh) - 1)
-        half = 1 << (sh - 1)
-        if rem > half or (rem == half and (q & 1)):
-            q += 1
-            if q >= (1 << 24):
-                q >>= 1
-                unbiased += 1
-    if unbiased > 127:
-        return (sign << 31) | 0x7F80_0000
-    return (sign << 31) | ((unbiased + 127) << 23) | (q & 0x7FFFFF)
-
-
-def _dyadic_rows(mat: np.ndarray) -> list[list[tuple[int, int, int, bool]]]:
-    """Precompute `(mant_53, exp2, unbiased_exp2, is_nan)` per matrix entry once."""
-    out: list[list[tuple[int, int, int, bool]]] = []
-    for r in range(mat.shape[0]):
-        row: list[tuple[int, int, int, bool]] = []
-        for kk in range(mat.shape[1]):
-            x = float(mat[r, kk])
-            if np.isnan(x):
-                row.append((0, 0, 0, True))
-            elif x == 0.0:
-                row.append((0, 0, 0, False))
-            else:
-                m, e = _exact_dyadic(x)
-                row.append((m, e, abs(m).bit_length() - 1 + e, False))
-        out.append(row)
-    return out
-
-
-def _mp_grouped_dot_matrix(
-    a_mat: np.ndarray, b_jk: np.ndarray, c_u32: np.ndarray, grp: int
+def _group_adds_dot_matrix(
+    a_mat: np.ndarray,
+    b_jk: np.ndarray,
+    ea: np.ndarray,
+    eb: np.ndarray,
+    c_u32: np.ndarray,
+    grp: int = 8,
+    frac: int = 13,
 ) -> np.ndarray:
-    """Independent exact-dyadic 24-bit mantissa grouped dot matrix (`grp=8, 16, or 32`)."""
+    """The f8f6f4 sum measured on gfx950, computed independently: per group of
+    `grp` consecutive k, products truncated toward zero to a multiple of
+    2^(E - frac) (E the group's largest field-exponent sum), the exact group sum
+    rounded to f32 and added to the f32 accumulator (from C); a NaN anywhere
+    gives 0xFFC00000."""
     m_dim, k_dim = a_mat.shape
     n_dim = b_jk.shape[0]
-    da = _dyadic_rows(a_mat)
-    db = _dyadic_rows(b_jk)
     out = np.zeros((m_dim, n_dim), dtype=np.uint32)
     for i in range(m_dim):
-        ar = da[i]
         for j in range(n_dim):
-            br = db[j]
-            acc_u = int(c_u32[i, j])
-            if (acc_u & 0x7FFF_FFFF) > 0x7F80_0000:
+            p = a_mat[i] * b_jk[j]
+            if np.isnan(p).any() or np.isnan(c_u32[i, j : j + 1].view(np.float32)).any():
                 out[i, j] = 0xFFC0_0000
                 continue
-            nan_hit = False
+            es = ea[i] + eb[j]
+            acc = np.float32(c_u32[i, j : j + 1].view(np.float32)[0])
             for s0 in range(0, k_dim, grp):
-                terms: list[tuple[int, int]] = []
-                max_esum = -(10**9)
-                for kk in range(s0, min(s0 + grp, k_dim)):
-                    ma, ea, ua, na = ar[kk]
-                    mb, eb, ub, nb = br[kk]
-                    if na or nb:
-                        nan_hit = True
-                        break
-                    if ma != 0 and mb != 0:
-                        terms.append((ma * mb, ea + eb))
-                        es = ua + ub
-                        if es > max_esum:
-                            max_esum = es
-                if nan_hit:
-                    acc_u = 0xFFC0_0000
-                    break
-                if not terms:
-                    continue
-                qe = max_esum - 24
-                s_int = 0
-                for mp_m, mp_e in terms:
-                    if mp_e >= qe:
-                        s_int += mp_m << (mp_e - qe)
-                    else:
-                        sh = qe - mp_e
-                        s_int += -((-mp_m) >> sh) if mp_m < 0 else (mp_m >> sh)
-                sign = -1 if (acc_u >> 31) & 1 else 1
-                exp = (acc_u >> 23) & 0xFF
-                frac = acc_u & 0x7FFFFF
-                if exp == 0 and frac == 0:
-                    acc_u = _rne_int_ldexp_f32(s_int, qe)
-                else:
-                    cm = sign * (frac if exp == 0 else ((1 << 23) | frac))
-                    ce = -149 if exp == 0 else (exp - 150)
-                    if ce >= qe:
-                        diff = ce - qe
-                        if diff <= 90:
-                            acc_u = _rne_int_ldexp_f32((cm << diff) + s_int, qe)
-                        else:
-                            acc_u = _rne_int_ldexp_f32(
-                                (cm << 64) + (1 if s_int > 0 else (-1 if s_int < 0 else 0)), ce - 64
-                            )
-                    else:
-                        acc_u = _rne_int_ldexp_f32((cm >> (qe - ce)) + s_int, qe)
-            out[i, j] = acc_u
+                g = es[s0 : s0 + grp]
+                top = g[np.isfinite(g)].max() if np.isfinite(g).any() else 0.0
+                step = 2.0 ** (top - frac)
+                terms = np.trunc(p[s0 : s0 + grp] / step) * step
+                acc = np.float32(acc + np.float32(math.fsum(terms)))
+            out[i, j] = acc.view(np.uint32)
     return out
 
 
@@ -885,7 +801,7 @@ def test_cdna4_new_mfma_smfmac_f8f6f4_and_mx_scale_layouts_and_numerics():
     rng = np.random.default_rng(950_2026)
 
     # 1) Mixed-precision `v_mfma_f32_16x16x128_f8f6f4` with 6-bit FP6 (`e2m3`, 6 VGPRs) x
-    #    4-bit FP4 (`e2m1`, 4 VGPRs) + non-zero C, checked bit-for-bit against `_mp_grouped_dot`!
+    #    4-bit FP4 (`e2m1`, 4 VGPRs) + non-zero C, bit for bit against `_group_adds_dot_matrix`
     m, n, k = 16, 16, 128
     a_codes = rng.integers(0, 64, size=(m, k), dtype=np.uint8)
     b_codes = rng.integers(0, 16, size=(n, k), dtype=np.uint8)  # B indexed `[j, kk]` in input_loc!
@@ -912,7 +828,9 @@ def test_cdna4_new_mfma_smfmac_f8f6f4_and_mx_scale_layouts_and_numerics():
     )
     a_vals = formats.decode(a_codes, formats.DTYPES["e2m3"]).astype(np.float64)
     b_vals_jk = formats.decode(b_codes, formats.DTYPES["e2m1"]).astype(np.float64)
-    want_f6f4 = _mp_grouped_dot_matrix(a_vals, b_vals_jk, c_u32, 32)
+    want_f6f4 = _group_adds_dot_matrix(
+        a_vals, b_vals_jk, _field_exponents(a_vals, 0), _field_exponents(b_vals_jk, 0), c_u32
+    )
     np.testing.assert_array_equal(got_f6f4, want_f6f4)
 
     # 2) MX-scaled `v_mfma_scale_f32_32x32x64_f8f6f4` (`cbsz:0 blgp:3`: OCP `e4m3fn` 8 VGPRs x
@@ -953,6 +871,11 @@ def test_cdna4_new_mfma_smfmac_f8f6f4_and_mx_scale_layouts_and_numerics():
 
     a32_vals = formats.decode(a32_codes, formats.DTYPES["e4m3fn"]).astype(np.float64)
     b32_vals = formats.decode(b32_codes, formats.DTYPES["e3m2"]).astype(np.float64)
+    ea32 = _field_exponents(a32_vals, -6)
+    eb32 = _field_exponents(b32_vals, -2)
+    for kb in range(2):
+        ea32[:, kb * 32 : (kb + 1) * 32] += exp_a32[kb][:, None].astype(np.float64) - 127
+        eb32[:, kb * 32 : (kb + 1) * 32] += exp_b32[kb][:, None].astype(np.float64) - 127
     for kb in range(2):
         for i in range(m32):
             ea = int(exp_a32[kb, i])
@@ -965,7 +888,7 @@ def test_cdna4_new_mfma_smfmac_f8f6f4_and_mx_scale_layouts_and_numerics():
                 float("nan") if eb == 0xFF else float(mpmath.ldexp(1, eb - 127))
             )
 
-    want_sc32 = _mp_grouped_dot_matrix(a32_vals, b32_vals, c32_u32, 32)
+    want_sc32 = _group_adds_dot_matrix(a32_vals, b32_vals, ea32, eb32, c32_u32)
     assert np.all(got_sc32[:, 31] == 0xFFC0_0000)
     assert np.all(~np.isnan(got_sc32[:, :31].view(np.float32)))
     np.testing.assert_array_equal(got_sc32, want_sc32)

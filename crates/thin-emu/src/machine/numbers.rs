@@ -268,7 +268,9 @@ pub fn f16_value(h: u32) -> f64 {
     match exp {
         0 => sign * man * 2f64.powi(-24),
         0x1F if man == 0.0 => sign * f64::INFINITY,
-        0x1F => f64::NAN,
+        // A NaN keeps its sign (a conversion that saturates a NaN keeps it:
+        // measured on gfx950, v_cvt_scalef32_pk_fp4_f16 / _pk32_fp6_f16).
+        0x1F => f64::NAN.copysign(sign),
         _ => sign * (1.0 + man / 1024.0) * 2f64.powi(exp as i32 - 15),
     }
 }

@@ -2,7 +2,7 @@
 //! matrix lane/register/block layout. Every lane participates regardless of
 //! `EXEC`; value-mode outputs carry no provenance tags.
 
-use thin_target::{Elem, MatrixForm};
+use thin_target::{Elem, MatrixForm, Summation};
 
 use super::alu::{fma as fma_f32, int_field, list_at, tag_error};
 use super::numbers::{self as num, f16_value, f32_of, floor_log2, Small};
@@ -504,6 +504,69 @@ fn eval_xdlop_terms(
     (acc as f32).to_bits()
 }
 
+/// The least exponent of a small float format's elements (a subnormal's),
+/// for the formats a [`Summation::GroupAdds`] form takes.
+fn least_exponent(ty: Elem) -> i32 {
+    let small = match ty {
+        Elem::Fp8 | Elem::F8F6F4 => Small::E4M3,
+        Elem::Bf8 => Small::E5M2,
+        Elem::Fp6 => Small::E2M3,
+        Elem::Bf6 => Small::E3M2,
+        Elem::Fp4 => Small::E2M1,
+        Elem::Fp8Fnuz => Small::E4M3Fnuz,
+        Elem::Bf8Fnuz => Small::E5M2Fnuz,
+        _ => return i32::MIN / 4,
+    };
+    small.params().1
+}
+
+/// An element's exponent as its field gives it: `floor(log2 |x|)`, at least
+/// `least` (a subnormal's); `i32::MIN` for a zero.
+fn field_exponent(x: f64, least: i32) -> i32 {
+    if x == 0.0 {
+        i32::MIN
+    } else {
+        floor_log2(x.abs()).max(least)
+    }
+}
+
+/// [`Summation::GroupAdds`] on finite inputs and C: groups of `group`
+/// consecutive products, each truncated toward zero to a multiple of
+/// `2^(E - fraction)` (`E` the group's largest field-exponent sum `ea + eb`),
+/// the group's sum rounded to f32 and added to the accumulator in f32.
+fn eval_group_adds(
+    av: &[f64],
+    bv: &[f64],
+    ea: &[i32],
+    eb: &[i32],
+    c_bits: u32,
+    group: usize,
+    fraction: i32,
+) -> u32 {
+    let n = av.len();
+    let g = group.max(1);
+    let mut acc = f32_of(c_bits);
+    for s0 in (0..n).step_by(g) {
+        let end = (s0 + g).min(n);
+        let top = (s0..end)
+            .filter(|&q| ea[q] != i32::MIN && eb[q] != i32::MIN)
+            .map(|q| ea[q] + eb[q])
+            .max()
+            .unwrap_or(0);
+        let step = pow2(top - fraction);
+        // Each product exact in f64, truncated (its zero's sign kept); the
+        // terms are multiples of `step` within a few bits of 2^top, so the
+        // f64 sum is exact.
+        let mut sum: Option<f64> = None;
+        for q in s0..end {
+            let t = (av[q] * bv[q] / step).trunc() * step;
+            sum = Some(sum.map_or(t, |s| s + t));
+        }
+        acc += sum.unwrap_or(0.0) as f32;
+    }
+    acc.to_bits()
+}
+
 /// Evaluates an `f32`-input SGEMM MFMA (`v_mfma_f32_*_f32`) via sequential
 /// single-rounded `v_fma_f32` steps (`D = fma(A[k], B[k], acc)`), preserving
 /// NaN sign and payload per step as measured on MI300X.
@@ -711,6 +774,10 @@ pub fn mfma(w: &mut Wave, ins: &Ins, form: &MatrixForm) -> Result<(), EmuError> 
     let d_bits = form.d.bits() as usize;
     let is_int = form.d.integer();
     let dot_group = if is_f8f6f4 { 32 } else { 128 / a_bits };
+    let group_adds = match form.sum {
+        Summation::GroupAdds { group, fraction } => Some((group as usize, fraction)),
+        _ => None,
+    };
 
     let mut out = [[0u32; MAX_W]; MAX_DWORDS];
 
@@ -742,6 +809,14 @@ pub fn mfma(w: &mut Wave, ins: &Ins, form: &MatrixForm) -> Result<(), EmuError> 
     let mut a_r64 = vec![0u64; rows_a * k];
     let mut b_r64 = vec![0u64; rows_b * k];
     let raw32 = a_ty == Elem::F32 && b_ty == Elem::F32;
+    // the elements' field exponents, for a GroupAdds form
+    let exps = dense && group_adds.is_some();
+    let mut a_exp = vec![i32::MIN; if exps { rows_a * k } else { 0 }];
+    let mut b_exp = vec![i32::MIN; if exps { rows_b * k } else { 0 }];
+    let (a_least, b_least) = (least_exponent(a_ty), least_exponent(b_ty));
+    let scale_exp = |regs: &[[u32; MAX_DWORDS]], sel: usize, row: usize, rows: usize, kk: usize| {
+        ((regs[(kk / 32) * rows + row][0] >> (8 * sel)) & 0xFF) as i32 - 127
+    };
     let scale = |regs: &[[u32; MAX_DWORDS]], sel: usize, row: usize, rows: usize, kk: usize| {
         let byte = (regs[(kk / 32) * rows + row][0] >> (8 * sel)) & 0xFF;
         if byte == 0xFF {
@@ -769,8 +844,13 @@ pub fn mfma(w: &mut Wave, ins: &Ins, form: &MatrixForm) -> Result<(), EmuError> 
                         a_r32[at] = a_regs[lane][dw];
                     } else {
                         let mut x = decode_elem(&a_regs[lane], a_ty, dw, lo);
+                        let mut least = a_least;
                         if let Some((sa, _, sel_a, _)) = scale_regs.as_ref() {
                             x *= scale(sa, *sel_a, i, m, kk);
+                            least += scale_exp(sa, *sel_a, i, m, kk);
+                        }
+                        if exps {
+                            a_exp[at] = field_exponent(x, least);
                         }
                         a_val[at] = x;
                     }
@@ -801,8 +881,13 @@ pub fn mfma(w: &mut Wave, ins: &Ins, form: &MatrixForm) -> Result<(), EmuError> 
                         b_r32[at] = b_regs[lane][dw];
                     } else {
                         let mut y = decode_elem(&b_regs[lane], b_ty, dw, lo);
+                        let mut least = b_least;
                         if let Some((_, sb, _, sel_b)) = scale_regs.as_ref() {
                             y *= scale(sb, *sel_b, j, n, kk);
+                            least += scale_exp(sb, *sel_b, j, n, kk);
+                        }
+                        if exps {
+                            b_exp[at] = field_exponent(y, least);
                         }
                         b_val[at] = y;
                     }
@@ -906,6 +991,19 @@ pub fn mfma(w: &mut Wave, ins: &Ins, form: &MatrixForm) -> Result<(), EmuError> 
                 } else if a_ty == Elem::F32 && b_ty == Elem::F32 {
                     let c_bits = c_regs[d_lane][d_dw];
                     out[d_dw][d_lane] = eval_sgemm_fma(a_raw32, b_raw32, c_bits);
+                } else if let Some((g, fr)) = group_adds.filter(|_| {
+                    exps && a_fin[i] && b_fin[j] && f32_of(c_regs[d_lane][d_dw]).is_finite()
+                }) {
+                    let (ra, rb) = (i * k..(i + 1) * k, j * k..(j + 1) * k);
+                    out[d_dw][d_lane] = eval_group_adds(
+                        av,
+                        bv,
+                        &a_exp[ra],
+                        &b_exp[rb],
+                        c_regs[d_lane][d_dw],
+                        g,
+                        fr,
+                    );
                 } else if terms && a_fin[i] && b_fin[j] && f32_of(c_regs[d_lane][d_dw]).is_finite()
                 {
                     let c_bits = c_regs[d_lane][d_dw];

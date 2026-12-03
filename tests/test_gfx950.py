@@ -638,8 +638,12 @@ def test_gfx950_f8f6f4_all_25_format_pairs_and_mx_scale_mfma():
         deq_b = formats.decode(bc, dt_b).astype(np.float64) * np.repeat(
             np.exp2(sb_bytes.astype(np.float64) - 127.0), 32, axis=1
         )
-        ref = (deq_a @ deq_b.T).astype(np.float32)
-        assert np.allclose(got_scaled, ref, rtol=2e-6, atol=1e-5), mnem
+        ref = deq_a @ deq_b.T
+        # The hardware's sum truncates each product of a group of 8 to 13 bits
+        # below the group's largest exponent sum (Summation::GroupAdds): at most
+        # 2^-10 of the group's largest product per group, plus f32 roundings.
+        bound = (np.abs(deq_a) @ np.abs(deq_b).T) * (2.0**-10 + 2.0**-18) + 1e-5
+        assert (np.abs(got_scaled.astype(np.float64) - ref) <= bound).all(), mnem
 
     # Inject 0xFF (E8M0 NaN scale) into row 2, block 1 of A -> only row 2 becomes 0xFFC00000!
     sa_nan = np.full(64, 0x7F7F7F7F, dtype=np.uint32)

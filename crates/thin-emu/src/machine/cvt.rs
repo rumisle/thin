@@ -216,9 +216,17 @@ fn fp16_ovfl(wv: &Wave) -> bool {
     wv.mode >> 23 & 1 == 1
 }
 
-/// Runs a conversion; `Ok(false)` when `canon` is not one.
+/// Runs a conversion; `Ok(false)` when `canon` is not one. `zero_high`: a
+/// 16-bit result zeroes the destination's high half (`Facts::zeroes_high16`)
+/// instead of keeping it.
 #[allow(clippy::too_many_lines)]
-pub fn cvt(wv: &mut Wave, ins: &Ins, canon: &str, fnuz: bool) -> Result<bool, EmuError> {
+pub fn cvt(
+    wv: &mut Wave,
+    ins: &Ins,
+    canon: &str,
+    fnuz: bool,
+    zero_high: bool,
+) -> Result<bool, EmuError> {
     let w = wv.w;
     let ovfl = fp16_ovfl(wv);
     let ops = &ins.operands;
@@ -301,8 +309,10 @@ pub fn cvt(wv: &mut Wave, ins: &Ins, canon: &str, fnuz: bool) -> Result<bool, Em
             // register's value and tags (RDNA4 ISA guide OPSEL, dest 0:
             // `{prev_dst_vgpr[31:16], result[15:0]}`; measured on gfx1201,
             // e32 and e64, tests/hw/test_emu_ops.py
-            // test_a_16_bit_result_keeps_the_other_half).
-            if name == "f16.f32" {
+            // test_a_16_bit_result_keeps_the_other_half), or is zeroed where
+            // the target zeroes it (measured on gfx950: v_cvt_f16_f32 leaves
+            // bits 31:16 zero).
+            if name == "f16.f32" && !zero_high {
                 let old = wv.vread(&ops[0], 0)?;
                 for l in 0..w {
                     out[l] |= old.v[l] & 0xFFFF_0000;
@@ -315,7 +325,8 @@ pub fn cvt(wv: &mut Wave, ins: &Ins, canon: &str, fnuz: bool) -> Result<bool, Em
         }
         // RDNA4 V_CVT_F16_I16 / _U16 (one RNE rounding) and V_CVT_I16_F16 /
         // _U16_F16 (toward zero, saturating, NaN 0): the low halves, the
-        // result to the low half, the high half kept.
+        // result to the low half, the high half kept (zeroed where the
+        // target zeroes 16-bit results).
         "f16.i16" | "f16.u16" | "i16.f16" | "u16.f16" => {
             if ins.field("clamp").is_some() || ins.field("op_sel").is_some() {
                 return Err(limit(format!(
@@ -341,7 +352,11 @@ pub fn cvt(wv: &mut Wave, ins: &Ins, canon: &str, fnuz: bool) -> Result<bool, Em
                         }
                     }
                 };
-                out[l] = (old.v[l] & 0xFFFF_0000) | r;
+                out[l] = if zero_high {
+                    r
+                } else {
+                    (old.v[l] & 0xFFFF_0000) | r
+                };
             }
             wv.vwrite(&ops[0], 0, &out, None, exec)?;
         }

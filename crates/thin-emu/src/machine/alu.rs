@@ -1390,7 +1390,7 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
             cmpx(wv, ins, c)?;
         }
         c if c.starts_with("v.cvt.") => {
-            return super::cvt::cvt(wv, ins, c, e.facts.fnuz_fp8);
+            return super::cvt::cvt(wv, ins, c, e.facts.fnuz_fp8, e.facts.zeroes_high16);
         }
         c => {
             let Some(name) = c.strip_prefix("v.").and_then(|r| r.strip_suffix(".f32")) else {
@@ -1620,13 +1620,19 @@ fn half16(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result<(),
             None => xy,
         }
     };
+    // The high half kept, or zeroed where the target zeroes 16-bit results.
+    let keep = !e.facts.zeroes_high16;
     let mut t = zeros(w);
     for l in 0..w {
-        out[l] |= old.v[l] & 0xFFFF_0000;
         let (r, o) = (low.as_ref().map_or([0; 4], |r| r[l]), old.tag(l));
-        t[l] = [r[0], r[1], o[2], o[3]];
+        if keep {
+            out[l] |= old.v[l] & 0xFFFF_0000;
+            t[l] = [r[0], r[1], o[2], o[3]];
+        } else {
+            t[l] = [r[0], r[1], 0, 0];
+        }
     }
-    let tagged = low.is_some() || old.tagged;
+    let tagged = low.is_some() || (keep && old.tagged);
     wv.vwrite(&ops[0], 0, &out, tagged.then_some(t.as_slice()), exec)
 }
 
@@ -1678,12 +1684,19 @@ fn trans16(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result<()
     let old = wv.vread(&ops[0], 0)?;
     let mut out = [0u32; MAX_W];
     let mut t = zeros(w);
+    // The high half kept, or zeroed where the target zeroes 16-bit results.
+    let keep = !e.facts.zeroes_high16;
     for l in 0..w {
-        out[l] = trans16_value(name, x.v[l]) | old.v[l] & 0xFFFF_0000;
         let (a, o) = (x.tag(l), old.tag(l));
-        t[l] = [a[0], a[1], o[2], o[3]];
+        if keep {
+            out[l] = trans16_value(name, x.v[l]) | old.v[l] & 0xFFFF_0000;
+            t[l] = [a[0], a[1], o[2], o[3]];
+        } else {
+            out[l] = trans16_value(name, x.v[l]);
+            t[l] = [a[0], a[1], 0, 0];
+        }
     }
-    let tagged = x.tagged || old.tagged;
+    let tagged = x.tagged || (keep && old.tagged);
     wv.vwrite(&ops[0], 0, &out, tagged.then_some(t.as_slice()), wv.exec)
 }
 
