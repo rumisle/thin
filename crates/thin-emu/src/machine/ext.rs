@@ -1041,11 +1041,13 @@ fn sdwa(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, base: &str) -> Result<bool, 
             }
             let (a, b) = (srcs[0].v[l], srcs[1].v[l]);
             let r = match ty {
-                "u32" | "i32" => {
-                    let (a, b) = if ty == "i32" {
-                        (i64::from(a as i32), i64::from(b as i32))
-                    } else {
-                        (i64::from(a), i64::from(b))
+                "u32" | "i32" | "u16" | "i16" => {
+                    // A 16-bit compare reads the low half of each selected source.
+                    let (a, b) = match ty {
+                        "i32" => (i64::from(a as i32), i64::from(b as i32)),
+                        "i16" => (i64::from(a as u16 as i16), i64::from(b as u16 as i16)),
+                        "u16" => (i64::from(a as u16), i64::from(b as u16)),
+                        _ => (i64::from(a), i64::from(b)),
                     };
                     match kind {
                         "eq" => a == b,
@@ -1353,6 +1355,19 @@ pub fn valu(
             let x = rd(wv, 1)?;
             for l in 0..w {
                 out[l] = x.v[l].reverse_bits();
+            }
+            wv.vwrite(&ops[0], 0, &out, None, exec)?;
+        }
+        // V_FFBL_B32: the index of the lowest set bit; V_FFBH_U32: the
+        // count of zeros above the highest set bit; -1 (all ones) for 0.
+        "v.ffbl.b32" | "v.ffbh.u32" => {
+            let x = rd(wv, 1)?;
+            for l in 0..w {
+                out[l] = match (x.v[l], canon) {
+                    (0, _) => u32::MAX,
+                    (v, "v.ffbl.b32") => v.trailing_zeros(),
+                    (v, _) => v.leading_zeros(),
+                };
             }
             wv.vwrite(&ops[0], 0, &out, None, exec)?;
         }

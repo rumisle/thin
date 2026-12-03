@@ -374,6 +374,21 @@ def _scalar_cases():
             scc=1,
             out={"s4": d, "scc": int((x >> 31 != y >> 31) and (x >> 31 != d >> 31))},
         )
+    # S_PACK_{LL,LH,HH}_B32_B16: D = {S1 half, S0 half}; SCC unchanged.
+    for name, f in (
+        ("ll", lambda x, y: (x & 0xFFFF) | (y & 0xFFFF) << 16),
+        ("lh", lambda x, y: (x & 0xFFFF) | (y & 0xFFFF0000)),
+        ("hh", lambda x, y: (x >> 16) | (y & 0xFFFF0000)),
+    ):
+        for x, y in ((0x12345678, 0x9ABCDEF0), (0xFFFF0001, 0x0002FFFF)):
+            _case(
+                f"s_pack_{name}_b32_b16 {x:#x} {y:#x}",
+                f"s_pack_{name}_b32_b16 s4, s20, s21",
+                s={20: x, 21: y},
+                scc=1,
+                out={"s4": f(x, y), "scc": 1},
+            )
+
     # S_SEXT_I32_I8: D = sign-extend S0[7:0]; SCC unchanged.
     for x in (0x7F, 0x80, 0x1234_56FF, 0xFFFF_FF01, 0):
         _case(
@@ -1684,6 +1699,35 @@ def _vector_cases():
                 ]
             },
         )
+
+    # V_FFBL_B32 / V_FFBH_U32: lowest set bit / zeros above the highest; -1 for 0.
+    xs = [0, 1, 0x80000000, 0x00F0_0000, 0xFFFFFFFF, 0x12345678, 0x100, 0x7FFF_FFFF]
+    _case(
+        "v_ffbl_b32",
+        "v_ffbl_b32_e32 v1, v8",
+        v={X: xs * 2},
+        out={"v1": [((x & -x).bit_length() - 1) if x else M32 for x in xs] * 2},
+    )
+    _case(
+        "v_ffbh_u32",
+        "v_ffbh_u32_e32 v1, v8",
+        v={X: xs * 2},
+        out={"v1": [(32 - x.bit_length()) if x else M32 for x in xs] * 2},
+    )
+
+    # V_CMP_LT_I16 under SDWA: the selected halves compared as signed 16-bit.
+    a = [0x7FFF_0001, 0x8000_0000, 0x0001_0000, 0xFFFF_0005] * 4
+    b = [0x0000_0002, 0x0000_7FFF, 0x0000_0001, 0x0000_0004] * 4
+    want = [
+        (((x >> 16) ^ 0x8000) - 0x8000) < (((y & 0xFFFF) ^ 0x8000) - 0x8000)
+        for x, y in zip(a, b, strict=True)
+    ]
+    _case(
+        "v_cmp_lt_i16_sdwa WORD_1 vs DWORD",
+        "v_cmp_lt_i16_sdwa vcc, v8, v10 src0_sel:WORD_1 src1_sel:DWORD",
+        v={X: a, Y: b},
+        out={"vcc": _mask16(sum(1 << i for i, t in enumerate(want) if t))},
+    )
 
     # V_CVT_F16_F32 under SDWA: the f16 (RNE) placed by dst_sel, the rest kept.
     f32s = [0x3F800000, 0x40490FDB, 0xC0000000, 0x33800000, 0x7F800000, 0x477FE000, 0x3EAAAAAB, 0]

@@ -606,6 +606,10 @@ fn shipped_salu(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, EmuError>
         // SOP1 opcode 15: x's low 16 bits sign-extended.
         "s.sext.i32.i16" => i32::from(r(wv, 1)? as u16 as i16) as u32,
         "s.sext.i32.i8" => i32::from(r(wv, 1)? as u8 as i8) as u32,
+        // SOP2 S_PACK_{LL,LH,HH}_B32_B16: D = {S1 half, S0 half}; SCC unchanged.
+        "s.pack.ll.b32.b16" => (r(wv, 1)? & 0xFFFF) | (r(wv, 2)? << 16),
+        "s.pack.lh.b32.b16" => (r(wv, 1)? & 0xFFFF) | (r(wv, 2)? & 0xFFFF_0000),
+        "s.pack.hh.b32.b16" => (r(wv, 1)? >> 16) | (r(wv, 2)? & 0xFFFF_0000),
         _ => return Ok(false),
     };
     wv.swrite(&ops[0], u64::from(d))?;
