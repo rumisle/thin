@@ -832,6 +832,39 @@ fn sdwa_pk_f32_fp8_selects_a_word() {
 }
 
 #[test]
+fn cvt_pk_u8_f32_rounds_clamps_and_places_a_byte() {
+    let p = program(
+        vec![
+            mk("v.cvt.pk.u8.f32", "valu", &["v3", "v0", "v1", "v2"], &[]),
+            mk("v.cvt.pk.u8.f32", "valu", &["v4", "v5", "v1", "v2"], &[]),
+        ],
+        &[],
+    );
+    let mut m = Machine::new(p, facts(), 16, 0, 0).unwrap();
+    let mut mem = Memory::default();
+    let mut tables = Tables::default();
+    let (mut ws, _) = m
+        .run_wg(
+            &mut mem,
+            &mut tables,
+            0,
+            (0, 0),
+            1,
+            0,
+            Some(&mut |w| {
+                w.v[0] = 2.5f32.to_bits(); // ties to even: 2
+                w.v[w.w] = 2; // byte 2
+                w.v[2 * w.w] = 0x1122_3344;
+                w.v[5 * w.w] = 300.0f32.to_bits(); // clamps to 255
+            }),
+        )
+        .unwrap();
+    let w = ws.remove(0);
+    assert_eq!(w.v[3 * w.w], 0x1102_3344);
+    assert_eq!(w.v[4 * w.w], 0x11FF_3344);
+}
+
+#[test]
 fn sdwa_cvt_i32_f32_places_a_byte() {
     use thin_emu::machine::program::read_program;
     let t = thin_targets::names()

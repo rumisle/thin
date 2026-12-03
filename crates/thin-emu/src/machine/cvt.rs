@@ -301,6 +301,24 @@ pub fn cvt(
             }
             wv.vwrite(&ops[0], 0, &out, None, exec)?;
         }
+        // V_CVT_PK_U8_F32: S0 rounded to nearest even and clamped to [0, 255] (NaN
+        // 0) into byte S1[1:0] of S2, the other bytes of S2 kept.
+        "pk.u8.f32" => {
+            let x = wv.vread(arg(1)?, 0)?;
+            let y = wv.vread(arg(2)?, 0)?;
+            let z = wv.vread(arg(3)?, 0)?;
+            for l in 0..w {
+                let f = f32::from_bits(x.v[l]);
+                let b = if f.is_nan() {
+                    0
+                } else {
+                    f.clamp(0.0, 255.0).round_ties_even() as u32
+                };
+                let sh = 8 * (y.v[l] & 3);
+                out[l] = (z.v[l] & !(0xFF << sh)) | b << sh;
+            }
+            wv.vwrite(&ops[0], 0, &out, None, exec)?;
+        }
         "f16.f32" | "pk.rtz.f16.f32" | "pk.f16.f32" | "pk.bf16.f32" => {
             let x = wv.vread(arg(1)?, 0)?;
             let y = if name == "f16.f32" {

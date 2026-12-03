@@ -10,7 +10,8 @@ versioning; before 1.0 a breaking release raises the minor version.
   write VGPRs in order: LDS ops of a wave return in issue order, so the later
   one wins. A read of the registers in flight is still a missing wait.
 - Emulator, CDNA: `v_pk_sub_u16` / `v_pk_sub_i16` (each half wraps); the SDWA
-  forms of `v_cvt_{i32,u32}_f32` and `v_cvt_f32_{i32,u32}`.
+  forms of `v_cvt_{i32,u32}_f32` and `v_cvt_f32_{i32,u32}`; `v_cvt_pk_u8_f32`
+  (round to nearest even, clamp to [0, 255], NaN 0, into the selected byte).
 - Emulator: a memory op skipped past a fatal finding (`fatal: "continue"` /
   `"assume"`) still counts on its wait counter, so a later `s_waitcnt` retires
   what it would on the GPU; it reported a missing wait on an older load that
