@@ -841,3 +841,62 @@ fn vopd_legality_agrees_with_llvm_mc() {
 fn scalar_cache_invalidate_round_trips() {
     agree_with_llvm_mc(&[("s_dcache_inv", "002004f400000000")]);
 }
+
+/// CDNA: a literal holding an inline constant's value (as code thin did
+/// not write may have it): the decoder refuses it, `as_written` gives the
+/// inline form, four bytes shorter.
+#[test]
+fn cdna_a_literal_with_an_inline_value_is_written_inline() {
+    for t in ["gfx942", "gfx950"] {
+        let line = |l: &str| match get(t).unwrap().hooks().encode(l) {
+            Ok(Encoded::Bytes(b)) => b,
+            other => panic!("{t} {l}: {other:?}"),
+        };
+        for (with_literal, inline_value, inline) in [
+            (
+                "s_addc_u32 s5, s5, 0x12345678",
+                0xFFFF_FFFFu32,
+                "s_addc_u32 s5, s5, -1",
+            ),
+            (
+                "v_mul_f32_e32 v1, 0x3f800001, v2",
+                0x3F80_0000,
+                "v_mul_f32_e32 v1, 1.0, v2",
+            ),
+            ("s_add_u32 s5, s5, 0x12345678", 0, "s_add_u32 s5, s5, 0"),
+        ] {
+            let mut theirs = line(with_literal);
+            let n = theirs.len();
+            theirs[n - 4..].copy_from_slice(&inline_value.to_le_bytes());
+            let e = decode(t, &theirs).unwrap_err();
+            let fixed = thin_targets::as_written(t, &e).expect("an inline value");
+            assert_eq!(fixed, line(inline), "{t} {inline}");
+        }
+    }
+}
+
+/// CDNA: S_SET_GPR_IDX_ON's operand enable mask, the readlane / readfirstlane
+/// destination VCC and an fp8 source's literal decode and encode as llvm-mc
+/// writes them.
+#[test]
+fn cdna_gpr_idx_vcc_readlane_and_fp8_literal_round_trip() {
+    for t in ["gfx942", "gfx950"] {
+        let hooks = get(t).unwrap().hooks();
+        for l in [
+            "s_set_gpr_idx_on s2, gpr_idx(SRC0,DST)",
+            "v_readfirstlane_b32 vcc_lo, v1",
+            "v_readlane_b32 vcc_hi, v1, s2",
+            "v_cvt_f32_fp8_e32 v5, 0x7e",
+        ] {
+            let b = match hooks.encode(l) {
+                Ok(Encoded::Bytes(b)) => b,
+                other => panic!("{t} {l}: {other:?}"),
+            };
+            let d = decode(t, &b).unwrap_or_else(|e| panic!("{t} {l}: {e}"));
+            let Ok(Encoded::Bytes(again)) = hooks.encode(&d[0].to_string()) else {
+                panic!("{t} {}: does not encode", d[0]);
+            };
+            assert_eq!(again, b, "{t} {l} -> {}", d[0]);
+        }
+    }
+}

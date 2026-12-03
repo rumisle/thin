@@ -2519,3 +2519,84 @@ def test_gfx942_dsl_mfma_validation_and_bounds() -> None:
         b.smfmac("f32_16x16x64_fp8_fp8", va, vb4, vidx, ac, cbsz=3, abid=1)
         with pytest.raises(ValueError, match="sparse index takes 'v'"):
             b.smfmac("f32_16x16x32_f16", va, vb4, aidx, ac)
+
+
+def _run_lines(body: list[str], words: int, vgpr: int = 64) -> np.ndarray:
+    """One wave64 on gfx942: `body` runs after s[4:5] holds the output address; returns `words`
+    dwords per lane (lane-major) the body stored with `global_store_dword v1, vX, s[4:5] offset:...`
+    (v1 = lane * 4 * words)."""
+    from thin.emu import Cluster, Memory
+    from thin.target import targeting
+
+    lines = [
+        "\ts_load_dwordx2 s[4:5], s[0:1], 0x0",
+        "\ts_waitcnt lgkmcnt(0)",
+        f"\tv_mul_lo_u32 v1, v0, {4 * words}",
+        *[f"\t{x}" for x in body],
+        "\ts_endpgm\n",
+    ]
+    mem = Memory()
+    out = mem.alloc("out", 64 * 4 * words, tagged=False)
+    ka = mem.alloc("ka", 8, tagged=False)
+    ka.write(0, np.array([out.base], dtype=np.uint64).tobytes())
+    with targeting("gfx942"):
+        Cluster(
+            "\n".join(lines), {"wgsize": 64, "vgpr": vgpr, "user_sgprs": 2}, mem, [ka], grid=(1,)
+        ).run()
+    return np.frombuffer(out.read(0, 64 * 4 * words), dtype=np.uint32).reshape(64, words)
+
+
+def test_gfx942_gpr_index_mode_moves_enabled_vgpr_operands():
+    """CDNA3 ISA, GPR indexing: S_SET_GPR_IDX_ON puts the index in M0[7:0] and the operand enables
+    (SRC0 1, SRC1 2, SRC2 4, DST 8) in M0[15:12]; VALU VGPR operands it enables are moved by the
+    index until S_SET_GPR_IDX_OFF; S_SET_GPR_IDX_IDX / _MODE change the index / the enables."""
+    body = [
+        "v_mov_b32 v10, 10",
+        "v_mov_b32 v11, 11",
+        "v_mov_b32 v12, 12",
+        "v_mov_b32 v13, 13",
+        "v_mov_b32 v20, 0",
+        "v_mov_b32 v21, 0",
+        "v_mov_b32 v22, 0",
+        "s_mov_b32 s8, 2",
+        "s_set_gpr_idx_on s8, gpr_idx(SRC0)",
+        "v_mov_b32 v2, v10",  # v2 = v12
+        "s_set_gpr_idx_mode gpr_idx(DST)",
+        "v_mov_b32 v20, v11",  # v22 = v11
+        "s_set_gpr_idx_idx 1",
+        "s_set_gpr_idx_mode gpr_idx(SRC0,SRC1)",
+        "v_add_u32 v3, v10, v11",  # v3 = v11 + v12
+        "s_set_gpr_idx_off",
+        "v_mov_b32 v4, v10",  # not moved
+        "global_store_dword v1, v2, s[4:5]",
+        "global_store_dword v1, v22, s[4:5] offset:4",
+        "global_store_dword v1, v3, s[4:5] offset:8",
+        "global_store_dword v1, v4, s[4:5] offset:12",
+    ]
+    x = _run_lines(body, 4)
+    assert (x[:, 0] == 12).all() and (x[:, 1] == 11).all()
+    assert (x[:, 2] == 23).all() and (x[:, 3] == 10).all()
+    from thin.emu import EmuError
+
+    past = ["s_movk_i32 s8, 0xff", "s_set_gpr_idx_on s8, gpr_idx(SRC0)", "v_mov_b32 v2, v10"]
+    with pytest.raises(EmuError, match="past the"):  # an index past the file: the program's fault
+        _run_lines(past, 1)
+
+
+def test_gfx942_readfirstlane_into_vcc_and_fp8_literal_source():
+    """llvm-mc writes `v_readfirstlane_b32 vcc_lo, v0` and an fp8 source's literal
+    (`v_cvt_f32_fp8_e32 v5, 0x7e`); both decode, encode and run."""
+    body = [
+        "v_add_u32 v6, 5, v0",
+        "v_readfirstlane_b32 vcc_lo, v6",
+        "v_mov_b32 v2, vcc_lo",
+        "v_cvt_f32_fp8_e32 v5, 0x7e",
+        "global_store_dword v1, v2, s[4:5]",
+        "global_store_dword v1, v5, s[4:5] offset:4",
+    ]
+    x = _run_lines(body, 2)
+    assert (x[:, 0] == 5).all()
+    import ml_dtypes
+
+    want = np.float32(float(np.frombuffer(bytes([0x7E]), dtype=ml_dtypes.float8_e4m3fnuz)[0]))
+    assert (x[:, 1] == want.view(np.uint32)).all()

@@ -318,6 +318,10 @@ pub struct Ins {
     pub comment: String,
     /// The source line, or 0.
     pub line: usize,
+    /// Per operand, its role in the instruction's form (1 read, 2
+    /// written, 3 both, 0 neither); empty when unknown. GPR index mode
+    /// (S_SET_GPR_IDX_ON) moves sources and the destination by these.
+    pub roles: Vec<u8>,
 }
 
 impl Ins {
@@ -380,6 +384,7 @@ impl Ins {
             matrix: json["matrix"].as_str().map(str::to_owned),
             comment: json["comment"].as_str().unwrap_or("").to_owned(),
             line: json["line"].as_u64().unwrap_or(0) as usize,
+            roles: Vec::new(),
         };
         ins.text = json["text"]
             .as_str()

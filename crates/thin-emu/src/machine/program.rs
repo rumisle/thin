@@ -193,6 +193,10 @@ fn decode(
         };
         fields.push((key.to_owned(), v));
     }
+    let roles = match form {
+        Some(f) if f.slots.len() == operands.len() => f.slots.iter().map(|s| s.role).collect(),
+        _ => Vec::new(),
+    };
     Ok(Ins {
         canon: target.canon(stripped),
         kind,
@@ -202,6 +206,7 @@ fn decode(
         text: text.to_owned(),
         comment: comment.to_owned(),
         line,
+        roles,
     })
 }
 

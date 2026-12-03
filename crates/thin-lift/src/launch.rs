@@ -1133,6 +1133,7 @@ fn program(target: &Target, base: u64, functions: &[Function]) -> Result<Program
             text: format!("<undecodable code: {why}>"),
             comment: String::new(),
             line: 0,
+            roles: Vec::new(),
         };
     }
     let end = functions

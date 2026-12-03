@@ -130,12 +130,16 @@ pub fn dual(name: &str, bytes: &[u8], at: usize) -> Option<Result<vopd::Vopd, St
 /// The bytes thin writes for an instruction the decoder refused, when the
 /// target knows the difference changes nothing (on gfx1201: an unused VOP3
 /// source holding the inline 0 rather than 0; a literal holding an inline
-/// constant's value). For loaders of code thin did not write; the decoder
+/// constant's value; on CDNA: a literal holding an inline constant's value).
+/// For loaders of code thin did not write; the decoder
 /// stays strict. The bytes may be shorter than the instruction.
 pub fn as_written(name: &str, e: &decode::DecodeError) -> Option<Vec<u8>> {
-    (name == gfx1201::NAME)
-        .then(|| gfx1201::decoder::as_written(e))
-        .flatten()
+    match name {
+        gfx1201::NAME => gfx1201::decoder::as_written(e),
+        gfx942::NAME => gfx942::decoder().ok()?.as_written(e),
+        gfx950::NAME => gfx950::decoder().ok()?.as_written(e),
+        _ => None,
+    }
 }
 
 /// The decoder of the target of that name, built on first use and shared.

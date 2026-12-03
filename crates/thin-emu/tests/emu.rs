@@ -239,6 +239,7 @@ fn mk(
         text: text.to_owned(),
         comment: String::new(),
         line: 0,
+        roles: Vec::new(),
     }
 }
 

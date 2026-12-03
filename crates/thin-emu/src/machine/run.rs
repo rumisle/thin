@@ -1305,6 +1305,75 @@ fn semantics_of(
     labels: &[(String, usize)],
     pc_layout: Option<&super::pc::Layout>,
 ) -> Result<Option<usize>, EmuError> {
+    if w.mode >> GPR_IDX_EN & 1 == 1
+        && ins.canon.starts_with("v.")
+        && !ins.canon.starts_with("v.movrel")
+    {
+        let moved = gpr_indexed(w, ins)?;
+        return semantics_inner(e, w, &moved, labels, pc_layout);
+    }
+    semantics_inner(e, w, ins, labels, pc_layout)
+}
+
+/// MODE.GPR_IDX_EN (CDNA3 ISA 3.3, the MODE register).
+pub(crate) const GPR_IDX_EN: u32 = 27;
+
+/// CDNA3 ISA, GPR indexing (S_SET_GPR_IDX_ON): while MODE.GPR_IDX_EN is
+/// set, a VALU instruction's VGPR sources SRC0, SRC1, SRC2 and its VGPR
+/// destination, as M0[12..15] enable them, name the register M0[7:0]
+/// past the one written. Sources and the destination by the form's operand
+/// roles; an index past the file is the program's fault.
+fn gpr_indexed(w: &Wave, ins: &Ins) -> Result<Ins, EmuError> {
+    if ins.roles.len() != ins.operands.len() {
+        return Err(limit(format!(
+            "{}: GPR index mode is on and the operands' roles are not known",
+            ins.text
+        )));
+    }
+    let (by, enable) = (w.m0 & 0xFF, w.m0 >> 12 & 0xF);
+    let mut out = ins.clone();
+    let (mut src, mut dst_seen) = (0u32, false);
+    for (o, &role) in out.operands.iter_mut().zip(&ins.roles) {
+        let bit = if role & 2 != 0 {
+            let first = !dst_seen;
+            dst_seen = true;
+            first.then_some(3)
+        } else if role & 1 != 0 {
+            src += 1;
+            (src <= 3).then_some(src - 1)
+        } else {
+            None
+        };
+        let Some(bit) = bit else { continue };
+        if enable >> bit & 1 == 0 {
+            continue;
+        }
+        if let Base::Reg(f, r, n) = &mut o.base {
+            if f == "v" {
+                let at = r
+                    .checked_add(by)
+                    .filter(|&at| (at + *n) as usize <= w.vt.len());
+                *r = at.ok_or_else(|| {
+                    fault(format!(
+                        "{}: GPR index {by} moves v{r} past the {}-register file",
+                        ins.text,
+                        w.vt.len()
+                    ))
+                })?;
+            }
+        }
+    }
+    out.text = format!("{} (GPR index {by})", ins.text);
+    Ok(out)
+}
+
+fn semantics_inner(
+    e: &mut Exec<'_>,
+    w: &mut Wave,
+    ins: &Ins,
+    labels: &[(String, usize)],
+    pc_layout: Option<&super::pc::Layout>,
+) -> Result<Option<usize>, EmuError> {
     for omod in ["clamp", "mul", "div", "omod"] {
         let allowed_clamp = omod == "clamp"
             && (ins.canon.starts_with("v.pk.")

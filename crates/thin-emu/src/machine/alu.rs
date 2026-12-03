@@ -2873,6 +2873,17 @@ fn salu_inner(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, EmuError> {
                 wv.swrite(&dst, v)?;
             }
         }
+        // CDNA3 ISA S_SET_GPR_IDX_ON / _OFF / _IDX / _MODE: M0[7:0] the
+        // index, M0[15:12] which VGPR operands it moves (SRC0, SRC1, SRC2,
+        // DST), MODE.GPR_IDX_EN on or off (super::run::gpr_indexed).
+        "s.set.gpr.idx.on" => {
+            let (idx, enable) = (r32(wv, 0)? & 0xFF, r32(wv, 1)? & 0xF);
+            wv.m0 = (wv.m0 & !0xF0FF) | idx | enable << 12;
+            wv.mode |= 1 << super::run::GPR_IDX_EN;
+        }
+        "s.set.gpr.idx.off" => wv.mode &= !(1 << super::run::GPR_IDX_EN),
+        "s.set.gpr.idx.idx" => wv.m0 = (wv.m0 & !0xFF) | (r32(wv, 0)? & 0xFF),
+        "s.set.gpr.idx.mode" => wv.m0 = (wv.m0 & !0xF000) | (r32(wv, 0)? & 0xF) << 12,
         "s.add.u32" | "s.addc.u32" => {
             let c = if canon == "s.addc.u32" {
                 u64::from(scc)

@@ -617,6 +617,7 @@ fn a_16_bit_op_writes_active_lanes_only_and_refuses_op_sel() {
         text: "v_max_num_f16 v4, v1, v2 op_sel:[1,0,0]".into(),
         comment: String::new(),
         line: 0,
+        roles: Vec::new(),
     };
     let t = thin_targets::get(thin_targets::default_name()).expect("the default target");
     let program = thin_emu::Program {

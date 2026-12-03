@@ -50,6 +50,7 @@ fn mk(canon: &str, kind: &str, ops: &[&str], fields: &[(&str, Field)]) -> Ins {
         text: String::new(),
         comment: String::new(),
         line: 0,
+        roles: Vec::new(),
     };
     ins.text = ins.default_text();
     ins

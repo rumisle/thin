@@ -199,6 +199,13 @@ fn av_register(o: &Operand, width: u32) -> Result<(u32, bool), String> {
 /// Source code for an operand field (`OPR_SRC*`, `OPR_SSRC*`, `OPR_SREG*`, `OPR_VGPR*`, `OPR_ACCVGPR*`).
 fn source(word: &mut Word<'_>, field: &OpOperand, o: &Operand) -> Result<u32, String> {
     let t = field.xml_type.as_str();
+    if t == "OPR_SIMM4" {
+        // S_SET_GPR_IDX_ON's operand enable mask, raw in its field.
+        return match &o.value {
+            Some(Value::Int(v)) if (0..16).contains(v) => Ok(*v as u32),
+            _ => Err(format!("`{}`: a 4-bit operand mask (0..15) here", o.text)),
+        };
+    }
     let (vgprs, agprs, sgprs, constants, no_lit) = match t {
         "OPR_SRC" | "OPR_SRC_NOLDS" => (true, false, true, true, false),
         "OPR_SRC_NOLIT" | "OPR_SRC_SIMPLE" => (true, false, true, true, true),
@@ -229,9 +236,6 @@ fn source(word: &mut Word<'_>, field: &OpOperand, o: &Operand) -> Result<u32, St
         OperandKind::S if sgprs && o.count == width => {
             if o.n == 125 {
                 return Err(format!("`null` is not supported on {}", word.target));
-            }
-            if t == "OPR_SREG_NOVCC" && (VCC_LO..=VCC_LO + 1).contains(&o.n) {
-                return Err(format!("`{text}`: VCC is not allowed here"));
             }
             if t == "OPR_SREG_M0" && o.n != M0_CODE {
                 return Err(format!("`{text}`: m0 expected"));
@@ -337,6 +341,15 @@ fn constant(
                     return Err(format!("`{text}`: an f16 inline float, not written"));
                 }
                 word.literal(*v as i32 as u32)?;
+                return Ok(255);
+            }
+            if allow_literal && !wide && width == 1 && field.bits == 8 {
+                // An fp8 / bf8 source (as llvm-mc writes it): the literal
+                // word as given, its low byte the value.
+                if !(0..(1i128 << 32)).contains(v) {
+                    return Err(format!("`{text}`: does not fit 32 bits"));
+                }
+                word.literal(*v as u32)?;
                 return Ok(255);
             }
             if !allow_literal || !(wide && width == 1 || wide64) {
@@ -823,13 +836,7 @@ fn vop3(word: &mut Word<'_>, op: &Op, line: &Line) -> Refusal {
         let value = match f.field.as_str() {
             "vdst" if f.xml_type == "OPR_VGPR" => register(o, OperandKind::V, dwords(f))?,
             "vdst" if f.xml_type == "OPR_ACCVGPR" => register(o, OperandKind::A, dwords(f))?,
-            "vdst" | "sdst" => {
-                let s = register(o, OperandKind::S, dwords(f))?;
-                if f.xml_type == "OPR_SREG_NOVCC" && (VCC_LO..=VCC_LO + 1).contains(&s) {
-                    return Err(format!("`{}`: VCC is not allowed here", o.text));
-                }
-                s
-            }
+            "vdst" | "sdst" => register(o, OperandKind::S, dwords(f))?,
             _ => source(word, f, o)?,
         };
         word.put(&f.field, u64::from(value))?;

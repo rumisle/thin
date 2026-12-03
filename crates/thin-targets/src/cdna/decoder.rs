@@ -202,6 +202,8 @@ enum Xml {
     Exec,
     Simm8,
     Simm16,
+    /// S_SET_GPR_IDX_ON's 4-bit operand enable mask, raw in its field.
+    Simm4,
     Hwreg,
     Sendmsg,
     Waitcnt,
@@ -215,6 +217,8 @@ struct Opnd {
     dwords: u8,
     /// A 16-bit operand (an f16 one: `f16`).
     sixteen: bool,
+    /// An 8-bit operand (an fp8 / bf8 source).
+    eight: bool,
     f16: bool,
     wide: bool,
     f64_fmt: bool,
@@ -323,6 +327,7 @@ fn xml_of(t: &str) -> Xml {
         }
         "OPR_EXEC" => Xml::Exec,
         "OPR_SIMM16" => Xml::Simm16,
+        "OPR_SIMM4" => Xml::Simm4,
         "OPR_HWREG" => Xml::Hwreg,
         "OPR_SENDMSG" => Xml::Sendmsg,
         "OPR_WAITCNT" => Xml::Waitcnt,
@@ -544,6 +549,7 @@ fn op_info(
         opd[id] = Some(Opnd {
             dwords: dwords(o) as u8,
             sixteen: o.bits == 16,
+            eight: o.bits == 8,
             f16: o.format == "FMT_NUM_F16",
             wide: is_wide_fmt(&o.format),
             f64_fmt: is_f64_fmt(&o.format),
@@ -834,13 +840,6 @@ impl Cx<'_, '_> {
             'v' => self.vec_or_acc(f, c, false, width),
             'a' => self.vec_or_acc(f, c, true, width),
             _ => {
-                if o.xml == Xml::SregNoVcc && (VCC_LO..=VCC_LO + 1).contains(&c) {
-                    return Err(self.err(
-                        Why::Operand,
-                        Some(NAMES[f]),
-                        "VCC is not allowed here".into(),
-                    ));
-                }
                 if o.xml == Xml::SregM0 && c != M0_CODE {
                     return Err(self.err(Why::Operand, Some(NAMES[f]), "m0 expected".into()));
                 }
@@ -855,6 +854,17 @@ impl Cx<'_, '_> {
     }
 
     fn source_opnd(&mut self, f: usize, o: Opnd) -> R<Opd> {
+        if o.xml == Xml::Simm4 {
+            let c = self.take(f);
+            if c > 15 {
+                return Err(self.err(
+                    Why::Operand,
+                    Some(NAMES[f]),
+                    format!("{c}: more than 4 bits"),
+                ));
+            }
+            return Ok(Opd::Int(i64::from(c)));
+        }
         let (vgprs, agprs, sgprs, constants, no_lit) = match o.xml {
             Xml::Src => (true, false, true, true, false),
             Xml::SrcNoLit => (true, false, true, true, true),
@@ -890,9 +900,6 @@ impl Cx<'_, '_> {
         if let Some(s) = scalar(self.d.spec.specials, c, width) {
             if !sgprs {
                 return refuse(self, format!("scalar code {c}: no scalar register here"));
-            }
-            if o.xml == Xml::SregNoVcc && (VCC_LO..=VCC_LO + 1).contains(&c) {
-                return refuse(self, "VCC is not allowed here".into());
             }
             if o.xml == Xml::SregM0 && c != M0_CODE {
                 return refuse(self, "m0 expected".into());
@@ -948,6 +955,14 @@ impl Cx<'_, '_> {
                 return refuse(self, format!("literal 0x{l:x}: thin writes it inline"));
             }
             return Ok(Opd::Int(v));
+        }
+        if o.eight && width == 1 {
+            // An fp8 / bf8 source's literal (as llvm-mc writes it): the
+            // 32-bit word, its low byte the value; 0..=64 are inline.
+            if l <= 64 {
+                return refuse(self, format!("literal 0x{l:x}: thin writes it inline"));
+            }
+            return Ok(Opd::Int(i64::from(l)));
         }
         if !(o.wide && width == 1 || (o.b64_fmt || o.f64_fmt) && width == 2) {
             return refuse(self, format!("literal 0x{l:x}: no literal in this operand"));
@@ -2140,6 +2155,7 @@ impl Cx<'_, '_> {
         let soff_opnd = Opnd {
             dwords: 1,
             sixteen: false,
+            eight: false,
             f16: false,
             wide: true,
             f64_fmt: false,
@@ -2442,6 +2458,47 @@ impl Decoder {
         }
         check_branches(&out, bytes.len())?;
         Ok(out)
+    }
+}
+
+impl Decoder {
+    /// The bytes thin writes for an instruction refused only because a
+    /// literal holds an inline constant's value (an integer -16..=64, an
+    /// inline float, 1/(2*pi); for a 16-bit source the f16 inline floats):
+    /// the instruction with its 255 sources set to that inline code and no
+    /// literal dword (four bytes shorter). For loaders of code thin did not
+    /// write; the decoder stays strict.
+    pub(crate) fn as_written(&self, e: &DecodeError) -> Option<Vec<u8>> {
+        if e.why != Why::Operand || !e.detail.ends_with(": thin writes it inline") {
+            return None;
+        }
+        let class = self.classes.iter().find(|c| c.name == e.class)?;
+        let n = usize::from(class.bytes);
+        if usize::from(e.len) < n + 4 {
+            return None;
+        }
+        let l = (e.bits >> (8 * n)) as u32;
+        let code = if l <= 64 {
+            128 + l
+        } else if (-16..0).contains(&(l as i32)) {
+            (192 - l as i32) as u32
+        } else if (0xFFF0..=0xFFFF).contains(&l) {
+            // a 16-bit source's -16..-1, zero-extended
+            192 + (0x10000 - l)
+        } else if let Some(i) = INLINE_FLOATS.iter().position(|x| x.to_bits() == l) {
+            240 + i as u32
+        } else if l == INV_2PI {
+            248
+        } else {
+            240 + super::encoder::F16_INLINE.iter().position(|&h| h == l)? as u32
+        };
+        let mut word = e.bits & ((1u128 << (8 * n)) - 1);
+        for (f, s) in class.slots.iter().enumerate() {
+            if f < 64 && class.srcs >> f & 1 == 1 && s.bits > 0 && get(word, *s) == 255 {
+                word = (word & !mask(*s)) | u128::from(code) << s.lo;
+            }
+        }
+        Some(word.to_le_bytes()[..n].to_vec())
     }
 }
 

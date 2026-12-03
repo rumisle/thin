@@ -5,6 +5,20 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- CDNA: GPR index mode. `s_set_gpr_idx_on sN, gpr_idx(...)` decodes and
+  assembles (its 4-bit operand enable mask) and runs, with
+  `s_set_gpr_idx_off`, `s_set_gpr_idx_idx` and `s_set_gpr_idx_mode`: while
+  MODE.GPR_IDX_EN is set, a VALU instruction's VGPR operands the mask enables
+  (SRC0, SRC1, SRC2, DST, by the form's operand roles) are moved by M0[7:0];
+  an index past the file is a fault. `Ins.roles` carries the operand roles.
+- CDNA: `v_readfirstlane_b32` / `v_readlane_b32` take VCC as their
+  destination, and an fp8 / bf8 source (`v_cvt_f32_fp8_e32 v5, 0x7e`) a
+  literal, as compilers write them. Code objects whose instructions hold an
+  inline constant's value as a literal (`s_addc_u32 s1, s1, 0xffffffff`)
+  load: the loader reads them as thin writes them (`as_written` on CDNA), as
+  it already did on gfx1201. Together these were 517 of 14262 kernels of a
+  set of compiled HIP objects that did not load; all of them load now.
+
 - Code objects: loading a kernel decoded every function of the image and read
   its text back twice (each function alone, then all together), for each
   kernel loaded: about 0.9 s and 145 MB per kernel of an image with 649
