@@ -23,8 +23,9 @@ versioning; before 1.0 a breaking release raises the minor version.
   load: the loader reads them as thin writes them (`as_written` on CDNA), as
   it already did on gfx1201. Together these were 517 of 14262 kernels of a
   set of compiled HIP objects that did not load; all of them load now.
-- Emulator, CDNA: MODE.FP16_OVFL on the scaled fp8/bf8 to f16 conversions
-  (`v_cvt_scalef32_[pk_]f16_{fp8,bf8}`): an overflow is ±MAX_FP16, an
+- Emulator, CDNA: MODE.FP16_OVFL on the conversions to f16
+  (`v_cvt_f16_f32`, `v_cvt_pk_f16_f32`, `v_cvt_pk_rtz_f16_f32`,
+  `v_cvt_scalef32_[pk_]f16_{fp8,bf8}`): an overflow is ±MAX_FP16, an
   infinite source stays infinite ("an overflowed FP16 result is clamped to
   +/- MAX_FP16, regardless of round mode, while still preserving true INF
   values"); other f16 results under FP16_OVFL are still refused. Returning

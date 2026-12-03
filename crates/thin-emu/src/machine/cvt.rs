@@ -327,9 +327,10 @@ pub fn cvt(
                 wv.vread(arg(2)?, 0)?
             };
             let mut t = vec![[0; 4]; w];
+            let ovfl = wv.mode >> 23 & 1 == 1;
             for l in 0..w {
                 let one = |v: u32| match name {
-                    "f16.f32" | "pk.f16.f32" => num::f16_of_f32(v),
+                    "f16.f32" | "pk.f16.f32" => num::f16_of_f32_ovfl(v, ovfl),
                     "pk.bf16.f32" => num::bf16_of_f32(v),
                     _ => num::f16_rtz(v),
                 };

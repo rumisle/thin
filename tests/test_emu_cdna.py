@@ -305,6 +305,26 @@ def test_fp16_ovfl_clamps_a_scaled_conversion_to_f16_but_keeps_a_true_infinity()
     assert run(0) == ["0xfc007c00", "0xfc007c00"]
 
 
+def test_fp16_ovfl_clamps_f32_to_f16_conversions():
+    """FP16_OVFL set: 1e6 converts to MAX_FP16 (0x7bff), inf stays inf; cleared: both inf."""
+
+    def run(ovfl):
+        text = (
+            LOAD2
+            + f"\ts_setreg_imm32_b32 hwreg(HW_REG_MODE, 23, 1), {ovfl}\n"
+            + "\tv_cvt_pk_f16_f32 v2, v18, v19\n"
+            + "\ts_setreg_imm32_b32 hwreg(HW_REG_MODE, 23, 1), 0\n"
+            + "\tglobal_store_dword v20, v2, s[8:9]\n\ts_endpgm\n"
+        )
+        x = _f32([1e6] * 64)
+        y = _f32([-np.inf] * 64)
+        got, _ = _run(text, [x, y, np.zeros(64, np.uint32)])
+        return hex(got[2][0])
+
+    assert run(1) == "0xfc007bff"
+    assert run(0) == "0xfc007c00"
+
+
 def test_an_f16_result_under_fp16_ovfl_is_refused():
     from thin.emu import EmuError
 

@@ -231,6 +231,19 @@ pub fn f16_one(x: f64) -> u32 {
     sign | (((ex + 15) as u32) << 10) | man
 }
 
+/// f32 → f16 under MODE.FP16_OVFL (`ovfl`): an overflow of a finite value is
+/// +/-MAX_FP16, an infinity stays one (CDNA 4 ISA, the MODE register: "an
+/// overflowed FP16 result is clamped to +/- MAX_FP16, regardless of round mode,
+/// while still preserving true INF values").
+pub fn f16_of_f32_ovfl(u: u32, ovfl: bool) -> u32 {
+    let h = f16_of_f32(u);
+    if ovfl && h & 0x7FFF == 0x7C00 && f32_of(u).is_finite() {
+        (h & 0x8000) | 0x7BFF
+    } else {
+        h
+    }
+}
+
 /// f32 → f16.
 pub fn f16_of_f32(u: u32) -> u32 {
     let x = f32_of(u);

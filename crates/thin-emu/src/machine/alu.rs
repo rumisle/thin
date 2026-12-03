@@ -477,12 +477,16 @@ pub fn valu(
     ins: &Ins,
     canon: &str,
 ) -> Option<Result<(), EmuError>> {
-    // The scaled small-format to f16 conversions clamp themselves (cvt.rs).
-    const CLAMPED: [&str; 4] = [
+    // The conversions to f16 clamp themselves (cvt.rs; RTZ never overflows).
+    const CLAMPED: [&str; 8] = [
         "v.cvt.scalef32.pk.f16.fp8",
         "v.cvt.scalef32.pk.f16.bf8",
         "v.cvt.scalef32.f16.fp8",
         "v.cvt.scalef32.f16.bf8",
+        "v.cvt.f16.f32",
+        "v.cvt.pk.f16.f32",
+        "v.cvt.pk.rtz.f16.f32",
+        "v.cvt.pkrtz.f16.f32",
     ];
     if wv.mode >> 23 & 1 == 1 && f16_result(canon) && !CLAMPED.contains(&canon) {
         return Some(Err(limit(format!(
