@@ -1349,17 +1349,6 @@ impl Cx<'_, '_> {
                         format!("{field} on {}: {} takes none", NAMES[f], self.info.mnemonic),
                     ));
                 }
-                let constant = matches!(self.ins.operands()[k], Opd::Int(_) | Opd::Float(_));
-                if n && !a && constant {
-                    return Err(self.err(
-                        Why::Operand,
-                        Some("neg"),
-                        format!(
-                            "neg on constant in {}: line syntax writes no negated constant",
-                            NAMES[f]
-                        ),
-                    ));
-                }
                 self.ins.sign(k, n, a);
                 k += 1;
             }
@@ -1465,14 +1454,6 @@ impl Cx<'_, '_> {
                 let (n, a) = ((neg >> i) & 1 == 1, (neg_hi >> i) & 1 == 1);
                 if n || a {
                     let k = 1 + i;
-                    let constant = matches!(self.ins.operands()[k], Opd::Int(_) | Opd::Float(_));
-                    if n && !a && constant {
-                        return Err(self.err(
-                            Why::Operand,
-                            Some("neg"),
-                            "neg on constant in v_fma_mix".into(),
-                        ));
-                    }
                     self.ins.sign(k, n, a);
                 }
             }

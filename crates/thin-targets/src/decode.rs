@@ -268,8 +268,14 @@ fn opd_text(out: &mut impl fmt::Write, o: &Opd) -> fmt::Result {
     }
 }
 
-/// An operand's text with its sign modifiers.
+/// An operand's text with its sign modifiers. A negated constant is
+/// `neg(c)` (`-1` is the constant -1), as LLVM writes it.
 fn signed_text(out: &mut impl fmt::Write, o: &Opd, (neg, abs): (bool, bool)) -> fmt::Result {
+    if neg && !abs && matches!(o, Opd::Int(_) | Opd::Float(_)) {
+        out.write_str("neg(")?;
+        opd_text(out, o)?;
+        return out.write_char(')');
+    }
     if neg {
         out.write_char('-')?;
     }

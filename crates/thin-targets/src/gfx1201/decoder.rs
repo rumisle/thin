@@ -1056,14 +1056,6 @@ impl Cx<'_, '_> {
             for i in 0..nsrc {
                 let (n, a) = (neg >> i & 1 == 1, neg_hi >> i & 1 == 1);
                 let k = k0 + i as usize;
-                let constant = matches!(self.ins.operands()[k], Opd::Int(_) | Opd::Float(_));
-                if n && !a && constant {
-                    return Err(self.err(
-                        Why::Operand,
-                        Some("neg"),
-                        "neg on a constant: the line syntax writes no negated constant".into(),
-                    ));
-                }
                 if n || a {
                     self.ins.sign(k, n, a);
                 }
@@ -1210,19 +1202,7 @@ impl Cx<'_, '_> {
                     ),
                 ));
             }
-            // `-5` is the constant -5, not a negated 5: a negated constant is
-            // written `-|c|`, so it needs abs too.
-            let constant = matches!(self.ins.operands()[k], Opd::Int(_) | Opd::Float(_));
-            if n && !a && constant {
-                return Err(self.err(
-                    Why::Operand,
-                    Some("neg"),
-                    format!(
-                        "neg on the constant in {}: the line syntax writes no negated constant",
-                        NAMES[f]
-                    ),
-                ));
-            }
+            // `-5` is the constant -5; a negated constant is written `neg(c)`.
             self.ins.sign(k, n, a);
             k += 1;
         }

@@ -1286,7 +1286,7 @@ fn semantics(
     labels: &[(String, usize)],
     pc_layout: Option<&super::pc::Layout>,
 ) -> Result<Option<usize>, EmuError> {
-    if !(w.float_mode && w.mode & 0xFF != 0xF0) {
+    if !(w.float_mode && (w.mode & 0xFF != 0xF0 || w.mode >> 23 & 1 == 1)) {
         return semantics_of(e, w, ins, labels, pc_layout);
     }
     let canon = ins.canon.trim_end_matches(".e64").trim_end_matches(".e32");

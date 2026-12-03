@@ -529,15 +529,22 @@ fn list(ins: &Ins, name: &str, i: usize) -> i128 {
 pub(super) fn prepare(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<Option<Plan>, EmuError> {
     let (m32, m16) = (f32_fields(wv.mode), f16_fields(wv.mode));
     let (uses32, uses16) = formats(canon);
-    let touched = (uses32 && !m32.default()) || (uses16 && !m16.default());
-    if !touched {
+    // MODE.FP16_OVFL: "an overflowed FP16 result is clamped to +/- MAX_FP16,
+    // regardless of round mode, while still preserving true INF values".
+    let ovfl = wv.mode >> 23 & 1 == 1 && super::alu::f16_result(canon);
+    let touched = (uses32 && !m32.default()) || (uses16 && !m16.default()) || ovfl;
+    if !touched
+        || (!(uses32 && !m32.default())
+            && !(uses16 && !m16.default())
+            && super::alu::CLAMPED.contains(&canon))
+    {
         return Ok(None);
     }
     let refuse = |why: &str| {
         Err(limit(format!(
-            "{}: {why} under MODE {:#x} (round and denormal modes) is not modelled",
+            "{}: {why} under MODE {:#x} (round and denormal modes, FP16_OVFL) is not modelled",
             ins.text,
-            wv.mode & 0xFF
+            wv.mode & 0x80_00FF
         )))
     };
     let modifiers = [
@@ -612,6 +619,28 @@ pub(super) fn prepare(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<Option<Pl
             && !base.contains("class"));
         ok.then_some(fmt)
     };
+    // The ops that round an f16 result here (the clamp in `t16` / `to`); a
+    // flush-only op's result is one of its inputs, so never overflows.
+    const OVFL_MODELLED: [&str; 12] = [
+        "v.add.f16",
+        "v.sub.f16",
+        "v.subrev.f16",
+        "v.mul.f16",
+        "v.fma.f16",
+        "v.pk.add.f16",
+        "v.pk.mul.f16",
+        "v.pk.fma.f16",
+        "v.cvt.f16.f32",
+        "v.cvt.pk.rtz.f16.f32",
+        "v.cvt.pkrtz.f16.f32",
+        "v.cvt.pk.f16.f32",
+    ];
+    if ovfl && !OVFL_MODELLED.contains(&canon) && flush_only().is_none() {
+        return Err(limit(format!(
+            "{}: MODE.FP16_OVFL is set: clamping this op's f16 result to +/-MAX_FP16 is not modelled",
+            ins.text
+        )));
+    }
     if let Some(fmt) = flush_only() {
         let fields = if fmt == F32 { m32 } else { m16 };
         if fields.flush_in {
@@ -634,7 +663,8 @@ pub(super) fn prepare(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<Option<Pl
         }))
     };
     let t32 = m32.to(F32);
-    let t16 = m16.to(F16);
+    let mut t16 = m16.to(F16);
+    t16.clamp = wv.mode >> 23 & 1 == 1;
     let t64 = m16.to(F64);
     const S32: u32 = 0x8000_0000;
     const S16: u32 = 0x8000;

@@ -477,18 +477,7 @@ pub fn valu(
     ins: &Ins,
     canon: &str,
 ) -> Option<Result<(), EmuError>> {
-    // The conversions to f16 clamp themselves (cvt.rs; RTZ never overflows).
-    const CLAMPED: [&str; 8] = [
-        "v.cvt.scalef32.pk.f16.fp8",
-        "v.cvt.scalef32.pk.f16.bf8",
-        "v.cvt.scalef32.f16.fp8",
-        "v.cvt.scalef32.f16.bf8",
-        "v.cvt.f16.f32",
-        "v.cvt.pk.f16.f32",
-        "v.cvt.pk.rtz.f16.f32",
-        "v.cvt.pkrtz.f16.f32",
-    ];
-    if wv.mode >> 23 & 1 == 1 && f16_result(canon) && !CLAMPED.contains(&canon) {
+    if wv.mode >> 23 & 1 == 1 && !wv.float_mode && f16_result(canon) && !CLAMPED.contains(&canon) {
         return Some(Err(limit(format!(
             "{}: MODE.FP16_OVFL is set: clamping f16 results to +/-MAX_FP16 is not modelled",
             ins.text
@@ -510,9 +499,23 @@ pub fn valu(
     }
 }
 
+/// The conversions to f16 that clamp under MODE.FP16_OVFL themselves (cvt.rs;
+/// RTZ never overflows); on a target whose MODE is modelled, fmode clamps the
+/// other f16 results it models and refuses the rest.
+pub(super) const CLAMPED: [&str; 8] = [
+    "v.cvt.scalef32.pk.f16.fp8",
+    "v.cvt.scalef32.pk.f16.bf8",
+    "v.cvt.scalef32.f16.fp8",
+    "v.cvt.scalef32.f16.bf8",
+    "v.cvt.f16.f32",
+    "v.cvt.pk.f16.f32",
+    "v.cvt.pk.rtz.f16.f32",
+    "v.cvt.pkrtz.f16.f32",
+];
+
 /// Whether a vector op writes an f16 result (its first type is `f16`), the
 /// results MODE.FP16_OVFL clamps; compares write masks.
-fn f16_result(canon: &str) -> bool {
+pub(super) fn f16_result(canon: &str) -> bool {
     const TYPES: [&str; 16] = [
         "f16", "bf16", "f32", "f64", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "b16",
         "b32", "b64", "fp8",

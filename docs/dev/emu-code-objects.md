@@ -721,7 +721,10 @@ initialised from rsrc1, changed by `s_setreg*` on MODE, `s_round_mode`,
   the core; `DOT2_F16_F16`, `DOT2_BF16_BF16` always RNE, the latter flushing
   all denormals; FP8/BF8 conversions (SR variants and saturation as
   specified), `pk_bf16` conversions stated per op.
-- **FP16_OVFL**: overflowed f16 results clamp to ±MAX.
+- **FP16_OVFL**: overflowed f16 results clamp to ±MAX ("regardless of round
+  mode, while still preserving true INF values"). Implemented for the f16
+  add / sub / mul / fma (scalar and packed), the conversions to f16 and the
+  fp8 / bf8 conversions; another f16-result op is refused while it is set.
 - **Tininess**: whether a result that rounds up to the smallest normal is
   flushed is settled by a probe, not assumed.
 - **WMMA / MFMA** keep their measured models; the probe set runs gfx1201

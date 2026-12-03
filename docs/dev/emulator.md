@@ -97,7 +97,8 @@ entries carry `provisional = True`:
 - **Scaled/SR conversions & ISA manual discrepancies**: `v_cvt_scalef32_*`
   models default `FP16_OVFL = 0` (`e4m3fn` overflow -> `NaN` `0x7F`/`0xFF`;
   `e5m2` overflow -> `±Inf` `0x7C`/`0xFC`; `fp6`/`bf6`/`fp4` overflow -> `±max`).
-  The saturating `FP16_OVFL = 1` mode is not modeled.
+  With `FP16_OVFL = 1` the conversions to fp8 / bf8 and to f16 saturate
+  (CDNA 4 ISA 7.3) and an overflowing f16 result is ±MAX_FP16.
   Stochastic rounding (`v_cvt_sr_*`, `v_cvt_scalef32_sr_*`) implements unbiased
   add-and-truncate of `23 - mb` top random bits per CDNA 4 manual §7.3 (whereas
   VOP3 `V_CVT_SR_FP8_F32` pseudocode writes `23'U(...)` wrap + RNE; probed in

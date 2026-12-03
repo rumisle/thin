@@ -517,10 +517,17 @@ fn vop3_signs_round_trip() {
     ] {
         assert!(hooks.encode(refused).is_err(), "{refused}");
     }
-    // A negated constant without abs has no spelling (`-5` is the constant
-    // -5): v_add_f32_e64 v1, neg(5), v2 is refused, not mis-decoded.
-    let e = decode(T, &unhex("010003d585040220")).expect_err("neg on 5");
-    assert_eq!(e.why, Why::Operand);
+    // A negated constant is `neg(c)` (`-5` is the constant -5), as LLVM
+    // writes it.
+    agree_with_llvm_mc(&[
+        ("v_add_f32_e64 v1, neg(5), v2", "010003d585040220"),
+        ("v_fma_mix_f32 v8, v2, v3, neg(0)", "080020cc02070282"),
+        ("v_fma_f32 v1, v2, v3, neg(1.0)", "010013d60207ca83"),
+        ("v_mul_f32_e64 v1, v2, neg(-2.0)", "010008d502eb0140"),
+    ]);
+    let is = decode(T, &unhex("010003d585040220")).unwrap();
+    assert_eq!(is[0].to_string(), "v_add_f32_e64 v1, neg(5), v2");
+    assert!(hooks.encode("v_add_f32_e64 v1, neg(v2), v3").is_err());
 }
 
 /// `s_setreg_imm32_b32 hwreg(...), imm32`.

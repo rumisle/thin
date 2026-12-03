@@ -325,18 +325,6 @@ def test_fp16_ovfl_clamps_f32_to_f16_conversions():
     assert run(0) == "0xfc007c00"
 
 
-def test_an_f16_result_under_fp16_ovfl_is_refused():
-    from thin.emu import EmuError
-
-    text = (
-        LOAD2
-        + "\ts_setreg_imm32_b32 hwreg(HW_REG_MODE, 23, 1), 1\n\tv_add_f16_e32 v2, v18, v19\n"
-        + "\tglobal_store_dword v20, v2, s[8:9]\n\ts_endpgm\n"
-    )
-    with pytest.raises(EmuError, match="FP16_OVFL is set: clamping f16 results"):
-        _run(text, [np.zeros(64, np.uint32)] * 3)
-
-
 def test_vcc_hi_is_the_high_half_of_the_wave64_mask():
     text = (
         "\ts_load_dwordx2 s[4:5], s[0:1], 0x0\n\tv_lshlrev_b32_e32 v1, 2, v0\n"
@@ -543,3 +531,54 @@ def test_cdna_ops_under_a_flushing_mode_set_by_s_setreg():
         "0x3f800000",
         "0x3c000000",
     ]
+
+
+def test_a_negated_constant_reads_negated():
+    """`neg(c)` is the neg modifier on a constant: neg(1.0) + 0 is -1.0; v_fma_mix_f32 with
+    the addend neg(0) (-0.0) gives -0 for the product -0 * 1 and +0 for +0 * 1 (RNE)."""
+    text = (
+        LOAD2
+        + "\tv_add_f32_e64 v1, neg(1.0), 0\n"
+        + "\tv_mov_b32 v2, 0x80000000\n"  # -0.0
+        + "\tv_fma_mix_f32 v3, v2, 1.0, neg(0) op_sel_hi:[0,0,0]\n"
+        + "\tv_fma_mix_f32 v4, 0, 1.0, neg(0) op_sel_hi:[0,0,0]\n"
+        + "\tv_lshlrev_b32_e32 v20, 4, v0\n"
+        + "\tglobal_store_dword v20, v1, s[8:9]\n"
+        + "\tglobal_store_dwordx2 v20, v[3:4], s[8:9] offset:4\n\ts_endpgm\n"
+    )
+    got, _ = _run(text, [np.zeros(64, np.uint32)] * 2 + [np.zeros(256, np.uint32)])
+    assert [hex(v) for v in got[2][:3]] == ["0xbf800000", "0x80000000", "0x0"]
+
+
+def test_fp16_ovfl_clamps_f16_arithmetic_but_keeps_a_true_infinity():
+    """MODE.FP16_OVFL on f16 arithmetic: MAX_FP16 + MAX_FP16 and the packed product
+    MAX_FP16 * 2 overflow to +/-MAX_FP16 (0x7bff) when set, +/-inf when cleared; inf + 1
+    is inf either way. An f16 op whose clamp is not modelled is refused while set."""
+
+    def run(ovfl):
+        text = (
+            LOAD2
+            + "\tv_mov_b32 v1, 0x7bff\n\tv_mov_b32 v2, 0x7c00\n\tv_mov_b32 v3, 0x40007bff\n"
+            + "\tv_mov_b32 v7, 0x3c00\n\tv_mov_b32 v8, 0xc000c000\n"
+            + f"\ts_setreg_imm32_b32 hwreg(HW_REG_MODE, 23, 1), {ovfl}\n"
+            + "\tv_add_f16_e32 v4, v1, v1\n"
+            + "\tv_add_f16_e32 v5, v2, v7\n"
+            + "\tv_pk_mul_f16 v6, v3, v8\n"
+            + "\ts_setreg_imm32_b32 hwreg(HW_REG_MODE, 23, 1), 0\n"
+            + "\tv_lshlrev_b32_e32 v20, 4, v0\n"
+            + "\tglobal_store_dwordx3 v20, v[4:6], s[8:9]\n\ts_endpgm\n"
+        )
+        got, _ = _run(text, [np.zeros(64, np.uint32)] * 2 + [np.zeros(256, np.uint32)])
+        return [hex(v & 0xFFFF) for v in got[2][:2]] + [hex(got[2][2])]
+
+    assert run(1) == ["0x7bff", "0x7c00", "0xc400fbff"]
+    assert run(0) == ["0x7c00", "0x7c00", "0xc400fc00"]
+    from thin.emu import EmuError
+
+    text = (
+        LOAD2
+        + "\ts_setreg_imm32_b32 hwreg(HW_REG_MODE, 23, 1), 1\n\tv_ldexp_f16_e32 v2, v18, v19\n"
+        + "\tglobal_store_dword v20, v2, s[8:9]\n\ts_endpgm\n"
+    )
+    with pytest.raises(EmuError, match="FP16_OVFL is set: clamping"):
+        _run(text, [np.zeros(64, np.uint32)] * 3)

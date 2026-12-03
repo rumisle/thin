@@ -1532,3 +1532,33 @@ fn mfma_scale_unused_select_bits_round_trip() {
         }
     }
 }
+
+#[test]
+fn a_negated_constant_is_written_neg_and_round_trips() {
+    // `-1` is the constant -1; the neg modifier on a constant is `neg(c)`, as
+    // LLVM writes it.
+    agree_with_llvm_mc(&[
+        "v_fma_mix_f32 v12, v23, v2, neg(0)",
+        "v_fma_mix_f32 v12, v23, v2, neg(0) op_sel_hi:[1,0,0]",
+        "v_fma_f32 v1, v2, v3, neg(0)",
+        "v_add_f32_e64 v1, neg(1.0), v2",
+        "v_mul_f32_e64 v1, v2, neg(-2.0)",
+        "v_fma_f32 v1, -v2, v3, -1",
+    ]);
+    // Compiled code: v_fma_mix_f32 with the neg bit on an inline 0 (src2).
+    // (bytes in memory order: dwords 0xd3a0000c, 0x8a020517)
+    let bytes = 0x0c00_a0d3_1705_028a_u64.to_be_bytes().to_vec();
+    let d = thin_targets::decode(ARCH, &bytes).unwrap();
+    assert_eq!(
+        d[0].to_string(),
+        "v_fma_mix_f32 v12, v23, v2, neg(0) op_sel_hi:[1,0,0]"
+    );
+    assert_eq!(thin_targets::encode_one(ARCH, &d[0]).unwrap(), bytes);
+    let t = thin_targets::get(ARCH).unwrap();
+    for bad in [
+        "v_add_f32_e64 v1, neg(v2), v3",
+        "v_add_f32_e64 v1, neg(-|1.0|), v3",
+    ] {
+        assert!(t.hooks().encode(bad).is_err(), "{bad}");
+    }
+}

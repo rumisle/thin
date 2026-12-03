@@ -286,6 +286,18 @@ pub fn parse_operand(syntax: &dyn Syntax, token: &str) -> Result<Operand, String
         o.text = token.to_owned();
         return Ok(o);
     }
+    // `neg(c)`: the neg modifier on a constant (`-c` is the constant -c).
+    if let Some(inner) = token.strip_prefix("neg(").and_then(|r| r.strip_suffix(')')) {
+        let mut o = parse_operand(syntax, inner)?;
+        if !matches!(o.kind, OperandKind::Int | OperandKind::Float) || o.neg || o.abs {
+            return Err(format!(
+                "`{token}`: neg(...) takes a constant (a register is negated as `-r`)"
+            ));
+        }
+        o.neg = true;
+        o.text = token.to_owned();
+        return Ok(o);
+    }
     let mut t = token;
     let mut neg = false;
     if let Some(rest) = t.strip_prefix('-') {

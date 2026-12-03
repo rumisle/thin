@@ -5,6 +5,14 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Line syntax: `neg(c)` is the neg modifier on a constant (`-1` stays the
+  constant -1), as LLVM writes it. The decoders no longer refuse an
+  instruction with the neg bit on an inline constant or literal; it prints
+  and re-encodes as `neg(c)`.
+- Emulator: MODE.FP16_OVFL clamps an overflowing f16 add / sub / mul / fma
+  (and the packed f16 forms) to +/-MAX_FP16, keeping true infinities, on
+  gfx942, gfx950 and gfx1201; other f16-result ops stay refused while it is
+  set.
 - Emulator, CDNA: denormal flushing and round modes. MODE's FP_DENORM and
   FP_ROUND (the descriptor's FLOAT_MODE, `s_setreg`) act on gfx942 and gfx950
   as on gfx1201, with the CDNA guides' layout and per-op rules: packed f32 ops
