@@ -962,6 +962,7 @@ I8 = """\
 \tv_mov_b32_e32 v9, {c}
 \tv_mov_b32_e32 v10, {c}
 \tv_mov_b32_e32 v11, {c}
+\ts_nop 1
 \tv_mfma_i32_16x16x32_i8 v[8:11], v[4:5], v[6:7], v[8:11]
 \ts_nop 7
 \ts_nop 7
