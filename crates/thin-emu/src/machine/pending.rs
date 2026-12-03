@@ -17,6 +17,9 @@ pub struct Saved {
     first: u32,
     count: u32,
     bytes: u8,
+    /// The lanes it writes (a vector register: the EXEC lanes of the op;
+    /// all for a restore).
+    lanes: u64,
     vals: Vec<u32>,
     vtags: FileTags,
 }
@@ -56,6 +59,7 @@ fn save(w: &Wave, file: char, first: u32, count: u32, bytes: u8) -> Saved {
             first,
             count,
             bytes,
+            lanes: u64::MAX,
             vals: (f..f + n)
                 .map(|r| w.s.get(r).copied().unwrap_or(0))
                 .collect(),
@@ -74,6 +78,7 @@ fn save(w: &Wave, file: char, first: u32, count: u32, bytes: u8) -> Saved {
                 first,
                 count,
                 bytes,
+                lanes: u64::MAX,
                 vals: vals[(f * lanes).min(end)..end].to_vec(),
                 vtags: (f..f + n).map(|r| tags.get(r).cloned().flatten()).collect(),
             }
@@ -99,6 +104,45 @@ fn put(w: &mut Wave, s: &Saved) {
                 (&mut w.v, &mut w.vt)
             };
             let start = f * lanes;
+            let full = if lanes >= 64 {
+                u64::MAX
+            } else {
+                (1u64 << lanes) - 1
+            };
+            let all = s.lanes & full == full;
+            if !all {
+                // Only the op's lanes (and bytes): another pending write
+                // to this register may own the others.
+                let m = bits_of(s.bytes);
+                for (k, v) in s.vals.iter().enumerate() {
+                    if s.lanes >> (k % lanes) & 1 == 0 {
+                        continue;
+                    }
+                    let cur = &mut vals[start + k];
+                    *cur = (*cur & !m) | (v & m);
+                }
+                for (k, r) in (f..f + n).enumerate() {
+                    if r >= tags.len() {
+                        continue;
+                    }
+                    let saved = s.vtags[k].as_deref();
+                    if saved.is_none() && tags[r].is_none() {
+                        continue;
+                    }
+                    let row = tags[r].get_or_insert_with(|| vec![[0; 4]; lanes].into_boxed_slice());
+                    for (l, lane) in row.iter_mut().enumerate() {
+                        if s.lanes >> l & 1 == 0 {
+                            continue;
+                        }
+                        for b in 0..4 {
+                            if s.bytes >> b & 1 != 0 {
+                                lane[b] = saved.map_or(0, |t| t[l][b]);
+                            }
+                        }
+                    }
+                }
+                return;
+            }
             if s.bytes == 0xF {
                 vals[start..start + s.vals.len()].copy_from_slice(&s.vals);
                 for (k, r) in (f..f + n).enumerate() {
@@ -270,8 +314,15 @@ pub fn record(
     seq: u64,
     unordered: bool,
     in_order: bool,
+    lanes: u64,
 ) {
-    let after = save(w, before.file, before.first, before.count, before.bytes);
+    let mut after = save(w, before.file, before.first, before.count, before.bytes);
+    // A vector load writes `lanes` only (its EXEC lanes; all for a
+    // transposing load); when it lands, the others keep what they hold
+    // then (another pending load's, maybe).
+    if after.file != 's' {
+        after.lanes = lanes;
+    }
     put(w, &before);
     w.pending.push(Pending {
         pc,

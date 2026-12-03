@@ -37,6 +37,8 @@ versioning; before 1.0 a breaking release raises the minor version.
   write VGPRs an earlier one of its kind still has in flight; the writes
   land in issue order, as LLVM's `vmem-write-vgpr-in-order` assumes on GFX9
   (no wait between them). gfx1201, without that property, still refuses it.
+  A load landing after another to the same VGPR writes only its own EXEC
+  lanes (a waterfall loop's loads under disjoint masks lost lanes).
 - Emulator memory: a buffer costs its data once. The scope model's
   per-byte state is paged (created only where stores land; a 540 MB buffer
   cost about 12 extra bytes per byte when touched), a launch writes results

@@ -785,3 +785,29 @@ def test_a_second_load_of_a_vgpr_in_flight_is_refused_on_gfx1201():
 
     with pytest.raises(RegisterInFlight):
         k.launch(grid=1, block=32, args=[np.zeros(4, np.uint32)])
+
+
+def test_loads_of_one_vgpr_under_disjoint_exec_land_only_their_lanes_on_gfx950():
+    # A waterfall loop's pattern: v2 loaded under EXEC = lanes 0..31, then
+    # under lanes 32..63, no wait between; each load lands its own lanes.
+    body = """\
+\ts_load_dwordx2 s[2:3], s[0:1], 0x0
+\tv_lshlrev_b32 v1, 2, v0
+\tv_mov_b32 v2, 0
+\ts_waitcnt lgkmcnt(0)
+\ts_mov_b32 exec_lo, -1
+\ts_mov_b32 exec_hi, 0
+\tglobal_load_dword v2, v1, s[2:3]
+\ts_mov_b32 exec_lo, 0
+\ts_mov_b32 exec_hi, -1
+\tglobal_load_dword v2, v1, s[2:3] offset:256
+\ts_mov_b64 exec, -1
+\ts_waitcnt vmcnt(0)
+\tglobal_store_dword v1, v2, s[2:3] offset:512
+\ts_endpgm"""
+    k = CodeObject.read(build("wf", body, target="gfx950")).kernel()
+    out = np.zeros(192, np.uint32)
+    out[:128] = np.arange(128)
+    k.launch(grid=1, block=64, args=[out])
+    lanes = np.arange(64)
+    assert list(out[128:]) == list(np.where(lanes < 32, lanes, 64 + lanes))
