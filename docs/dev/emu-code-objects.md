@@ -516,10 +516,13 @@ dtype)` for host arrays (outputs, scratch). Tests: `tests/test_emu_continue.py`.
 
 Two warnings about global buffers, not fatal. With `checks={"buffer_range":
 "report"}`, a buffer access past its descriptor's num_records whose address still
-lies in the allocation of the descriptor's base is a `buffer_range_short` finding,
-once per instruction: legal (a read gives zero, a write is dropped), but usually a
-size truncated to 32 bits or computed short; a kernel that pads by reading past an
-exact logical size inside a larger allocation gets it too. And a fresh buffer (one
+lies in the allocation that starts at the descriptor's base, within the size
+asked for, is a `buffer_range_short` finding, once per instruction: legal (a read
+gives zero, a write is dropped), but usually a size truncated to 32 bits or
+computed short. A descriptor over part of an allocation (a slice, one expert's
+rows) masks by its range on purpose and is not reported, nor is an allocation's
+rounding up to 16 bytes; a kernel that pads by reading past an exact logical size
+of a whole allocation still is. And a fresh buffer (one
 passed by its size, an argument named in `launch(unwritten=[...])`, or
 `Memory.alloc(fresh=True)`) tracks which of its bytes were written (by the host or
 a kernel, paged: untouched pages cost nothing): a kernel's first read, a load or an

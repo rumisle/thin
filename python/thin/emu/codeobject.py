@@ -689,7 +689,7 @@ def _place_buffers(symbol, mem, blob, buffers, placed=None, fresh=0, unwritten=f
         lo = min(m[2] for m in members)
         hi = max(m[2] + m[1].nbytes for m in members)
         name = "+".join(m[0]["name"] or f"arg@{m[0]['offset']}" for m in members)
-        buf = mem.alloc(name, max(hi - lo, 16))
+        buf = mem.alloc(name, hi - lo)  # (at least 16 bytes: the emulator rounds up)
         for a, arr, start, _, _ in members:
             buf.write(start - lo, np.ascontiguousarray(arr))
             ptr = buf.base + (start - lo)

@@ -46,6 +46,8 @@ pub struct Buffer {
     pub version: u64,
     /// Released: its range is unmapped.
     pub released: bool,
+    /// The size asked for (an allocation is at least 16 bytes).
+    pub requested: u64,
     /// A fresh buffer's written bytes (1 written, 0 not; none: not tracked):
     /// a kernel's first read of a byte nothing wrote is an
     /// `uninitialized_read` finding.
@@ -136,6 +138,7 @@ impl Memory {
         fill: u8,
         meta: Meta,
     ) -> Result<usize, EmuError> {
+        let requested = size;
         let size = size.max(16);
         let (base, next) = placement(self.next, size);
         self.next = next;
@@ -157,6 +160,7 @@ impl Memory {
             meta,
             version: 0,
             released: false,
+            requested,
             written: None,
         });
         if let Some(t) = &mut self.traffic {

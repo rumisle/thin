@@ -116,3 +116,16 @@ def test_a_fresh_buffer_counts_host_writes():
     run = k.launch(grid=1, block=64, args=[out, b])
     found = _kinds(run, "uninitialized_read")
     assert len(found) == 1 and found[0].detail.offset == 128 and found[0].detail.bytes == 128
+
+
+def test_a_descriptor_over_part_of_an_allocation_or_its_rounding_is_not_reported():
+    out = np.zeros(64, np.uint32)
+    # base 128 bytes into x (one expert's rows, a slice): masking past its range is on purpose
+    body = HEAD + "\ts_add_u32 s4, s4, 0x80\n\ts_addc_u32 s5, s5, 0\n" + _raw(64) + LOAD
+    x = np.arange(64, dtype=np.uint32)
+    run = _kernel(body).launch(grid=1, block=64, args=[x, out], checks=REPORT)
+    assert not _kinds(run, "buffer_range_short")
+    # a 4-byte buffer is a 16-byte allocation: the rounding holds no data
+    one = np.array([5], np.uint32)
+    run = _kernel(HEAD + _raw(4) + LOAD).launch(grid=1, block=64, args=[one, out], checks=REPORT)
+    assert not _kinds(run, "buffer_range_short")

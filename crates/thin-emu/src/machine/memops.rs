@@ -464,7 +464,10 @@ impl Exec<'_> {
 
     /// A `buffer_range_short` finding (not fatal), once per instruction: lane
     /// elements past the descriptor's num_records whose addresses lie in the
-    /// allocation of the descriptor's base. `addrs[l]` is base + `offs[l]`.
+    /// allocation that starts at the descriptor's base, within the size asked
+    /// for (a descriptor over part of an allocation, a slice or one expert's
+    /// rows, masks by its range on purpose; an allocation's rounding up to
+    /// 16 bytes is no data). `addrs[l]` is base + `offs[l]`.
     #[allow(clippy::too_many_arguments)]
     fn range_short(
         &mut self,
@@ -487,7 +490,7 @@ impl Exec<'_> {
         }
         for l in active(w.exec, w.w) {
             let base = addrs[l].wrapping_sub(offs[l]);
-            let Some((bi, _)) = self.mem.resolve(base) else {
+            let Some((bi, 0)) = self.mem.resolve(base) else {
                 continue;
             };
             for k in (0..n).step_by(elem as usize) {
@@ -497,7 +500,7 @@ impl Exec<'_> {
                 let Some((b2, off)) = self.mem.resolve(addrs[l] + k) else {
                     continue;
                 };
-                if b2 != bi || self.mem.bufs[bi].data.len() as u64 <= off {
+                if b2 != bi || self.mem.bufs[bi].requested <= off {
                     continue;
                 }
                 let name = self.mem.bufs[bi].name.clone();
