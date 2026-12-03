@@ -10,9 +10,11 @@ other. A row's four 16-byte chunks are stored XOR-swizzled by the row
 (``Xor(by=1, into=2, mask=3, shift=1)``), so that the eight rows a ``ds_load_b128`` serves at a
 time read eight places.
 
-Any M is taken: a tile past M stops at once, and a row past M reads row M - 1 and stores nothing.
-N is a multiple of 256 and K a multiple of 64, at least ``tile.tail`` blocks (128 for the
-default tile).
+The kernel takes any M within the range it is built for: a tile past M stops at once, and a row
+past M reads row M - 1 and stores nothing. N is a multiple of 256 and K a multiple of 64, at least
+``tile.tail`` blocks (128 for the default tile). The registered implementation serves
+1 <= M <= ``M_MAX``, N <= ``N_MAX`` and K <= ``K_MAX``: the byte offsets into A, B and D are 32-bit
+(``2 M K``, ``2 N K`` and ``2 M N`` at most), and these bounds keep all three below 2^32.
 
 nacre measured the default tile on an RX 9070 XT at 147 TFLOPS for M = N = K = 4096 (HIP events,
 the best of 5 runs of 20 launches).
@@ -73,6 +75,21 @@ class Tile:
 TILE = Tile()
 M_MAX = 1 << 14
 """The largest M the implementation serves."""
+N_MAX = 1 << 14
+"""The largest N the implementation serves."""
+K_MAX = 1 << 14
+"""The largest K the implementation serves."""
+OFFSET_LIMIT = 1 << 32
+"""The 32-bit byte offsets: 2 M K (A), 2 N K (B) and 2 M N (D) must stay at or below this."""
+
+
+def offsets_fit(m_hi: int, n_hi: int, k_hi: int) -> bool:
+    """Whether the largest byte offsets into A, B, D (2 M K, 2 N K, 2 M N) fit in 32 bits.
+
+    A row's last byte is at ``2 K`` past its start (A, B) and D's last active row ends at ``2 M N``;
+    a row past M reads row M - 1 and stores nothing, so inactive lanes do not raise the bound.
+    """
+    return max(2 * m_hi * k_hi, 2 * n_hi * k_hi, 2 * m_hi * n_hi) <= OFFSET_LIMIT
 
 
 def to_half(b, xs, half: str = "f16"):
@@ -114,6 +131,12 @@ def build_wmma_gemm(
     bm, g, depth, rows, tail, threads = t.bm, t.g, t.depth, t.rows, t.tail, t.threads
     assert bm in (64, 128, 256) and g & (g - 1) == 0 and depth in (1, 2)
     k = k or (tail * BK, 1 << 14)
+    # the address arithmetic is 32-bit: refuse ranges whose byte offsets could wrap
+    if not offsets_fit(m[1], n[1], k[1]):
+        raise ValueError(
+            f"wmma_gemm: m <= {m[1]}, n <= {n[1]}, k <= {k[1]} let a 32-bit byte offset exceed 2^32"
+            " (2 M K, 2 N K or 2 M N)"
+        )
     args = Args(
         A=ptr,
         B=ptr,
@@ -387,15 +410,24 @@ Gemm = _spec()
 
 
 def tiles_fit(op, tile: Tile = TILE) -> bool:
-    """Whether the tiled kernel takes op's sizes."""
-    return op.n % BN == 0 and op.k % (2 * BK) == 0 and op.k >= tile.tail * BK
+    """Whether the tiled kernel takes op's sizes (its 32-bit offsets cover them, M up to M_MAX)."""
+    return (
+        op.n % BN == 0
+        and op.k % (2 * BK) == 0
+        and op.k >= tile.tail * BK
+        and op.n <= N_MAX
+        and op.k <= K_MAX
+    )
 
 
 def _register():
     from thin import compile
     from thin.opspec import implements
 
-    # One kernel serves every M (any M is taken) for a given N and K, which are its constants.
+    # One kernel serves every M up to M_MAX for a given N and K (at most N_MAX, K_MAX), its
+    # constants; offsets_fit(M_MAX, N_MAX, K_MAX) holds, so no served launch wraps an offset.
+    assert offsets_fit(M_MAX, N_MAX, K_MAX)
+
     @implements(
         Gemm, covers=lambda op, **_: tiles_fit(op), serves=lambda op, **_: {"m": (1, M_MAX)}
     )

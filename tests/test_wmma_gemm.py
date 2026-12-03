@@ -107,3 +107,17 @@ def test_the_op_refuses_sizes_the_tiles_do_not_take():
     assert not tiles_fit(Gemm(m=5, n=200, k=128))  # N not a multiple of 256
     assert not tiles_fit(Gemm(m=5, n=256, k=96))  # K not a multiple of 64
     assert not tiles_fit(Gemm(m=5, n=256, k=64))  # under the default tile's 4 blocks
+    # 32-bit byte offsets: N and K are bounded so that 2 M N, 2 N K, 2 M K fit with M up to M_MAX
+    assert tiles_fit(Gemm(m=5, n=1 << 14, k=1 << 14))
+    assert not tiles_fit(Gemm(m=16384, n=262144, k=128))  # D[8192, 0] would be at byte 2^32
+    assert not tiles_fit(Gemm(m=5, n=256, k=1 << 15))
+
+
+def test_offsets_fit():
+    from examples.wmma_gemm_op import K_MAX, M_MAX, N_MAX, build_wmma_gemm, offsets_fit
+
+    assert offsets_fit(M_MAX, N_MAX, K_MAX)
+    assert offsets_fit(1 << 15, 1 << 16, 1)  # 2 M N = 2^32 exactly: the last byte is 2^32 - 1
+    assert not offsets_fit(16384, 262144, 128)
+    with pytest.raises(ValueError, match="32-bit byte offset"):
+        build_wmma_gemm(m=(1, 16384), n=(262144, 262144), k=(128, 128))
