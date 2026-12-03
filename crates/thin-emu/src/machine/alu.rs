@@ -2558,6 +2558,18 @@ fn dpp(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, 
             vals[l] = op(xs.v[l], y.v[l]);
         }
         int_rule(e, w, &xs, &y, None, false)?
+    } else if matches!(base, "v.mul.u32.u24" | "v.mul.i32.i24") {
+        // As without DPP: the sources' low 24 bits (sign-extended for i24),
+        // the product's low 32 bits.
+        let i24 = |v: u32| (v << 8) as i32 >> 8;
+        for l in 0..w {
+            vals[l] = if base == "v.mul.u32.u24" {
+                (xs.v[l] & 0xFF_FFFF).wrapping_mul(y.v[l] & 0xFF_FFFF)
+            } else {
+                i24(xs.v[l]).wrapping_mul(i24(y.v[l])) as u32
+            };
+        }
+        int_rule(e, w, &xs, &y, None, false)?
     } else if matches!(base, "v.and.b32" | "v.or.b32") {
         let mut bytes = zeros(w);
         for l in 0..w {

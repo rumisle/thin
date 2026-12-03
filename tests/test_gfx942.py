@@ -1946,6 +1946,27 @@ def test_gfx942_dpp_controls_and_wave64_collectives():
     want_newbcast = u_in + u_in[(lanes // 16) * 16 + 7]
     np.testing.assert_array_equal(got_newbcast, want_newbcast)
 
+    # 24-bit multiplies under DPP: the permuted src0's and src1's low 24 bits.
+    big = (u_in | np.uint32(0xAB000000)).astype(np.uint32)
+    got_mul24 = run_dpp_asm(
+        "\tv_or_b32 v2, 0xab000000, v2\n"
+        "\tv_mul_u32_u24_dpp v3, v2, v2 row_newbcast:3 row_mask:0xf bank_mask:0xf",
+        dtype=np.uint32,
+    )
+    src = big[(lanes // 16) * 16 + 3]
+    np.testing.assert_array_equal(
+        got_mul24, ((src & 0xFFFFFF).astype(np.uint64) * (big & 0xFFFFFF)).astype(np.uint32)
+    )
+    got_imul24 = run_dpp_asm(
+        "\tv_mov_b32 v4, 0xfffffe\n"
+        "\tv_mul_i32_i24_dpp v3, v2, v4 row_newbcast:2 row_mask:0xf bank_mask:0xf",
+        dtype=np.uint32,
+    )
+    np.testing.assert_array_equal(
+        got_imul24,
+        ((-2 * u_in[(lanes // 16) * 16 + 2].astype(np.int64)) & 0xFFFFFFFF).astype(np.uint32),
+    )
+
     got_fmac = run_dpp_asm("""\
 \tv_mov_b32 v3, 10.0
 \tv_fmac_f32_dpp v3, -v2, v2 row_mirror row_mask:0xf bank_mask:0xf""")
