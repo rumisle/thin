@@ -769,7 +769,9 @@ of a wave is an access; a wait that retires it records the barrier position
 counter at `s_wait_idle`). Per byte a paged shadow keeps the set of writes
 and the set of reads (one per wave) not known to be ordered before a later
 write; an exempted write (equal value, possibly atomic) keeps its
-predecessors. Ordered: sequential launches of a rank; within a workgroup a
+predecessors. A read unordered with a write but ordered after a later write
+of the same value to the byte reads that value either way: undecided, not
+definite. Ordered: sequential launches of a rank; within a workgroup a
 barrier after the earlier access's completion (its wave's signal) and
 before the later one (its wave's wait), and, for a read after a write, the
 reader's cache seen past after it (`s_dcache_inv` for a scalar load; in

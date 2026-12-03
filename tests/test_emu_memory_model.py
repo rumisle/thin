@@ -170,10 +170,16 @@ def test_an_older_unordered_reader_races_with_a_later_write():
 
 
 def test_an_equal_value_write_does_not_hide_the_first_writer():
+    # A W(x,1); B W(x,1); B R(x): the read is unordered with A's write but
+    # reads 1 either way: reported, undecided.
     store = "\tglobal_store_b32 v1, v4, s[4:5]\n\ts_wait_storecnt 0\n"
     read = "\tglobal_load_b32 v3, v1, s[4:5]\n\ts_wait_loadcnt 0\n"
-    with pytest.raises(EmuError, match="read after write"):
-        run(kernel(wgs(store, store + read)), BASE)
+    r, _ = run(kernel(wgs(store, store + read)), BASE)
+    assert any("same value" in f.message for f in r.findings if f.kind == "global_race_unverified")
+    # B writes a different value later: A's write is still there to race.
+    other = "\tglobal_store_b32 v1, v2, s[4:5]\n"
+    with pytest.raises(EmuError, match="write after write"):
+        run(kernel(wgs(store, store + other)), BASE)
 
 
 # H4: the split barrier completes when every wave signalled.

@@ -272,6 +272,8 @@ pub struct Races {
     /// Plain loads and stores are data, never atomic.
     pub plain_data: bool,
     reported: HashSet<(usize, usize)>,
+    /// (earlier write, later write) pairs a byte's equal value exempted.
+    equal: HashMap<u32, HashSet<u32>>,
     /// Scoped happens-before (design 12.2) on top of the base rules.
     pub hb: bool,
     hbs: Hb,
@@ -818,7 +820,11 @@ impl Races {
             let writers = self.sets.list[ws as usize].clone();
             for &w in &writers {
                 if w != id {
-                    check(self, w, !write, !(write && same(k)));
+                    let equal = write && same(k);
+                    if equal {
+                        self.equal.entry(w).or_default().insert(id);
+                    }
+                    check(self, w, !write, !equal);
                 }
             }
             if write {
@@ -864,6 +870,24 @@ impl Races {
             page.set(o, u64::from(nw) | u64::from(nr) << 32);
         }
         self.shadow.insert(buf, page);
+        if !write {
+            // A read of a byte two writes gave the same value: if the later
+            // one happens before the read, it reads that value either way.
+            for (other, f) in found.iter_mut() {
+                let later: Vec<u32> = self
+                    .equal
+                    .get(other)
+                    .map(|s| s.iter().copied().collect())
+                    .unwrap_or_default();
+                let covered = later
+                    .into_iter()
+                    .any(|w2| w2 != id && self.order(w2, id, true).0 == Order::Ordered);
+                if covered && f.0 == Order::Definite {
+                    f.0 = Order::Unverified;
+                    f.2 = "another write of the same value, ordered before the read, makes it read that value either way (an equal-value pair of writes, itself unordered)".into();
+                }
+            }
+        }
         let mut out: Vec<Conflict> = found
             .into_iter()
             .map(|(other, (ord, off, why))| (other, id, ord, buf, off, why))
@@ -943,7 +967,8 @@ mod tests {
 
     #[test]
     fn an_equal_value_write_keeps_the_earlier_writer_for_later_reads() {
-        // A W(x,1); B W(x,1) (equal: not reported); B R(x) races with A.
+        // A W(x,1); B W(x,1) (equal: not reported); B R(x): unordered with
+        // A's write, but it reads 1 either way: undecided.
         let mut r = Races::new(false, Level::System);
         let a = acc(&mut r, (0, 0, 0), 0, true);
         r.access(a, 0, 64, &[0], |_| false);
@@ -952,7 +977,11 @@ mod tests {
         let rd = acc(&mut r, (0, 1, 0), 0, false);
         let c = r.access(rd, 0, 64, &[0], |_| false);
         assert_eq!(c.len(), 1);
-        assert_eq!(c[0].0, a);
+        assert_eq!((c[0].0, c[0].2), (a, Order::Unverified));
+        // A read by a third wave ordered after neither: definite.
+        let rc = acc(&mut r, (0, 2, 0), 0, false);
+        let c = r.access(rc, 0, 64, &[0], |_| false);
+        assert!(c.iter().any(|x| x.0 == a && x.2 == Order::Definite));
     }
 
     #[test]

@@ -37,7 +37,8 @@ versioning; before 1.0 a breaking release raises the minor version.
   for a hand-off through another wave of the workgroup. Scalar loads
   complete at a KM wait of 0; `s_wait_idle` waits for every counter; a
   rank's sequential launches order transitively; two RMWs of one width never
-  race within an agent.
+  race within an agent; a read that an equal-value write ordered before it
+  makes value-deterministic is undecided.
 - Emulator: a hunt driver, `thin.emu.hunt(kernel, make_args, shapes)`:
   launches over shapes and schedules with every check on, findings
   deduplicated by (kind, instruction, other party), results compared with
