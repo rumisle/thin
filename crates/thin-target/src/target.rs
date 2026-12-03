@@ -217,6 +217,23 @@ pub trait Hooks: Syntax + Send + Sync {
     fn max_workitems(&self) -> u32 {
         1024
     }
+    /// How the f32 min / max family treats NaNs and signed zeros (no
+    /// default: each target states it).
+    fn min_max(&self) -> MinMax;
+}
+
+/// How a target's `v_min_f32` / `v_max_f32` family (two- and
+/// three-operand, med3, DPP forms) treats NaNs and signed zeros.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MinMax {
+    /// IEEE 754-2019 minimumNumber / maximumNumber (the `*_num_*` ops): a
+    /// NaN, signaling or not, gives the other operand, two NaNs the first
+    /// quieted; −0 below +0; med3's equalities compare bits.
+    Number,
+    /// The ops with the wave's IEEE mode set: a signaling NaN gives
+    /// itself quieted, a quiet NaN the other operand; −0 below +0; med3's
+    /// equalities compare values.
+    IeeeMode,
 }
 
 /// What a target module supplies, from which the target is built.
@@ -708,6 +725,9 @@ mod tests {
     }
 
     impl Hooks for Bare {
+        fn min_max(&self) -> crate::MinMax {
+            crate::MinMax::Number
+        }
         fn mem_of(&self, _: &str) -> Option<Mem> {
             None
         }

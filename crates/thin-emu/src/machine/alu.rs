@@ -137,6 +137,91 @@ fn med3_num(x: u32, y: u32, z: u32) -> u32 {
     }
 }
 
+/// `v_max_f32` with the wave's IEEE mode set (CDNA4 ISA guide 12.7
+/// V_MAX_F32): a signaling NaN gives itself quieted (S0's first), else a NaN
+/// gives the other operand; +0 above −0; else `S0 >= S1 ? S0 : S1`.
+pub fn fmax_ieee(x: u32, y: u32) -> u32 {
+    if let Some(r) = ieee_nans(x, y) {
+        return r;
+    }
+    let (a, b) = (f(x), f(y));
+    if a == 0.0 && b == 0.0 && a.is_sign_negative() != b.is_sign_negative() {
+        return if a.is_sign_negative() { y } else { x };
+    }
+    if a >= b {
+        x
+    } else {
+        y
+    }
+}
+
+/// `v_min_f32` with the wave's IEEE mode set (CDNA4 ISA guide 12.7
+/// V_MIN_F32): as [`fmax_ieee`], −0 below +0, else `S0 < S1 ? S0 : S1`.
+pub fn fmin_ieee(x: u32, y: u32) -> u32 {
+    if let Some(r) = ieee_nans(x, y) {
+        return r;
+    }
+    let (a, b) = (f(x), f(y));
+    if a == 0.0 && b == 0.0 && a.is_sign_negative() != b.is_sign_negative() {
+        return if a.is_sign_negative() { x } else { y };
+    }
+    if a < b {
+        x
+    } else {
+        y
+    }
+}
+
+/// The NaN cases of the IEEE-mode min / max: a signaling S0, then S1,
+/// quieted; else a NaN gives the other operand.
+fn ieee_nans(x: u32, y: u32) -> Option<u32> {
+    let snan = |u: u32| num::is_nan32(u) && u & 0x0040_0000 == 0;
+    if snan(x) {
+        Some(x | 0x0040_0000)
+    } else if snan(y) {
+        Some(y | 0x0040_0000)
+    } else if num::is_nan32(x) {
+        Some(y)
+    } else if num::is_nan32(y) {
+        Some(x)
+    } else {
+        None
+    }
+}
+
+/// `v_med3_f32` with the wave's IEEE mode set (CDNA4 ISA guide 12.11
+/// V_MED3_F32): any NaN → min3; else with m = max3: m == S0 → max(S1, S2),
+/// m == S1 → max(S0, S2), else max(S0, S1); the equalities compare values
+/// (−0 == +0).
+fn med3_ieee(x: u32, y: u32, z: u32) -> u32 {
+    if [x, y, z].iter().any(|v| num::is_nan32(*v)) {
+        return fmin_ieee(fmin_ieee(x, y), z);
+    }
+    let m = f(fmax_ieee(fmax_ieee(x, y), z));
+    if m == f(x) {
+        fmax_ieee(y, z)
+    } else if m == f(y) {
+        fmax_ieee(x, z)
+    } else {
+        fmax_ieee(x, y)
+    }
+}
+
+/// The target's f32 max, min and med3.
+type MinMaxOps = (
+    fn(u32, u32) -> u32,
+    fn(u32, u32) -> u32,
+    fn(u32, u32, u32) -> u32,
+);
+
+/// The f32 max, min and med3 of a target's [`MinMax`] reading.
+pub fn min_max_ops(mm: thin_target::MinMax) -> MinMaxOps {
+    match mm {
+        thin_target::MinMax::Number => (fmax, fmin, med3_num),
+        thin_target::MinMax::IeeeMode => (fmax_ieee, fmin_ieee, med3_ieee),
+    }
+}
+
 /// IEEE minimum (`max`: maximum) (RDNA4 ISA guide
 /// V_MINIMUM3_F32): NaN-propagating, the first NaN of x, y quieted whether
 /// signaling or not (measured on gfx1201); −0 < +0; a tie gives y.
@@ -717,6 +802,7 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
         "v.max.f32" | "v.min.f32" | "v.max.num.f32" | "v.min.num.f32" => {
             let (x, y) = (wv.vread(arg(1)?, 0)?, wv.vread(arg(2)?, 0)?);
             let max = canon.starts_with("v.max");
+            let (fmax, fmin, _) = min_max_ops(e.facts.min_max);
             for l in 0..w {
                 out[l] = if max {
                     fmax(x.v[l], y.v[l])
@@ -1270,6 +1356,7 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
                 wv.vread(arg(2)?, 0)?,
                 wv.vread(arg(3)?, 0)?,
             );
+            let (fmax, fmin, med3) = min_max_ops(e.facts.min_max);
             for l in 0..w {
                 let (a, b, c) = (x.v[l], y.v[l], z.v[l]);
                 out[l] = match canon {
@@ -1280,7 +1367,7 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
                     "v.maxmin.num.f32" => fmin(fmax(a, b), c),
                     c3 if c3.starts_with("v.max3") => fmax(fmax(a, b), c),
                     c3 if c3.starts_with("v.min3") => fmin(fmin(a, b), c),
-                    _ => med3_num(a, b, c),
+                    _ => med3(a, b, c),
                 };
             }
             let t = match float_rule(e, w, x.tags(w), y.tags(w), true, false)? {
@@ -2560,6 +2647,7 @@ fn dpp(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, 
         "v.max.f32" | "v.min.f32" | "v.max.num.f32" | "v.min.num.f32"
     ) {
         let max = base.starts_with("v.max");
+        let (fmax, fmin, _) = min_max_ops(e.facts.min_max);
         for l in 0..w {
             vals[l] = if max {
                 fmax(xs.v[l], y.v[l])

@@ -476,6 +476,12 @@ impl Syntax for Gfx1201 {
 }
 
 impl Hooks for Gfx1201 {
+    // The f32 min / max ops are the `*_num_*` ones (RDNA4 ISA guide
+    // V_MAX_NUM_F32: maximumNumber; measured on gfx1201).
+    fn min_max(&self) -> thin_target::MinMax {
+        thin_target::MinMax::Number
+    }
+
     fn div_scale_by_exponents(&self) -> bool {
         true
     }

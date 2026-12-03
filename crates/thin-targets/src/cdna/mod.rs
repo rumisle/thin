@@ -815,6 +815,13 @@ impl Syntax for CdnaTarget {
 }
 
 impl Hooks for CdnaTarget {
+    // CDNA4 ISA guide 12.7 V_MAX_F32 / V_MIN_F32 (and 12.11 V_MAX3_F32,
+    // V_MIN3_F32, V_MED3_F32 built on them): with WAVE_MODE.IEEE, which a
+    // compute kernel runs with, a signaling NaN gives itself quieted.
+    fn min_max(&self) -> thin_target::MinMax {
+        thin_target::MinMax::IeeeMode
+    }
+
     // LLVM's vmem-write-vgpr-in-order (GFX9): same-type VMEM loads write
     // their VGPRs in issue order; hipcc relies on it.
     fn vmem_writes_in_order(&self) -> bool {

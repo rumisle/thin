@@ -1,7 +1,7 @@
 //! The target facts the core reads, each read off the
 //! target's definition and hooks: nothing here names a target.
 
-use thin_target::{Flags, MatrixForm, Scope, ScopeRule, Target, WaitText};
+use thin_target::{Flags, MatrixForm, MinMax, Scope, ScopeRule, Target, WaitText};
 
 /// The emulator's counters, by the ops they count: vector-memory
 /// loads, vector-memory stores, LDS ops, scalar memory. A target counter
@@ -74,6 +74,8 @@ pub struct Facts {
     pub fnuz_fp8: bool,
     /// Whether a 16-bit VALU result zeroes the destination's high half.
     pub zeroes_high16: bool,
+    /// How the f32 min / max family treats NaNs and signed zeros.
+    pub min_max: MinMax,
     /// Whether MODE's round and denormal fields are modelled (a measured
     /// layout): float ops of a code-object launch follow them.
     pub float_mode: bool,
@@ -327,6 +329,7 @@ impl Facts {
             has_a: target.file('a').is_some(),
             fnuz_fp8: hooks.fnuz_fp8(),
             zeroes_high16: hooks.zeroes_high16(),
+            min_max: hooks.min_max(),
             float_mode: hooks.float_mode(),
             vmem_in_order: hooks.vmem_writes_in_order(),
             div_scale_by_exponents: hooks.div_scale_by_exponents(),

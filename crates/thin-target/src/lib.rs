@@ -36,8 +36,8 @@ pub use syntax::{
     reg_text, Line, ModValue, Modifiers, Operand, OperandKind, Syntax, Value,
 };
 pub use target::{
-    Chip, Counter, Definition, Encoded, File, Hazards, Hooks, Lands, Operands, Target, WaitCounts,
-    GROUPS,
+    Chip, Counter, Definition, Encoded, File, Hazards, Hooks, Lands, MinMax, Operands, Target,
+    WaitCounts, GROUPS,
 };
 pub use vocab::{
     dst_half, dst_sel, is_line_field, mem_of_encoding, phys_named, DstHalf, DstSel, FieldKind,
