@@ -5,6 +5,10 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator: an LDS load may write over the registers of an earlier LDS load
+  of its wave still in flight, as VMEM loads already could on targets that
+  write VGPRs in order: LDS ops of a wave return in issue order, so the later
+  one wins. A read of the registers in flight is still a missing wait.
 - Emulator, CDNA: `v_pk_sub_u16` / `v_pk_sub_i16` (each half wraps).
 - Emulator: a memory op skipped past a fatal finding (`fatal: "continue"` /
   `"assume"`) still counts on its wait counter, so a later `s_waitcnt` retires

@@ -272,12 +272,30 @@ pub fn landing(facts: &Facts, ins: &Ins) -> Option<(usize, bool, Dest)> {
 }
 
 /// Whether `ins` is a VMEM load (buffer, global, scratch) on a target whose
-/// such loads write their VGPRs in issue order.
+/// such loads write their VGPRs in issue order, or an LDS load (LDS ops of a
+/// wave return in issue order).
 pub fn in_order(facts: &Facts, ins: &Ins) -> bool {
-    facts.vmem_in_order
-        && ins.kind == "vmem"
-        && !ins.canon.starts_with("flat.")
-        && landing(facts, ins).is_some_and(|(c, ..)| c == role::LOAD)
+    match ins.kind.as_str() {
+        "vmem" => {
+            facts.vmem_in_order
+                && !ins.canon.starts_with("flat.")
+                && landing(facts, ins).is_some_and(|(c, ..)| c == role::LOAD)
+        }
+        "ds" => landing(facts, ins).is_some_and(|(c, ..)| c == role::DS),
+        _ => false,
+    }
+}
+
+/// Whether a write by `ins` (an in-order load) over pending `p`'s
+/// registers is ordered: `p` is an in-order load of the same kind, landing
+/// first.
+fn ordered_after(ins: &Ins, p: &Pending) -> bool {
+    let counter = if ins.kind == "ds" {
+        role::DS
+    } else {
+        role::LOAD
+    };
+    p.in_order && p.counter == counter
 }
 
 /// RegisterInFlight if an instruction touches a pending register; a load
@@ -300,7 +318,10 @@ pub fn check(w: &Wave, ins: &Ins, ordered: bool) -> Result<(), EmuError> {
         };
         for p in &w.pending {
             let (pf, pr, pn) = (p.result.file, p.result.first, p.result.count);
-            if pf != file || bytes & p.result.bytes == 0 || (k == 0 && ordered && p.in_order) {
+            if pf != file
+                || bytes & p.result.bytes == 0
+                || (k == 0 && ordered && ordered_after(ins, p))
+            {
                 continue;
             }
             let (lo, hi) = (r.max(pr), (r + n).min(pr + pn));
@@ -337,7 +358,10 @@ pub fn force(w: &mut Wave, ins: &Ins, ordered: bool) -> Vec<(char, u32, u32, boo
         };
         for (i, p) in w.pending.iter().enumerate() {
             let (pf, pr, pn) = (p.result.file, p.result.first, p.result.count);
-            if pf != file || bytes & p.result.bytes == 0 || (k == 0 && ordered && p.in_order) {
+            if pf != file
+                || bytes & p.result.bytes == 0
+                || (k == 0 && ordered && ordered_after(ins, p))
+            {
                 continue;
             }
             let (lo, hi) = (r.max(pr), (r + n).min(pr + pn));

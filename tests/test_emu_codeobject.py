@@ -773,6 +773,43 @@ def test_vmem_loads_of_one_vgpr_land_in_issue_order_on_gfx950():
     assert list(out[4:]) == [12, 11]
 
 
+def test_lds_loads_of_one_vgpr_land_in_issue_order():
+    # LDS ops of a wave return in issue order: a second LDS load into a VGPR
+    # an earlier one is still loading lands after it; the later wins.
+    body = """\
+\ts_load_dwordx2 s[2:3], s[0:1], 0x0
+\tv_mov_b32 v1, 0
+\tv_mov_b32 v4, 5
+\tv_mov_b32 v5, 7
+\tds_write_b64 v1, v[4:5]
+\ts_waitcnt lgkmcnt(0)
+\tds_read_b64 v[2:3], v1
+\tds_read_b32 v2, v1 offset:4
+\ts_waitcnt lgkmcnt(0)
+\tglobal_store_dwordx2 v1, v[2:3], s[2:3]
+\ts_endpgm"""
+    k = CodeObject.read(build("dsw", body, target="gfx950", group_segment_fixed_size=64)).kernel()
+    out = np.zeros(2, np.uint32)
+    k.launch(grid=1, block=64, args=[out])
+    assert list(out) == [7, 7]
+
+
+def test_a_read_of_an_lds_load_in_flight_is_still_a_missing_wait():
+    body = """\
+\ts_load_dwordx2 s[2:3], s[0:1], 0x0
+\tv_mov_b32 v1, 0
+\ts_waitcnt lgkmcnt(0)
+\tds_read_b32 v2, v1
+\tv_mov_b32 v3, v2
+\ts_waitcnt lgkmcnt(0)
+\ts_endpgm"""
+    k = CodeObject.read(build("dsr", body, target="gfx950", group_segment_fixed_size=64)).kernel()
+    from thin.emu import RegisterInFlight
+
+    with pytest.raises(RegisterInFlight):
+        k.launch(grid=1, block=64, args=[np.zeros(2, np.uint32)])
+
+
 def test_a_second_load_of_a_vgpr_in_flight_is_refused_on_gfx1201():
     # gfx12 has no in-order VGPR writes (LLVM waits there).
     body = (
