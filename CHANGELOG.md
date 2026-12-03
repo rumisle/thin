@@ -5,6 +5,14 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- CDNA: the encoder refuses a 32-bit literal that a 64-bit integer operand
+  would read as another value (zero-extended for an unsigned or binary operand,
+  sign-extended for a signed one: `s_and_b64 s[0:1], s[2:3], -256`,
+  `s_ashr_i64 s[0:1], 0x80000000, 1`), where it wrote the low dword; the decoder
+  gives a signed 64-bit operand's literal its sign-extended value. thin's own
+  code generation never wrote such a literal (the DSL refuses a 64-bit constant
+  past 2^31, gfx1201's encoder already refused it).
+- Emulator, CDNA: the SDWA forms of `v_mul_i32_i24` and `v_mul_hi_i32_i24`.
 - Emulator: a 32-bit literal on a 64-bit scalar operand is zero-extended, as the
   ISA manual says for unsigned integers ("64-bit unsigned integer: zero extended
   to 64 bits; 64-bit signed integer: sign extended"), and sign-extended only for

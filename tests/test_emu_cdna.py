@@ -490,3 +490,20 @@ def test_a_32_bit_literal_on_a_64_bit_scalar_operand_is_zero_extended_unless_sig
     )
     got, _ = _run(text, [np.zeros(256, np.uint32)])
     assert [hex(v) for v in got[0][:4]] == ["0x0", "0xffffffff", "0xffffffff", "0xffffffff"]
+
+
+def test_sdwa_v_mul_i32_i24_sign_extends_the_selected_24_bits():
+    text = (
+        LOAD2
+        + "\tv_mov_b32_e32 v2, 0xfffffe\n\tv_mov_b32_e32 v3, 0x800003\n"  # -2, -8388605
+        + "\tv_mul_i32_i24_sdwa v4, v2, v3 dst_sel:DWORD dst_unused:UNUSED_PAD"
+        + " src0_sel:DWORD src1_sel:DWORD\n"
+        + "\tv_mul_hi_i32_i24_sdwa v5, v2, v3 dst_sel:DWORD dst_unused:UNUSED_PAD"
+        + " src0_sel:DWORD src1_sel:DWORD\n"
+        + "\tv_lshlrev_b32_e32 v20, 3, v0\n\tglobal_store_dwordx2 v20, v[4:5], s[8:9]\n\ts_endpgm\n"
+    )
+    got, _ = _run(
+        text, [np.zeros(64, np.uint32), np.zeros(64, np.uint32), np.zeros(128, np.uint32)]
+    )
+    p = -2 * -8388605
+    assert (got[2][0], got[2][1]) == (p & 0xFFFFFFFF, (p >> 32) & 0xFFFFFFFF)

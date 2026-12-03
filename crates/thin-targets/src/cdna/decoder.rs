@@ -223,6 +223,8 @@ struct Opnd {
     wide: bool,
     f64_fmt: bool,
     b64_fmt: bool,
+    /// A signed 64-bit integer operand (its literal is sign-extended).
+    i64_fmt: bool,
     xml: Xml,
 }
 
@@ -554,6 +556,7 @@ fn op_info(
             wide: is_wide_fmt(&o.format),
             f64_fmt: is_f64_fmt(&o.format),
             b64_fmt: is_b64_fmt(&o.format),
+            i64_fmt: o.format == "FMT_NUM_I64",
             xml,
         });
         if xml != Xml::Sendmsg {
@@ -978,6 +981,11 @@ impl Cx<'_, '_> {
                     || l == INV_2PI))
         {
             return refuse(self, format!("literal 0x{l:x}: thin writes it inline"));
+        }
+        // The value the operand reads: a signed 64-bit operand's literal is
+        // sign-extended, any other 64-bit integer's zero-extended (6.2.1.1).
+        if o.i64_fmt && width == 2 {
+            return Ok(Opd::Int(i64::from(l as i32)));
         }
         Ok(Opd::Int(i64::from(l)))
     }
@@ -2160,6 +2168,7 @@ impl Cx<'_, '_> {
             wide: true,
             f64_fmt: false,
             b64_fmt: false,
+            i64_fmt: false,
             xml: Xml::SsrcNoLit,
         };
         let soff = self.source_opnd(SOFFSET, soff_opnd)?;

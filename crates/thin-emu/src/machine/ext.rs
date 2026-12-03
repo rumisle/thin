@@ -1106,6 +1106,11 @@ fn sdwa(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, base: &str) -> Result<bool, 
             "v.add.u32" => a.wrapping_add(b),
             "v.sub.u32" => a.wrapping_sub(b),
             "v.mul.u32.u24" => (a & 0xFF_FFFF).wrapping_mul(b & 0xFF_FFFF),
+            // V_MUL_I32_I24 / V_MUL_HI_I32_I24: the low 24 bits of each, signed.
+            "v.mul.i32.i24" => (((a << 8) as i32 >> 8).wrapping_mul((b << 8) as i32 >> 8)) as u32,
+            "v.mul.hi.i32.i24" => {
+                ((i64::from((a << 8) as i32 >> 8) * i64::from((b << 8) as i32 >> 8)) >> 32) as u32
+            }
             "v.mul.hi.u32.u24" => {
                 ((u64::from(a & 0xFF_FFFF) * u64::from(b & 0xFF_FFFF)) >> 32) as u32
             }

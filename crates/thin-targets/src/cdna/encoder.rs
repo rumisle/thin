@@ -358,6 +358,28 @@ fn constant(
             if !(-(1i128 << 31)..(1i128 << 32)).contains(v) {
                 return Err(format!("`{text}`: does not fit 32 bits"));
             }
+            // A 64-bit integer operand reads its 32-bit literal zero-extended,
+            // a signed one sign-extended (CDNA4 6.2.1.1): a value the operand
+            // would read differently is refused, not written as its low dword.
+            if wide64 && !f64_fmt {
+                let signed = field.format == "FMT_NUM_I64";
+                let reads = if signed {
+                    (*v as u32 as i32).into()
+                } else {
+                    i128::from(*v as u32)
+                };
+                if reads != *v {
+                    return Err(format!(
+                        "`{text}`: a 64-bit {} operand reads its 32-bit literal {} as {reads:#x}",
+                        if signed { "signed" } else { "unsigned" },
+                        if signed {
+                            "sign-extended"
+                        } else {
+                            "zero-extended"
+                        },
+                    ));
+                }
+            }
             let bits = *v as u32;
             // A 64-bit operand's literal is 32 bits too (CDNA4 6.2.1.1: an
             // f64's high dword, an integer zero- or sign-extended); inline

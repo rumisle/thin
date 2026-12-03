@@ -170,6 +170,7 @@ fn cdna4_new_instructions_and_vop3px2_match_llvm_mc_byte_for_byte() {
         "s_and_b64 s[4:5], s[6:7], 0xffff0000",
         "v_mov_b64_e32 v[2:3], 0x7fffffff",
         "v_cvt_f32_f64_e32 v1, 0x7ff80000",
+        "s_ashr_i64 s[0:1], -256, 1",
         // New VALU: bitop3, permlane_swap, scalef32, cvt, dot2_bf16, min/max3, prng, ashr_pk
         "v_bitop3_b32 v0, v1, v2, s4 bitop3:0xa8",
         "v_bitop3_b32 v0, v1, v2, v3 bitop3:17",
@@ -657,6 +658,11 @@ fn cdna4_negative_refusals_enforce_isa_and_encoding_constraints() {
         "v_cvt_scalef32_pk_fp8_f32 v0, v1, v2, v3 clamp",
         "v_cvt_scalef32_pk_fp8_f32 v0, v1, v2, v3 mul:2",
         "v_cvt_scalef32_2xpk16_fp6_f32 v[0:5], -v[6:21], v[22:37], v38",
+        // A 32-bit literal a 64-bit operand would read as another value: zero-extended
+        // for an unsigned or binary one, sign-extended for a signed one (6.2.1.1)
+        "s_and_b64 s[0:1], s[2:3], -256",
+        "s_mov_b64 s[0:1], -17",
+        "s_ashr_i64 s[0:1], 0x80000000, 1",
         // MUBUF lds still rejects dwordx2
         "buffer_load_dwordx2 v0, s[8:11], 0 offen lds",
         // ds_read_b96 (non-tr) still requires even VGPR alignment
