@@ -87,6 +87,8 @@ pub struct Options {
     pub same_address_report: bool,
     /// The global race shadow, base mode (design 12.1).
     pub global_races: bool,
+    /// With `global_races`: scoped happens-before (design 12.2).
+    pub global_races_hb: bool,
 }
 
 impl Default for Options {
@@ -112,6 +114,7 @@ impl Default for Options {
             hazard_watch: None,
             same_address_report: false,
             global_races: false,
+            global_races_hb: false,
         }
     }
 }
@@ -404,7 +407,12 @@ impl Cluster {
                 .machines
                 .first()
                 .is_some_and(|m| !m.facts.has_a && !m.cu_mode);
-            mem.races = Some(super::grace::Races::new(split));
+            let r = super::grace::Races::new(split);
+            mem.races = Some(if self.options.global_races_hb {
+                r.with_hb()
+            } else {
+                r
+            });
         }
         let r = self.run_all(mem, tables);
         mem.races = None;
@@ -528,7 +536,7 @@ impl Cluster {
                         let all = live.waves.iter().all(|w| w.done || w.at_barrier);
                         let some = live.waves.iter().any(|w| w.at_barrier && !w.done);
                         if all && some {
-                            result = m.release(&mut live.waves, &mut live.lds, &mut live.wg);
+                            result = m.release(&mut live.waves, &mut live.lds, &mut live.wg, mem);
                             moved = true;
                         }
                     }

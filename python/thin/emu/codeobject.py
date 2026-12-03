@@ -142,7 +142,7 @@ _CHECKS = {
     "vopd": ("refuse", "run"),
     "hazards": ("auto", "dynamic", "off"),
     "same_address": ("off", "report"),
-    "global_races": ("off", "base"),
+    "global_races": ("off", "base", "hb"),
 }
 
 
@@ -327,7 +327,13 @@ class LaunchSpec:
         conflict no synchronisation could order (no atomic or cache
         write-back / invalidate after the earlier access or before the later)
         is a fatal ``global_race``; otherwise a ``global_race_unverified``
-        finding, once per instruction pair.
+        finding, once per instruction pair. ``{"global_races": "hb"}`` decides
+        those by scoped happens-before (design 12.2): atomics and scoped loads
+        and stores synchronise; a release covers the wave's retired accesses;
+        an acquire joins once its read retired and, unless the two waves share
+        an L0, the reader invalidated its cache at a scope covering both. Every
+        unordered conflict is then a fatal ``global_race`` naming the missing
+        edge.
         """
         from thin.emu.cluster import _options
 
@@ -357,7 +363,8 @@ class LaunchSpec:
                     hazard_window=window,
                     hazard_watch=watch,
                     same_address_report=checks["same_address"] == "report",
-                    global_races=checks["global_races"] == "base",
+                    global_races=checks["global_races"] != "off",
+                    global_races_hb=checks["global_races"] == "hb",
                     **sched,
                 ),
             )

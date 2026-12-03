@@ -157,8 +157,20 @@ impl Exec<'_> {
         buf: usize,
         offs: &[u64],
     ) -> Result<(Vec<u8>, Vec<Tag>), EmuError> {
-        if !ins.canon.contains("atomic") {
+        let atomic = ins.canon.contains("atomic");
+        if !atomic {
             self.race(w, ins, buf, offs, false, false, None)?;
+        }
+        // Happens-before: a scoped load or a returning atomic may acquire.
+        if self.mem.races.as_ref().is_some_and(|r| r.hb) {
+            let (sync, lvl) = self.sync_scope(ins, buf, atomic);
+            if sync {
+                let id = self.access_id(w, ins, atomic, atomic);
+                let key = (self.rank, self.wg.serial, w.wid);
+                if let Some(r) = self.mem.races.as_mut() {
+                    r.acquire_read(key, id, buf, offs, lvl);
+                }
+            }
         }
         let b = &self.mem.bufs[buf];
         w.watch.entry(buf).or_insert(b.version);
@@ -217,6 +229,47 @@ impl Exec<'_> {
         Ok((data, tags))
     }
 
+    /// Whether an access synchronises (an atomic, or in happens-before
+    /// mode a load or store naming a scope: its scope bits nonzero), and
+    /// its scope.
+    fn sync_scope(&self, ins: &Ins, buf: usize, atomic: bool) -> (bool, Level) {
+        let uncached = self.mem.bufs[buf].uncached();
+        let code = self.facts.scope.code_of(&field_value(ins));
+        (atomic || code >= 1, level(self, ins, atomic, uncached))
+    }
+
+    /// This instruction's access in the race shadow (made at its first
+    /// touch of memory).
+    fn access_id(&mut self, w: &Wave, ins: &Ins, write: bool, atomic: bool) -> u32 {
+        if let Some(id) = self.cur_access {
+            return id;
+        }
+        let key = (self.rank, self.wg.serial, w.wid);
+        let scalar = ins.kind == "smem";
+        let races = self.mem.races.as_mut().expect("race shadow");
+        // In happens-before mode a scoped load or store counts as atomic:
+        // it synchronises, outside the data.
+        let sync = atomic || races.hb && self.facts.scope.code_of(&field_value(ins)) >= 1;
+        let clock = if races.hb { races.tick(key) } else { 1 };
+        let a = super::grace::Access {
+            key,
+            launch: races.launch_of(self.rank),
+            epoch: self.epoch,
+            pc: self.pc,
+            write,
+            atomic: sync,
+            scalar,
+            sync_at: races.synced(key),
+            inv: (w.vinv_epoch, w.sinv_epoch),
+            // A scalar load completes at issue for this check.
+            done: if scalar { self.epoch } else { i64::MAX },
+            clock,
+        };
+        let id = races.begin(a);
+        self.cur_access = Some(id);
+        id
+    }
+
     /// The race shadow's check of this instruction's access to bytes
     /// `offs` of buffer `buf` (`new`: a store's bytes, for equal-value
     /// writes): a definite race is an error, an undecided one a finding.
@@ -231,32 +284,28 @@ impl Exec<'_> {
         atomic: bool,
         new: Option<&[u8]>,
     ) -> Result<(), EmuError> {
-        let Some(races) = self.mem.races.as_mut() else {
+        let Some(hb) = self.mem.races.as_ref().map(|r| r.hb) else {
             return Ok(());
         };
         let key = (self.rank, self.wg.serial, w.wid);
-        let scalar = ins.kind == "smem";
-        let id = match self.cur_access {
-            Some(id) => id,
-            None => {
-                let a = super::grace::Access {
-                    key,
-                    launch: races.launch_of(self.rank),
-                    epoch: self.epoch,
-                    pc: self.pc,
-                    write,
-                    atomic,
-                    scalar,
-                    sync_at: races.synced(key),
-                    inv: (w.vinv_epoch, w.sinv_epoch),
-                    // A scalar load completes at issue for this check.
-                    done: if scalar { self.epoch } else { i64::MAX },
-                };
-                let id = races.begin(a);
-                self.cur_access = Some(id);
-                id
-            }
+        let (sync, lvl) = self.sync_scope(ins, buf, atomic);
+        let id = self.access_id(w, ins, write, atomic);
+        let Some(races) = self.mem.races.as_mut() else {
+            return Ok(());
         };
+        if hb && write {
+            // A scoped store or an atomic at workgroup scope or wider
+            // releases what the wave completed; a plain store ends the
+            // releases its bytes held.
+            let pending: Vec<u32> = w
+                .vm_ops
+                .iter()
+                .map(|o| o.access)
+                .filter(|&a| a != id)
+                .collect();
+            let release = (sync && lvl >= Level::Workgroup).then_some(lvl);
+            races.write_sync(key, buf, offs, release, atomic, &pending);
+        }
         let b = &self.mem.bufs[buf];
         let same = |k: usize| new.is_some_and(|n| b.data.get(offs[k] as usize) == n.get(k));
         let found = races.access(id, buf, b.size(), offs, same);
@@ -278,10 +327,15 @@ impl Exec<'_> {
             };
             let _ = me;
             if ord == super::grace::Order::Definite {
+                let why = if hb {
+                    format!("no happens-before edge: {}", races.missing_edge(a, me))
+                } else {
+                    "no barrier after a completed access orders them, and neither side issued an atomic or cache write-back / invalidate that could synchronise".into()
+                };
                 return Err(EmuError::new(
                     Some(Cause::Fault),
                     format!(
-                        "{} `{}` and {other} access {name}[{off}] unordered ({kind}): no barrier after a completed access orders them, and neither side issued an atomic or cache write-back / invalidate that could synchronise",
+                        "{} `{}` and {other} access {name}[{off}] unordered ({kind}): {why}",
                         who(key),
                         ins.text
                     ),
@@ -703,10 +757,16 @@ pub fn vmem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bo
         if maint || canon.contains(".atomic") {
             r.sync_event((e.rank, e.wg.serial, w.wid));
         }
-        if matches!(parts.as_slice(), ["global", "inv" | "wbinv"])
-            && e.facts.scope.code_of(&field_value(ins)) >= 1
-        {
-            w.vinv_epoch = e.epoch;
+        if matches!(parts.as_slice(), ["global", "inv" | "wbinv"]) {
+            if e.facts.scope.code_of(&field_value(ins)) >= 1 {
+                w.vinv_epoch = e.epoch;
+            }
+            if r.hb {
+                let s = level(e, ins, false, false);
+                if let Some(r) = &mut e.mem.races {
+                    r.invalidate((e.rank, e.wg.serial, w.wid), s);
+                }
+            }
         }
     }
     let ops = &ins.operands;

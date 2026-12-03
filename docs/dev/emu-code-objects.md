@@ -816,6 +816,59 @@ expose a race this run did not. The hunt driver's schedules address that in
 part. The existing flight model (flag-first adversary) remains as a separate
 `stale_reads` mode and is folded into HB where they overlap.
 
+*Implemented* (`thin_emu::machine::grace`, `launch(checks={"global_races":
+"hb"})`), on top of 12.1's shadow. Each wave has a vector clock whose own
+component advances with every access, so an access is one (wave, clock).
+
+- **Synchronisation accesses**: atomics, and loads and stores whose scope
+  bits are nonzero (gfx1201 `scope:` SE or wider; CDNA `sc0`/`sc1`). They
+  are outside the data set, never checked as data.
+- **Release**: a synchronisation write at workgroup scope or wider. Its
+  scope is the plain-access table's for loads and stores and the atomic
+  table's for atomics (agent or wider). It carries the wave's clock over its
+  accesses *retired so far* (a counter wait retired them), so it covers
+  exactly the accesses a release sequence's waits would. On the bytes it
+  writes, an atomic adds its release to those already there (a release
+  sequence: grid-barrier counters work); a plain store replaces them, and a
+  plain store that is not a release clears them.
+- **Acquire**: a synchronisation read (a scoped load or a returning atomic)
+  of bytes carrying releases whose scope and its own both cover the two
+  waves (workgroup: one workgroup; agent: one rank; system: all). The
+  releaser's clock is joined once the read retired (a wait) and, unless the
+  two waves share an L0 (one workgroup in CU mode, or on gfx942 / gfx950),
+  the acquirer then invalidated its vector cache at a scope covering both:
+  `global_inv` / `buffer_inv` of scope SE / `sc0` or wider within a
+  workgroup, agent (`scope:SCOPE_DEV`, `sc1`) within a rank, system across
+  ranks.
+- **Barriers** join the members' clocks over their retired accesses, so a
+  barrier and another wave's release carry a wave's data on. Within a
+  workgroup 12.1's barrier rule still decides first, including its
+  invalidate requirement for a read.
+- Launch boundaries order as in 12.1.
+
+An unordered conflict is a fatal `global_race` naming both instructions and
+the missing edge: the earlier wave made no release after the access; the
+later wave read a release but did not complete the acquire (wait,
+invalidate); a barrier without the reader's invalidate; or no release
+acquired at a covering scope.
+
+Differences from the text above: `global_wb` is not required before a
+release (the release only requires the wave's earlier accesses retired;
+gfx1201 needs `global_wb` only for system scope); an access is classified by
+its scope bits, not by recognising whole fence sequences, and a fence alone
+(`global_inv` without a preceding acquire read) does nothing. Limits: only
+the last reader per byte is kept, as in 12.1; a workgroup-scope atomic load
+or store with scope bits zero counts as plain data; a scalar data read after
+an acquire is treated like a vector one (`s_dcache_inv` is not required);
+mixed atomic / plain conflicts are not reported. Checked without findings:
+the bundle's 60 cases, thin's gfx942 / gfx950 GEMMs, and the whole test
+suite with the check forced on (only two deliberately racy test kernels
+fail). Tests: `tests/test_emu_global_races.py` (flag protocols across
+workgroups on gfx1201 and gfx950, and the missing-edge cases: no
+invalidate, too narrow an invalidate, no wait before the release, a
+workgroup-scope release; a barrier then another wave's release), `grace`
+unit tests.
+
 ## 13. Memory footprint
 
 Measured: tags eager at 8 bytes a byte; untagged data lazily zeroed until

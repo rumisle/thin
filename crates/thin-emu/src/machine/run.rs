@@ -686,7 +686,20 @@ impl Machine {
         waves: &mut [Wave],
         lds: &mut Lds,
         wg: &mut WgState,
+        mem: &mut Memory,
     ) -> Result<(), EmuError> {
+        // Happens-before: a barrier joins the members' completed accesses.
+        if let Some(r) = mem.races.as_mut().filter(|r| r.hb) {
+            let members: Vec<_> = waves
+                .iter()
+                .filter(|w| !w.done)
+                .map(|w| {
+                    let pending = w.vm_ops.iter().map(|o| o.access).collect();
+                    ((self.rank, wg.serial, w.wid), pending)
+                })
+                .collect();
+            r.barrier(&members);
+        }
         let waiting: Vec<(usize, bool)> = waves
             .iter()
             .filter(|w| w.at_barrier && !w.done)
@@ -816,7 +829,7 @@ impl Machine {
                 break;
             }
             if ws.iter().all(|w| w.done || w.at_barrier) {
-                self.release(&mut ws, &mut lds, &mut wg)?;
+                self.release(&mut ws, &mut lds, &mut wg, mem)?;
                 continue;
             }
             // Every wave left is parked on memory only this workgroup could

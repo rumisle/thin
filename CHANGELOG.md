@@ -19,6 +19,13 @@ versioning; before 1.0 a breaking release raises the minor version.
   the default; `"dynamic"` also watches code the static check could not
   rebuild; `"off"`). Static-clean code costs nothing; `Run.reports` gains
   `hazards_checked`.
+- Emulator: `checks={"global_races": "hb"}`, scoped happens-before over
+  the global race check: per-wave vector clocks; atomics and scoped loads
+  and stores synchronise; a release covers the wave's retired accesses, an
+  acquire joins after its read retired and, unless the waves share an L0, a
+  cache invalidate of a scope covering both waves. Barriers join the
+  workgroup's clocks. An unordered conflict is a fatal `global_race` naming
+  the missing edge.
 - Emulator: a global-memory race check, `launch(checks={"global_races":
   "base"})`: within a workgroup a barrier after a completed access orders
   it (a read also needs the reader's cache invalidate: `s_dcache_inv` for a
