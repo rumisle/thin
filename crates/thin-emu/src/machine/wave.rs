@@ -231,7 +231,7 @@ impl Wave {
             vt: vec![None; nv],
             a: vec![POISON; na * w],
             at: vec![None; na],
-            acc: AccState::new(na + nv, w),
+            acc: AccState::new(0, w),
             s: vec![POISON; facts.ns],
             exec: facts.all_lanes(),
             vcc: if w == 64 {
