@@ -2842,6 +2842,12 @@ fn salu_inner(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, EmuError> {
             let v = r64(wv, 1)?;
             wv.swrite64(&ops[0], v)?;
         }
+        // CDNA3 ISA S_BFM_B64: D.u64 = ((1 << S0[5:0]) - 1) << S1[5:0]; SCC unchanged.
+        "s.bfm.b64" => {
+            let (x, y) = (r32(wv, 1)?, r32(wv, 2)?);
+            let v = (1u64 << (x & 63)).wrapping_sub(1) << (y & 63);
+            wv.swrite64(&ops[0], v)?;
+        }
         // RDNA4 ISA guide S_MOVRELS_B32/B64, S_MOVRELD_B32/B64: the
         // source's (S) or destination's (D) raw SGPR number plus M0; a
         // 64-bit move needs an even index and register.

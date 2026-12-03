@@ -2600,3 +2600,19 @@ def test_gfx942_readfirstlane_into_vcc_and_fp8_literal_source():
 
     want = np.float32(float(np.frombuffer(bytes([0x7E]), dtype=ml_dtypes.float8_e4m3fnuz)[0]))
     assert (x[:, 1] == want.view(np.uint32)).all()
+
+
+def test_gfx942_s_bfm_b64_into_exec():
+    """CDNA3 ISA S_BFM_B64: ((1 << S0[5:0]) - 1) << S1[5:0], here as an EXEC mask (lanes 3..10)."""
+    body = [
+        "v_mov_b32 v2, 0",
+        "s_mov_b32 s18, 8",
+        "s_mov_b32 s19, 3",
+        "s_mov_b64 s[20:21], exec",
+        "s_bfm_b64 exec, s18, s19",
+        "v_mov_b32 v2, 1",
+        "s_mov_b64 exec, s[20:21]",
+        "global_store_dword v1, v2, s[4:5]",
+    ]
+    x = _run_lines(body, 1)
+    assert [int(v) for v in x[:, 0]] == [1 if 3 <= lane < 11 else 0 for lane in range(64)]
