@@ -90,6 +90,33 @@ pub struct Reports {
     pub windows: std::collections::HashMap<u64, Vec<usize>>,
 }
 
+/// Barrier positions (the race checks' epochs). A wave's position is
+/// `2 e` between its wait of barrier `e - 1` and its signal of barrier `e`
+/// (`e`: the workgroup's barriers passed), and `2 e + 1` between that signal
+/// and its wait (a split barrier, gfx1201): an access there is not before
+/// barrier `e` (its wave signalled already) nor after it. An access at `p`
+/// happens before one at `q` by the barriers iff `ordered(p, q)`: some
+/// barrier lies after `p`'s signal and before `q`'s wait.
+pub mod position {
+    /// The position of a wave in epoch `epoch`, `signaled` or not.
+    pub fn of(epoch: i64, signaled: bool) -> i64 {
+        2 * epoch + i64::from(signaled)
+    }
+
+    /// Whether a barrier orders position `p` before `q`.
+    pub fn ordered(p: i64, q: i64) -> bool {
+        // An odd position spans its neighbours: [p - 1, p + 1].
+        let hi = p + (p & 1);
+        let lo = q - (q & 1);
+        lo - hi >= 2
+    }
+
+    /// Whether two waves' positions are unordered by the barriers.
+    pub fn concurrent(p: i64, q: i64) -> bool {
+        !ordered(p, q) && !ordered(q, p)
+    }
+}
+
 /// A workgroup's shared state: its serial, epoch and barrier frontier.
 #[derive(Clone, Debug, Default)]
 pub struct WgState {

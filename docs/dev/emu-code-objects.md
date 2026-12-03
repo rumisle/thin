@@ -1005,10 +1005,17 @@ non-equivalent mutants are detected (94 %).
 Found by the controls: the emulator treated gfx1201's `s_barrier_wait` as
 the whole barrier and `s_barrier_signal` as a no-op, so a dropped signal
 went unnoticed. A wait with no signal of the wave before it is now a
-`deadlock` (the hardware's barrier never completes). A memory access
-between a wave's signal and its wait is a non-fatal `limit` finding: the
-barrier does not order it, and the race checks still count it before the
-barrier.
+`deadlock` (the hardware's barrier never completes), and the split barrier
+is modelled in the LDS and global race checks: their epochs are barrier
+*positions*, `2 e` between a wave's wait of barrier `e - 1` and its signal
+of barrier `e`, `2 e + 1` between that signal and its wait. An access (or
+its retirement by a wait) at an odd position is not before barrier `e` and
+not after it: `p` is ordered before `q` iff `q` rounded down to even minus
+`p` rounded up to even is at least 2 (`machine::position`). The flight
+model's barrier frontier and the happens-before barrier join take each
+wave's state at its signal. Limit: the LDS check keeps one epoch's covered
+reads per byte, so covers at two positions of one barrier keep only the
+later. Tests: `tests/test_emu_split_barrier.py`.
 
 ## 16. Plan
 

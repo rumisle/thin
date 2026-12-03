@@ -1,5 +1,6 @@
 //! A workgroup's LDS with its per-byte race state.
 
+use super::position::concurrent;
 use crate::tags::Tag;
 use crate::{Cause, Detail, EmuError, Kind};
 
@@ -165,7 +166,7 @@ impl Lds {
         for &j in bytes {
             let j = j as usize;
             let a = self.writer[j];
-            if self.wq[j] >= 0 && a >= 0 && a as usize != w && self.epoch[j] != e {
+            if self.wq[j] >= 0 && a >= 0 && a as usize != w && !concurrent(self.epoch[j], e) {
                 let wait_kind = if self.wvm[j] { "vm wait" } else { "ds wait" };
                 return Err(race(j, format!(
                     "wave {w} {wtext}: reads LDS byte {j} of wave {a}'s `{}` still in flight: it did not wait for it ({wait_kind}) before the barrier - a barrier waits for no LDS op",
@@ -177,7 +178,11 @@ impl Lds {
         for &j in bytes {
             let j = j as usize;
             let a = self.writer[j];
-            if self.epoch[j] == e && a >= 0 && a as usize != w && !racers.contains(&(a as usize)) {
+            if concurrent(self.epoch[j], e)
+                && a >= 0
+                && a as usize != w
+                && !racers.contains(&(a as usize))
+            {
                 racers.push(a as usize);
             }
         }
@@ -221,7 +226,7 @@ impl Lds {
         for (i, &j) in bytes.iter().enumerate() {
             let j = j as usize;
             let others = self.rmask[j] & !me;
-            let covered = if self.rcov_ep[j] == e {
+            let covered = if concurrent(self.rcov_ep[j], e) {
                 self.rcov[j] & !me
             } else {
                 0
@@ -256,7 +261,7 @@ impl Lds {
                 )));
             }
             let a = self.writer[j];
-            if self.wq[j] >= 0 && a >= 0 && a as usize != w && self.epoch[j] != e {
+            if self.wq[j] >= 0 && a >= 0 && a as usize != w && !concurrent(self.epoch[j], e) {
                 let theirs_atomic = self.wq[j] & 1 == 1;
                 if !(atomic && theirs_atomic) {
                     let wait_kind = if self.wvm[j] { "vm wait" } else { "ds wait" };
@@ -269,7 +274,7 @@ impl Lds {
             // Two waves' writes in one epoch, no barrier between them.
             // One in flight at a barrier and covered after it (`wcx`) is
             // the late pair below, reported where the byte is read.
-            if a >= 0 && a as usize != w && self.epoch[j] == e && self.wcx[j] == 0 {
+            if a >= 0 && a as usize != w && concurrent(self.epoch[j], e) && self.wcx[j] == 0 {
                 let theirs_atomic = if self.wq[j] >= 0 {
                     self.wq[j] & 1 == 1
                 } else {
@@ -295,8 +300,10 @@ impl Lds {
             let j = j as usize;
             let a = self.writer[j];
             let other = a >= 0 && a as usize != w;
-            let late =
-                self.wcx[j] > 0 && other && self.epoch[j] == e && !(atomic && self.wcx[j] == 2);
+            let late = self.wcx[j] > 0
+                && other
+                && concurrent(self.epoch[j], e)
+                && !(atomic && self.wcx[j] == 2);
             if late {
                 self.wrace[j] = self.wcpc[j];
                 self.wrwho[j] = a;

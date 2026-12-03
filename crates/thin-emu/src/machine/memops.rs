@@ -2170,7 +2170,8 @@ pub fn ds(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bool
                     w.wid,
                     ins.text,
                     list.join(", ")
-                )));
+                ))
+                .with_kind(Kind::LdsRace));
             }
             let sub_dwords = (n / 4) as usize;
             let total_dwords = sub_dwords * 2;
@@ -2256,7 +2257,8 @@ pub fn ds(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bool
                     w.wid,
                     ins.text,
                     list.join(", ")
-                )));
+                ))
+                .with_kind(Kind::LdsRace));
             }
             let mut raw_lds = [0u128; 64];
             let mut any_tagged = false;
@@ -2362,7 +2364,8 @@ pub fn ds(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bool
                     w.wid,
                     ins.text,
                     list.join(", ")
-                )));
+                ))
+                .with_kind(Kind::LdsRace));
             }
             let dwords = n.div_ceil(4) as usize;
             let mut vals = vec![[0u32; MAX_W]; dwords];

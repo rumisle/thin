@@ -365,6 +365,7 @@ impl Machine {
         lds: &'a mut Lds,
         wg: &'a mut WgState,
         pc: usize,
+        signaled: bool,
     ) -> (Exec<'a>, &'a Program) {
         self.serial += 1;
         (
@@ -375,7 +376,7 @@ impl Machine {
                 sum_mode: self.sum_records,
                 mem,
                 lds,
-                epoch: wg.epoch,
+                epoch: super::position::of(wg.epoch, signaled),
                 rank: self.rank,
                 reports: &mut self.reports,
                 texts: &self.texts,
@@ -541,11 +542,17 @@ impl Machine {
                 self.wave_end(w, mem, lds, wg);
                 return Ok(Yield::Done);
             }
-            Class::Signal => w.signaled = true,
+            Class::Signal => {
+                w.signaled = true;
+                // The frontier and the happens-before clock the barrier
+                // passes on are this wave's at its signal.
+                w.signal_mark = Some(w.mark);
+                if let Some(r) = mem.races.as_mut().filter(|r| r.hb) {
+                    let pending: Vec<u32> = w.vm_ops.iter().map(|o| o.access).collect();
+                    r.signal((self.rank, wg.serial, w.wid), &pending);
+                }
+            }
             Class::Other => {}
-        }
-        if w.signaled && matches!(self.program.ins[pc].kind.as_str(), "vmem" | "ds") {
-            self.between_signal_and_wait(w, pc);
         }
         let kind = self.program.ins[pc].kind.as_str();
         match kind {
@@ -566,7 +573,7 @@ impl Machine {
                 (super::pending::before(w, dest), c, seq, unordered, ordered)
             })
         };
-        let (mut e, program) = self.exec(mem, tables, lds, wg, pc);
+        let (mut e, program) = self.exec(mem, tables, lds, wg, pc, w.signaled);
         let ins = &program.ins[pc];
         let taken = match semantics(&mut e, w, ins, &program.labels, program.pc_layout.as_ref()) {
             Ok(t) => t,
@@ -664,7 +671,7 @@ impl Machine {
         super::pending::retire_all(w); // Every pending write lands.
         self.reports.stats.wave_ins_max = self.reports.stats.wave_ins_max.max(w.nins);
         if w.wid < lds.waves.len() {
-            lds.wave_end(w.wid, wg.epoch);
+            lds.wave_end(w.wid, super::position::of(wg.epoch, w.signaled));
         }
         let pending: Vec<usize> = w
             .vm_ops
@@ -701,38 +708,6 @@ impl Machine {
         }
     }
 
-    /// A memory access between a wave's barrier signal and its wait: the
-    /// barrier does not order it with the other waves' accesses on either
-    /// side, but the emulator counts it before the barrier (a `limit`
-    /// finding, once per instruction).
-    fn between_signal_and_wait(&mut self, w: &Wave, pc: usize) {
-        let seen = self.reports.findings.iter().any(|f| {
-            f.kind == crate::Kind::Limit && f.site.as_ref().is_some_and(|s| s.index == pc)
-        });
-        if seen {
-            return;
-        }
-        let ins = &self.program.ins[pc];
-        self.reports.findings.push(crate::Finding {
-            kind: crate::Kind::Limit,
-            site: Some(crate::Site {
-                index: pc,
-                offset: None,
-                text: ins.text.clone(),
-                line: (ins.line > 0).then_some(ins.line),
-                rank: self.rank,
-                workgroup: w.wgid,
-                wave: w.wid,
-                lanes: None,
-            }),
-            detail: crate::Detail::default(),
-            message: format!(
-                "`{}` lies between s_barrier_signal and s_barrier_wait: the barrier does not order it with other waves' accesses, and the race checks count it before the barrier (not modelled)",
-                ins.text
-            ),
-        });
-    }
-
     /// Releases a workgroup's barrier.
     pub fn release(
         &mut self,
@@ -767,7 +742,10 @@ impl Machine {
             w.at_fence = false;
         }
         wg.epoch += 1;
-        wg.barrier_marks = waves.iter().map(|w| w.mark).collect();
+        wg.barrier_marks = waves
+            .iter_mut()
+            .map(|w| w.signal_mark.take().unwrap_or(w.mark))
+            .collect();
         self.check_uniform(waves)
     }
 

@@ -30,6 +30,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::paged::{Implicit, Paged};
+use super::position::ordered;
 pub use thin_target::Scope as Level;
 
 /// A wave: (rank, workgroup serial, wave in the workgroup).
@@ -110,6 +111,8 @@ struct Hb {
     pending: HashMap<WaveKey, Vec<(u32, Release, Option<Level>)>>,
     /// Per wave the highest own clock a release of it covered.
     covered: HashMap<WaveKey, u32>,
+    /// Per wave its clock at its split barrier's signal.
+    signals: HashMap<WaveKey, Vec<u32>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -304,10 +307,24 @@ impl Races {
         self.settle(key, Some(s));
     }
 
+    /// Wave `key` signalled a split barrier (`pending`: its accesses not
+    /// yet retired): the barrier passes on what it completed by then.
+    pub fn signal(&mut self, key: WaveKey, pending: &[u32]) {
+        let s = self.snapshot(key, pending);
+        self.hbs.signals.insert(key, s);
+    }
+
     /// A workgroup's barrier: each wave (key, accesses not yet retired)
-    /// joins every member's completed accesses.
+    /// joins every member's completed accesses (at its signal, for a split
+    /// barrier).
     pub fn barrier(&mut self, waves: &[(WaveKey, Vec<u32>)]) {
-        let snaps: Vec<Vec<u32>> = waves.iter().map(|(k, p)| self.snapshot(*k, p)).collect();
+        let snaps: Vec<Vec<u32>> = waves
+            .iter()
+            .map(|(k, p)| match self.hbs.signals.remove(k) {
+                Some(s) => s,
+                None => self.snapshot(*k, p),
+            })
+            .collect();
         for (k, _) in waves {
             for s in &snaps {
                 self.hbs.join(*k, s);
@@ -320,7 +337,8 @@ impl Races {
     pub fn missing_edge(&mut self, a: u32, b: u32) -> String {
         let (x, y) = (self.get(a).clone(), self.get(b).clone());
         let key = y.key;
-        if (x.key.0, x.key.1, x.launch) == (y.key.0, y.key.1, y.launch) && x.done < y.epoch {
+        if (x.key.0, x.key.1, x.launch) == (y.key.0, y.key.1, y.launch) && ordered(x.done, y.epoch)
+        {
             return "a barrier lies between them, but the reader did not invalidate its cache after it (s_dcache_inv for a scalar load; global_inv of scope SE or wider in WGP mode)".into();
         }
         if self.hbs.covered.get(&x.key).copied().unwrap_or(0) < x.clock {
@@ -399,15 +417,16 @@ impl Races {
         if x.key.0 == y.key.0 && x.launch != y.launch {
             return Order::Ordered;
         }
-        if x.key.0 == y.key.0 && x.key.1 == y.key.1 && x.done < y.epoch {
+        if x.key.0 == y.key.0 && x.key.1 == y.key.1 && ordered(x.done, y.epoch) {
             // A barrier lies between them and the earlier one completed
-            // before it; a read must also see past its caches.
+            // before it (its wave's signal); a read must also see past its
+            // caches after the barrier.
             let seen = !raw
                 || y.atomic
                 || if y.scalar {
-                    y.inv.1 > x.done
+                    ordered(x.done, y.inv.1)
                 } else {
-                    !self.split_l0 || y.inv.0 > x.done
+                    !self.split_l0 || ordered(x.done, y.inv.0)
                 };
             if seen {
                 return Order::Ordered;
@@ -515,14 +534,14 @@ mod tests {
         let w = r.begin(acc((0, 0, 0), 0, true));
         assert!(r.access(w, 0, 64, &[0, 1], |_| false).is_empty());
         r.done(w, 0);
-        // Epoch 1 (after the barrier), no L0 invalidate: unordered.
-        let x = r.begin(acc((0, 0, 1), 1, false));
+        // Position 2 (epoch 1: after the barrier), no L0 invalidate: unordered.
+        let x = r.begin(acc((0, 0, 1), 2, false));
         let c = r.access(x, 0, 64, &[0], |_| false);
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].2, Order::Definite);
         // With a global_inv after the barrier: ordered.
-        let mut a = acc((0, 0, 1), 1, false);
-        a.inv = (1, -1);
+        let mut a = acc((0, 0, 1), 2, false);
+        a.inv = (2, -1);
         let y = r.begin(a);
         assert!(r.access(y, 0, 64, &[0], |_| false).is_empty());
         // CU mode needs none.
@@ -530,8 +549,30 @@ mod tests {
         let w = cu.begin(acc((0, 0, 0), 0, true));
         cu.access(w, 0, 64, &[0], |_| false);
         cu.done(w, 0);
-        let x = cu.begin(acc((0, 0, 1), 1, false));
+        let x = cu.begin(acc((0, 0, 1), 2, false));
         assert!(cu.access(x, 0, 64, &[0], |_| false).is_empty());
+    }
+
+    #[test]
+    fn an_access_completed_after_its_waves_signal_is_not_before_the_barrier() {
+        // Positions: 0 before the signal, 1 between signal and wait, 2
+        // after the wait.
+        let mut r = Races::new(false);
+        let w = r.begin(acc((0, 0, 0), 0, true));
+        r.access(w, 0, 64, &[0], |_| false);
+        r.done(w, 1);
+        let x = r.begin(acc((0, 0, 1), 2, false));
+        assert_eq!(r.access(x, 0, 64, &[0], |_| false)[0].2, Order::Definite);
+        // Retired before the signal: ordered; a reader between its own
+        // signal and wait is not after the barrier.
+        let mut r = Races::new(false);
+        let w = r.begin(acc((0, 0, 0), 0, true));
+        r.access(w, 0, 64, &[0], |_| false);
+        r.done(w, 0);
+        let y = r.begin(acc((0, 0, 1), 1, false));
+        assert_eq!(r.access(y, 0, 64, &[0], |_| false).len(), 1);
+        let x = r.begin(acc((0, 0, 2), 2, false));
+        assert!(r.access(x, 0, 64, &[0], |_| false).is_empty());
     }
 
     #[test]

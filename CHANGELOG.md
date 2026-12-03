@@ -26,8 +26,12 @@ versioning; before 1.0 a breaking release raises the minor version.
   mutants of a kernel's assembly as negative controls and report which
   were detected.
 - Emulator: on gfx1201 an `s_barrier_wait` with no `s_barrier_signal` of
-  its wave before it is a deadlock (it was taken as a whole barrier); a
-  memory access between a signal and its wait is a `limit` finding.
+  its wave before it is a deadlock (it was taken as a whole barrier).
+- Emulator: gfx1201's split barrier in the LDS and global race checks: an
+  access issued or retired between a wave's `s_barrier_signal` and its
+  `s_barrier_wait` is ordered by that barrier with no other wave's access.
+  A read of LDS bytes another wave wrote since the last barrier is now an
+  `lds_race` finding (it was a plain `fault`).
 - Emulator: `checks={"global_races": "hb"}`, scoped happens-before over
   the global race check: per-wave vector clocks; atomics and scoped loads
   and stores synchronise; a release covers the wave's retired accesses, an

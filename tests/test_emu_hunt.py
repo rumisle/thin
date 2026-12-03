@@ -137,23 +137,16 @@ def test_negative_controls_lds_exchange_across_a_barrier():
     assert by == {"drop_barrier": ["lds_race"]}
 
 
-def test_a_split_barrier_wait_needs_its_signal_and_work_between_is_flagged():
+def test_a_split_barrier_wait_needs_its_signal():
     from thin.emu import Deadlock
 
     no_signal = LDS_EXCHANGE.replace("\ts_barrier_signal -1\n", "")
     k = CodeObject.read(build("x", no_signal, group_segment_fixed_size=256)).kernel()
     with pytest.raises(Deadlock, match="no s_barrier_signal"):
         k.launch(block=64, args=[np.zeros(64, np.uint32)])
-    # A store between the signal and the wait: not ordered by the barrier,
-    # counted before it by the race checks: a `limit` finding.
-    split = LDS_EXCHANGE.replace(
-        "\ts_barrier_signal -1\n", "\ts_barrier_signal -1\n\tds_store_b32 v1, v0 offset:256\n"
-    )
-    k = CodeObject.read(build("x", split, group_segment_fixed_size=512)).kernel()
-    r = k.launch(block=64, args=[np.zeros(64, np.uint32)])
-    assert [f.site.text for f in r.findings if f.kind == "limit"] == [
-        "ds_store_b32 v1, v0 offset:0x100"
-    ]
     # The mutant drops the signal and its wait even with work between.
+    split = LDS_EXCHANGE.replace(
+        "\ts_barrier_signal -1\n", "\ts_barrier_signal -1\n\tv_mov_b32 v9, 0\n"
+    )
     (_, text), *_ = [m for m in mutants(kernel_s("x", split)) if m[0].startswith("drop_barrier")]
     assert "s_barrier_wait" not in text and "s_barrier_signal" not in text
