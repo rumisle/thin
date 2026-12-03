@@ -193,7 +193,12 @@ fn decode(
         };
         fields.push((key.to_owned(), v));
     }
-    let roles = match form {
+    // The operand roles, from the form (an `_e32` / `_e64` spelling's form is keyed without
+    // the suffix).
+    let role_form = form
+        .or_else(|| target.form(stripped, n, false))
+        .or_else(|| target.form(stripped, n, true));
+    let roles = match role_form {
         Some(f) if f.slots.len() == operands.len() => f.slots.iter().map(|s| s.role).collect(),
         _ => Vec::new(),
     };

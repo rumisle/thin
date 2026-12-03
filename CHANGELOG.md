@@ -5,6 +5,10 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator: GPR index mode found the operand roles only for unsuffixed
+  spellings; an `_e32` / `_e64` spelling (`v_cvt_f32_i32_e32`, as compiled
+  code writes it) stopped the run. Its form is now looked up without the
+  suffix.
 - CDNA: GPR index mode. `s_set_gpr_idx_on sN, gpr_idx(...)` decodes and
   assembles (its 4-bit operand enable mask) and runs, with
   `s_set_gpr_idx_off`, `s_set_gpr_idx_idx` and `s_set_gpr_idx_mode`: while

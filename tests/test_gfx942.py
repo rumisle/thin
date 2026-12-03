@@ -2565,7 +2565,7 @@ def test_gfx942_gpr_index_mode_moves_enabled_vgpr_operands():
         "v_mov_b32 v20, v11",  # v22 = v11
         "s_set_gpr_idx_idx 1",
         "s_set_gpr_idx_mode gpr_idx(SRC0,SRC1)",
-        "v_add_u32 v3, v10, v11",  # v3 = v11 + v12
+        "v_add_u32_e32 v3, v10, v11",  # v3 = v11 + v12 (an _e32 spelling)
         "s_set_gpr_idx_off",
         "v_mov_b32 v4, v10",  # not moved
         "global_store_dword v1, v2, s[4:5]",
