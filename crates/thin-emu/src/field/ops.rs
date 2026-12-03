@@ -1110,7 +1110,25 @@ fn bits(sh: &mut Shadow, w: &mut Wave, ins: &Ins, snap: &Snap, k: BitOp) -> Resu
         return Ok(());
     }
     let ww = w.w;
-    let mask = snap.exec & lanemask(ww);
+    let mut mask = snap.exec & lanemask(ww);
+    // a DPP form: src0 from its routed lane, the lanes the row and bank masks write
+    let dpp = ins.canon.ends_with(".dpp");
+    let mut route: [Option<usize>; MAX_W] = std::array::from_fn(Some);
+    let mut bound = false;
+    if dpp {
+        let fi = list_at(ins, "fi", 0, 0) != 0;
+        bound = list_at(ins, "bound_ctrl", 0, 0) != 0;
+        for (l, r) in route.iter_mut().enumerate().take(ww) {
+            *r = dpp_source(ins, l, ww)?.filter(|s| *s < ww && (fi || snap.exec >> s & 1 != 0));
+        }
+        mask = dpp_writes(ins, snap.exec, ww);
+    }
+    // a word whose tags carry no field value but zero (or none): dropping it
+    // is the field's identity
+    let field_zero = |t: &Lane| {
+        t.iter()
+            .all(|x| super::dec(*x).is_none_or(|(v, _, _)| v == Fv { a: 0, y: 0 }))
+    };
     let Ok(cur) = w.vread(&dst, 0) else {
         return Ok(());
     };
@@ -1121,29 +1139,56 @@ fn bits(sh: &mut Shadow, w: &mut Wave, ins: &Ins, snap: &Snap, k: BitOp) -> Resu
     ) else {
         return Ok(());
     };
-    let has = |s: &crate::machine::wave::Src, l: usize| s.tag(l).iter().any(|t| *t != 0);
     for l in (0..ww).filter(|l| mask >> l & 1 != 0) {
-        let (src, m) = match (has(x0, l), has(x1, l)) {
-            (true, false) => (x0, x1.v[l]),
-            (false, true) => (x1, x0.v[l]),
+        // (value, tags) of each source in this lane; src0 routed: an invalid
+        // source is bound_ctrl's zero, or (without it) the lane keeps its
+        // destination, value and tags
+        let s0 = match route[l] {
+            Some(r) => (x0.v[r], x0.tag(r)),
+            None if bound => (0, [0; 4]),
+            None => continue,
+        };
+        let s1 = (x1.v[l], x1.tag(l));
+        let has = |t: &Lane| t.iter().any(|x| *x != 0);
+        // or / xor with an all-zero word is the other operand: the field's
+        // identity when the zero word's field value is zero (or it has
+        // none); else the machine's pick, counted (the comparison is then
+        // inconclusive)
+        if k != BitOp::And && (s0.0 == 0 || s1.0 == 0) && (has(&s0.1) || has(&s1.1)) {
+            let (keep, drop) = if s0.0 == 0 && (s1.0 != 0 || field_zero(&s0.1)) {
+                (s1.1, s0.1)
+            } else {
+                (s0.1, s1.1)
+            };
+            if !field_zero(&drop) {
+                sh.count(&format!(
+                    "bits: a zero word with a nonzero field value dropped: {}",
+                    ins.canon
+                ));
+            }
+            tags[l] = keep;
+            continue;
+        }
+        let ((sv, t), m) = match (has(&s0.1), has(&s1.1)) {
+            (true, false) => (s0, s1.0),
+            (false, true) => (s1, s0.0),
             (false, false) => continue,
             (true, true) => {
                 if k != BitOp::And {
-                    if let Some(t) = disjoint(x0.tag(l), x0.v[l], x1.tag(l), x1.v[l]) {
+                    if let Some(t) = disjoint(s0.1, s0.0, s1.1, s1.0) {
                         tags[l] = t;
                         continue;
                     }
                 }
-                if [x0, x1]
+                if [s0.1, s1.1]
                     .iter()
-                    .any(|s| s.tag(l).iter().any(|t| super::dec(*t).is_some()))
+                    .any(|t| t.iter().any(|x| super::dec(*x).is_some()))
                 {
                     sh.count(&format!("bits: two tagged operands: {}", ins.canon));
                 }
                 continue;
             }
         };
-        let t = src.tag(l);
         let mut i = 0;
         while i < 4 {
             let Some((v, pos, wd)) = super::dec(t[i]) else {
@@ -1181,7 +1226,7 @@ fn bits(sh: &mut Shadow, w: &mut Wave, ins: &Ins, snap: &Snap, k: BitOp) -> Resu
             };
             let em = (u64::from(m) >> (8 * i)) & full;
             let sign = 1u64 << (8 * wd - 1);
-            let negative = (u64::from(src.v[l]) >> (8 * i)) & sign != 0;
+            let negative = (u64::from(sv) >> (8 * i)) & sign != 0;
             let out = match (k, em) {
                 (BitOp::Xor, 0) | (BitOp::Or, 0) => Some(Some(v)),
                 (BitOp::And, e) if e == full => Some(Some(v)),

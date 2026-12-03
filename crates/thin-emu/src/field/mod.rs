@@ -831,6 +831,7 @@ impl Shadow {
             }
             None => return None,
         };
+        // (a DPP form may read inactive lanes, fi:1: not skipped)
         if matches!(
             op,
             ops::Op::Bits(_)
@@ -838,7 +839,8 @@ impl Shadow {
                 | ops::Op::BiasAdd
                 | ops::Op::Shift
                 | ops::Op::Sdwa
-        ) && !field_in(w, ins)
+        ) && !canon.ends_with(".dpp")
+            && !field_in(w, ins)
         {
             return None;
         }

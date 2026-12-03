@@ -842,3 +842,102 @@ def test_the_modes_refuse_each_others_tags():
     assert not ff.decode_precision(ff.encode(np.array([1 << 27]), np.array([123]), 4), 4)[
         "narrowed"
     ].any()
+
+
+def test_a_dpp_bit_op_reads_its_routed_lane():
+    # lanes of each row take x from the lane 8 below (row_shr:8): or with a zero is x itself
+    body = "\tv_mov_b32_e32 v5, 0\n\tv_or_b32_dpp v5, v2, v5 row_shr:8 row_mask:0xf bank_mask:0xf"
+    rng = np.random.default_rng(20)
+    x = rng.standard_normal(LANES).astype(np.float32)
+    _, yx, tx = ff.random(LANES, rng)
+    out, run = _ew(body, [x], tags={0: tx})
+    _, fy, st = ff.decode(run.field[3], 4)
+    lanes = np.arange(LANES) % 16 >= 8
+    src = np.arange(LANES) - 8
+    assert (st[lanes] == 0).all() and run.reports["field"] == {}
+    np.testing.assert_array_equal(fy[lanes], yx[src[lanes]])
+    np.testing.assert_array_equal(out[lanes], x[src[lanes]])
+
+
+def test_an_or_of_two_tagged_values_one_zero_is_the_other():
+    body = "\tv_mul_f32_e32 v6, 0, v3\n\tv_or_b32_e32 v5, v2, v6"
+    rng = np.random.default_rng(21)
+    x = rng.standard_normal(LANES).astype(np.float32)
+    _, yx, tx = ff.random(LANES, rng)
+    _, _, ty = ff.random(LANES, rng)
+    _, run = _ew(body, [x, np.abs(x) + 1], tags={0: tx, 1: ty})
+    _, fy, st = ff.decode(run.field[3], 4)
+    assert (st == 0).all() and run.reports["field"] == {}
+    np.testing.assert_array_equal(fy, yx)
+
+
+def test_dpp_bit_op_invalid_sources_follow_bound_ctrl_and_masks():
+    rng = np.random.default_rng(22)
+    x = rng.standard_normal(LANES).astype(np.float32)
+    z = rng.standard_normal(LANES).astype(np.float32)
+    _, yx, tx = ff.random(LANES, rng)
+    _, yz, tz = ff.random(LANES, rng)
+    src = np.arange(LANES) - 8
+    valid = np.arange(LANES) % 16 >= 8
+    for mods, written in (
+        ("row_mask:0xf bank_mask:0xf", np.ones(LANES, bool)),
+        ("row_mask:0x1 bank_mask:0xf", np.arange(LANES) < 16),
+        ("row_mask:0xf bank_mask:0xf bound_ctrl:1", np.ones(LANES, bool)),
+    ):
+        body = (
+            "\tv_mov_b32_e32 v5, v4\n\tv_mov_b32_e32 v6, 0\n"
+            f"\tv_or_b32_dpp v5, v2, v6 row_shr:8 {mods}"
+        )
+        out, run = _ew(body, [x, None, z], tags={0: tx, 2: tz})
+        _, fy, st = ff.decode(run.field[3], 4)
+        assert run.reports["field"] == {}
+        took = written & valid
+        np.testing.assert_array_equal(fy[took], yx[src[took]])
+        # without bound_ctrl (or not written) the destination keeps z and its fingerprint
+        kept = ~written | (~valid & ("bound_ctrl" not in mods))
+        np.testing.assert_array_equal(fy[kept], yz[kept])
+        np.testing.assert_array_equal(out[kept], z[kept])
+        if "bound_ctrl" in mods:
+            assert (st[~valid] == 1).all() and (out[~valid] == 0).all()
+
+
+def test_dpp_fi_reads_inactive_lanes_with_their_tags():
+    # lanes 0-7 inactive; fi:1 lets lanes 8-15 read them: or with the sign bit is -|x|
+    body = (
+        "\tv_mov_b32_e32 v5, 0\n\tv_mov_b32_e32 v6, 0x80000000\n\ts_mov_b32 s20, exec_lo\n"
+        "\ts_mov_b32 exec_lo, 0xffffff00\n"
+        "\tv_or_b32_dpp v5, v2, v6 row_shr:8 row_mask:0xf bank_mask:0xf fi:1\n"
+        "\ts_mov_b32 exec_lo, s20"
+    )
+    rng = np.random.default_rng(23)
+    x = rng.standard_normal(LANES).astype(np.float32)
+    _, yx, tx = ff.random(LANES, rng)
+    out, run = _ew(body, [x], tags={0: tx})
+    _, fy, _ = ff.decode(run.field[3], 4)
+    lanes = np.arange(8, 16)
+    s = lanes - 8
+    want = np.where(x[s] < 0, yx[s], (ff.Q - yx[s]) % ff.Q)
+    np.testing.assert_array_equal(out[lanes], -np.abs(x[s]))
+    np.testing.assert_array_equal(fy[lanes], want)
+
+
+def test_an_or_dropping_a_zero_word_with_a_field_value_is_counted():
+    rng = np.random.default_rng(24)
+    x = rng.standard_normal(LANES).astype(np.float32)
+    zero = np.zeros(LANES, np.float32)
+    _, _, tx = ff.random(LANES, rng)
+    _, _, t0 = ff.random(LANES, rng)
+    _, _, t1 = ff.random(LANES, rng)
+    for op, xs, tags in (
+        ("v_or_b32_e32", [x, zero], {0: tx, 1: t0}),
+        ("v_xor_b32_e32", [x, zero], {0: tx, 1: t0}),
+        ("v_or_b32_e32", [zero, zero.copy()], {0: t0, 1: t1}),
+        ("v_or_b32_e32", [zero.copy(), zero], {1: t0, 0: t1}),
+    ):
+        _, run = _ew(f"\t{op} v5, v2, v3", xs, tags=tags)
+        assert any(
+            "a zero word with a nonzero field value dropped" in k for k in run.reports["field"]
+        )
+    # overlapping nonzero operands: the counted fallback
+    _, run = _ew("\tv_or_b32_e32 v5, v2, v3", [x, x + 1], tags={0: tx, 1: t0})
+    assert any("two tagged operands" in k for k in run.reports["field"])
