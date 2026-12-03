@@ -58,6 +58,7 @@ pub(super) fn reports<'py>(py: Python<'py>, r: &Reports) -> PyResult<Bound<'py, 
         ("vmem_load_bytes", s.vmem_load_bytes),
         ("store_bytes", s.store_bytes),
         ("wave_ins_max", s.wave_ins_max),
+        ("full_counter", s.full_counter),
     ];
     d.set_item("stats", stats.into_iter().collect::<BTreeMap<_, _>>())?;
     d.set_item("banks", r.banks.clone())?;

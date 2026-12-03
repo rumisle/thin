@@ -60,6 +60,9 @@ pub struct Stats {
     pub store_bytes: u64,
     /// The most instructions one wave issued.
     pub wave_ins_max: u64,
+    /// Counted ops that found their counter full (Facts::caps): the
+    /// oldest op landed before they issued.
+    pub full_counter: u64,
 }
 
 /// The (rank, WG x, wave)s of a scalar poll.

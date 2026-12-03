@@ -598,6 +598,19 @@ impl Machine {
             "valu" => self.reports.stats.valu += 1,
             _ => {}
         }
+        // A counted op on a full counter issues once its oldest op has
+        // returned (Facts::caps): that op lands first.
+        if let Some(c) = super::pending::issues(&self.facts, &self.program.ins[pc]) {
+            let cap = self.facts.caps[c];
+            if cap != u64::MAX && w.seq[c] - w.retired[c] >= cap {
+                let position = super::position::of(w.passed, w.signaled);
+                let (mut e, _) = self.exec(mem, tables, lds, wg, pc, position);
+                wait(&mut e, w, c, cap - 1);
+                let issued = w.seq[c];
+                super::pending::retire(w, c, cap - 1, issued);
+                self.reports.stats.full_counter += 1;
+            }
+        }
         // a register a pending load writes is touched by no other
         // instruction (the waits excepted); a landing op's write is kept.
         let landing = {
@@ -1153,7 +1166,7 @@ fn semantics_of(
                     ins.text
                 )));
             };
-            for (_, roles) in &wt.counts.clone() {
+            for (_, roles, _) in &wt.counts.clone() {
                 for &r in roles {
                     wait(e, w, r, n);
                     let issued = w.seq[r];
@@ -1166,7 +1179,9 @@ fn semantics_of(
     if let Some(wt) = e.facts.waits.iter().find(|x| x.canon == canon) {
         // A wait: each count retires its counters' ops past it; scalar
         // memory is unordered, so only a count of 0 retires it.
-        for (field, roles) in &wt.counts {
+        // A count field left out holds its largest count (as the encoders
+        // fill it), so a wait means the same whichever fields it spells.
+        for (field, roles, max) in &wt.counts {
             let n = if wt.bare {
                 match ins.operands.first().map(|o| &o.base) {
                     Some(Base::Literal(v, _)) => u64::from(*v),
@@ -1176,7 +1191,7 @@ fn semantics_of(
                 match ins.field(field) {
                     Some(crate::Field::Int(v)) => *v as u64,
                     Some(_) => 0,
-                    None => continue,
+                    None => *max,
                 }
             };
             for &r in roles {
@@ -1440,6 +1455,7 @@ fn retire_smem(e: &mut Exec<'_>, w: &mut Wave) {
 fn wait(e: &mut Exec<'_>, w: &mut Wave, counter: usize, n: u64) {
     let seq = w.seq[counter];
     let done = seq.saturating_sub(n);
+    w.retired[counter] = w.retired[counter].max(done);
     if counter == role::DS {
         e.lds_cover(w, done);
         return;

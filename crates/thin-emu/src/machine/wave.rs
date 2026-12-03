@@ -160,6 +160,9 @@ pub struct Wave {
     pub signal_mark: Option<i64>,
     /// Issue counts per counter (0: VMEM or load, 1: store, 2: DS).
     pub seq: [u64; 3],
+    /// Per counter, the ops a wait (or a full counter) has retired: those
+    /// with a lower sequence number.
+    pub retired: [u64; 3],
     /// VMEM ops not covered, in issue order.
     pub vm_ops: Vec<VmOp>,
     /// The newest of its write records a wait covered, or −1.
@@ -262,6 +265,7 @@ impl Wave {
             smem_accesses: Vec::new(),
             signal_mark: None,
             seq: [0; 3],
+            retired: [0; 3],
             vm_ops: Vec::new(),
             mark: -1,
             uniform: Vec::new(),

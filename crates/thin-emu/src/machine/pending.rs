@@ -206,6 +206,24 @@ fn written_bytes(canon: &str) -> u8 {
 /// A register range and the bytes of each dword: (file, first, count, bytes).
 pub type Dest = (char, u32, u32, u8);
 
+/// The in-order counter an instruction's issue adds an op to: DS ops,
+/// and VMEM ops (loads, or stores on a separate store counter).
+pub fn issues(facts: &Facts, ins: &Ins) -> Option<usize> {
+    match ins.kind.as_str() {
+        "ds" => Some(role::DS),
+        "vmem" => {
+            let c = ins.canon.as_str();
+            let store = !(c.contains(".load") || c.contains(".atomic") && ins.operands.len() >= 4);
+            Some(if store {
+                facts.store_counter
+            } else {
+                role::LOAD
+            })
+        }
+        _ => None,
+    }
+}
+
 /// The counter, unordered flag and destination of a returning memory op on
 /// a counter that lands at a wait; none otherwise.
 pub fn landing(facts: &Facts, ins: &Ins) -> Option<(usize, bool, Dest)> {

@@ -35,8 +35,9 @@ pub struct Wait {
     pub canon: String,
     /// Whether its count is its one operand (else named fields).
     pub bare: bool,
-    /// (count field, the counters it waits on).
-    pub counts: Vec<(String, Vec<usize>)>,
+    /// (count field, the counters it waits on, the field's largest
+    /// count: a field the instruction leaves out holds it).
+    pub counts: Vec<(String, Vec<usize>, u64)>,
 }
 
 /// An LDS access's bank rule: banks and each lane's phase.
@@ -97,6 +98,16 @@ pub struct Facts {
     /// The counter vector-memory stores count on: their own, or the
     /// loads' when one counter counts both.
     pub store_counter: usize,
+    /// Each in-order counter's capacity (load, store, DS; `u64::MAX`
+    /// none): its target counter's largest count. Assumed: an op does not
+    /// issue while its counter holds that many ops in flight (the wave
+    /// stalls until the oldest returns), so a count at the field's maximum
+    /// always holds. The guides give the counters' widths (CDNA LGKM_CNT
+    /// 4 bits, VM_CNT 6) but not the stall; code generators differ (one
+    /// waits with the maximum, LLVM never above the maximum - 1). Scalar
+    /// memory, unordered, is not counted against its counter's capacity
+    /// (so fewer ops are taken to have returned than may have).
+    pub caps: [u64; 3],
     /// The wait instructions.
     pub waits: Vec<Wait>,
     /// The canonical op of the instruction a wave waits at the workgroup
@@ -202,7 +213,7 @@ impl Facts {
             let counts = (wi.fields.iter())
                 .filter_map(|field| {
                     let c = def.counters.iter().find(|c| c.field == *field)?;
-                    Some(((*field).to_owned(), roles_of(def, c)))
+                    Some(((*field).to_owned(), roles_of(def, c), u64::from(c.max)))
                 })
                 .collect::<Vec<_>>();
             // A wait whose fields count no memory (an ALU dependency wait)
@@ -216,8 +227,14 @@ impl Facts {
         let mut lands = [false; 4];
         let mut counter_names: [String; 4] = Default::default();
         let mut store_counter = role::STORE;
+        let mut caps = [u64::MAX; 3];
         for c in &def.counters {
             let roles = roles_of(def, c);
+            for &r in &roles {
+                if r < 3 && c.lands == thin_target::Lands::Wait {
+                    caps[r] = caps[r].min(u64::from(c.max));
+                }
+            }
             if roles.contains(&role::LOAD) && roles.contains(&role::STORE) {
                 store_counter = role::LOAD;
             }
@@ -270,6 +287,7 @@ impl Facts {
                 unified: target.file('a').is_some(),
             },
             store_counter,
+            caps,
             waits,
             barrier,
             no_ops,
