@@ -1117,6 +1117,41 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
             };
             wv.vwrite(&ops[0], 0, &out, t.as_deref(), exec)?;
         }
+        // a * b + c per half, the low 16 bits (signedness only matters to clamp)
+        "v.pk.mad.u16" | "v.pk.mad.i16" => {
+            if ins.field("clamp").is_some() {
+                return Err(limit(format!("{}: clamp not modelled", ins.text)));
+            }
+            let sel = |h: usize, i: usize| -> u32 {
+                let (field, default) = if h == 0 {
+                    ("op_sel", 0)
+                } else {
+                    ("op_sel_hi", 1)
+                };
+                16 * list_at(ins, field, i, default) as u32
+            };
+            let (x, y, z) = (
+                wv.vread(arg(1)?, 0)?,
+                wv.vread(arg(2)?, 0)?,
+                wv.vread(arg(3)?, 0)?,
+            );
+            for l in 0..w {
+                let mut r = 0u32;
+                for h in 0..2 {
+                    let (a, b, c) = (
+                        (x.v[l] >> sel(h, 0)) as u16,
+                        (y.v[l] >> sel(h, 1)) as u16,
+                        (z.v[l] >> sel(h, 2)) as u16,
+                    );
+                    r |= u32::from(a.wrapping_mul(b).wrapping_add(c)) << (16 * h);
+                }
+                out[l] = r;
+            }
+            if [&x, &y, &z].iter().any(|s| rules::has_records(s.tags(w))) {
+                return Err(limit(format!("{}: tagged sources not modelled", ins.text)));
+            }
+            wv.vwrite(&ops[0], 0, &out, None, exec)?;
+        }
         "v.add.co.u32" | "v.addc.co.u32" | "v.subbrev.co.u32" => {
             let (x, y) = (wv.vread(arg(2)?, 0)?, wv.vread(arg(3)?, 0)?);
             let cin = if canon == "v.add.co.u32" {

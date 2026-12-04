@@ -1117,6 +1117,15 @@ fn sdwa(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, base: &str) -> Result<bool, 
             // CDNA4's 16-bit integer ops: the low half of the result on
             // the selected (extended) sources, the high half zero.
             "v.mul.lo.u16" => a.wrapping_mul(b) & 0xFFFF,
+            // the selected (and extended) operands compared whole
+            "v.max.u32" => a.max(b),
+            "v.min.u32" => a.min(b),
+            "v.max.i32" => (a as i32).max(b as i32) as u32,
+            "v.min.i32" => (a as i32).min(b as i32) as u32,
+            "v.max.u16" => (a & 0xFFFF).max(b & 0xFFFF),
+            "v.min.u16" => (a & 0xFFFF).min(b & 0xFFFF),
+            "v.max.i16" => (a as u16 as i16).max(b as u16 as i16) as u16 as u32,
+            "v.min.i16" => (a as u16 as i16).min(b as u16 as i16) as u16 as u32,
             "v.add.u16" => a.wrapping_add(b) & 0xFFFF,
             "v.sub.u16" => a.wrapping_sub(b) & 0xFFFF,
             "v.lshlrev.b16" => (b << (a & 15)) & 0xFFFF,

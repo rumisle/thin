@@ -679,3 +679,37 @@ def test_glc_on_vector_memory_is_refused_on_gfx950():
     )
     with pytest.raises(EmuError, match="glc"):
         _run(text, [np.zeros(64, np.uint32)] * 2 + [np.zeros(128, np.uint32)])
+
+
+def test_sdwa_integer_max_and_min():
+    """v_max/min_{u32,i32}_sdwa compare the selected, extended operands: max_u32 of WORD_1 of
+    0x0005fff0 (5) and WORD_0 of 0x00030007 (7) is 7; min_i32 of sext BYTE_0 (0xf0: -16) and
+    0x00030007 is -16."""
+    text = (
+        "\ts_load_dwordx2 s[8:9], s[0:1], 0x10\n\tv_lshlrev_b32_e32 v20, 3, v0\n"
+        "\ts_waitcnt lgkmcnt(0)\n\tv_mov_b32 v2, 0x5fff0\n\tv_mov_b32 v3, 0x30007\n"
+        "\tv_max_u32_sdwa v4, v2, v3 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_1"
+        " src1_sel:WORD_0\n"
+        "\tv_min_i32_sdwa v5, sext(v2), v3 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:BYTE_0"
+        " src1_sel:DWORD\n"
+        "\tglobal_store_dwordx2 v20, v[4:5], s[8:9]\n\ts_endpgm\n"
+    )
+    got, _ = _run(text, [np.zeros(64, np.uint32)] * 2 + [np.zeros(128, np.uint32)])
+    assert [hex(int(v)) for v in got[2][:2]] == ["0x7", "0xfffffff0"]
+
+
+def test_v_pk_mad_u16_per_half_with_op_sel():
+    """v_pk_mad_u16: each half a * b + c, the low 16 bits: (2*4 + 0xffff, 3*5 + 1) is
+    0x00100007; op_sel:[1,0,0] op_sel_hi:[0,1,1] takes a's halves swapped: (3*4 + 0xffff,
+    2*5 + 1) is 0x000b000b."""
+    text = (
+        "\ts_load_dwordx2 s[8:9], s[0:1], 0x10\n\tv_lshlrev_b32_e32 v20, 3, v0\n"
+        "\ts_waitcnt lgkmcnt(0)\n\tv_mov_b32 v2, 0x30002\n\tv_mov_b32 v3, 0x50004\n"
+        "\tv_mov_b32 v5, 0x1ffff\n"
+        "\tv_pk_mad_u16 v4, v2, v3, v5\n"
+        "\tv_pk_mad_u16 v6, v2, v3, v5 op_sel:[1,0,0] op_sel_hi:[0,1,1]\n"
+        "\tv_mov_b32 v5, v6\n"
+        "\tglobal_store_dwordx2 v20, v[4:5], s[8:9]\n\ts_endpgm\n"
+    )
+    got, _ = _run(text, [np.zeros(64, np.uint32)] * 2 + [np.zeros(128, np.uint32)])
+    assert [hex(int(v)) for v in got[2][:2]] == ["0x100007", "0xb000b"]

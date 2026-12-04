@@ -5,6 +5,7 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator: SDWA `v_max/min_{u32,i32,u16,i16}`; `v_pk_mad_u16` / `v_pk_mad_i16`.
 - Emulator: `global_atomic_add_f64` is a float add (it was an integer add of
   the bits); f64 atomic min / max are refused. On gfx942 / gfx950 a vector
   memory op written with `glc`, `slc` or `dlc` is refused (their cache bits
