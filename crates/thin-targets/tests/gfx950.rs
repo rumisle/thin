@@ -1562,3 +1562,18 @@ fn a_negated_constant_is_written_neg_and_round_trips() {
         assert!(t.hooks().encode(bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn glc_is_refused_on_vector_memory_as_llvm_refuses_it() {
+    // gfx940+ spells the vector cache bits sc0 / sc1 / nt; `glc` stays SMEM's.
+    let t = thin_targets::get(ARCH).unwrap();
+    for bad in [
+        "global_atomic_cmpswap_x2 v[10:11], v20, v[4:7], s[8:9] glc",
+        "global_load_dword v1, v2, s[0:1] glc",
+        "buffer_load_dword v1, v2, s[0:3], 0 offen glc",
+        "flat_load_dword v1, v[2:3] glc",
+    ] {
+        assert!(t.hooks().encode(bad).is_err(), "{bad}");
+    }
+    agree_with_llvm_mc(&["s_load_dword s0, s[0:1], 0x0 glc"]);
+}

@@ -5,6 +5,11 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator: `global_atomic_add_f64` is a float add (it was an integer add of
+  the bits); f64 atomic min / max are refused. On gfx942 / gfx950 a vector
+  memory op written with `glc`, `slc` or `dlc` is refused (their cache bits
+  are sc0 / sc1 / nt; LLVM refuses those spellings); it was taken, and an
+  atomic did not return.
 - Emulator: its race, scope and flight tables hash with a multiply-xor
   hasher instead of SipHash (about 8% faster on an MFMA-heavy kernel).
 - Emulator: 64-bit vector atomics other than add and max computed an add

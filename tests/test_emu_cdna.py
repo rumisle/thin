@@ -651,3 +651,31 @@ def test_64_bit_global_atomics_compute_their_own_op():
         "0x5",
         "0x0",
     ]
+
+
+def test_global_atomic_add_f64_adds_floats():
+    """global_atomic_add_f64 is an IEEE add of the doubles (it was an integer add of the
+    bits): 1.5 + 2.25 = 3.75."""
+    text = (
+        "\ts_load_dwordx2 s[8:9], s[0:1], 0x10\n\tv_lshlrev_b32_e32 v20, 3, v0\n"
+        "\ts_waitcnt lgkmcnt(0)\n"
+        "\tv_mov_b32 v4, 0\n\tv_mov_b32 v5, 0x40020000\n"  # 2.25
+        "\tglobal_atomic_add_f64 v20, v[4:5], s[8:9]\n\ts_endpgm\n"
+    )
+    buf = np.full(64, 1.5, np.float64).view(np.uint32).copy()
+    got, _ = _run(text, [np.zeros(64, np.uint32), np.zeros(64, np.uint32), buf])
+    assert got[2].view(np.float64)[0] == 3.75
+
+
+def test_glc_on_vector_memory_is_refused_on_gfx950():
+    """gfx950's vector cache bits are sc0 / sc1 / nt (LLVM refuses `glc` there): an
+    atomic written with `glc` was taken and silently did not return its old value."""
+    from thin.emu import EmuError
+
+    text = (
+        "\ts_load_dwordx2 s[8:9], s[0:1], 0x10\n\tv_lshlrev_b32_e32 v20, 3, v0\n"
+        "\ts_waitcnt lgkmcnt(0)\n\tv_mov_b32 v4, 1\n\tv_mov_b32 v5, 0\n"
+        "\tglobal_atomic_add_x2 v[10:11], v20, v[4:5], s[8:9] glc\n\ts_endpgm\n"
+    )
+    with pytest.raises(EmuError, match="glc"):
+        _run(text, [np.zeros(64, np.uint32)] * 2 + [np.zeros(128, np.uint32)])

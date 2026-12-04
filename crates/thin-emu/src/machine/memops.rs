@@ -933,6 +933,23 @@ fn bufs_of(lanes: &[Option<(usize, u64)>]) -> Vec<usize> {
 #[allow(clippy::too_many_lines)]
 pub fn vmem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, EmuError> {
     let mut parts: Vec<&str> = canon.split('.').collect();
+    // A target whose vector cache bits are sc0 / sc1 (gfx942, gfx950) has no
+    // `glc` / `slc` / `dlc` there (LLVM refuses them; `glc` stays SMEM's).
+    if matches!(
+        parts.first(),
+        Some(&("global" | "buffer" | "flat" | "scratch"))
+    ) && e.facts.scope.code.iter().any(|(f, _)| *f == "sc0")
+    {
+        if let Some(f) = ["glc", "slc", "dlc"]
+            .into_iter()
+            .find(|f| ins.field(f).is_some())
+        {
+            return Err(fault(format!(
+                "{}: `{f}` is no cache bit of this target's vector memory (sc0, sc1, nt)",
+                ins.text
+            )));
+        }
+    }
     // The race shadow: cache write-backs / invalidates may synchronise; an
     // invalidate of scope SE or wider refreshes the L0 (at issue: later
     // loads do not pass it); a write-back is an access whose retirement
@@ -1917,6 +1934,21 @@ fn atomic_of(
             let cur = u64::from_le_bytes(buf.data[o..o + 8].try_into().unwrap_or([0; 8]));
             let d = u64::from(x.v[l]) | u64::from(x2.as_ref().map_or(0, |s| s.v[l])) << 32;
             let new = match kind {
+                // f64 atomics: an IEEE add (a NaN result's payload is not
+                // modelled); min / max not modelled
+                "add" if op.ends_with("f64") => {
+                    let r = f64::from_bits(cur) + f64::from_bits(d);
+                    if r.is_nan() {
+                        return Err(limit(format!(
+                            "{}: a NaN f64 atomic add result is not modelled",
+                            ins.text
+                        )));
+                    }
+                    r.to_bits()
+                }
+                _ if op.ends_with("f64") => {
+                    return Err(limit(format!("instruction not emulated: {}", ins.text)))
+                }
                 "add" => cur.wrapping_add(d),
                 "sub" => cur.wrapping_sub(d),
                 "and" => cur & d,
