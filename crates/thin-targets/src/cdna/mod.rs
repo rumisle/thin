@@ -423,6 +423,41 @@ pub(crate) fn unverified_semantics(target: &str, mnemonic: &str) -> Option<&'sta
         .or_else(|| mnemonic.strip_suffix("_sdwa"))
         .unwrap_or(mnemonic);
     let gfx950 = target == "gfx950";
+    // Bit-exact against gfx942 hardware (each form over 65,536 inputs, the f32
+    // transcendentals over 1,048,576: specials, random bit patterns, wide-range
+    // values; f16 unary ops over every input): no longer inherited there.
+    if target == "gfx942"
+        && matches!(
+            m,
+            "v_exp_f32"
+                | "v_log_f32"
+                | "v_rcp_f32"
+                | "v_rcp_iflag_f32"
+                | "v_rsq_f32"
+                | "v_sqrt_f32"
+                | "v_exp_f16"
+                | "v_log_f16"
+                | "v_rcp_f16"
+                | "v_rsq_f16"
+                | "v_sqrt_f16"
+                | "v_fma_mix_f32"
+                | "v_fma_mixlo_f16"
+                | "v_fma_mixhi_f16"
+                | "v_pk_add_f16"
+                | "v_pk_mul_f16"
+                | "v_pk_fma_f16"
+                | "v_div_fmas_f32"
+                | "v_div_fixup_f32"
+                | "v_max_f32"
+                | "v_min_f32"
+                | "v_max3_f32"
+                | "v_min3_f32"
+                | "v_cvt_sr_fp8_f32"
+                | "v_cvt_sr_bf8_f32"
+        )
+    {
+        return None;
+    }
     Some(match m {
         "v_exp_f32" | "v_log_f32" | "v_rcp_f32" | "v_rcp_iflag_f32" | "v_rsq_f32"
         | "v_sqrt_f32" | "v_exp_legacy_f32" | "v_log_legacy_f32" | "v_exp_f16" | "v_log_f16"
@@ -982,6 +1017,13 @@ impl Hooks for CdnaTarget {
     // keeps. Not yet measured on CDNA hardware.
     fn zeroes_high16(&self) -> bool {
         true
+    }
+
+    // V_RCP_F64 / V_RSQ_F64 / V_SQRT_F64 on gfx942 hardware differ from the
+    // correctly rounded value in 25-50 % of random inputs (the low result bits
+    // come out zero: an approximation), as on gfx1201. gfx950: not measured.
+    fn f64_trans_approximate(&self) -> bool {
+        self.spec.name == "gfx942"
     }
 
     // The shared and private apertures are the runtime's (SH_MEM_BASES),

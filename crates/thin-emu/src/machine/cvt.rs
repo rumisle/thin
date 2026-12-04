@@ -279,8 +279,8 @@ pub fn cvt(
             wv.vwrite(&ops[0], 0, &out, x.tagged.then_some(t.as_slice()), exec)?;
         }
         // V_CVT_PKNORM_{U16,I16}_F32: each source clamped to [0, 1] (unorm) or [-1, 1]
-        // (snorm), scaled to 65535 / 32767 and rounded to nearest even, NaN 0; the
-        // first source to the low half.
+        // (snorm), scaled to 65535 / 32767 exactly (not in f32) and rounded to nearest
+        // even, NaN 0 (measured on gfx942); the first source to the low half.
         "pknorm.u16.f32" | "pknorm.i16.f32" => {
             let x = wv.vread(arg(1)?, 0)?;
             let y = wv.vread(arg(2)?, 0)?;
@@ -291,9 +291,10 @@ pub fn cvt(
                     return 0;
                 }
                 if unorm {
-                    (f.clamp(0.0, 1.0) * 65535.0).round_ties_even() as u32
+                    (f64::from(f.clamp(0.0, 1.0)) * 65535.0).round_ties_even() as u32
                 } else {
-                    ((f.clamp(-1.0, 1.0) * 32767.0).round_ties_even() as i32 as u32) & 0xFFFF
+                    ((f64::from(f.clamp(-1.0, 1.0)) * 32767.0).round_ties_even() as i32 as u32)
+                        & 0xFFFF
                 }
             };
             for l in 0..w {

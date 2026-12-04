@@ -75,6 +75,14 @@ versioning; before 1.0 a breaking release raises the minor version.
   every op: `s_mov_b64 s[0:1], 0x80000000` (how compiled code writes the pair
   (-0.0, +0.0)) gave s1 = 0xffffffff, a NaN, and everything downstream NaN.
 - Emulator, CDNA: `ds_wrxchg_rtn_b32` (the data written, the old word returned).
+||||||| parent of 8145f31 (fix(emu,cdna): fma_mixlo/hi and pknorm rounding as measured on gfx942; refuse f64 rcp/rsq/sqrt there)
+- Emulator, CDNA: `v_fma_mixlo_f16` / `v_fma_mixhi_f16` round `a * b + c` once to binary16 from the
+  exact sum (an addend far below the product still breaks a tie); `v_cvt_pknorm_{i16,u16}_f32` scale
+  by 32767 / 65535 exactly before rounding. Both measured on gfx942 hardware.
+- Emulator, gfx942: `v_rcp_f64` / `v_rsq_f64` / `v_sqrt_f64` are refused: the hardware approximates
+  them (as on gfx1201). The f32 / f16 transcendentals, `v_fma_mix_f32`, packed f16 arithmetic,
+  `v_div_fmas_f32` / `v_div_fixup_f32`, f32 min / max / max3 / min3 and the stochastic-rounding fp8 /
+  bf8 conversions, measured bit-exact on gfx942, are no longer reported as unverified semantics there.
 - Emulator, CDNA: `s_bfm_b64` (((1 << S0[5:0]) - 1) << S1[5:0], e.g. into EXEC).
 - Emulator: GPR index mode found the operand roles only for unsuffixed
   spellings; an `_e32` / `_e64` spelling (`v_cvt_f32_i32_e32`, as compiled

@@ -2616,3 +2616,81 @@ def test_gfx942_s_bfm_b64_into_exec():
     ]
     x = _run_lines(body, 1)
     assert [int(v) for v in x[:, 0]] == [1 if 3 <= lane < 11 else 0 for lane in range(64)]
+
+
+# Lanes captured on an MI300X (gfx942) where an earlier model differed: (a, b, c, hardware result).
+GFX942_HW_CASES = {
+    "v_fma_mixlo_f16": [
+        [2462527608, 2169041472, 611137099, 611182331],
+        [64736496, 4005796544, 246690077, 246688811],
+        [3684530528, 2573141728, 516925928, 516899999],
+        [2185336192, 1710973816, 2564723499, 2564734243],
+        [4003216640, 2097470646, 562567384, 562617827],
+    ],
+    "v_fma_mixhi_f16": [
+        [4006261924, 932944000, 39911296, 289013632],
+        [1959860241, 3444253696, 10369741, 34159309],
+        [1651489024, 1921365844, 71656948, 882206196],
+        [3281941704, 3684928704, 302180808, 3316509128],
+        [1431718964, 3657080960, 2164947071, 2965076095],
+    ],
+    "v_cvt_pknorm_i16_f32": [
+        [3212459252, 1062269034, 3164609716, 1752662755],
+        [3204651014, 1064844197, 3213061973, 2082324085],
+        [3206291802, 3212639994, 3211428759, 2172760560],
+        [3206601282, 3213655301, 3208987883, 2147594131],
+        [3211460822, 3205810681, 3220895308, 3046935169],
+    ],
+    "v_cvt_pknorm_u16_f32": [
+        [1061014334, 1057026881, 1038868714, 2163457483],
+        [1061402948, 3202741461, 3206042365, 50105],
+        [1060830944, 1052731327, 1059592330, 1605614334],
+        [1058849053, 1072800012, 3210690458, 4294941889],
+        [1044131817, 1064866681, 1064985560, 4170395404],
+    ],
+}
+
+
+def _hw_case_lines(op: str, text: str) -> tuple[list[str], list[int]]:
+    body, want = [], []
+    for i, (a, b, c, d) in enumerate(GFX942_HW_CASES[op]):
+        body += [
+            f"v_mov_b32 v10, 0x{a:x}",
+            f"v_mov_b32 v11, 0x{b:x}",
+            f"v_mov_b32 v12, 0x{c:x}",
+            "v_mov_b32 v13, v12",
+            "s_nop 1",
+            text,
+            "s_nop 4",
+            f"global_store_dword v1, v13, s[4:5] offset:{4 * i}",
+        ]
+        want.append(d)
+    return body, want
+
+
+@pytest.mark.parametrize(
+    "op,text",
+    [
+        ("v_fma_mixlo_f16", "v_fma_mixlo_f16 v13, v10, v11, v12 op_sel_hi:[1,1,0]"),
+        ("v_fma_mixhi_f16", "v_fma_mixhi_f16 v13, v10, v11, v12 op_sel_hi:[1,1,0]"),
+        ("v_cvt_pknorm_i16_f32", "v_cvt_pknorm_i16_f32 v13, v10, v11"),
+        ("v_cvt_pknorm_u16_f32", "v_cvt_pknorm_u16_f32 v13, v10, v11"),
+    ],
+)
+def test_gfx942_rounding_matches_captured_hardware_lanes(op, text):
+    """V_FMA_MIX{LO,HI}_F16 round a * b + c once to binary16, a far smaller c still breaking a
+    tie; V_CVT_PKNORM_{I16,U16}_F32 scale by 32767 / 65535 exactly before rounding to nearest
+    even. Each case is a lane of a gfx942 hardware capture."""
+    body, want = _hw_case_lines(op, text)
+    x = _run_lines(body, len(want))
+    assert [hex(int(v)) for v in x[0]] == [hex(v) for v in want]
+
+
+def test_gfx942_f64_transcendentals_are_refused():
+    """V_RCP_F64 on gfx942 hardware differs from the correctly rounded value (an approximation
+    the emulator does not model): the emulator refuses it rather than give other bits."""
+    from thin.emu import EmuError
+
+    with pytest.raises(EmuError, match="f64 approximation is not modelled"):
+        body = ["v_mov_b32 v10, 0", "v_mov_b32 v11, 0x3ff00000", "v_rcp_f64 v[12:13], v[10:11]"]
+        _run_lines(body, 1)

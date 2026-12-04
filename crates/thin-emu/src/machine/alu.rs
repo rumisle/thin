@@ -1872,7 +1872,31 @@ fn trans16(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result<()
 ///
 /// V_FMA_MIXLO_F16 / V_FMA_MIXHI_F16 (`half` Some(0) / Some(1)): the same
 /// fma rounded once to binary16 into the low / high half, the other half
-/// kept; a NaN result is the f32 one's binary16.
+/// kept ([`f16_of_fma`]: the exact sum, a far smaller addend still breaking
+/// a binary16 tie, measured on gfx942); a NaN result is the f32 one's binary16.
+/// `a * b + c` rounded once to binary16 (bits): the product is exact in f64
+/// (two binary32 values), the sum's rounding error kept by a two-sum, and a
+/// nonzero error moves the f64 sum one ulp its way before the binary16
+/// rounding, so an addend below the f64 sum's precision still decides a tie.
+fn f16_of_fma(a: f32, b: f32, c: f32) -> u32 {
+    let p = f64::from(a) * f64::from(b);
+    let c = f64::from(c);
+    let s = p + c;
+    if !s.is_finite() {
+        return num::f16_one(s);
+    }
+    let bb = s - p;
+    let err = (p - (s - bb)) + (c - bb);
+    let s = if err > 0.0 {
+        s.next_up()
+    } else if err < 0.0 {
+        s.next_down()
+    } else {
+        s
+    };
+    num::f16_one(s)
+}
+
 fn fma_mix(
     e: &mut Exec<'_>,
     wv: &mut Wave,
@@ -1956,7 +1980,7 @@ fn fma_mix(
                 let v = if num::is_nan32(r) {
                     num::f16_of_f32(r)
                 } else {
-                    num::f16_one(f64::from(f(a)).mul_add(f64::from(f(b)), f64::from(f(c))))
+                    f16_of_fma(f(a), f(b), f(c))
                 };
                 super::cvt::put_half(old.v[l], h, v)
             }
