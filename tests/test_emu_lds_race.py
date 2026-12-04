@@ -31,6 +31,16 @@ CASES = {
         + END,
         None,
     ),
+    # The same, but the overwrite stores the bytes already there (0): the read gets them
+    # either way, no race.
+    "A2_war_same_value": (
+        HDR
+        + "\tv_mov_b32 v6, 0\n\tv_xor_b32 v4, 0x80, v1\n\tds_load_b32 v2, v4\n"
+        + BARRIER
+        + "\tds_store_b32 v1, v6\n"
+        + END,
+        None,
+    ),
     # A write, then the other wave's read of it, no barrier.
     "C_raw_same_epoch": (
         HDR + "\tds_store_b32 v1, v3\n\ts_wait_dscnt 0\n\tv_xor_b32 v4, 0x80, v1\n"
@@ -82,6 +92,8 @@ def test_lds_races_between_two_waves(name, strict):
     from thin.emu import EmuError
 
     text, want = CASES[name]
+    if strict and name == "A2_war_same_value":
+        want = "a WAR race"  # strict write checking: equal-value writes race too
     text = _wave_ids(text)
     if want is None:
         assert all(w.done for w in _run(text, strict))

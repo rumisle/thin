@@ -200,6 +200,27 @@ impl Memory {
         (!b.released && addr < b.base + b.size()).then(|| (i, addr - b.base))
     }
 
+    /// Where an address no buffer holds lies: past the end of the buffer
+    /// below it (within 1 MiB), as text for a fault.
+    pub fn near(&self, addr: u64) -> String {
+        let i = self.bufs.partition_point(|b| b.base <= addr);
+        let Some(b) = i.checked_sub(1).map(|i| &self.bufs[i]) else {
+            return String::new();
+        };
+        let end = b.base + b.size();
+        if addr >= end && addr - end < 1 << 20 {
+            format!(
+                " ({} bytes past the end of {}, {} bytes{})",
+                addr - end,
+                b.name,
+                b.size(),
+                if b.released { ", released" } else { "" }
+            )
+        } else {
+            String::new()
+        }
+    }
+
     /// Resolve an address to its buffer and byte offset, or report an invalid access.
     pub fn locate(&self, addr: u64) -> Result<(usize, u64), EmuError> {
         self.resolve(addr)
@@ -269,7 +290,7 @@ impl Memory {
         let Some((i, off)) = self.resolve(addr) else {
             let dir = if store { "to" } else { "from" };
             return Err(oob(
-                format!("{what} {dir} unmapped address {addr:#x}"),
+                format!("{what} {dir} unmapped address {addr:#x}{}", self.near(addr)),
                 None,
             ));
         };

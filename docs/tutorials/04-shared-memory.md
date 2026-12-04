@@ -196,7 +196,7 @@ call.emulate()
 ```
 
 ```error
-DeviceFault: scatter: wave 1 ds_store_b32 v4, v2: writes LDS byte 20 that wave 0's `ds_load_b32 v0, v2` read, since the last barrier (none between the read and the write): the write may land before the read (a WAR race)
+DeviceFault: scatter: wave 1 ds_store_b32 v4, v2: writes LDS byte 22 that wave 0's `ds_load_b32 v0, v2` read, since the last barrier (none between the read and the write): the write may land before the read (a WAR race)
 ```
 
 Wave 0 got ahead and read its element (bytes 20 to 23, element 5)

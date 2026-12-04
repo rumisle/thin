@@ -1001,14 +1001,22 @@ impl Races {
         self.sets.sweep();
         self.shadow.insert(buf, page);
         if !write {
-            // A read of a byte two writes gave the same value: if the later
-            // one happens before the read, it reads that value either way.
+            // A read of a byte two writes gave the same value: if either one
+            // happens before the read, it reads that value either way (the
+            // later one repeating the earlier's bytes, or the earlier one, the
+            // reader's own say, ordered before it while the repeat is not).
             for (other, f) in found.iter_mut() {
-                let later: Vec<u32> = self
+                let mut later: Vec<u32> = self
                     .equal
                     .get(other)
                     .map(|s| s.iter().copied().collect())
                     .unwrap_or_default();
+                later.extend(
+                    self.equal
+                        .iter()
+                        .filter(|(_, s)| s.contains(other))
+                        .map(|(w0, _)| *w0),
+                );
                 let covered = later
                     .into_iter()
                     .any(|w2| w2 != id && self.order(w2, id, true).0 == Order::Ordered);
@@ -1135,6 +1143,20 @@ mod tests {
         let rc = acc(&mut r, (0, 2, 0), 0, false);
         let c = r.access(rc, 0, 64, &[0], |_| false);
         assert!(c.iter().any(|x| x.0 == a && x.2 == Order::Definite));
+    }
+
+    #[test]
+    fn a_read_after_its_own_write_repeated_unordered_by_another_is_not_definite() {
+        // A W(x,1); B W(x,1) (equal); A R(x): unordered with B's write, but
+        // A's own write, ordered before the read, gave the same value.
+        let mut r = Races::new(false, Level::System);
+        let a = acc(&mut r, (0, 0, 0), 0, true);
+        r.access(a, 0, 64, &[0], |_| false);
+        let b = acc(&mut r, (0, 1, 0), 0, true);
+        assert!(r.access(b, 0, 64, &[0], |_| true).is_empty());
+        let rd = acc(&mut r, (0, 0, 0), 0, false);
+        let c = r.access(rd, 0, 64, &[0], |_| false);
+        assert!(c.iter().all(|x| x.2 != Order::Definite), "{c:?}");
     }
 
     #[test]

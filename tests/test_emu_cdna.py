@@ -713,3 +713,18 @@ def test_v_pk_mad_u16_per_half_with_op_sel():
     )
     got, _ = _run(text, [np.zeros(64, np.uint32)] * 2 + [np.zeros(128, np.uint32)])
     assert [hex(int(v)) for v in got[2][:2]] == ["0x100007", "0xb000b"]
+
+
+def test_v_cvt_pk_bf16_f32_clamp_limits_to_0_1():
+    """CLAMP on a float result: [0.0, 1.0] (CDNA 4 ISA 6.5), a NaN to 0 (DX10_CLAMP):
+    (2.0, -0.5) -> (1.0, 0.0) = 0x00003f80; (NaN, 0.25) -> (0, 0.25) = 0x3e800000."""
+    text = (
+        "\ts_load_dwordx2 s[8:9], s[0:1], 0x10\n\tv_lshlrev_b32_e32 v20, 3, v0\n"
+        "\ts_waitcnt lgkmcnt(0)\n\tv_mov_b32 v2, 2.0\n\tv_mov_b32 v3, -0.5\n"
+        "\tv_cvt_pk_bf16_f32 v4, v2, v3 clamp\n"
+        "\tv_mov_b32 v2, 0x7fc00000\n\tv_mov_b32 v3, 0x3e800000\n"
+        "\tv_cvt_pk_bf16_f32 v5, v2, v3 clamp\n"
+        "\tglobal_store_dwordx2 v20, v[4:5], s[8:9]\n\ts_endpgm\n"
+    )
+    got, _ = _run(text, [np.zeros(64, np.uint32)] * 2 + [np.zeros(128, np.uint32)])
+    assert [hex(int(v)) for v in got[2][:2]] == ["0x3f80", "0x3e800000"]

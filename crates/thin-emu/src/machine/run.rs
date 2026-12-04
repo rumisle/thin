@@ -121,6 +121,10 @@ pub struct Machine {
     pub clock: u64,
     /// The bounded polls' round counters: instruction index → SGPR.
     pub spin_at: BTreeMap<usize, u32>,
+    /// The instructions that read a clock: a loop holding one is never
+    /// parked as a spin (its time is state the registers need not show: a
+    /// poll bounded by elapsed time ends when the time passes).
+    pub clock_at: BTreeSet<usize>,
     /// Print each instruction.
     pub trace: bool,
     /// The last LDS a workgroup left.
@@ -196,6 +200,18 @@ impl Machine {
                 }
             }
         }
+        let clock_at = program
+            .ins
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| {
+                matches!(
+                    i.canon.as_str(),
+                    "s.memrealtime" | "s.memtime" | "s.sendmsg.rtn.b64" | "s.sendmsg.rtn.b32"
+                ) || i.canon.starts_with("s.getreg")
+            })
+            .map(|(k, _)| k)
+            .collect();
         Ok(Machine {
             wg_sgpr: program.user_sgprs,
             facts,
@@ -215,6 +231,7 @@ impl Machine {
             lds_strict_ww: false,
             reports: Reports::default(),
             clock: 0,
+            clock_at,
             spin_at,
             trace: false,
             lds_last: None,
@@ -835,6 +852,11 @@ impl Machine {
 
     /// The spin check at a taken backward branch.
     fn spin_check(&mut self, w: &mut Wave, mem: &Memory, pc: usize, target: usize) -> Yield {
+        if self.clock_at.range(target..=pc).next().is_some() {
+            w.head = None;
+            w.watch.clear();
+            return Yield::Go;
+        }
         let zeroed: BTreeSet<u32> = self.spin_at.range(target..=pc).map(|(_, r)| *r).collect();
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (target, w.exec, w.exec_hi, w.vcc, w.vcc_hi, w.scc, w.m0).hash(&mut h);
@@ -1382,6 +1404,7 @@ fn semantics_inner(
             && (ins.canon.starts_with("v.pk.")
                 || ins.canon == "v.dot2.f32.bf16"
                 || ins.canon == "v.dot2.f32.f16"
+                || ins.canon.trim_end_matches(".e64") == "v.cvt.pk.bf16.f32"
                 || [
                     "v.add.u32",
                     "v.sub.u32",

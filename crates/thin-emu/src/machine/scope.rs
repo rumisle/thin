@@ -11,9 +11,12 @@ use crate::{Cause, EmuError};
 pub use thin_target::Scope as Level;
 
 /// The bits of a byte's state holding its write count; the bits above
-/// hold its L2 plus one (0: none).
+/// hold its L2 plus one (0: none), or with [`SET`] set the set of L2s
+/// (ids below 15) that stored the same bytes below agent scope.
 const CLOCK_BITS: u32 = 48;
 const CLOCK: u64 = (1 << CLOCK_BITS) - 1;
+/// The holder field's flag for a set of L2s (bits 0..15).
+const SET: u64 = 0x8000;
 
 /// One cached buffer's state.
 #[derive(Clone, Debug, Default)]
@@ -36,12 +39,38 @@ pub struct Scope {
     pub per_rank: usize,
 }
 
+#[cfg(test)]
 fn held_of(v: u64) -> i32 {
-    (v >> CLOCK_BITS) as i32 - 1
+    let t = v >> CLOCK_BITS;
+    if t & SET != 0 {
+        (t & !SET).trailing_zeros() as i32
+    } else {
+        t as i32 - 1
+    }
+}
+
+/// Of a byte's holders: one other than `me`, if any, and whether `me` is one.
+fn holders_of(v: u64, me: usize) -> (Option<usize>, bool) {
+    let t = v >> CLOCK_BITS;
+    if t == 0 {
+        (None, false)
+    } else if t & SET != 0 {
+        let mask = t & !SET;
+        let mine = me < 15 && mask >> me & 1 == 1;
+        let others = if me < 15 { mask & !(1 << me) } else { mask };
+        (
+            (others != 0).then(|| others.trailing_zeros() as usize),
+            mine,
+        )
+    } else {
+        let id = (t - 1) as usize;
+        ((id != me).then_some(id), id == me)
+    }
 }
 
 impl BufState {
     /// A byte's holding L2, or −1.
+    #[cfg(test)]
     fn held(&self, b: u64) -> i32 {
         held_of(self.bytes.get(b))
     }
@@ -55,6 +84,29 @@ impl BufState {
     fn set(&mut self, b: u64, held: i32, clock: u64) {
         self.bytes
             .set(b, ((held + 1) as u64) << CLOCK_BITS | (clock & CLOCK));
+    }
+
+    /// A store below agent scope by L2 `me`: the bytes it holds now. A
+    /// store of the bytes memory already holds (`same`) joins the L2s that
+    /// hold them: every holder has the same bytes, so a read through any of
+    /// them, or after any write-back, gets them.
+    fn hold(&mut self, b: u64, me: usize, same: bool, clock: u64) {
+        let t = self.bytes.get(b) >> CLOCK_BITS;
+        let mask = if !same || t == 0 || me >= 15 {
+            None
+        } else if t & SET != 0 {
+            Some(t | 1 << me)
+        } else if (t - 1) as usize == me {
+            None
+        } else if t - 1 < 15 {
+            Some(SET | 1 << (t - 1) | 1 << me)
+        } else {
+            None
+        };
+        match mask {
+            Some(m) => self.bytes.set(b, m << CLOCK_BITS | (clock & CLOCK)),
+            None => self.set(b, me as i32, clock),
+        }
     }
 }
 
@@ -98,15 +150,27 @@ impl Scope {
     }
 
     /// A store's rule.
-    pub fn store(&mut self, buf: usize, size: usize, bytes: &[u64], level: Level, at: Site) {
+    /// `same`: the store writes the bytes memory already holds.
+    pub fn store(
+        &mut self,
+        buf: usize,
+        size: usize,
+        bytes: &[u64],
+        level: Level,
+        at: Site,
+        same: bool,
+    ) {
         self.writes += 1;
         let now = self.writes;
         let me = self.l2(at);
         let st = self.state(buf, size);
         let below = level < Level::Agent;
         for &b in bytes {
-            let b = b as usize;
-            st.set(b as u64, if below { me as i32 } else { -1 }, now);
+            if below {
+                st.hold(b, me, same, now);
+            } else {
+                st.set(b, -1, now);
+            }
         }
         if let Some(lines) = st.kept.get_mut(&me) {
             for &b in bytes {
@@ -136,10 +200,10 @@ impl Scope {
         let per_rank = self.per_rank;
         let st = self.state(buf, size);
         for &b in bytes {
-            let h = st.held(b);
-            if h >= 0 && h as usize != me {
+            let (other, mine) = holders_of(st.bytes.get(b), me);
+            if let (Some(h), false) = (other, mine) {
                 let l = per_rank.max(1);
-                let (r2, x2) = (h as usize / l, h as usize % l);
+                let (r2, x2) = (h / l, h % l);
                 return Err(scope_error(format!(
                     "{text}: rank {} L2 {} reads bytes of {name} that rank {r2} L2 {x2} stored below agent scope in this launch: they are in its L2, not in memory (a peer sees them after an agent-scope store, a write-back or the launch's end)",
                     at.rank, at.l2
@@ -186,10 +250,9 @@ impl Scope {
         let now = self.writes;
         let st = self.state(buf, size);
         for &b in bytes {
-            let h = st.held(b);
-            if h >= 0 && h as usize != me {
+            if let (Some(h), _) = holders_of(st.bytes.get(b), me) {
                 let l = per_rank.max(1);
-                let (r2, x2) = (h as usize / l, h as usize % l);
+                let (r2, x2) = (h / l, h % l);
                 return Err(scope_error(format!(
                     "{text}: an atomic of rank {} L2 {} on bytes of {name} that rank {r2} L2 {x2} stored below agent scope in this launch: they are in its L2, not in memory, and the atomic misses them (store at agent scope, or write back after the store)",
                     at.rank, at.l2
@@ -217,7 +280,7 @@ impl Scope {
         let me = self.l2(at) as i32;
         for st in self.bufs.values_mut() {
             st.bytes.map_stored(|v| {
-                if held_of(*v) == me {
+                if holders_of(*v, me as usize).1 {
                     *v &= CLOCK;
                 }
             });
@@ -258,6 +321,7 @@ mod tests {
             &[0, 1, 2, 3, (size - 1) as u64],
             Level::Workgroup,
             at,
+            false,
         );
         let st = &s.bufs[&0];
         assert_eq!(st.bytes.stored_pages(), 2);
@@ -265,5 +329,31 @@ mod tests {
         assert_eq!((st.held(4096 * 7), st.clock(4096 * 7)), (-1, 0));
         s.writeback(at);
         assert_eq!((s.bufs[&0].held(1), s.bufs[&0].clock(1)), (-1, 1));
+    }
+
+    #[test]
+    fn the_same_bytes_stored_by_two_l2s_read_through_either() {
+        let (a, b, c) = (
+            Site { rank: 0, l2: 0 },
+            Site { rank: 0, l2: 5 },
+            Site { rank: 0, l2: 3 },
+        );
+        let mut s = Scope::new(8);
+        s.store(0, 64, &[8], Level::Workgroup, a, false);
+        s.store(0, 64, &[8], Level::Workgroup, b, true);
+        assert!(s.load(0, 64, "x", &[8], Level::Workgroup, a, "ld").is_ok());
+        assert!(s.load(0, 64, "x", &[8], Level::Workgroup, b, "ld").is_ok());
+        assert!(s.load(0, 64, "x", &[8], Level::Workgroup, c, "ld").is_err());
+        // other bytes: the later store's L2 alone holds them
+        let mut s = Scope::new(8);
+        s.store(0, 64, &[8], Level::Workgroup, a, false);
+        s.store(0, 64, &[8], Level::Workgroup, b, false);
+        assert!(s.load(0, 64, "x", &[8], Level::Workgroup, a, "ld").is_err());
+        // a write-back by either holder puts the bytes in memory
+        let mut s = Scope::new(8);
+        s.store(0, 64, &[8], Level::Workgroup, a, false);
+        s.store(0, 64, &[8], Level::Workgroup, b, true);
+        s.writeback(b);
+        assert!(s.load(0, 64, "x", &[8], Level::Workgroup, c, "ld").is_ok());
     }
 }

@@ -277,7 +277,14 @@ impl Lds {
         let me = 1u32 << w;
         for (i, &j) in bytes.iter().enumerate() {
             let j = j as usize;
-            let others = self.rmask[j] & !me;
+            // A plain write of the byte already there: a read before or
+            // after it gets that byte, so no WAR race (unless `strict_ww`).
+            let unchanged = !self.strict_ww
+                && !atomic
+                && vals
+                    .and_then(|v| v.get(i))
+                    .is_some_and(|v| self.data.get(j) == Some(v));
+            let others = if unchanged { 0 } else { self.rmask[j] & !me };
             let covered = if concurrent(self.rcov_ep[j], e) {
                 self.rcov[j] & !me
             } else {
@@ -296,7 +303,7 @@ impl Lds {
                     "wave {w} {wtext}: writes LDS byte {j} that wave {a}'s `{op}` reads, still in flight (not covered by its ds wait; a barrier waits for no LDS op): the write may land before the read (a WAR race)"
                 )));
             }
-            if covered != 0 {
+            if covered != 0 && !unchanged {
                 let rcw = self.rcw[j];
                 let (a, op) = if rcw >= 0 && covered >> rcw & 1 != 0 {
                     (rcw as usize, text(texts, self.rcpc[j]).to_owned())

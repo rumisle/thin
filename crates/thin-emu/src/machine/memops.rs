@@ -1660,8 +1660,14 @@ fn store_from(
         let lvl = level(e, ins, false, uncached);
         let site = e.site(w);
         let size = e.mem.bufs[b].data.len();
+        let same = {
+            let data = &e.mem.bufs[b].data;
+            offs.iter()
+                .zip(&bytes)
+                .all(|(o, v)| data.get(*o as usize) == Some(v))
+        };
         if let (false, Some(s)) = (uncached, &mut e.mem.scope) {
-            s.store(b, size, &offs, lvl, site);
+            s.store(b, size, &offs, lvl, site, same);
         }
         let publisher = lvl >= Level::Agent;
         let id = e.record_write(w, ins, b, offs.clone(), false, publisher, false);
@@ -2399,7 +2405,10 @@ pub fn smem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bo
                 let v = if o >= 0 && o as u64 + 4 <= u64::from(d2) {
                     let a = base.wrapping_add(o as u64);
                     let Some((b, boff)) = e.mem.resolve(a) else {
-                        return Err(oob(format!("load from unmapped address {a:#x}")));
+                        return Err(oob(format!(
+                            "load from unmapped address {a:#x}{}",
+                            e.mem.near(a)
+                        )));
                     };
                     if boff + 4 > e.mem.bufs[b].size() {
                         return Err(fault(format!(
@@ -2445,7 +2454,10 @@ pub fn smem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bo
             let n: u64 = if wide { 8 } else { 4 };
             let a = addr(w)?;
             let Some((b, off)) = e.mem.resolve(a) else {
-                return Err(oob(format!("atomic on unmapped address {a:#x}")));
+                return Err(oob(format!(
+                    "atomic on unmapped address {a:#x}{}",
+                    e.mem.near(a)
+                )));
             };
             if off + n > e.mem.bufs[b].size() {
                 return Err(fault(format!(
@@ -2550,7 +2562,10 @@ pub fn smem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bo
             };
             let a = addr(w)?;
             let Some((b, off)) = e.mem.resolve(a) else {
-                return Err(oob(format!("load from unmapped address {a:#x}")));
+                return Err(oob(format!(
+                    "load from unmapped address {a:#x}{}",
+                    e.mem.near(a)
+                )));
             };
             e.check_ipc(ins, &[b], Some(false))?;
             let size = e.mem.bufs[b].size();
@@ -2628,7 +2643,10 @@ fn scalar_write(
 ) -> Result<(), EmuError> {
     let n = bytes.len() as u64;
     let Some((b, off)) = e.mem.resolve(a) else {
-        return Err(oob(format!("store to unmapped address {a:#x}")));
+        return Err(oob(format!(
+            "store to unmapped address {a:#x}{}",
+            e.mem.near(a)
+        )));
     };
     if off + n > e.mem.bufs[b].size() {
         return Err(fault(format!(
@@ -2648,7 +2666,12 @@ fn scalar_write(
         if atomic {
             s.atomic(b, size, &name, &offs, site, &ins.text)?;
         } else {
-            s.store(b, size, &offs, lvl, site);
+            let data = &e.mem.bufs[b].data;
+            let same = offs
+                .iter()
+                .zip(bytes)
+                .all(|(o, v)| data.get(*o as usize) == Some(v));
+            s.store(b, size, &offs, lvl, site, same);
         }
     }
     let _ = e.record_write(

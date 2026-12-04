@@ -5,6 +5,16 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator, false positives removed (each a read whose value cannot depend on
+  the order): the scope model lets several L2s hold bytes they all stored with
+  the same value (a read through any of them, or after any write-back, gets
+  them); a global read after the reader's own write that another wave
+  repeated unordered with the same bytes is no longer a definite race; an LDS
+  write of the bytes already there is no WAR race (except under strict
+  write checking). A loop that reads a clock is no longer parked as a spin
+  (a poll bounded by elapsed time ends when the time passes).
+- Emulator: `v_cvt_pk_bf16_f32 … clamp` ([0, 1], NaN to 0); an access to an
+  unmapped address names the buffer it lies past and by how many bytes.
 - Emulator: SDWA `v_max/min_{u32,i32,u16,i16}`; `v_pk_mad_u16` / `v_pk_mad_i16`.
 - Emulator: `global_atomic_add_f64` is a float add (it was an integer add of
   the bits); f64 atomic min / max are refused. On gfx942 / gfx950 a vector

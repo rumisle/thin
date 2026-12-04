@@ -187,7 +187,10 @@ fn unmapped_and_past_the_end_accesses_fault() {
     );
     assert_eq!(
         mem.access(base + 64, 4, true).unwrap_err().message,
-        format!("store to unmapped address {:#x}", base + 64)
+        format!(
+            "store to unmapped address {:#x} (0 bytes past the end of x, 64 bytes)",
+            base + 64
+        )
     );
     assert_eq!(
         mem.locate(7).unwrap_err().message,

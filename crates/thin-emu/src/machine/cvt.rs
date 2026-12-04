@@ -328,9 +328,23 @@ pub fn cvt(
             };
             let mut t = vec![[0; 4]; w];
             let ovfl = wv.mode >> 23 & 1 == 1;
+            // CLAMP (bf16 only here): "for floating point operations, it
+            // clamps the result to the range [0.0, 1.0]" (CDNA 4 ISA 6.5); a
+            // NaN to 0 (MODE.DX10_CLAMP, the only mode modelled). 0 and 1 are
+            // exact, so the inputs clamped before rounding give the same.
+            let clamp = ins.field("clamp").is_some();
+            let clamp01 = |v: u32| -> u32 {
+                let f = f32::from_bits(v);
+                if f.is_nan() {
+                    0
+                } else {
+                    f.clamp(0.0, 1.0).to_bits() & 0x7FFF_FFFF
+                }
+            };
             for l in 0..w {
                 let one = |v: u32| match name {
                     "f16.f32" | "pk.f16.f32" => num::f16_of_f32_ovfl(v, ovfl),
+                    "pk.bf16.f32" if clamp => num::bf16_of_f32(clamp01(v)),
                     "pk.bf16.f32" => num::bf16_of_f32(v),
                     _ => num::f16_rtz(v),
                 };
