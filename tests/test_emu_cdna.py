@@ -603,3 +603,51 @@ def test_a_float_inline_constant_as_an_f16_mix_source_is_its_binary16_value():
             text.replace("-0.5", "0.15915494"),
             [x, np.zeros(64, np.uint32), np.zeros(64, np.uint32)],
         )
+
+
+def test_64_bit_global_atomics_compute_their_own_op():
+    """global_atomic_cmpswap_x2 (data: src in dwords 0-1, cmp in 2-3) swaps only on a match
+    and returns the old value; smax_x2 compares signed, swap_x2 swaps; 32-bit cmpswap too.
+    (They were all computed as an add.)"""
+    text = (
+        "\ts_load_dwordx2 s[8:9], s[0:1], 0x10\n\tv_lshlrev_b32_e32 v20, 6, v0\n"
+        "\ts_waitcnt lgkmcnt(0)\n"
+        # word 0 (5): cmp 5 -> 0x1_00000007, old returned in v[10:11]
+        "\tv_mov_b32 v4, 7\n\tv_mov_b32 v5, 1\n\tv_mov_b32 v6, 5\n\tv_mov_b32 v7, 0\n"
+        "\tglobal_atomic_cmpswap_x2 v[10:11], v20, v[4:7], s[8:9] sc0\n"
+        # word 1 (5): cmp 6 -> unchanged
+        "\tv_mov_b32 v6, 6\n"
+        "\tglobal_atomic_cmpswap_x2 v20, v[4:7], s[8:9] offset:8\n"
+        # word 2 (-3): smax with 2 -> 2
+        "\tv_mov_b32 v4, 2\n\tv_mov_b32 v5, 0\n"
+        "\tglobal_atomic_smax_x2 v20, v[4:5], s[8:9] offset:16\n"
+        # word 3 (1): swap with 0x2_00000000
+        "\tv_mov_b32 v4, 0\n\tv_mov_b32 v5, 2\n"
+        "\tglobal_atomic_swap_x2 v20, v[4:5], s[8:9] offset:24\n"
+        # dword 8 (9): 32-bit cmpswap, cmp 9 -> 11; dword 9 (9): cmp 8 -> unchanged
+        "\tv_mov_b32 v4, 11\n\tv_mov_b32 v5, 9\n"
+        "\tglobal_atomic_cmpswap v20, v[4:5], s[8:9] offset:32\n"
+        "\tv_mov_b32 v5, 8\n"
+        "\tglobal_atomic_cmpswap v20, v[4:5], s[8:9] offset:36\n"
+        "\ts_waitcnt vmcnt(0)\n"
+        "\tglobal_store_dwordx2 v20, v[10:11], s[8:9] offset:40\n\ts_endpgm\n"
+    )
+    buf = np.zeros(64 * 16, np.uint32)
+    w = buf.reshape(64, 16)
+    w[:, 0], w[:, 2], w[:, 4:6], w[:, 6], w[:, 8], w[:, 9] = 5, 5, [0xFFFFFFFD, 0xFFFFFFFF], 1, 9, 9
+    got, _ = _run(text, [np.zeros(64, np.uint32), np.zeros(64, np.uint32), buf])
+    r = got[2].reshape(64, 16)[0]
+    assert [hex(int(v)) for v in r[:12]] == [
+        "0x7",
+        "0x1",
+        "0x5",
+        "0x0",
+        "0x2",
+        "0x0",
+        "0x0",
+        "0x2",
+        "0xb",
+        "0x9",
+        "0x5",
+        "0x0",
+    ]

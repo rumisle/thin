@@ -40,9 +40,16 @@ fn lsb_exponent(x: f64) -> i32 {
 
 /// An exact nonzero f64 as m · 2^e, |m| below 2^53.
 fn parts(x: f64) -> (i128, i32) {
-    let e = lsb_exponent(x);
-    let m = (x.abs() / pow2(e)) as i128;
-    (if x < 0.0 { -m } else { m }, e)
+    let bits = x.abs().to_bits();
+    let (field, frac) = ((bits >> 52) as i32, bits & ((1 << 52) - 1));
+    let (sig, e0) = if field == 0 {
+        (frac, -1074)
+    } else {
+        (frac | 1 << 52, field - 1075)
+    };
+    let tz = sig.trailing_zeros();
+    let m = i128::from(sig >> tz);
+    (if x < 0.0 { -m } else { m }, e0 + tz as i32)
 }
 
 /// D's format: (significand bits, smallest normal exponent, largest
@@ -77,7 +84,10 @@ fn round_exact(m: i128, e: i32, d: Elem) -> f64 {
         let up = !toward_zero && (rem > half || (rem == half && q & 1 == 1));
         (q + u128::from(up), t)
     };
-    let v = q as f64 * pow2(t);
+    // q is below 2^(p + 1) here unless shift <= 0 left it as m (then below
+    // 2^p too: it fits D's format); u64 converts in hardware, u128 does not.
+    let qf = u64::try_from(q).map_or(q as f64, |q| q as f64);
+    let v = qf * pow2(t);
     let v = if v >= pow2(emax + 1) {
         f64::INFINITY
     } else {
@@ -451,10 +461,13 @@ fn eval_xdlop_terms(
     for s0 in (0..n).step_by(g) {
         let end = (s0 + g).min(n);
         let mut top = i32::MIN;
+        // the widest product's significand bits
+        let mut width = 0;
         for q in s0..end {
             let (x, y) = (at[q], bt[q]);
             if x.m != 0 && y.m != 0 {
                 top = top.max(x.fl + y.fl);
+                width = width.max((x.fl - x.e) + (y.fl - y.e) + 2);
             }
         }
         if top == i32::MIN {
@@ -463,7 +476,30 @@ fn eval_xdlop_terms(
         let qe = top - 24;
         // trunc(p / 2^qe) of each nonzero product, toward zero
         let mut s: i128 = 0;
-        for q in s0..end {
+        if width <= 62 {
+            // Each product fits 62 bits, and shifted it is below
+            // 2^(fl_x + fl_y - qe + 2) <= 2^26: the group's sum in i64.
+            let mut s64: i64 = 0;
+            for q in s0..end {
+                let (x, y) = (at[q], bt[q]);
+                let p = x.m * y.m;
+                if p == 0 {
+                    continue;
+                }
+                let sh = x.e + y.e - qe;
+                let mag = p.unsigned_abs();
+                let mag = if sh >= 0 {
+                    mag << sh
+                } else if sh > -64 {
+                    mag >> -sh
+                } else {
+                    0
+                };
+                s64 += if p < 0 { -(mag as i64) } else { mag as i64 };
+            }
+            s = i128::from(s64);
+        }
+        for q in (s0..end).filter(|_| width > 62) {
             let (x, y) = (at[q], bt[q]);
             let p = i128::from(x.m) * i128::from(y.m);
             if p == 0 {
@@ -1305,6 +1341,40 @@ mod tests {
         for e in -1100..1100 {
             assert_eq!(pow2(e).to_bits(), 2f64.powi(e).to_bits(), "{e}");
         }
+    }
+
+    /// Timing (cargo test --release -- --ignored terms_speed --nocapture): a
+    /// million fp8 dots of K = 128 in groups of 32.
+    #[test]
+    #[ignore]
+    fn terms_speed() {
+        let mut r = Rng(7);
+        let k = 128;
+        let val = |c: u32| Small::E4M3.value(c);
+        let rows: Vec<(Vec<f64>, Vec<f64>)> = (0..64)
+            .map(|_| {
+                let a: Vec<f64> = (0..k).map(|_| val((r.next() % 0x7F) as u32)).collect();
+                let b: Vec<f64> = (0..k).map(|_| val((r.next() % 0x7F) as u32)).collect();
+                (a, b)
+            })
+            .collect();
+        let terms: Vec<(Vec<Term>, Vec<Term>)> = rows
+            .iter()
+            .map(|(a, b)| {
+                (
+                    a.iter().map(|&x| Term::of(x)).collect(),
+                    b.iter().map(|&x| Term::of(x)).collect(),
+                )
+            })
+            .collect();
+        let t = std::time::Instant::now();
+        let mut h = 0u32;
+        for it in 0..1_000_000 {
+            let (at, bt) = &terms[it % 64];
+            let (av, bv) = &rows[it % 64];
+            h ^= eval_xdlop_terms(at, bt, av, bv, 0x3f80_0000, 32);
+        }
+        println!("terms_speed: {:?} for 1e6 dots ({h:x})", t.elapsed());
     }
 
     #[test]

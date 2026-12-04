@@ -5,6 +5,12 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator: 64-bit vector atomics other than add and max computed an add
+  (`global_atomic_cmpswap_x2`, `smax_x2`, `swap_x2`, `and/or/xor_x2`, …);
+  each now computes its own op, signed or unsigned as spelled, and an
+  unknown one is refused. 32-bit `global_atomic_cmpswap` is emulated.
+- Emulator: the MFMA exact group sums run in 64-bit integers where every
+  product fits (about 1.5x faster on fp8 dots, bit for bit the same).
 - Emulator: a float inline constant (±0.5, ±1, ±2, ±4) read as an f16 source
   of `v_fma_mix*` is that value in binary16, as LLVM folds it; 1/(2*pi) there
   stays refused.

@@ -1779,6 +1779,22 @@ fn atomic_of(
     };
     let x = w.vread(data, 0)?;
     let x2 = if wide { Some(w.vread(data, 1)?) } else { None };
+    // CMPSWAP's data is (src, cmp): the compare value after the source, in
+    // dword 1, or dwords 2 and 3 for _X2.
+    let is_cmpswap = op.split('.').next() == Some("cmpswap");
+    let cmp = if !is_cmpswap {
+        None
+    } else if wide {
+        let (lo, hi) = (w.vread(data, 2)?, w.vread(data, 3)?);
+        Some(
+            (0..wn)
+                .map(|l| u64::from(lo.v[l]) | u64::from(hi.v[l]) << 32)
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        let lo = w.vread(data, 1)?;
+        Some((0..wn).map(|l| u64::from(lo.v[l])).collect::<Vec<_>>())
+    };
     // the lanes that touch memory (a buffer lane past num_records does not)
     let live: Vec<usize> = active(exec, wn).filter(|l| lanes[*l].is_some()).collect();
     let bufs = bufs_of(&lanes);
@@ -1901,8 +1917,39 @@ fn atomic_of(
             let cur = u64::from_le_bytes(buf.data[o..o + 8].try_into().unwrap_or([0; 8]));
             let d = u64::from(x.v[l]) | u64::from(x2.as_ref().map_or(0, |s| s.v[l])) << 32;
             let new = match kind {
+                "add" => cur.wrapping_add(d),
+                "sub" => cur.wrapping_sub(d),
+                "and" => cur & d,
+                "or" => cur | d,
+                "xor" => cur ^ d,
+                // gfx1201 spells the signedness as a suffix (`max.i64`)
+                "max" | "min" if op.ends_with("i64") => {
+                    let (c, x) = (cur as i64, d as i64);
+                    (if kind == "max" { c.max(x) } else { c.min(x) }) as u64
+                }
                 "umax" | "max" => cur.max(d),
-                _ => cur.wrapping_add(d),
+                "umin" | "min" => cur.min(d),
+                "smax" => (cur as i64).max(d as i64) as u64,
+                "smin" => (cur as i64).min(d as i64) as u64,
+                "swap" => d,
+                // the ISA's pseudocode: inc wraps at the data value, dec too
+                "inc" => {
+                    if cur >= d {
+                        0
+                    } else {
+                        cur + 1
+                    }
+                }
+                "dec" => {
+                    if cur == 0 || cur > d {
+                        d
+                    } else {
+                        cur - 1
+                    }
+                }
+                "cmpswap" if cmp.as_ref().is_some_and(|c| c[l] == cur) => d,
+                "cmpswap" => cur,
+                _ => return Err(limit(format!("instruction not emulated: {}", ins.text))),
             };
             if let (Some(h), true) = (e.atomic_hook.as_deref_mut(), ordered) {
                 let ot = buf.tags.slice(o as u64, 8);
@@ -1931,6 +1978,12 @@ fn atomic_of(
                 "smin" | "min.i32" | "smin.i32" => (cur as i32).min(d as i32) as u32,
                 "smax" | "max.i32" | "smax.i32" => (cur as i32).max(d as i32) as u32,
                 "swap" | "swap.b32" => d,
+                "cmpswap" | "cmpswap.b32"
+                    if cmp.as_ref().is_some_and(|c| c[l] == u64::from(cur)) =>
+                {
+                    d
+                }
+                "cmpswap" | "cmpswap.b32" => cur,
                 // A NaN by `nan32`, the data first (measured on gfx1201).
                 "add.f32" => nan32(f32_of(cur) + f32_of(d), &[d, cur]),
                 _ => return Err(limit(format!("instruction not emulated: {}", ins.text))),
