@@ -246,6 +246,31 @@ pub fn cvt(
     }
     let hw = hw_opsel(ins);
     match name {
+        // V_CVT_FLR_I32_F32 / V_CVT_RPI_I32_F32: floor(x) / floor(x + 0.5)
+        // (exact) to i32, saturating; a NaN saturates by its sign (measured
+        // on gfx942, 65,536 inputs each).
+        "flr.i32.f32" | "rpi.i32.f32" => {
+            let x = wv.vread(arg(1)?, 0)?;
+            for l in 0..w {
+                let u = x.v[l];
+                let v = f64::from(f32::from_bits(u));
+                out[l] = if v.is_nan() {
+                    if u >> 31 != 0 {
+                        0x8000_0000
+                    } else {
+                        0x7FFF_FFFF
+                    }
+                } else {
+                    let r = if name == "flr.i32.f32" {
+                        v.floor()
+                    } else {
+                        (v + 0.5).floor()
+                    };
+                    r.clamp(-2147483648.0, 2147483647.0) as i32 as u32
+                };
+            }
+            wv.vwrite(&ops[0], 0, &out, None, exec)?;
+        }
         "i32.f32" | "u32.f32" => {
             let x = wv.vread(arg(1)?, 0)?;
             for l in 0..w {
@@ -958,4 +983,11 @@ fn pack8(
         tagged.then_some(t.as_slice()),
         wv.exec,
     )
+}
+
+/// One fp8 (`bf8` false) or bf8 byte as f32 bits, `fnuz` the CDNA 3
+/// encodings (V_CVT_F32_FP8 / V_CVT_F32_BF8 of a selected byte).
+pub(crate) fn f32_of_small_byte(byte: u32, bf8: bool, fnuz: bool) -> u32 {
+    let fmt = small(if bf8 { "bf8" } else { "fp8" }, fnuz).unwrap_or(Small::E4M3);
+    num::up_bits(num::up(byte & 0xFF, ONE, fmt)).0
 }

@@ -1013,7 +1013,7 @@ fn bad_accesses_fault_and_unmodelled_forms_are_limits() {
         "{}",
         e.message
     );
-    let e = run_with("v_pk_mul_f16 v1, v0, v0 neg_lo:[1,0]", &[0; 4], 4).unwrap_err();
+    let e = run_with("v_pk_mul_f16 v1, v0, v0 clamp", &[0; 4], 4).unwrap_err();
     assert_eq!(e.cause, Some(Cause::Emulator), "{}", e.message);
 }
 

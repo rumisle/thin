@@ -5,6 +5,10 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator: `v_fract_f32`, `v_cvt_flr_i32_f32`, `v_cvt_rpi_i32_f32`, `v_sad_u32`, `v_msad_u8`,
+  `v_lerp_u8`, CDNA `v_max_f16` / `v_min_f16` / `v_pk_max_f16` / `v_pk_min_f16` (IEEE mode),
+  `neg_lo` / `neg_hi` on `v_pk_{fma,mul,add}_f16`, the SDWA `v_cvt_f32_{fp8,bf8}` (a byte by
+  `src0_sel`); each bit for bit against gfx942 captures (special values included).
 - Emulator, CDNA IEEE-mode f32 min / max: two quiet NaNs give S0 (was S1); `v_med3_f32` compares
   its max3 with S0 / S1 by bits (−0 and +0 differ: med3(−2, −0, +0) = −0). Measured on gfx942 over
   every pairing of quiet / signaling NaNs, signed zeros, infinities and numbers.

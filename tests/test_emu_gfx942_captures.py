@@ -5,8 +5,11 @@ of each lane, the instruction(s) and the destination as the hardware left it
 (denormals kept, IEEE mode): the f32 min / max / min3 / max3 / med3 NaN and
 signed-zero rules (every pairing of quiet and signaling NaNs, zeros,
 infinities and numbers), MFMA sums (f16, bf16, xf32, including xf32 products
-past f32's range), `v_dot2_f32_f16` (plain, `neg_lo`, `v_dot2c`) and
-`v_div_scale_f32`, the waves chosen where an earlier model differed. Each case
+past f32's range), `v_dot2_f32_f16` (plain, `neg_lo`, `v_dot2c`),
+`v_div_scale_f32`, `v_fract_f32`, `v_cvt_{flr,rpi}_i32_f32`, `v_sad_u32`,
+`v_msad_u8`, `v_lerp_u8`, f16 and packed f16 min / max, `v_pk_fma_f16` with
+`neg_lo` / `neg_hi` and the SDWA `v_cvt_f32_fp8`; the waves chosen where an
+earlier model differed, else the first and the first with special values. Each case
 runs on one 64-lane wave per 64 lanes, as tests/test_emu_gfx950_captures.py.
 """
 

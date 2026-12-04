@@ -1026,6 +1026,32 @@ fn sdwa(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, base: &str) -> Result<bool, 
         refuse_mods(ins, &["clamp", "omod"])?;
     }
     let ops = &ins.operands;
+    if matches!(base, "v.cvt.f32.fp8" | "v.cvt.f32.bf8") {
+        // src0_sel BYTE_n converts byte n (WORD_1: byte 2; WORD_0 / DWORD:
+        // byte 0); only a whole-dword destination is modelled.
+        if sdwa_int(ins, "dst_sel", 6) != 6 {
+            return Err(EmuError::new(
+                Some(crate::Cause::Emulator),
+                format!("{}: a dst_sel other than DWORD is not modelled", ins.text),
+            ));
+        }
+        let byte = match sdwa_int(ins, "src0_sel", 6) {
+            s @ 0..=3 => s as u32,
+            5 => 2,
+            _ => 0,
+        };
+        let x = wv.vread(&ops[1], 0)?;
+        let mut out = [0u32; MAX_W];
+        for l in 0..w {
+            out[l] = super::cvt::f32_of_small_byte(
+                x.v[l] >> (8 * byte),
+                base.ends_with("bf8"),
+                e.facts.fnuz_fp8,
+            );
+        }
+        wv.vwrite(&ops[0], 0, &out, None, exec)?;
+        return Ok(true);
+    }
     if matches!(base, "v.cvt.pk.f32.fp8" | "v.cvt.pk.f32.bf8") {
         // src0_sel WORD_1 (5) converts bytes 2-3, WORD_0 / DWORD bytes 0-1.
         let word = usize::from(sdwa_int(ins, "src0_sel", 6) == 5);
@@ -1236,6 +1262,26 @@ pub fn valu(
     let tri: Option<fn(u32, u32, u32) -> u32> = match canon {
         // CDNA4 V_OR3_B32: S0 | S1 | S2.
         "v.or3.b32" => Some(|x, y, z| x | y | z),
+        // V_SAD_U32: |S0 - S1| + S2 (wrapping); V_MSAD_U8: the byte SAD
+        // over the bytes where S1's is not 0, + S2; V_LERP_U8: per byte
+        // (S0 + S1 + bit 0 of S2's byte) >> 1 (measured on gfx942).
+        "v.sad.u32" => Some(|x, y, z| x.abs_diff(y).wrapping_add(z)),
+        "v.msad.u8" => Some(|x, y, z| {
+            (0..4).fold(z, |s, k| {
+                let (a, b) = ((x >> (8 * k)) & 0xFF, (y >> (8 * k)) & 0xFF);
+                if b == 0 {
+                    s
+                } else {
+                    s.wrapping_add(a.abs_diff(b))
+                }
+            })
+        }),
+        "v.lerp.u8" => Some(|x, y, z| {
+            (0..4).fold(0, |r, k| {
+                let b = |v: u32| (v >> (8 * k)) & 0xFF;
+                r | (((b(x) + b(y) + (b(z) & 1)) >> 1) & 0xFF) << (8 * k)
+            })
+        }),
         // RDNA4 V_MINMAX_* = max(min(S0, S1), S2), V_MAXMIN_* =
         // min(max(S0, S1), S2) (measured on gfx1201: the min first).
         "v.minmax.i32" => Some(|x, y, z| (x as i32).min(y as i32).max(z as i32) as u32),

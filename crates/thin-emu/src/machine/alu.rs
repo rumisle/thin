@@ -463,6 +463,18 @@ pub(super) fn unary_f32(name: &str, x: u32) -> Option<u32> {
         "floor" => a.floor(),
         "rndne" => rint_even(a),
         "trunc" => a.trunc(),
+        // V_FRACT_F32: x - floor(x) (an IEEE subtraction: -0 gives +0),
+        // below 1 (0x3F7FFFFF at most); ±inf the default NaN (measured on
+        // gfx942, 65,536 inputs).
+        "fract" => {
+            if a.is_infinite() {
+                return Some(num::DNAN32);
+            }
+            if a.is_nan() {
+                return Some(num::nan32(a, &[x]));
+            }
+            return Some((a - a.floor()).min(f32::from_bits(0x3F7F_FFFF)).to_bits());
+        }
         "frexp.mant" => return Some(frexp(x).0),
         "frexp.exp" => return Some(frexp(x).1),
         _ => return None,
@@ -1493,10 +1505,9 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
             let tagged = x.tagged || old.tagged;
             wv.vwrite(&ops[0], 0, &out, tagged.then_some(t.as_slice()), exec)?;
         }
-        "v.lshlrev.b16" | "v.max.num.f16" | "v.pack.b32.f16" | "v.add.f16" | "v.sub.f16"
-        | "v.subrev.f16" | "v.mul.f16" | "v.fma.f16" | "v.div.fixup.f16" => {
-            half16(e, wv, ins, canon)?
-        }
+        "v.lshlrev.b16" | "v.max.num.f16" | "v.max.f16" | "v.min.f16" | "v.pack.b32.f16"
+        | "v.add.f16" | "v.sub.f16" | "v.subrev.f16" | "v.mul.f16" | "v.fma.f16"
+        | "v.div.fixup.f16" => half16(e, wv, ins, canon)?,
         "v.exp.f16" | "v.log.f16" | "v.rcp.f16" | "v.sqrt.f16" | "v.rsq.f16" => {
             trans16(e, wv, ins, canon)?;
         }
@@ -1636,15 +1647,9 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
             }
             wv.vwrite(&ops[0], 0, &out, None, exec)?;
         }
-        "v.pk.mul.f16" | "v.pk.add.f16" | "v.pk.fma.f16" => {
-            if ins.field("neg_lo").is_some()
-                || ins.field("neg_hi").is_some()
-                || ins.field("clamp").is_some()
-            {
-                return Err(limit(format!(
-                    "{}: neg_lo / neg_hi / clamp not modelled",
-                    ins.text
-                )));
+        "v.pk.mul.f16" | "v.pk.add.f16" | "v.pk.fma.f16" | "v.pk.max.f16" | "v.pk.min.f16" => {
+            if ins.field("clamp").is_some() {
+                return Err(limit(format!("{}: clamp not modelled", ins.text)));
             }
             let fma = canon == "v.pk.fma.f16";
             let (x, y) = (wv.vread(arg(1)?, 0)?, wv.vread(arg(2)?, 0)?);
@@ -1665,11 +1670,21 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
                     s as usize & 1
                 };
                 let (sx, sy, sz) = (pick(0), pick(1), pick(2));
+                // NEG_LO / NEG_HI negate the source half that goes into this
+                // result half (measured on gfx942 for v_pk_fma_f16)
+                let neg = |k: usize| {
+                    let field = if half == 0 { "neg_lo" } else { "neg_hi" };
+                    (list_at(ins, field, k, 0) as u32 & 1) << 15
+                };
+                let (nx, ny, nz) = (neg(0), neg(1), neg(2));
                 for l in 0..w {
-                    let (xh, yh) = (x.v[l] >> (16 * sx) & 0xFFFF, y.v[l] >> (16 * sy) & 0xFFFF);
+                    let xh = (x.v[l] >> (16 * sx) & 0xFFFF) ^ nx;
+                    let yh = (y.v[l] >> (16 * sy) & 0xFFFF) ^ ny;
                     let h = match &z {
-                        Some(z) => fma16(xh, yh, z.v[l] >> (16 * sz) & 0xFFFF),
+                        Some(z) => fma16(xh, yh, (z.v[l] >> (16 * sz) & 0xFFFF) ^ nz),
                         None if canon == "v.pk.add.f16" => arith16("v.add.f16", xh, yh),
+                        None if canon == "v.pk.max.f16" => minmax16_ieee(xh, yh, true),
+                        None if canon == "v.pk.min.f16" => minmax16_ieee(xh, yh, false),
                         None => arith16("v.mul.f16", xh, yh),
                     };
                     out[l] = (out[l] & !(0xFFFF << (16 * half))) | (h << (16 * half));
@@ -1773,6 +1788,36 @@ fn low16(wv: &Wave, o: &Operand, text: &str) -> Result<Src, EmuError> {
 
 /// `max_num` at binary16: IEEE
 /// maximumNumber, +0 above −0; both NaN: `cvtToQuietNAN(S0)`.
+/// CDNA V_MAX_F16 / V_MIN_F16 (IEEE mode), as [`fmax_ieee`] / [`fmin_ieee`]
+/// in binary16: a signaling S0, then S1, quieted; two quiet NaNs give S0;
+/// one NaN gives the other operand; −0 below +0 (measured on gfx942, plain,
+/// packed and op_sel forms).
+fn minmax16_ieee(x: u32, y: u32, max: bool) -> u32 {
+    let snan = |u: u32| is_nan16(u) && u & 0x0200 == 0;
+    if snan(x) {
+        return x | 0x0200;
+    }
+    if snan(y) {
+        return y | 0x0200;
+    }
+    match (is_nan16(x), is_nan16(y)) {
+        (true, true) => return x,
+        (true, false) => return y,
+        (false, true) => return x,
+        _ => {}
+    }
+    let (a, b) = (num::f16_value(x), num::f16_value(y));
+    if a == 0.0 && b == 0.0 && (x ^ y) & 0x8000 != 0 {
+        let x_neg = x & 0x8000 != 0;
+        return if x_neg == max { y } else { x };
+    }
+    if max == (a >= b) {
+        x
+    } else {
+        y
+    }
+}
+
 fn fmax16(x: u32, y: u32) -> u32 {
     match (is_nan16(x), is_nan16(y)) {
         (true, true) => num::nan16(x, &[x, y]),
@@ -1911,6 +1956,8 @@ fn half16(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result<(),
             let (a, b) = (x.v[l], y.v[l]);
             out[l] = match canon {
                 "v.max.num.f16" => fmax16(a, b),
+                "v.max.f16" => minmax16_ieee(a, b, true),
+                "v.min.f16" => minmax16_ieee(a, b, false),
                 "v.fma.f16" => {
                     let c = z.as_ref().map_or(0, |z| z.v[l]);
                     fma16(a, b, c)
@@ -1924,7 +1971,7 @@ fn half16(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result<(),
         }
         let wide = |s: &Src| -> Vec<Lane> { (0..w).map(|l| widen16(&s.tag(l), 0)).collect() };
         let (stat, add) = match canon {
-            "v.max.num.f16" => (true, false),
+            "v.max.num.f16" | "v.max.f16" | "v.min.f16" => (true, false),
             "v.mul.f16" | "v.fma.f16" => (false, false),
             _ => (false, true),
         };
