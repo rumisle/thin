@@ -582,3 +582,24 @@ def test_fp16_ovfl_clamps_f16_arithmetic_but_keeps_a_true_infinity():
     )
     with pytest.raises(EmuError, match="FP16_OVFL is set: clamping"):
         _run(text, [np.zeros(64, np.uint32)] * 3)
+
+
+def test_a_float_inline_constant_as_an_f16_mix_source_is_its_binary16_value():
+    """v_fma_mix_f32 with op_sel_hi set reads a float inline constant as the binary16 value
+    (LLVM's mix operands: "the inline immediate values are really f16 converted to f32"):
+    2.0 * -0.5 + v = v - 1; 1/(2*pi), not exact in binary16, is refused."""
+    text = (
+        LOAD2
+        + "\tv_fma_mix_f32 v2, 2.0, -0.5, v18 op_sel_hi:[1,1,0]\n"
+        + "\tglobal_store_dword v20, v2, s[8:9]\n\ts_endpgm\n"
+    )
+    x = _f32([3.0] * 64)
+    got, _ = _run(text, [x, np.zeros(64, np.uint32), np.zeros(64, np.uint32)])
+    assert got[2][0] == np.float32(2.0).view(np.uint32)
+    from thin.emu import EmuError
+
+    with pytest.raises(EmuError, match=r"0\.15915494 as an f16 mix source"):
+        _run(
+            text.replace("-0.5", "0.15915494"),
+            [x, np.zeros(64, np.uint32), np.zeros(64, np.uint32)],
+        )

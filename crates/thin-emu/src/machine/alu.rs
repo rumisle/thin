@@ -1856,12 +1856,24 @@ fn fma_mix(
             list_at(ins, "op_sel_hi", i, 0) != 0,
             list_at(ins, "op_sel", i, 0) as usize & 1,
         );
+        // A float inline constant read as an f16 source is that value in
+        // binary16 (LLVM's mix operands: "the inline immediate values are
+        // really f16 converted to f32"); ±0.5, ±1, ±2, ±4 are exact there.
+        // 1/(2*pi) and a high-half select of a constant are not modelled.
+        let mut constant = None;
         if let (true, Base::Literal(_, t)) = (half, &o.base) {
             if t.contains('.') {
-                return Err(limit(format!(
-                    "{}: the float constant {t} as an f16 mix source is not modelled",
-                    ins.text
-                )));
+                let exact = t
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|c| [0.5, 1.0, 2.0, 4.0].contains(&c.abs()) && sel == 0);
+                let Some(c) = exact else {
+                    return Err(limit(format!(
+                        "{}: the float constant {t} as an f16 mix source is not modelled",
+                        ins.text
+                    )));
+                };
+                constant = Some(c.to_bits());
             }
         }
         let plain = Operand {
@@ -1869,7 +1881,11 @@ fn fma_mix(
             neg: false,
             abs: false,
         };
-        let x = wv.vread(&plain, 0)?;
+        let mut x = wv.vread(&plain, 0)?;
+        if let Some(bits) = constant {
+            // as the f16 bits the conversion below reads
+            x.v = [num::f16_of_f32(bits); MAX_W];
+        }
         let mut v = [0u32; MAX_W];
         for l in 0..w {
             v[l] = if half {

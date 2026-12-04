@@ -5,6 +5,9 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator: a float inline constant (±0.5, ±1, ±2, ±4) read as an f16 source
+  of `v_fma_mix*` is that value in binary16, as LLVM folds it; 1/(2*pi) there
+  stays refused.
 - Emulator: a launch holds as many workgroups at once as the target's chip
   does (per CU or WGP the least of wave slots, VGPRs and LDS, times the
   CUs: the manifest's `resident` rule) unless the schedule sets `resident`;
