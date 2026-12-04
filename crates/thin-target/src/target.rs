@@ -201,6 +201,18 @@ pub trait Hooks: Syntax + Send + Sync {
     fn div_scale_by_exponents(&self) -> bool {
         false
     }
+    /// Whether V_DIV_SCALE_F32 follows the exponent rule
+    /// (`div_scale_by_exponents`, f32 only) but passes a signaling NaN S0
+    /// through unquieted (measured on gfx942).
+    fn div_scale_keeps_snan(&self) -> bool {
+        false
+    }
+    /// Whether V_DOT2_F32_F16 / V_DOT2C_F32_F16 sum in the aligned,
+    /// truncating adder measured on gfx942 (thin-emu `alu::dot2_f16_aligned`)
+    /// rather than the WMMA dot unit's step.
+    fn dot2_f16_aligned(&self) -> bool {
+        false
+    }
     /// Whether V_RCP_F64 / V_RSQ_F64 / V_SQRT_F64 are measured to differ
     /// from the correctly rounded values (the hardware's approximation,
     /// which the emulator does not model).

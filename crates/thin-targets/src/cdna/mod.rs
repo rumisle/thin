@@ -455,6 +455,9 @@ pub(crate) fn unverified_semantics(target: &str, mnemonic: &str) -> Option<&'sta
                 | "v_min3_f32"
                 | "v_cvt_sr_fp8_f32"
                 | "v_cvt_sr_bf8_f32"
+                | "v_dot2_f32_f16"
+                | "v_dot2c_f32_f16"
+                | "v_div_scale_f32"
         )
     {
         return None;
@@ -1024,6 +1027,19 @@ impl Hooks for CdnaTarget {
     // correctly rounded value in 25-50 % of random inputs (the low result bits
     // come out zero: an approximation), as on gfx1201. gfx950: not measured.
     fn f64_trans_approximate(&self) -> bool {
+        self.spec.name == "gfx942"
+    }
+
+    // gfx942 V_DIV_SCALE_F32: gfx1201's exponent rule bit for bit on 131,072
+    // captured lanes (both macro forms), a signaling NaN S0 left as it is
+    // (the f64 macros not measured: they stay the guide's).
+    fn div_scale_keeps_snan(&self) -> bool {
+        self.spec.name == "gfx942"
+    }
+
+    // gfx942 V_DOT2_F32_F16: the aligned truncating adder fitted to 356,874
+    // captured finite lanes (plain, neg_lo, dot2c), every one matched.
+    fn dot2_f16_aligned(&self) -> bool {
         self.spec.name == "gfx942"
     }
 

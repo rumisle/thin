@@ -88,6 +88,10 @@ pub struct Facts {
     pub vmem_in_order: bool,
     /// V_DIV_SCALE_F32 by exponents (measured on gfx1201).
     pub div_scale_by_exponents: bool,
+    /// V_DIV_SCALE_F32 passes a signaling NaN S0 through (gfx942).
+    pub div_scale_keeps_snan: bool,
+    /// V_DOT2_F32_F16 in the aligned truncating adder (gfx942).
+    pub dot2_f16_aligned: bool,
     /// The f64 transcendentals are the hardware's approximation, not
     /// modelled: refused.
     pub f64_trans_approximate: bool,
@@ -388,6 +392,8 @@ impl Facts {
             vmem_in_order: hooks.vmem_writes_in_order(),
             div_scale_by_exponents: hooks.div_scale_by_exponents(),
             f64_trans_approximate: hooks.f64_trans_approximate(),
+            div_scale_keeps_snan: hooks.div_scale_keeps_snan(),
+            dot2_f16_aligned: hooks.dot2_f16_aligned(),
             apertures: hooks.apertures(),
             max_workitems: hooks.max_workitems(),
             lds_max: def.lds_max,

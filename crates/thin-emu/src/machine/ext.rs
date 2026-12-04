@@ -1461,7 +1461,11 @@ pub fn valu(
             let (a, b, c) = (rd(wv, 2)?, rd(wv, 3)?, rd(wv, 4)?);
             let mut m = 0u64;
             for l in 0..w {
-                let (d, v) = if e.facts.div_scale_by_exponents {
+                let (d, v) = if e.facts.div_scale_keeps_snan {
+                    let (d, v) = div_scale32_measured(a.v[l], b.v[l], c.v[l]);
+                    let snan = a.v[l] & 0x7FFF_FFFF > 0x7F80_0000 && a.v[l] & 0x0040_0000 == 0;
+                    (if snan && d != 0xFFC0_0000 { a.v[l] } else { d }, v)
+                } else if e.facts.div_scale_by_exponents {
                     div_scale32_measured(a.v[l], b.v[l], c.v[l])
                 } else {
                     div_scale32(a.v[l], b.v[l], c.v[l])

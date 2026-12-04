@@ -2620,6 +2620,24 @@ def test_gfx942_s_bfm_b64_into_exec():
 
 # Lanes captured on an MI300X (gfx942) where an earlier model differed: (a, b, c, hardware result).
 GFX942_HW_CASES = {
+    "v_dot2_f32_f16": [
+        [3087378023, 1004616567, 3202680885, 3212258058],
+        [2537241354, 1001864228, 3206387278, 1050036932],
+        [954247209, 1074936782, 1040289396, 1068163279],
+        [1005148336, 142916730, 2153183939, 3274170104],
+        [4261445120, 4261445120, 4215621628, 4290772992],
+    ],
+    "v_div_scale_f32_num": [
+        [3387698950, 4286578688, 2355733823, 3387698950],
+        [2387879732, 2011764031, 4168035398, 2924750644],
+        [2497286377, 3964906719, 3557543632, 3034157289],
+        [2141192192, 2141192192, 2141192192, 2141192192],
+    ],
+    "v_div_scale_f32_den": [
+        [120498184, 4200423501, 4221860168, 4200423501],
+        [148998342, 1906492402, 1147526781, 1906492402],
+        [61770857, 3825608529, 390523116, 3825608529],
+    ],
     "v_fma_mixlo_f16": [
         [2462527608, 2169041472, 611137099, 611182331],
         [64736496, 4005796544, 246690077, 246688811],
@@ -2675,12 +2693,17 @@ def _hw_case_lines(op: str, text: str) -> tuple[list[str], list[int]]:
         ("v_fma_mixhi_f16", "v_fma_mixhi_f16 v13, v10, v11, v12 op_sel_hi:[1,1,0]"),
         ("v_cvt_pknorm_i16_f32", "v_cvt_pknorm_i16_f32 v13, v10, v11"),
         ("v_cvt_pknorm_u16_f32", "v_cvt_pknorm_u16_f32 v13, v10, v11"),
+        ("v_dot2_f32_f16", "v_dot2_f32_f16 v13, v10, v11, v12"),
+        ("v_div_scale_f32_num", "v_div_scale_f32 v13, vcc, v10, v11, v10"),
+        ("v_div_scale_f32_den", "v_div_scale_f32 v13, vcc, v11, v11, v10"),
     ],
 )
 def test_gfx942_rounding_matches_captured_hardware_lanes(op, text):
     """V_FMA_MIX{LO,HI}_F16 round a * b + c once to binary16, a far smaller c still breaking a
     tie; V_CVT_PKNORM_{I16,U16}_F32 scale by 32767 / 65535 exactly before rounding to nearest
-    even. Each case is a lane of a gfx942 hardware capture."""
+    even; V_DOT2_F32_F16 sums in an aligned truncating adder (a NaN source: the default NaN);
+    V_DIV_SCALE_F32 decides by exponents and passes a signaling NaN S0 through. Each case is a
+    lane of a gfx942 hardware capture."""
     body, want = _hw_case_lines(op, text)
     x = _run_lines(body, len(want))
     assert [hex(int(v)) for v in x[0]] == [hex(v) for v in want]

@@ -262,6 +262,155 @@ fn dot2_f16(x: u32, y: u32, z: u32) -> u32 {
     super::dot::step(&[x, x >> 16], &[y, y >> 16], z, Step::new(F16, F16, F32))
 }
 
+/// `v_dot2_f32_f16` as gfx942 computes it (fitted to 356,874 captured
+/// finite lanes of `v_dot2_f32_f16`, its `neg_lo` form and
+/// `v_dot2c_f32_f16`, every one matched): a fixed-point adder. With e the
+/// unbiased exponent field (a denormal's the format's minimum), each
+/// nonzero product's alignment exponent is e(a) + e(b) + 1 and Ep the
+/// largest; E = max(Ep, e(c) - 1). The products, exact, are truncated
+/// toward zero at 2^(Ep - 25) and summed; the sum is floored at 2^(E - 30)
+/// and S2 floored at 2^(E - 25) (two's complement); the exact total is
+/// rounded once to nearest even (denormals kept). A NaN source gives the
+/// default NaN 0xFFC00000 (measured on 23,749 lanes), infinities the IEEE
+/// result (423 lanes), an invalid product or sum (∞ · 0, ∞ − ∞) the default
+/// NaN.
+pub fn dot2_f16_aligned(x: u32, y: u32, z: u32) -> Option<u32> {
+    if let Some(r) = dot2_f16_special(x, y, z) {
+        return Some(r);
+    }
+    // (sign, significand, exponent of its unit bit) of a finite binary16 / binary32
+    let h = |u: u32| -> Option<(bool, i128, i32)> {
+        let (e, m) = ((u >> 10) & 0x1F, i128::from(u & 0x3FF));
+        match e {
+            0x1F => None,
+            0 => Some((u & 0x8000 != 0, m, -14)),
+            _ => Some((u & 0x8000 != 0, m | 0x400, e as i32 - 15)),
+        }
+    };
+    let (ze, zm) = ((z >> 23) & 0xFF, i128::from(z & 0x7F_FFFF));
+    let c = match ze {
+        0xFF => return None,
+        0 => (z >> 31 != 0, zm, -126),
+        _ => (z >> 31 != 0, zm | 0x80_0000, ze as i32 - 127),
+    };
+    let mut prods = Vec::with_capacity(2);
+    for k in 0..2 {
+        let (a, b) = (h(x >> (16 * k) & 0xFFFF)?, h(y >> (16 * k) & 0xFFFF)?);
+        // value: (ma mb) 2^(ea + eb - 20)
+        prods.push((a.0 != b.0, a.1 * b.1, a.2 + b.2));
+    }
+    let nonzero: Vec<_> = prods.iter().filter(|p| p.1 != 0).collect();
+    let ep = nonzero.iter().map(|p| p.2 + 1).max();
+    let e_ = ep.map_or(c.2 - 1, |ep| ep.max(c.2 - 1));
+    // m 2^q floored (or truncated toward zero) to a multiple of 2^lsb, in units of 2^lsb
+    let quant = |neg: bool, m: i128, q: i32, lsb: i32, floor: bool| -> i128 {
+        let v = if neg { -m } else { m };
+        let sh = q - lsb;
+        // (a right shift past the width: the floor's 0 or -1, the truncation's 0)
+        let r = (-sh).min(127) as u32;
+        if sh >= 0 {
+            v << sh
+        } else if floor || !neg {
+            v >> r
+        } else {
+            -((-v) >> r)
+        }
+    };
+    // the products' sum at 2^(Ep - 25), then floored at 2^(E - 30)
+    let (mut p, mut ps) = (0i128, e_ - 30);
+    if let Some(ep) = ep {
+        ps = ep - 25;
+        p = nonzero
+            .iter()
+            .map(|q| quant(q.0, q.1, q.2 - 20, ps, false))
+            .sum();
+        if e_ - 30 > ps {
+            p >>= ((e_ - 30) - ps).min(127);
+            ps = e_ - 30;
+        }
+    }
+    let cv = quant(c.0, c.1, c.2 - 23, e_ - 25, true);
+    let total = p + (cv << ((e_ - 25) - ps));
+    if total == 0 {
+        // an exact zero: -0 only when every addend is a negative zero
+        let neg_zero = prods.iter().all(|q| q.1 == 0 && q.0) && c.1 == 0 && c.0;
+        return Some(if neg_zero { 0x8000_0000 } else { 0 });
+    }
+    Some(round_i128_f32(total, ps))
+}
+
+/// [`dot2_f16_aligned`]'s result when a source is not finite.
+fn dot2_f16_special(x: u32, y: u32, z: u32) -> Option<u32> {
+    const NAN: u32 = 0xFFC0_0000;
+    let hs = [x & 0xFFFF, x >> 16, y & 0xFFFF, y >> 16];
+    let h_nan = |u: u32| u & 0x7FFF > 0x7C00;
+    let h_inf = |u: u32| u & 0x7FFF == 0x7C00;
+    let h_zero = |u: u32| u & 0x7FFF == 0;
+    let z_nan = z & 0x7FFF_FFFF > 0x7F80_0000;
+    let z_inf = z & 0x7FFF_FFFF == 0x7F80_0000;
+    if !(hs.iter().any(|&u| h_nan(u) || h_inf(u)) || z_nan || z_inf) {
+        return None;
+    }
+    if hs.iter().any(|&u| h_nan(u)) || z_nan {
+        return Some(NAN);
+    }
+    // the infinite addends' signs (true: negative)
+    let mut infs = Vec::new();
+    for k in 0..2 {
+        let (a, b) = (hs[k], hs[k + 2]);
+        if h_inf(a) || h_inf(b) {
+            if h_zero(a) || h_zero(b) {
+                return Some(NAN);
+            }
+            infs.push((a ^ b) & 0x8000 != 0);
+        }
+    }
+    if z_inf {
+        infs.push(z >> 31 != 0);
+    }
+    let neg = infs[0];
+    if infs.iter().any(|&s| s != neg) {
+        return Some(NAN);
+    }
+    Some(if neg { 0xFF80_0000 } else { 0x7F80_0000 })
+}
+
+/// The f32 bits of the integer `v` times 2^k rounded once to nearest even
+/// (denormals kept, past the largest finite ±∞).
+fn round_i128_f32(v: i128, k: i32) -> u32 {
+    let sign = if v < 0 { 0x8000_0000 } else { 0 };
+    let mag = v.unsigned_abs();
+    let msb = 127 - mag.leading_zeros() as i32;
+    // the result's unit: 2^(e - 23) for a normal of exponent e, 2^-149 below
+    let unit = (msb + k - 23).max(-149);
+    let sh = unit - k;
+    let mut q = if sh <= 0 {
+        mag << -sh
+    } else {
+        let q = mag >> sh;
+        let rem = mag & ((1u128 << sh) - 1);
+        let half = 1u128 << (sh - 1);
+        if rem > half || (rem == half && q & 1 == 1) {
+            q + 1
+        } else {
+            q
+        }
+    };
+    let mut unit = unit;
+    if q >= 1 << 24 {
+        q >>= 1;
+        unit += 1;
+    }
+    let e = unit + 23;
+    if e > 127 {
+        return sign | 0x7F80_0000;
+    }
+    if q < 1 << 23 {
+        return sign | q as u32;
+    }
+    sign | ((e + 127) as u32) << 23 | (q as u32 & 0x7F_FFFF)
+}
+
 fn ldexp(x: u32, e: u32) -> u32 {
     let e = (e as i32).clamp(-400, 400);
     let v = f64::from(f(x)) * 2f64.powi(e);
@@ -1397,7 +1546,11 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
             };
             for l in 0..w {
                 let mut r = if canon == "v.dot2.f32.f16" || canon == "v.dot2c.f32.f16" {
-                    dot2_f16(x.v[l] ^ xm, y.v[l] ^ ym, z.v[l])
+                    let (a, b) = (x.v[l] ^ xm, y.v[l] ^ ym);
+                    (e.facts.dot2_f16_aligned)
+                        .then(|| dot2_f16_aligned(a, b, z.v[l]))
+                        .flatten()
+                        .unwrap_or_else(|| dot2_f16(a, b, z.v[l]))
                 } else if canon.contains("dot2") {
                     dot2_bf16(x.v[l] ^ xm, y.v[l] ^ ym, z.v[l])
                 } else {

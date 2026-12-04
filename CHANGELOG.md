@@ -5,6 +5,11 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator, gfx942: `v_dot2_f32_f16` / `v_dot2c_f32_f16` sum as the hardware's aligned adder does
+  (products truncated toward zero, their sum and S2 floored at fixed widths below the largest
+  alignment exponent, one rounding; a NaN source gives the default NaN), fitted to 356,874
+  captured lanes, every one matched; `v_div_scale_f32` decides by exponents (gfx1201's measured
+  rule) and passes a signaling NaN S0 through, matching 131,072 captured lanes.
 - Hazards against the hardware, timing: the gfx942 model counts what interleaved instructions
   cover as measured (4-byte 1 wait state, 8-byte 7/6, packed f32 6, transcendental 4; a matrix
   op waits for the matrix pipe, busy for each matrix op's passes), in sixths of a wait state
