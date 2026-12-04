@@ -280,6 +280,7 @@ impl Memory {
             fault(message)
                 .with_kind(Kind::OutOfBounds)
                 .with_detail(Detail {
+                    hw: None,
                     address: Some(addr),
                     buffer: buffer.map(|(i, _)| self.bufs[i].name.clone()),
                     offset: buffer.map(|(_, o)| o),

@@ -5,6 +5,13 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Hazards against the hardware: `thin_targets::hw_bounds` gives each CDNA wait-state rule the
+  hardware's bound, measured on gfx942 (MFMA results by register, packed-f32 fillers as 6 wait
+  states, SGPR constant reads 0, lane selects 4, ...; gfx950 unmeasured). The static check's
+  findings carry `detail.hw` (`inside` / `outside` / `unmeasured`); the emulator executes a read
+  inside a measured bound as the hardware does: a fatal `hazard_hw` finding, the old value under
+  `fatal="assume"`, POISON under `"continue"` (`checks={"hazards_hw": "measured" | "all" |
+  "off"}`). Wait-state rules are named (`Rule.name`). docs/dev/hazard-rules.md, "Hardware bounds".
 - Emulator: an LDS write that leaves the bytes as they were (a plain write of
   the value an earlier write left there) is not recorded as their writer, so a
   read of them is no race against it (except under strict write checking).

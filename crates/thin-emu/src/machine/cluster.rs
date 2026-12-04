@@ -88,6 +88,8 @@ pub struct Options {
     pub hazard_window: usize,
     /// The instructions whose windows are kept (none: every one).
     pub hazard_watch: Option<Vec<usize>>,
+    /// Reads inside the hardware's hazard bound (none: not modelled).
+    pub hazard_hw: Option<super::hwhazard::Shared>,
     /// Report same-address lanes of one store writing different values
     /// (`same_address_store`, not fatal).
     pub same_address_report: bool,
@@ -139,6 +141,7 @@ impl Default for Options {
             vopd_run: false,
             hazard_window: 0,
             hazard_watch: None,
+            hazard_hw: None,
             same_address_report: false,
             keep_going: false,
             buffer_range_report: false,
@@ -261,6 +264,8 @@ impl Cluster {
         let mut machines = machines;
         for m in &mut machines {
             m.hazard_window = options.hazard_window;
+            m.hazard_hw = (options.hazard_hw.clone())
+                .filter(|t| t.at.len() == m.program.ins.len() && !t.is_empty());
             m.same_address_report = options.same_address_report;
             m.keep_going = options.keep_going;
             m.buffer_range_report = options.buffer_range_report;

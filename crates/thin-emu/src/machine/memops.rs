@@ -222,6 +222,7 @@ impl Exec<'_> {
                         lanes: None,
                     }),
                     detail: crate::Detail {
+                        hw: None,
                         address: None,
                         buffer: Some(self.mem.bufs[buf].name.clone()),
                         offset: Some(first),
@@ -367,6 +368,7 @@ impl Exec<'_> {
                 )
                 .with_kind(Kind::GlobalRace)
                 .with_detail(crate::Detail {
+                    hw: None,
                     address: None,
                     buffer: Some(name.clone()),
                     offset: Some(off),
@@ -388,6 +390,7 @@ impl Exec<'_> {
                         lanes: None,
                     }),
                     detail: crate::Detail {
+                        hw: None,
                         address: None,
                         buffer: Some(name.clone()),
                         offset: Some(off),
@@ -437,6 +440,7 @@ impl Exec<'_> {
                         lanes: None,
                     }),
                     detail: crate::Detail {
+                        hw: None,
                         address: Some(self.mem.bufs[buf].base + first),
                         buffer: Some(name.clone()),
                         offset: Some(first),
@@ -517,6 +521,7 @@ impl Exec<'_> {
                         lanes: Some(1 << l),
                     }),
                     detail: crate::Detail {
+                        hw: None,
                         address: Some(addrs[l] + k),
                         buffer: Some(name.clone()),
                         offset: Some(off),
@@ -576,6 +581,7 @@ impl Exec<'_> {
                 lanes: Some(mask),
             }),
             detail: crate::Detail {
+                hw: None,
                 address: None,
                 buffer,
                 offset: Some(offset),

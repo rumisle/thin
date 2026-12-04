@@ -15,6 +15,8 @@ use thin_emu::machine::launch::{self, ArgKind, Geometry, LaunchSpec, UserValue};
 struct EmuLaunchSpec {
     inner: LaunchSpec,
     target: &'static str,
+    /// The model of reads inside the hardware's hazard bound.
+    hw: super::hw::Hw,
 }
 
 fn load_error(e: thin_lift::launch::LoadError) -> PyErr {
@@ -69,7 +71,11 @@ fn emu_load(image: &[u8], kernel: Option<&str>, listing: Option<&str>) -> PyResu
         .map(|o| o.target)
         .map_err(|e| PyValueError::new_err(e.0))?;
     let inner = thin_lift::launch::load_listed(image, kernel, listing).map_err(load_error)?;
-    Ok(EmuLaunchSpec { inner, target })
+    Ok(EmuLaunchSpec {
+        inner,
+        target,
+        hw: super::hw::Hw::default(),
+    })
 }
 
 /// A thin manifest's facts as host values: (symbol, kernarg_bytes, lds,
@@ -151,6 +157,13 @@ impl EmuLaunchSpec {
             .map(|f| super::finding_object(py, f))
             .collect::<PyResult<_>>()?;
         Ok((f, report.checked))
+    }
+
+    /// Prepares the model of reads inside the hardware's hazard bound from
+    /// the kernel's code in `image` (once); whether the code could be
+    /// checked.
+    fn hw_prepare(&self, image: &[u8]) -> PyResult<bool> {
+        self.hw.prepare(image, &self.inner).map_err(load_error)
     }
 
     fn findings<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyAny>>> {
@@ -257,8 +270,10 @@ impl EmuLaunchSpec {
             heap,
         };
         let watch = self.watch(opts.hazard_watch.clone());
+        let hw = self.hw.table(opts.hazard_hw);
         let mut o = options(py, opts)?;
         o.hazard_watch = watch;
+        o.hazard_hw = hw;
         let facts = thin_emu::api::facts(t);
         let r = launch::cluster(
             &self.inner,
@@ -325,8 +340,10 @@ impl EmuLaunchSpec {
             heap,
         };
         let watch = self.watch(opts.hazard_watch.clone());
+        let hw = self.hw.table(opts.hazard_hw);
         let mut o = options(py, opts)?;
         o.hazard_watch = watch;
+        o.hazard_hw = hw;
         let facts = thin_emu::api::facts(t);
         let r = launch::run(
             &self.inner,

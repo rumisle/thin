@@ -68,6 +68,16 @@ pub fn check(img: &[u8], name: &str) -> Result<Report, LoadError> {
     }
     let needs = thin_passes::hazards::needs(s, model);
     let names = target.wait_fields();
+    // The hardware bound column: the rule matches each row ends that the
+    // stream leaves short of the rule's states.
+    let bounds = thin_targets::hw_bounds(target.name()).map_err(|e| LoadError(e.to_string()))?;
+    let mut hw: std::collections::HashMap<usize, Vec<thin_passes::hazards::HwPair>> =
+        std::collections::HashMap::new();
+    for p in thin_passes::hazards::hw_pairs(s, model, bounds) {
+        if p.pair.dist < p.pair.states {
+            hw.entry(p.pair.cur).or_default().push(p);
+        }
+    }
     let mut findings = Vec::new();
     for (row, offset) in rendering.rows() {
         let n = &needs[row];
@@ -89,6 +99,7 @@ pub fn check(img: &[u8], name: &str) -> Result<Report, LoadError> {
         if valu {
             what.push("a VALU op before it".into());
         }
+        let (column, note) = hw_column(&program, hw.get(&row).map_or(&[][..], |v| &v[..]));
         findings.push(Finding {
             kind: Kind::Hazard,
             site: Some(Site {
@@ -97,14 +108,194 @@ pub fn check(img: &[u8], name: &str) -> Result<Report, LoadError> {
                 text: text.clone(),
                 ..Site::default()
             }),
-            detail: Detail::default(),
-            message: format!("{name}+{offset:#x} `{text}` needs {}", what.join(", ")),
+            detail: Detail {
+                hw: Some(column.into()),
+                ..Detail::default()
+            },
+            message: format!(
+                "{name}+{offset:#x} `{text}` needs {}{note}",
+                what.join(", ")
+            ),
         });
     }
     Ok(Report {
         checked: rendering.rows().count(),
         findings,
     })
+}
+
+/// The hardware bound column of a static hazard finding from the rule
+/// matches its instruction ends: (`inside` / `outside` / `unmeasured`, the
+/// message's note).
+fn hw_column(
+    program: &crate::program::Program,
+    pairs: &[thin_passes::hazards::HwPair],
+) -> (&'static str, String) {
+    use thin_passes::hazards::Bound;
+    let inside: Vec<_> = pairs.iter().filter(|p| p.inside() == Some(true)).collect();
+    let text = |row: usize| program.line(row).unwrap_or_default();
+    if let Some(p) = inside.first() {
+        let need = (p.dwords.iter())
+            .filter_map(|(_, b)| matches!(b, Bound::Measured(_)).then_some(b.states()))
+            .max()
+            .unwrap_or(0);
+        return (
+            "inside",
+            format!(
+                "; inside the hardware's measured bound ({}: {} wait states after `{}`, the \
+                 hardware needs {need})",
+                p.rule,
+                p.pair.hw_dist,
+                text(p.pair.prev)
+            ),
+        );
+    }
+    if !pairs.is_empty() && pairs.iter().all(|p| p.inside() == Some(false)) {
+        return ("outside", "; outside the hardware's measured bound".into());
+    }
+    ("unmeasured", String::new())
+}
+
+/// One rule match of a kernel for the emulator's model of reads inside the
+/// hardware's bound ([`hw_model`]).
+#[derive(Clone, Debug)]
+pub struct HwSite {
+    /// The later instruction's virtual address.
+    pub cur: u64,
+    /// The earlier instruction's.
+    pub prev: u64,
+    /// The rule's name.
+    pub rule: &'static str,
+    /// The matrix op (the earlier) reads late what the later overwrites,
+    /// rather than the later reading what the earlier writes.
+    pub late: bool,
+    /// The register dwords: (file, physical index, bound, measured).
+    pub dwords: Vec<(char, u32, u32, bool)>,
+}
+
+/// A kernel's model of reads inside the hardware's bound: the register
+/// dataflow rule matches on any path (the static check's), and each
+/// instruction's wait states on the hardware where not one.
+#[derive(Clone, Debug, Default)]
+pub struct HwModel {
+    /// The matches.
+    pub sites: Vec<HwSite>,
+    /// (virtual address, wait states) of the instructions not giving one.
+    pub costs: Vec<(u64, u32)>,
+}
+
+/// The model of kernel `name` of `img` ([`HwModel`]); none when the code
+/// could not be checked (the static check says why).
+pub fn hw_model(img: &[u8], name: &str) -> Result<Option<HwModel>, LoadError> {
+    use thin_passes::hazards::{Bound, Effect};
+    let o = crate::object::read(img).map_err(|e| LoadError(e.0))?;
+    let target = thin_targets::get(o.target).map_err(|e| LoadError(e.to_string()))?;
+    let k = (o.kernels.iter())
+        .find(|k| k.name == name && k.descriptor.is_some())
+        .ok_or_else(|| LoadError(format!("no kernel {name}")))?;
+    let code = &img[k.code.clone()];
+    let Ok(input) = crate::launch::instructions(target, code, 0, code.len()) else {
+        return Ok(None);
+    };
+    let meta = (k.metadata.as_ref()).ok_or_else(|| LoadError("no metadata".into()))?;
+    let desc = k.descriptor.expect("a kernel with a descriptor");
+    let (iface, _) = read_interface(&desc, meta).map_err(|e| LoadError(e.0))?;
+    let Ok((program, rendering)) = unrender_lossy(target, &input, &iface) else {
+        return Ok(None);
+    };
+    let model =
+        thin_targets::hazards_foreign(target.name()).map_err(|e| LoadError(e.to_string()))?;
+    let s = &program.snapshot;
+    if model.unmodelled(s).is_some() {
+        return Ok(None);
+    }
+    let bounds = thin_targets::hw_bounds(target.name()).map_err(|e| LoadError(e.to_string()))?;
+    let at: std::collections::HashMap<usize, u64> = (rendering.rows())
+        .map(|(row, off)| (row, k.addr + u64::from(off)))
+        .collect();
+    let mut out = HwModel::default();
+    for p in thin_passes::hazards::hw_pairs(s, model, bounds) {
+        if p.effect == Effect::None {
+            continue;
+        }
+        let (Some(&cur), Some(&prev)) = (at.get(&p.pair.cur), at.get(&p.pair.prev)) else {
+            continue;
+        };
+        let dwords = (p.dwords.iter())
+            .filter(|((f, _), _)| matches!(f, 'v' | 'a' | 's'))
+            .map(|&((f, r), b)| (f, r, b.states(), matches!(b, Bound::Measured(_))))
+            .filter(|d| d.2 > 0)
+            .collect::<Vec<_>>();
+        if dwords.is_empty() {
+            continue;
+        }
+        out.sites.push(HwSite {
+            cur,
+            prev,
+            rule: p.rule,
+            late: p.effect == Effect::LateRead,
+            dwords,
+        });
+    }
+    for (row, off) in rendering.rows() {
+        let i = &s.instrs()[row];
+        let states = bounds.cost(s, i).unwrap_or_else(|| {
+            if i.form().op == "s_nop" {
+                match i.ops().first() {
+                    Some(thin_ir::Operand::Imm(thin_ir::Imm {
+                        value: thin_ir::ImmValue::Int(n),
+                        ..
+                    })) => *n as u32 + 1,
+                    _ => 1,
+                }
+            } else {
+                1
+            }
+        });
+        if states != 1 {
+            out.costs.push((k.addr + u64::from(off), states));
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The emulator's tables of the model of kernel `spec` (loaded from `img`):
+/// (measured bounds only, every bound), instruction indices from the
+/// addresses; none when the code could not be checked.
+pub fn hw_tables(
+    img: &[u8],
+    spec: &thin_emu::machine::launch::LaunchSpec,
+) -> Result<Option<[thin_emu::machine::hwhazard::HwTable; 2]>, LoadError> {
+    use thin_emu::machine::hwhazard::{HwRead, HwTable};
+    let Some(m) = hw_model(img, &spec.symbol)? else {
+        return Ok(None);
+    };
+    let o = crate::object::read(img).map_err(|e| LoadError(e.0))?;
+    let starts: Vec<u64> = (spec.code.pc_layout.as_ref())
+        .map_or_else(Vec::new, |l| l.ranges.iter().map(|r| r.0).collect());
+    let pc = |a: u64| starts.binary_search(&a).ok();
+    let n = spec.code.ins.len();
+    let costs: Vec<(usize, u32)> = m
+        .costs
+        .iter()
+        .filter_map(|&(a, c)| Some((pc(a)?, c)))
+        .collect();
+    let table = |all: bool| {
+        let reads = (m.sites.iter())
+            .filter_map(|s| {
+                let dwords = s.dwords.iter().copied().filter(|d| all || d.3).collect();
+                let r = HwRead {
+                    prev: pc(s.prev)?,
+                    rule: s.rule.into(),
+                    late: s.late,
+                    dwords,
+                };
+                Some((pc(s.cur)?, r))
+            })
+            .collect();
+        HwTable::new(o.target, n, reads, &costs)
+    };
+    Ok(Some([table(false), table(true)]))
 }
 
 /// The dynamic check's window on `target` (instructions): the furthest a

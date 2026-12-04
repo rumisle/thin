@@ -76,7 +76,7 @@ pub fn cdna4_rule_count() -> usize {
 
 /// CDNA matrix execution pipeline family and hardware pass count (`2, 4, 8, 16`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MatClass {
+pub(super) enum MatClass {
     /// CDNA XDL pipeline (`f16`, `bf16`, `xf32`, `fp8`/`bf8`, `f8f6f4`, `i8`, and all `v_smfmac_*`).
     Xdl(u32),
     /// Legacy SGEMM MAI pipeline (`f32`-input `v_mfma_f32_*_f32`).
@@ -86,7 +86,7 @@ enum MatClass {
 }
 
 impl MatClass {
-    fn of(s: &Snapshot, i: &Instr) -> Option<(MatClass, bool)> {
+    pub(super) fn of(s: &Snapshot, i: &Instr) -> Option<(MatClass, bool)> {
         let mf = s.target().matrix_form(&i.form().op)?;
         // On CDNA 4 `*_f8f6f4` (`PredIsF8_MFMA_SCALE` in `SISchedule.td`), if either
         // `cbsz <= 1` or `blgp <= 1` (FP8/BF8), the instruction takes `mf.passes`
@@ -437,8 +437,9 @@ fn side(kinds: &[Kind], all: Flags, any: Flags, tests: &[Test]) -> Side {
     }
 }
 
-fn rule(prev: Side, cur: Side, dep: Dep, states: u32) -> Rule {
+fn rule(name: &'static str, prev: Side, cur: Side, dep: Dep, states: u32) -> Rule {
     Rule {
+        name,
         prev,
         cur,
         dep,
@@ -447,6 +448,7 @@ fn rule(prev: Side, cur: Side, dep: Dep, states: u32) -> Rule {
 }
 
 fn dyn_rule(
+    name: &'static str,
     prev: Side,
     cur: Side,
     dep: Dep,
@@ -455,6 +457,7 @@ fn dyn_rule(
     late: fn(&Snapshot, &Instr) -> u32,
 ) -> Rule {
     Rule {
+        name,
         prev,
         cur,
         dep,
@@ -512,6 +515,7 @@ fn build_cdna_rules(cdna4: bool, foreign: bool) -> Vec<Rule> {
         //    4 wait states on v_div_fmas (VCC) or v_readlane/v_writelane (SGPR lane-select),
         //    2 wait states on general SGPR/VCC/explicit-EXEC constant read.
         dyn_rule(
+            "valu_sgpr_read",
             valu(),
             valu_or_mat(),
             Dep::None,
@@ -523,6 +527,7 @@ fn build_cdna_rules(cdna4: bool, foreign: bool) -> Vec<Rule> {
         //     thin places it before SMEM too; CDNA Table 11 lists VMEM only and
         //     LLVM's SMRD hazard is SI-only, which the foreign-code checker follows.
         dyn_rule(
+            "valu_sgpr_mem",
             valu(),
             side(
                 if foreign {
@@ -544,6 +549,7 @@ fn build_cdna_rules(cdna4: bool, foreign: bool) -> Vec<Rule> {
         //     Table 11 and LLVM's VALUWriteVGPRReadlaneRead name v_readlane /
         //     v_readfirstlane src0 only, which the foreign-code checker follows.
         rule(
+            "valu_vgpr_readlane",
             valu(),
             side(
                 &[Kind::Valu],
@@ -559,9 +565,18 @@ fn build_cdna_rules(cdna4: bool, foreign: bool) -> Vec<Rule> {
             1,
         ),
         // 2a. s_setreg / s_setvskip -> s_getreg / s_setreg on same HWReg (2 states) or s_rfe_b64 on TRAPSTS (1 state).
-        dyn_rule(salu(), salu(), Dep::None, 2, setreg_to_salu, no_late),
+        dyn_rule(
+            "setreg_salu",
+            salu(),
+            salu(),
+            Dep::None,
+            2,
+            setreg_to_salu,
+            no_late,
+        ),
         // 2b. s_setreg MODE.vskip -> any vector op: 2 wait states (S_NOP 1).
         dyn_rule(
+            "setreg_vskip",
             salu(),
             any_vec(),
             Dep::None,
@@ -571,6 +586,7 @@ fn build_cdna_rules(cdna4: bool, foreign: bool) -> Vec<Rule> {
         ),
         // 3a. VALU writing EXEC (v_cmpx) -> DPP op: 5 wait states (S_NOP 4).
         rule(
+            "cmpx_dpp",
             side(&[Kind::Valu], Flags::CMPX, Flags::NONE, &[]),
             side(&[Kind::Valu], Flags::DPP, Flags::NONE, &[]),
             Dep::None,
@@ -578,6 +594,7 @@ fn build_cdna_rules(cdna4: bool, foreign: bool) -> Vec<Rule> {
         ),
         // 3b. VALU writing EXEC (v_cmpx) -> v_readlane / v_readfirstlane / v_writelane: 4 wait states (S_NOP 3).
         rule(
+            "cmpx_readlane",
             side(&[Kind::Valu], Flags::CMPX, Flags::NONE, &[]),
             side(
                 &[Kind::Valu],
@@ -590,6 +607,7 @@ fn build_cdna_rules(cdna4: bool, foreign: bool) -> Vec<Rule> {
         ),
         // 3c. VALU writing EXEC (v_cmpx) -> Matrix (MFMA / SMFMAC): 4 wait states (S_NOP 3).
         rule(
+            "cmpx_matrix",
             side(&[Kind::Valu], Flags::CMPX, Flags::NONE, &[]),
             mat(),
             Dep::None,
@@ -597,6 +615,7 @@ fn build_cdna_rules(cdna4: bool, foreign: bool) -> Vec<Rule> {
         ),
         // 4. VALU -> DPP RAW: 2 wait states (S_NOP 1).
         rule(
+            "valu_dpp",
             valu(),
             side(&[Kind::Valu], Flags::DPP, Flags::NONE, &[]),
             Dep::Raw,
@@ -604,6 +623,7 @@ fn build_cdna_rules(cdna4: bool, foreign: bool) -> Vec<Rule> {
         ),
         // 5. Transcendental VALU -> non-transcendental VALU RAW: 1 wait state (S_NOP 0).
         rule(
+            "trans_valu",
             side(&[Kind::Valu], Flags::TRANS, Flags::NONE, &[]),
             valu(),
             Dep::Raw,
@@ -611,6 +631,7 @@ fn build_cdna_rules(cdna4: bool, foreign: bool) -> Vec<Rule> {
         ),
         // 6. Partial-dst VALU (SDWA / D16 / op_sel hi-half / FP8 byte-sel / SR PK FP4) -> VALU RAW or WAW: 1 wait state.
         rule(
+            "partial_dst",
             side(&[Kind::Valu], Flags::NONE, Flags::NONE, &[Test::PartialDst]),
             valu(),
             Dep::RawOrWaw,
@@ -618,6 +639,7 @@ fn build_cdna_rules(cdna4: bool, foreign: bool) -> Vec<Rule> {
         ),
         // 7. SALU writing M0 -> DS / VMEM / SALU / VALU reading M0: 1 wait state (S_NOP 0).
         rule(
+            "m0_read",
             side(&[], Flags::NONE, Flags::NONE, &[Test::WritesM0]),
             side(
                 &[Kind::Ds, Kind::Vmem, Kind::Salu, Kind::Valu],
@@ -629,9 +651,18 @@ fn build_cdna_rules(cdna4: bool, foreign: bool) -> Vec<Rule> {
             1,
         ),
         // 8. Legacy VALU (non-dot) writing AGPR/VGPR -> Matrix reading it: 2 wait states (S_NOP 1).
-        dyn_rule(valu(), mat(), Dep::Raw, 2, valu_to_mat, no_late),
+        dyn_rule(
+            "valu_matrix",
+            valu(),
+            mat(),
+            Dep::Raw,
+            2,
+            valu_to_mat,
+            no_late,
+        ),
         // 8b. v_dot* -> same v_dot* reading SrcA/SrcB (3 states) or different VALU/VMEM/DS RAW/WAW (3 states).
         dyn_rule(
+            "dot_same",
             valu(),
             valu(),
             if foreign {
@@ -643,10 +674,19 @@ fn build_cdna_rules(cdna4: bool, foreign: bool) -> Vec<Rule> {
             dot_same_non_src_c,
             no_late,
         ),
-        dyn_rule(valu(), valu_vmem_ds(), Dep::RawOrWaw, 3, dot_diff, no_late),
+        dyn_rule(
+            "dot_other",
+            valu(),
+            valu_vmem_ds(),
+            Dep::RawOrWaw,
+            3,
+            dot_diff,
+            no_late,
+        ),
         // 9. Matrix -> VALU RAW or WAW: pass-count-aware
         //    (CDNA3: XDL p+3, DGEMM 6/11; CDNA4: XDL p+3+(p!=2), DGEMM 6/19; SMFMA: p+2).
         dyn_rule(
+            "matrix_valu",
             mat(),
             valu(),
             Dep::RawOrWaw,
@@ -656,11 +696,28 @@ fn build_cdna_rules(cdna4: bool, foreign: bool) -> Vec<Rule> {
         ),
         // 9b. Matrix -> VMEM / DS RAW: pass-count-aware
         //     (CDNA3: XDL p+3; CDNA4: XDL p+3+(p!=2); SMFMA: p+2; DGEMM: 9/18).
-        dyn_rule(mat(), vmem_ds(), Dep::Raw, window, mat_to_mem, no_late),
+        dyn_rule(
+            "matrix_mem",
+            mat(),
+            vmem_ds(),
+            Dep::Raw,
+            window,
+            mat_to_mem,
+            no_late,
+        ),
         // 9c. DGEMM -> v_fma_f64 / v_fmac_f64 pipeline hazard: 2 wait states.
-        dyn_rule(mat(), valu(), Dep::None, 2, dgemm_to_fma64, no_late),
+        dyn_rule(
+            "dgemm_fma64",
+            mat(),
+            valu(),
+            Dep::None,
+            2,
+            dgemm_to_fma64,
+            no_late,
+        ),
         // 10. Matrix -> Matrix reading result as SrcA/SrcB/Idx/Scale (non-SrcC): pass-count-aware.
         dyn_rule(
+            "matrix_srcab",
             mat(),
             mat(),
             Dep::ReadsNotAsSrcC,
@@ -671,6 +728,7 @@ fn build_cdna_rules(cdna4: bool, foreign: bool) -> Vec<Rule> {
         // 11. Matrix -> Matrix reading result as SrcC: 0 on full same-op & same-pass chain
         //     (2 on 2-pass, 4 on 4x4 f64), pass-count-aware on cross-opcode / partial overlap.
         dyn_rule(
+            "matrix_srcc",
             mat(),
             mat(),
             Dep::ReadsAsSrcC,
@@ -680,6 +738,7 @@ fn build_cdna_rules(cdna4: bool, foreign: bool) -> Vec<Rule> {
         ),
         // 12. XDL Matrix reading SrcC late -> VALU/VMEM/DS overwriting SrcC: p-1 wait states (0 on SMFMA/DGEMM).
         dyn_rule(
+            "srcc_war",
             mat(),
             valu_vmem_ds(),
             Dep::WritesSrcC,
@@ -693,6 +752,7 @@ fn build_cdna_rules(cdna4: bool, foreign: bool) -> Vec<Rule> {
         //     (global, scratch) stores only, which the foreign-code checker
         //     follows.
         rule(
+            "wide_store_data",
             side(
                 if foreign {
                     &[Kind::Vmem]
@@ -711,6 +771,7 @@ fn build_cdna_rules(cdna4: bool, foreign: bool) -> Vec<Rule> {
     if cdna4 {
         // 14a. CDNA 4 Table 11 / `checkPermlaneHazards`: VALU writing VGPR -> V_PERMLANE* reading it: 2 states.
         rules.push(rule(
+            "valu_permlane",
             valu(),
             side(&[Kind::Valu], Flags::PERMLANE, Flags::NONE, &[]),
             Dep::Raw,
@@ -718,6 +779,7 @@ fn build_cdna_rules(cdna4: bool, foreign: bool) -> Vec<Rule> {
         ));
         // 14b. CDNA 4 Table 11 / `checkPermlaneHazards`: V_CMPX writing EXEC -> V_PERMLANE*: 4 states.
         rules.push(rule(
+            "cmpx_permlane",
             side(&[Kind::Valu], Flags::CMPX, Flags::NONE, &[]),
             side(&[Kind::Valu], Flags::PERMLANE, Flags::NONE, &[]),
             Dep::None,

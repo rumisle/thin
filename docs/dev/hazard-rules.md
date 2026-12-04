@@ -27,6 +27,67 @@ measured overhead: emu-code-objects.md 9.1. On the SGPR-hazard probe the
 dynamic and static checks agree on all 16 variants (the `none`,
 `global_load` and `ds_load` reads flagged, the committing ones clean).
 
+## Hardware bounds
+
+The rules give what LLVM and the ISA guides ask; the hardware may need less.
+`thin_targets::hw_bounds` gives, per target, what its hardware needs where it
+is measured (`Bound::Measured`), else the rule's own states marked
+unmeasured. Two consumers:
+
+- The static check: each `hazard` finding carries `Finding.detail.hw`:
+  `inside` (a measured bound not met: the read is stale on the hardware; the
+  message names the rule, the states and the bound), `outside` (every
+  measured bound met: only the rule's warning) or `unmeasured`.
+- The emulator (`launch(checks={"hazards_hw": ...})`, `"measured"` by default):
+  every register-dataflow rule match on any path (`hazards::hw_pairs`, the
+  static check's walk without placed waits, back edges included) is judged
+  as executed: the states between the producer's latest issue in the wave's
+  window and the reader, counted by the hardware's costs. A read inside a
+  measured bound is a fatal `hazard_hw` finding; `fatal="assume"` gives the
+  read the value from before the write (the hardware's behaviour),
+  `fatal="continue"` POISON, and the register holds the written value
+  again after the reader. A matrix op whose late SrcC read is overwritten
+  too soon is the same finding; continuing, its result is POISON
+  (`"continue"`) or as emulated (`"assume"`). `"all"` applies the unmeasured
+  bounds (the rules' own) as well; `"off"` none. Code the static check
+  cannot rebuild gets no model.
+
+gfx942 (MI300X, 304 CUs), measured: each probe a writer, exactly N wait
+states (N `s_nop 0`), the reader, 256 iterations over 311 296 work-items at
+1 and at 4 waves per SIMD (about 160 M reads per point); the bound is the
+smallest N from which no read was stale.
+
+| Rule | Rule's states | gfx942 hardware bound |
+|---|---|---|
+| `matrix_valu` (XDL result read by a VALU op) | p + 3 | by result register: 2-pass 4, 4, 5, 5; 4-pass 5, 5, 7, 7; 8-pass 4 + r / 2 (results land in register pairs). Measured on 4x4x4 f16; 16x16x16 f16 / bf16, 16x16x32 fp8 / i8, 16x16x8 xf32; 32x32x8 f16, 32x32x16 fp8 / i8, 32x32x4 xf32 |
+| `matrix_valu` (f32-input SMFMA) | 4 / 10 / 18 | the last register pair 4 / 10 / 17 (4x4x1, 16x16x4, 32x32x2), the others 0 |
+| `matrix_valu` (DGEMM) | 6 / 11 | 4x4x4 6; 16x16x4 by f64 result 0, 10, 0, 11 |
+| `srcc_war` (XDL late SrcC read, then a VALU overwrite) | p - 1 | 4-pass 0; 8-pass first register 0, last 5 (the registers between take 5) |
+| `valu_sgpr_read`, SGPR / VCC as a constant (`v_cndmask`, `v_addc`, an SGPR source) | 2 | 0 |
+| `valu_sgpr_read`, `v_readlane` / `v_writelane` lane select | 4 | 4 |
+| `valu_sgpr_mem` (VALU SGPR write, VMEM read) | 5 | 4 (measured on soffset; descriptor and saddr taken the same) |
+| `valu_vgpr_readlane` | 1 | 1 |
+| `valu_dpp` | 2 | 0 |
+| `m0_read`, an LDS DMA's M0 | 1 | 0 |
+
+Costs: `v_pk_{fma,mul,add}_f32` cover 6 wait states each (one covers the 5 of
+a 4-pass result's first register, not the 7 of its last; two cover 11);
+`v_fma_f32` and `v_mov_b32` fillers count as `s_nop 0` (an `v_fma_f32`
+covers slightly more: 6 cover 7, so the model may call a read stale that
+the hardware just makes). Every other rule (and `matrix_valu` for other
+pass counts, sparse forms, WAW; `v_div_fmas`'s VCC; matrix readers; M0
+read by anything but an LDS DMA; matrix results read by VMEM / DS) is
+unmeasured. gfx950: none measured. gfx1201: its model is a pass, not
+wait-state rules; nothing to bound.
+
+Validation: a family of fp8 MoE GEMM kernels whose outputs are wrong on the
+MI300X because of such reads (a VALU reading an MFMA result 2 instructions
+later): with the model the emulator gives wrong outputs for all 36 kernels,
+the relative error equal to the hardware's in 7 and somewhat larger in most
+others (non-`s_nop` fillers; the hardware's own run-to-run variation, up to
+9 distinct outputs over 1000 runs). 144 other kernels with about 17 000
+rule findings between them give no `hazard_hw`.
+
 ## Two models
 
 thin's code generation places waits by the **conservative** models

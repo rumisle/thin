@@ -203,3 +203,68 @@ def test_code_the_static_check_passes_records_no_windows():
     run = co.kernel("k").launch(block=32, args=[np.zeros(64, np.uint32)])
     assert run.reports["hazards_checked"] == 0
     assert not [f for f in run.findings if f.kind == "hazard"]
+
+
+def _mfma_read(gap: int) -> bytes:
+    """gfx942: a 4-pass MFMA (D = 16.0 from 1.0 inputs over 7s), its last D
+    register read `gap` + 1 wait states later into out[lane], and again
+    after enough into out[64 + lane]."""
+    from tests.test_emu_codeobject import CDNA
+
+    body = (
+        "\ts_load_dwordx2 s[4:5], s[0:1], 0x0\n\ts_waitcnt lgkmcnt(0)\n"
+        "\tv_lshlrev_b32_e32 v1, 2, v0\n"
+        "\tv_mov_b32_e32 v2, 0x3c003c00\n\tv_mov_b32_e32 v3, 0x3c003c00\n"
+        + "".join(f"\tv_mov_b32_e32 v{r}, 7\n" for r in range(10, 14))
+        + "\ts_nop 1\n\tv_mfma_f32_16x16x16_f16 v[10:13], v[2:3], v[2:3], 0\n"
+        f"\ts_nop {gap}\n\tv_mov_b32_e32 v20, v13\n\ts_nop 7\n\tv_mov_b32_e32 v21, v13\n"
+        "\tglobal_store_dword v1, v20, s[4:5]\n"
+        "\tglobal_store_dword v1, v21, s[4:5] offset:256\n\ts_endpgm"
+    )
+    return build("k", body, target="gfx942", **CDNA)
+
+
+def test_a_read_inside_the_measured_hardware_bound_gets_the_old_value():
+    """gfx942 measured: the 4-pass MFMA's last result register needs 7 wait
+    states before a VALU read; with 2 the read is a fatal hazard_hw finding;
+    continuing it reads the value from before the write (assume) or POISON
+    (continue), and the register holds the result again after it."""
+    k = CodeObject.read(_mfma_read(1)).kernel("k")
+    (s,) = k.hazards()
+    assert s.kind == "hazard" and s.detail.hw == "inside"
+    assert "hardware needs 7" in s.message
+    with pytest.raises(EmuError, match="hardware needs 7") as e:
+        k.launch(block=64, args=[np.zeros(128, np.uint32)])
+    assert e.value.finding.kind == "hazard_hw"
+    for mode, stale in (("assume", 7), ("continue", 0x7FC17FC1)):
+        out = np.zeros(128, np.uint32)
+        run = k.launch(block=64, args=[out], checks={"fatal": mode})
+        assert [f.kind for f in run.continued] == ["hazard_hw"]
+        assert (out[:64] == stale).all() and (out[64:] == 0x41800000).all(), mode
+    out = np.zeros(128, np.uint32)
+    k.launch(block=64, args=[out], checks={"hazards_hw": "off"})
+    assert (out == 0x41800000).all()
+
+
+def test_a_read_the_hardware_bound_covers_is_only_the_rules_warning():
+    """6 wait states fall short of both the rule's 7 and the hardware's 7
+    (inside); 7 meet both (no finding). A static finding whose every measured
+    bound is met (an SGPR / VCC constant read: the hardware needs 0) says
+    `outside`, and the run is clean."""
+    k = CodeObject.read(_mfma_read(5)).kernel("k")
+    assert [f.detail.hw for f in k.hazards()] == ["inside"]
+    assert CodeObject.read(_mfma_read(6)).kernel("k").hazards() == []
+    from tests.test_emu_codeobject import CDNA
+
+    body = (
+        "\ts_load_dwordx2 s[4:5], s[0:1], 0x0\n\ts_waitcnt lgkmcnt(0)\n"
+        "\tv_lshlrev_b32_e32 v1, 2, v0\n\tv_mov_b32_e32 v21, 1\n"
+        "\tv_cmp_eq_u32_e32 vcc, 0, v0\n\tv_cndmask_b32_e32 v20, 0, v21, vcc\n"
+        "\tglobal_store_dword v1, v20, s[4:5]\n\ts_endpgm"
+    )
+    k = CodeObject.read(build("k", body, target="gfx942", **CDNA)).kernel("k")
+    (s,) = k.hazards()
+    assert s.detail.hw == "outside" and "outside the hardware's measured bound" in s.message
+    out = np.zeros(64, np.uint32)
+    run = k.launch(block=64, args=[out])
+    assert not run.continued and out[0] == 1 and (out[1:] == 0).all()

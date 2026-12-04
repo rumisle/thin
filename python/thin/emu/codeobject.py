@@ -151,6 +151,7 @@ class Run:
 _CHECKS = {
     "vopd": ("refuse", "run"),
     "hazards": ("auto", "dynamic", "off"),
+    "hazards_hw": ("measured", "all", "off"),
     "same_address": ("off", "report"),
     "global_races": ("off", "base", "hb"),
     "plain_accesses": ("ambiguous", "data"),
@@ -330,6 +331,13 @@ class LaunchSpec:
         static check could not rebuild the code (slower: a fixed cost per
         distinct window); ``"off"`` checks nothing.
         ``Run.reports["hazards_checked"]`` counts the instructions checked.
+        ``{"hazards_hw": "measured"}`` (default) models reads inside the
+        hardware's measured hazard bounds (docs/dev/hazard-rules.md, "Hardware
+        bounds"): such a read is a fatal ``hazard_hw`` finding; continuing, it
+        reads POISON (``"continue"``) or the value from before the write
+        (``"assume"``, the hardware's behaviour). ``"all"`` takes the unmeasured
+        bounds (the rules' own) as the hardware's too; ``"off"`` none. Needs the
+        hazard check on.
 
         Lanes of one store writing the same bytes: each byte takes the highest
         active lane's value (measured on gfx1201; provisional on gfx942 and
@@ -339,7 +347,7 @@ class LaunchSpec:
 
         ``{"fatal": "continue"}`` goes past the kernel's fatal findings whose
         effect is undefined state (``missing_wait``, ``out_of_bounds``,
-        ``uninitialized_read``, ``lds_race``, ``global_race``) instead of stopping
+        ``uninitialized_read``, ``lds_race``, ``global_race``, ``hazard_hw``) instead of stopping
         at the first, so that one finding does not hide later ones. Each is
         recorded once per (kind, instruction) in ``Run.continued`` (executions
         in ``reports["continued_counts"]``, at most 1000 distinct) and the run is
@@ -436,10 +444,14 @@ class LaunchSpec:
                 watch = []
             if watch != []:
                 window = _native.emu_hazard_window(self.co.target)
+        hw = 0
+        if window and checks["hazards_hw"] != "off" and self._n.hw_prepare(self.co.image):
+            hw = 1 if checks["hazards_hw"] == "measured" else 2
         options = _options(
             vopd_run=checks["vopd"] == "run",
             hazard_window=window,
             hazard_watch=watch,
+            hazard_hw=hw,
             same_address_report=checks["same_address"] == "report",
             keep_going=checks["fatal"] != "stop",
             keep_going_poison=checks["fatal"] == "continue",

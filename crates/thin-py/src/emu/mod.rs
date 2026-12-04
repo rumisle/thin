@@ -2,6 +2,7 @@
 //! numbers, memory, machines and clusters. The GEMM checker's binding is
 //! `emu_tags`.
 
+mod hw;
 mod launch;
 mod memory;
 mod numbers;
@@ -71,6 +72,7 @@ pub(crate) fn finding_object<'py>(
     dd.set_item("offset", f.detail.offset)?;
     dd.set_item("bytes", f.detail.bytes)?;
     dd.set_item("other", &f.detail.other)?;
+    dd.set_item("hw", &f.detail.hw)?;
     d.set_item("detail", dd)?;
     d.set_item("message", &f.message)?;
     py.import("thin.emu")?

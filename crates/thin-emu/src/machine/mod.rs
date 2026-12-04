@@ -17,6 +17,7 @@ pub mod facts;
 pub mod flight;
 pub mod fmode;
 pub mod grace;
+pub mod hwhazard;
 pub mod launch;
 pub mod lds;
 pub mod memops;

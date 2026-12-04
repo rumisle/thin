@@ -221,6 +221,7 @@ pub(super) struct HostOptions {
     vopd_run: bool,
     hazard_window: usize,
     pub(super) hazard_watch: Option<Vec<u64>>,
+    pub(super) hazard_hw: u8,
     same_address_report: bool,
     keep_going: bool,
     keep_going_poison: bool,
@@ -268,7 +269,6 @@ pub(super) fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
         lds_strict_ww: o.lds_strict_ww,
         vopd_run: o.vopd_run,
         hazard_window: o.hazard_window,
-        hazard_watch: None,
         same_address_report: o.same_address_report,
         keep_going: o.keep_going,
         keep_going_poison: o.keep_going_poison,
@@ -280,6 +280,7 @@ pub(super) fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
         only: o.only,
         field_constants: o.field_constants,
         field_precision: o.field_precision,
+        ..Options::default()
     })
 }
 

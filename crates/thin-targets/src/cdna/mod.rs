@@ -4,6 +4,7 @@ pub(crate) mod code_object;
 pub(crate) mod decoder;
 pub(crate) mod encoder;
 pub(crate) mod hazards;
+pub(crate) mod hw_bounds;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;

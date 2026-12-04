@@ -56,6 +56,10 @@ pub enum Kind {
     Encoding,
     /// A hazard the program leaves to the hardware.
     Hazard,
+    /// A register read inside the hardware's measured hazard bound, as
+    /// executed: on the hardware it gets the value from before the write
+    /// (or a matrix op's late SrcC read gets the later write's value).
+    HazardHw,
     /// An access past a buffer, unmapped, to a read-only segment, or past
     /// LDS or a private segment.
     OutOfBounds,
@@ -93,11 +97,12 @@ pub enum Kind {
 
 impl Kind {
     /// Every kind, in order.
-    pub const ALL: [Kind; 18] = [
+    pub const ALL: [Kind; 19] = [
         Kind::Unsupported,
         Kind::Launch,
         Kind::Encoding,
         Kind::Hazard,
+        Kind::HazardHw,
         Kind::OutOfBounds,
         Kind::LdsRace,
         Kind::GlobalRace,
@@ -121,6 +126,7 @@ impl Kind {
             Kind::Launch => "launch",
             Kind::Encoding => "encoding",
             Kind::Hazard => "hazard",
+            Kind::HazardHw => "hazard_hw",
             Kind::OutOfBounds => "out_of_bounds",
             Kind::LdsRace => "lds_race",
             Kind::GlobalRace => "global_race",
@@ -185,6 +191,11 @@ pub struct Detail {
     pub bytes: Option<u64>,
     /// For a race, the other party (its wave and instruction).
     pub other: Option<String>,
+    /// For a hazard, where the states before it stand against the
+    /// hardware's bound: `inside` (a measured bound not met: the read is
+    /// stale on the hardware), `outside` (every measured bound met) or
+    /// `unmeasured`.
+    pub hw: Option<String>,
 }
 
 /// A structured finding: an error's or a non-fatal report's.

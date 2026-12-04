@@ -69,6 +69,18 @@ pub fn hazards_foreign(
     }
 }
 
+/// The hardware bounds of the target's wait-state rules (what its hardware
+/// needs, where measured; else each rule's own states, unmeasured): the
+/// emulator's model of a read inside a hazard window and the static check's
+/// "inside the hardware bound" column. Measured: gfx942.
+pub fn hw_bounds(name: &str) -> Result<&'static dyn thin_passes::hazards::HwBounds, Error> {
+    match name {
+        gfx942::NAME => Ok(&cdna::hw_bounds::Gfx942),
+        gfx1201::NAME | gfx950::NAME => Ok(&thin_passes::hazards::Unmeasured),
+        _ => get(name).map(|_| unreachable!("every registered target has hardware bounds")),
+    }
+}
+
 /// The known target names, in the registry's order. The first is
 /// the default.
 pub fn names() -> &'static [&'static str] {

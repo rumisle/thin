@@ -95,6 +95,9 @@ pub struct Machine {
     pub hazard_window: usize,
     /// The instructions whose windows are kept, by index (none: every one).
     pub hazard_watch: Option<Vec<bool>>,
+    /// Reads inside the hardware's hazard bound (none: not modelled); needs
+    /// `hazard_window` (the waves' windows of recent instructions).
+    pub hazard_hw: Option<super::hwhazard::Shared>,
     /// Report same-address lanes of one store writing different values.
     pub same_address_report: bool,
     /// Continue past fatal findings of the kernel's ([`recoverable`]): each
@@ -243,6 +246,7 @@ impl Machine {
             vopd_run: false,
             hazard_window: 0,
             hazard_watch: None,
+            hazard_hw: None,
             same_address_report: false,
             keep_going: false,
             buffer_range_report: false,
@@ -535,7 +539,7 @@ impl Machine {
     /// Records a fatal finding a continuing launch went past: once per
     /// (kind, instruction), the repeats counted; at most
     /// [`CONTINUED_MAX`] distinct ones are kept.
-    fn continued(&mut self, err: EmuError) {
+    pub(crate) fn continued(&mut self, err: EmuError) {
         let Some(f) = err.finding() else { return };
         let key = (f.kind, f.site.as_ref().map_or(usize::MAX, |s| s.index));
         let r = &mut self.reports;
@@ -600,7 +604,7 @@ impl Machine {
     }
 
     /// The site of the instruction at `pc` in wave `w`.
-    fn site(&self, w: &Wave, pc: usize) -> Option<crate::Site> {
+    pub(crate) fn site(&self, w: &Wave, pc: usize) -> Option<crate::Site> {
         let ins = self.program.ins.get(pc)?;
         let offset = (self.program.pc_layout.as_ref())
             .and_then(|l| l.ranges.get(pc))
@@ -812,6 +816,11 @@ impl Machine {
             })
         };
         let position = super::position::of(w.passed, w.signaled);
+        let hw_fix = if self.hazard_hw.is_some() {
+            Some(self.hw_before(w, pc)?)
+        } else {
+            None
+        };
         let taken = if self.field.is_none() {
             // (the shadow off: the instruction alone)
             let (mut e, program) = self.exec(mem, tables, lds, wg, pc, position);
@@ -821,6 +830,9 @@ impl Machine {
         } else {
             self.step_field(w, mem, tables, lds, wg, pc, position)
         };
+        if let Some(fix) = hw_fix {
+            self.hw_after(w, pc, fix);
+        }
         let taken = taken?;
         for (f, a, n, _) in overwritten {
             w.poison(&f.to_string(), a, n);
@@ -1266,7 +1278,7 @@ pub fn recoverable(err: &EmuError) -> bool {
 
 /// The registers an instruction writes through its first operand, if it
 /// writes any there: not a store, a non-returning atomic, a branch, a wait.
-fn dest_of(facts: &Facts, ins: &Ins) -> Option<(String, u32, u32)> {
+pub(crate) fn dest_of(facts: &Facts, ins: &Ins) -> Option<(String, u32, u32)> {
     let c = ins.canon.as_str();
     let no_dest = matches!(ins.kind.as_str(), "branch" | "wait" | "nop")
         || c.contains(".store")

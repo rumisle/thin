@@ -28,6 +28,7 @@ fn valu() -> Side {
 /// RAW from a VALU to a VALU, `states` wait states.
 fn raw(states: u32) -> Rules {
     Rules(vec![Rule {
+        name: "raw",
         prev: valu(),
         cur: valu(),
         dep: Dep::Raw,

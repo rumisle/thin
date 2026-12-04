@@ -111,6 +111,9 @@ impl States {
 /// A wait-state rule: `cur` must come at least its states after `prev`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rule {
+    /// Its name in the target's table (`matrix_valu`): what a hardware
+    /// bound table ([`super::HwBounds`]) and a finding name it by.
+    pub name: &'static str,
     /// The earlier instruction.
     pub prev: Side,
     /// The later instruction.
@@ -119,6 +122,25 @@ pub struct Rule {
     pub dep: Dep,
     /// The states.
     pub states: States,
+}
+
+/// A rule match between two instructions of a stream within the rule's
+/// reach ([`Engine::pairs`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pair {
+    /// The earlier instruction's index.
+    pub prev: usize,
+    /// The later instruction's index.
+    pub cur: usize,
+    /// The rule's index in the engine's rules.
+    pub rule: usize,
+    /// The wait states the rule asks.
+    pub states: u32,
+    /// The fewest states between the two over the paths seen, as the rules
+    /// count them.
+    pub dist: u32,
+    /// The same counted by the hardware's costs.
+    pub hw_dist: u32,
 }
 
 /// A register operand's physical extent: (file, first, count).
@@ -261,6 +283,57 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// The rules matching (prev, cur) that ask wait states: (rule index,
+    /// states).
+    pub fn matching(&self, prev: &Instr, cur: &Instr) -> Vec<(usize, u32)> {
+        (self.rules.iter().enumerate())
+            .filter(|(_, r)| self.admits(&r.prev, prev, true) && self.admits(&r.cur, cur, true))
+            .filter(|(_, r)| self.depends(r.dep, prev, cur))
+            .map(|(k, r)| (k, self.pair_states(&r.states, prev, cur)))
+            .filter(|&(_, n)| n > 0)
+            .collect()
+    }
+
+    /// The rules.
+    pub fn rules(&self) -> &[Rule] {
+        self.rules
+    }
+
+    /// The snapshot.
+    pub fn snapshot(&self) -> &Snapshot {
+        self.s
+    }
+
+    /// The extents of an instruction's register defs (named physical
+    /// registers as file `'p'`).
+    pub fn def_extents(&self, i: &Instr) -> Vec<(char, u32, u32)> {
+        self.defs(i)
+    }
+
+    /// The extents of an instruction's register uses (named physical
+    /// registers as file `'p'`).
+    pub fn use_extents(&self, i: &Instr) -> Vec<(char, u32, u32)> {
+        i.uses()
+            .map(|r| extent(self.s, r))
+            .chain(Self::phys_extents(i.reads()))
+            .collect()
+    }
+
+    /// The extent of an instruction's accumulator read (`SrcC`), if any.
+    pub fn src_c_extent(&self, i: &Instr) -> Option<(char, u32, u32)> {
+        self.src_c(i).map(|r| extent(self.s, r))
+    }
+
+    /// Every rule match within its reach on some path of the stream, as
+    /// written (no wait states placed): one [`Pair`] per (prev, cur, rule)
+    /// with the fewest states between over the paths seen. `hw_cost` gives
+    /// an instruction's wait states on the hardware where they differ from
+    /// the rules' count (one per instruction, `s_nop N` N + 1); the pair's
+    /// `hw_dist` counts by it.
+    pub fn pairs(&self, hw_cost: &dyn Fn(&Instr) -> Option<u32>) -> Vec<Pair> {
+        Placer::new(self).with_cost(hw_cost).pairs()
+    }
+
     /// The most wait states any rule asks between prev and cur.
     pub fn wait_states(&self, prev: &Instr, cur: &Instr) -> u32 {
         (self.rules.iter())
@@ -327,12 +400,17 @@ enum Entry {
     Nop(u32),
 }
 
+/// An instruction's wait states on the hardware where they differ.
+type HwCost<'e> = &'e dyn Fn(&Instr) -> Option<u32>;
+
 /// Walk the dependence rules over the instruction stream.
 struct Placer<'e, 'a> {
     e: &'e Engine<'a>,
     entries: Vec<Entry>,
     labels: HashMap<String, usize>,
     forward: HashMap<String, Vec<usize>>,
+    /// The hardware's cost of an instruction where it differs (pairs only).
+    cost: Option<HwCost<'e>>,
 }
 
 impl<'e, 'a> Placer<'e, 'a> {
@@ -342,6 +420,26 @@ impl<'e, 'a> Placer<'e, 'a> {
             entries: Vec::new(),
             labels: HashMap::new(),
             forward: HashMap::new(),
+            cost: None,
+        }
+    }
+
+    fn with_cost(mut self, cost: HwCost<'e>) -> Self {
+        self.cost = Some(cost);
+        self
+    }
+
+    /// The wait states an entry gives on the hardware.
+    fn hw_states(&self, entry: usize) -> u32 {
+        match (self.entries[entry], self.cost) {
+            (Entry::Instr(k), Some(c)) => {
+                let i = self.instr(k);
+                match i.form().kind {
+                    Kind::Label | Kind::Comment => 0,
+                    _ => c(i).unwrap_or_else(|| self.states(entry)),
+                }
+            }
+            _ => self.states(entry),
         }
     }
 
@@ -391,7 +489,16 @@ impl<'e, 'a> Placer<'e, 'a> {
 
     /// The predecessors of a position within `reach` states: (entry, states
     /// between), scanning back from entry k.
-    fn preds(&self, mut k: isize, mut s: u32, reach: u32, out: &mut Vec<(usize, u32)>) {
+    fn preds(&self, k: isize, s: u32, reach: u32, out: &mut Vec<(usize, u32)>) {
+        let mut both = Vec::new();
+        self.preds2(k, (s, s), reach, &mut both);
+        out.extend(both.into_iter().map(|(e, s, _)| (e, s)));
+    }
+
+    /// [`Self::preds`] with the states between counted both ways: (entry,
+    /// rules' count, hardware's count).
+    fn preds2(&self, mut k: isize, st: (u32, u32), reach: u32, out: &mut Vec<(usize, u32, u32)>) {
+        let (mut s, mut h) = st;
         while k >= 0 && s < reach {
             let at = k as usize;
             if self.kind(at) == Some(Kind::Label) {
@@ -410,7 +517,7 @@ impl<'e, 'a> Placer<'e, 'a> {
                         .flatten()
                         .filter(|&&br| br < e)
                     {
-                        self.preds(br as isize, s, reach, out);
+                        self.preds2(br as isize, (s, h), reach, out);
                     }
                 }
                 let uncond = j >= 0
@@ -421,8 +528,9 @@ impl<'e, 'a> Placer<'e, 'a> {
                 k = j;
                 continue;
             }
-            out.push((at, s));
+            out.push((at, s, h));
             s += self.states(at);
+            h += self.hw_states(at);
             k -= 1;
         }
     }
@@ -484,6 +592,136 @@ impl<'e, 'a> Placer<'e, 'a> {
             }
         }
         need
+    }
+
+    /// Every rule match within reach, the stream as written ([`Engine::pairs`]).
+    fn pairs(mut self) -> Vec<Pair> {
+        let n = self.e.s.instrs().len();
+        let window = self.e.window();
+        let mut best: HashMap<(usize, usize, usize), Pair> = HashMap::new();
+        let mut note = |p: Pair| {
+            let e = best.entry((p.prev, p.cur, p.rule)).or_insert(p);
+            e.dist = e.dist.min(p.dist);
+            e.hw_dist = e.hw_dist.min(p.hw_dist);
+        };
+        for k in 0..n {
+            let i = self.instr(k).clone();
+            match i.form().kind {
+                Kind::Label => {
+                    let name = (i.field_named("name"))
+                        .map(FieldValue::py_str)
+                        .unwrap_or_default();
+                    self.labels.insert(name, self.entries.len());
+                    self.entries.push(Entry::Instr(k));
+                    continue;
+                }
+                Kind::Comment => {
+                    self.entries.push(Entry::Instr(k));
+                    continue;
+                }
+                _ => {}
+            }
+            let reach = self.e.reach(i.form().kind);
+            if reach > 0 {
+                let mut preds = Vec::new();
+                self.preds2(self.entries.len() as isize - 1, (0, 0), reach, &mut preds);
+                for (q, s, h) in preds {
+                    let Entry::Instr(qk) = self.entries[q] else {
+                        continue;
+                    };
+                    for (rule, states) in self.e.matching(self.instr(qk), &i) {
+                        if states > s {
+                            note(Pair {
+                                prev: qk,
+                                cur: k,
+                                rule,
+                                states,
+                                dist: s,
+                                hw_dist: h,
+                            });
+                        }
+                    }
+                }
+            }
+            // A back edge: the matches from the branch's predecessors (and
+            // the branch) into the code after its target label.
+            let branch = i.form().flags.has(Flags::BRANCH);
+            let target = i.block().map(str::to_owned);
+            if branch && window > 0 {
+                self.entries.push(Entry::Instr(k));
+                if let Some(&a) = target.as_ref().and_then(|t| self.labels.get(t)) {
+                    for p in self.back_edge_pairs(a) {
+                        note(p);
+                    }
+                }
+                self.entries.pop();
+            }
+            if let (true, Some(t)) = (branch, target) {
+                if !self.labels.contains_key(&t) {
+                    self.forward.entry(t).or_default().push(self.entries.len());
+                }
+            }
+            self.entries.push(Entry::Instr(k));
+        }
+        let mut out: Vec<Pair> = best.into_values().collect();
+        out.sort_by_key(|p| (p.cur, p.prev, p.rule));
+        out
+    }
+
+    /// The matches across a back edge to entry `a` from the instructions
+    /// before the branch (the branch the list's last entry), the branch's
+    /// own state counted.
+    fn back_edge_pairs(&self, a: usize) -> Vec<Pair> {
+        let window = self.e.window();
+        let mut tail = Vec::new();
+        self.preds2(self.entries.len() as isize - 2, (1, 1), window, &mut tail);
+        if let Entry::Instr(_) = self.entries[self.entries.len() - 1] {
+            tail.push((self.entries.len() - 1, 0, 0));
+        }
+        let mut out = Vec::new();
+        let mut best = vec![window; self.entries.len()];
+        let mut work = vec![(a + 1, 0u32, 0u32)];
+        while let Some((mut entry, mut s, mut h)) = work.pop() {
+            while entry < self.entries.len() - 1 && s < window && best[entry] > s {
+                best[entry] = s;
+                if let Entry::Instr(ck) = self.entries[entry] {
+                    let c = self.instr(ck);
+                    for &(q, sq, hq) in &tail {
+                        if let Entry::Instr(qk) = self.entries[q] {
+                            for (rule, states) in self.e.matching(self.instr(qk), c) {
+                                if states > sq + s {
+                                    out.push(Pair {
+                                        prev: qk,
+                                        cur: ck,
+                                        rule,
+                                        states,
+                                        dist: sq + s,
+                                        hw_dist: hq + h,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    let flags = c.form().flags;
+                    if flags.has(Flags::ENDPGM) {
+                        break;
+                    }
+                    if flags.has(Flags::BRANCH) {
+                        let t = c.block().and_then(|l| self.labels.get(l)).copied();
+                        if let Some(t) = t.filter(|&t| t > entry) {
+                            work.push((t + 1, s + self.states(entry), h + self.hw_states(entry)));
+                        }
+                        if flags.has(Flags::UNCOND) {
+                            break;
+                        }
+                    }
+                }
+                s += self.states(entry);
+                h += self.hw_states(entry);
+                entry += 1;
+            }
+        }
+        out
     }
 
     fn run(mut self) -> Vec<u32> {

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use thin_ir::{Attr, Diag, DiagClass, FieldId, FieldValue, Imm, Instr, Operand, Part, Snapshot};
 use thin_target::{Target, WaitCounts};
 
-pub use rules::{Dep, DynamicStates, Engine, Rule, Side, States, Test};
+pub use rules::{Dep, DynamicStates, Engine, Pair, Rule, Side, States, Test};
 
 use crate::need::{delay_text, Need, Valu};
 
@@ -33,6 +33,179 @@ pub trait HazardModel: Sync {
         let _ = s;
         None
     }
+}
+
+/// A hardware bound of a rule match, for one register dword.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bound {
+    /// Measured on the target: a read with fewer wait states before it
+    /// gets the value from before the write (or, for a late read, the
+    /// later write's value).
+    Measured(u32),
+    /// Not measured: the rule's own states (LLVM's reading), as a bound
+    /// the hardware may or may not need.
+    Unmeasured(u32),
+}
+
+impl Bound {
+    /// Its wait states.
+    pub fn states(self) -> u32 {
+        match self {
+            Bound::Measured(n) | Bound::Unmeasured(n) => n,
+        }
+    }
+}
+
+/// What a rule match does to data when the hardware's bound is not met.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    /// The later instruction reads registers the earlier one writes: it
+    /// reads their value from before that write.
+    Read,
+    /// The earlier instruction reads registers late (a matrix op's SrcC)
+    /// that the later one overwrites: the earlier one reads the new value.
+    LateRead,
+    /// No register dataflow modelled (a WAW, a mode or pipeline hazard).
+    None,
+}
+
+/// A target's hardware bounds for its wait-state rules: what its hardware
+/// needs, measured, where that is known ([`Bound::Measured`]); else the
+/// rule's own states, marked unmeasured.
+pub trait HwBounds: Sync {
+    /// The wait states instruction `i` gives on the hardware where that
+    /// differs from the rules' count (one per instruction; `s_nop N`
+    /// N + 1).
+    fn cost(&self, s: &Snapshot, i: &Instr) -> Option<u32> {
+        let _ = (s, i);
+        None
+    }
+
+    /// The bound of rule `rule` (asking `states`) between `prev` and `cur`
+    /// for dword `d` of the register range `range` (the earlier
+    /// instruction's def for a [`Effect::Read`], its SrcC for a
+    /// [`Effect::LateRead`]; none for [`Effect::None`]).
+    fn bound(
+        &self,
+        s: &Snapshot,
+        rule: &Rule,
+        prev: &Instr,
+        cur: &Instr,
+        range: Option<((char, u32, u32), u32)>,
+        states: u32,
+    ) -> Bound {
+        let _ = (s, rule, prev, cur, range);
+        Bound::Unmeasured(states)
+    }
+}
+
+/// The bounds of a target with none measured.
+pub struct Unmeasured;
+
+impl HwBounds for Unmeasured {}
+
+/// A rule match judged against the hardware's bounds ([`hw_pairs`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HwPair {
+    /// The match.
+    pub pair: Pair,
+    /// Its rule's name.
+    pub rule: &'static str,
+    /// What missing states do.
+    pub effect: Effect,
+    /// The register dwords concerned ((file, physical index): `v`, `a`,
+    /// `s`, or `p` for a named register) with each one's bound; a match
+    /// without register dataflow has one entry, file `-`.
+    pub dwords: Vec<((char, u32), Bound)>,
+}
+
+impl HwPair {
+    /// Whether the states between on the path with the fewest leave some
+    /// dword inside its bound: Some(true) a measured one, Some(false) every
+    /// measured one met (or none concerned, the match's bound measured),
+    /// None when only unmeasured bounds decide.
+    pub fn inside(&self) -> Option<bool> {
+        let measured = |b: &Bound| matches!(b, Bound::Measured(_));
+        if (self.dwords.iter()).any(|(_, b)| measured(b) && self.pair.hw_dist < b.states()) {
+            return Some(true);
+        }
+        if !self.dwords.is_empty() && self.dwords.iter().all(|(_, b)| measured(b)) {
+            return Some(false);
+        }
+        None
+    }
+
+    /// The largest bound among its dwords.
+    pub fn most(&self) -> Option<Bound> {
+        (self.dwords.iter().map(|d| d.1)).max_by_key(|b| b.states())
+    }
+}
+
+/// Every rule match of the stream within the rule's reach on some path
+/// ([`Engine::pairs`]), with the registers it concerns and the hardware's
+/// bound for each.
+pub fn hw_pairs(s: &Snapshot, model: &dyn HazardModel, bounds: &dyn HwBounds) -> Vec<HwPair> {
+    let e = Engine::new(s, model.rules());
+    let cost = |i: &Instr| bounds.cost(s, i);
+    let rules = model.rules();
+    let ins = s.instrs();
+    let hit =
+        |a: (char, u32, u32), b: (char, u32, u32)| a.0 == b.0 && a.1 < b.1 + b.2 && b.1 < a.1 + a.2;
+    (e.pairs(&cost).into_iter())
+        .map(|p| {
+            let rule = &rules[p.rule];
+            let (prev, cur) = (&ins[p.prev], &ins[p.cur]);
+            // The ranges whose dwords the match concerns: (range, dword).
+            let (effect, ranges) = match rule.dep {
+                Dep::WritesSrcC => {
+                    let defs = e.def_extents(cur);
+                    let c = e.src_c_extent(prev);
+                    (
+                        Effect::LateRead,
+                        c.map(|c| (c, defs)).into_iter().collect::<Vec<_>>(),
+                    )
+                }
+                Dep::Waw | Dep::WritesWideData => (Effect::None, Vec::new()),
+                _ => {
+                    let uses = e.use_extents(cur);
+                    let defs = e.def_extents(prev);
+                    let r: Vec<_> = defs.into_iter().map(|d| (d, uses.clone())).collect();
+                    (Effect::Read, r)
+                }
+            };
+            let mut dwords = Vec::new();
+            for (range, others) in &ranges {
+                for d in 0..range.2 {
+                    let one = (range.0, range.1 + d, 1);
+                    if others.iter().any(|&o| hit(one, o)) {
+                        let b = bounds.bound(s, rule, prev, cur, Some((*range, d)), p.states);
+                        dwords.push(((range.0, range.1 + d), b));
+                    }
+                }
+            }
+            let effect = if dwords.is_empty() {
+                Effect::None
+            } else {
+                effect
+            };
+            if dwords.is_empty() {
+                // a match without register dataflow: one bound for it
+                let b = bounds.bound(s, rule, prev, cur, None, p.states);
+                return HwPair {
+                    pair: p,
+                    rule: rule.name,
+                    effect,
+                    dwords: vec![(('-', 0), b)],
+                };
+            }
+            HwPair {
+                pair: p,
+                rule: rule.name,
+                effect,
+                dwords,
+            }
+        })
+        .collect()
 }
 
 /// The number of wait fields of a target.

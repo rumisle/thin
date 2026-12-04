@@ -465,6 +465,7 @@ set `kind` and `detail`; the step loop fills `site` once.
 | `launch` | launch checks (7.1); preload block warning (non-fatal) | yes / no |
 | `encoding` | VOPD legality (9.2): reported at load | no at load; **yes when the illegal instruction executes** |
 | `hazard` | static hazard check (9.1); dynamic check, when on | no |
+| `hazard_hw` | a register read inside the hardware's measured hazard bound, as executed (hazard-rules.md, "Hardware bounds") | yes |
 | `out_of_bounds` | past a buffer, unmapped, read-only segment, LDS / scratch past size | yes |
 | `lds_race` | as today | yes |
 | `global_race` | 12: a definite race (no happens-before edge possible), or a race under HB | yes |

@@ -186,6 +186,9 @@ pub struct Wave {
     pub recent: std::collections::VecDeque<usize>,
     /// The rolling hash of `recent`.
     pub recent_hash: u64,
+    /// The dwords of its recent producers of reads inside the hardware's
+    /// hazard bound, before and after they ran (oldest first).
+    pub hw_kept: std::collections::VecDeque<super::hwhazard::Kept>,
     /// Its L2's index on its rank.
     pub xcd: usize,
     /// The previous loop-head hash and the progress then.
@@ -277,6 +280,7 @@ impl Wave {
             wgid: [0; 3],
             recent: std::collections::VecDeque::new(),
             recent_hash: 0,
+            hw_kept: std::collections::VecDeque::new(),
             xcd: 0,
             head: None,
             watch: BTreeMap::new(),

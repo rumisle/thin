@@ -89,6 +89,9 @@ class Detail:
     bytes: int | None = None
     other: str | None = None
     """For a race, the other party."""
+    hw: str | None = None
+    """For a hazard, the states before it against the hardware's bound:
+    ``inside`` (a measured bound not met), ``outside`` or ``unmeasured``."""
 
 
 @dataclass(frozen=True)
@@ -98,6 +101,8 @@ class Finding:
     Non-fatal findings are a launch's ``Run.findings``.
 
     ``kind`` is one of ``unsupported``, ``launch``, ``encoding``, ``hazard``,
+    ``hazard_hw`` (a register read inside the hardware's measured hazard
+    bound, as executed: docs/dev/hazard-rules.md, "Hardware bounds"),
     ``out_of_bounds``, ``lds_race``, ``global_race``, ``global_race_unverified``,
     ``missing_wait``, ``uninitialized_read``, ``deadlock``, ``limit``,
     ``same_address_store``, ``ipc_policy``, ``scope``, ``fault`` or

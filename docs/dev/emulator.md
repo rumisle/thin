@@ -408,7 +408,7 @@ load has retired.
 Each of these carries `.finding`, a `thin.emu.Finding`: `kind` (one of
 `unsupported`, `launch`, `out_of_bounds`, `lds_race`, `missing_wait`,
 `uninitialized_read`, `deadlock`, `limit`, `ipc_policy`, `scope`, `fault`,
-and, from the checks that report them, `encoding`, `hazard`, `global_race`,
+and, from the checks that report them, `encoding`, `hazard`, `hazard_hw`, `global_race`,
 `global_race_unverified`, `same_address_store`, `unverified_semantics`,
 `buffer_range_short`),
 `site` (the instruction's
