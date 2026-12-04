@@ -728,3 +728,28 @@ def test_v_cvt_pk_bf16_f32_clamp_limits_to_0_1():
     )
     got, _ = _run(text, [np.zeros(64, np.uint32)] * 2 + [np.zeros(128, np.uint32)])
     assert [hex(int(v)) for v in got[2][:2]] == ["0x3f80", "0x3e800000"]
+
+
+def test_sdwa_u16_add_sub_clamp_saturates_and_dot2c_f32_f16():
+    """SDWA v_sub_u16 / v_add_u16 with clamp saturate (CDNA 4 ISA 6.5): BYTE_0 of 0x05 minus
+    7 is 0 (not 0xfffe), 0xfff0 + 0x20 is 0xffff; v_dot2c_f32_f16 accumulates into its
+    destination: 1.0 + (1.0*2.0 + 0.5*4.0) = 5.0."""
+    text = (
+        "\ts_load_dwordx2 s[8:9], s[0:1], 0x10\n\tv_lshlrev_b32_e32 v20, 4, v0\n"
+        "\ts_waitcnt lgkmcnt(0)\n\tv_mov_b32 v2, 5\n\tv_mov_b32 v3, 7\n"
+        "\tv_sub_u16_sdwa v4, v2, v3 clamp dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:BYTE_0"
+        " src1_sel:DWORD\n"
+        "\tv_mov_b32 v2, 0xfff0\n\tv_mov_b32 v3, 0x20\n"
+        "\tv_add_u16_sdwa v5, v2, v3 clamp dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0"
+        " src1_sel:WORD_0\n"
+        "\tv_mov_b32 v2, 0x38003c00\n\tv_mov_b32 v3, 0x44004000\n\tv_mov_b32 v6, 1.0\n"
+        "\tv_dot2c_f32_f16_e32 v6, v2, v3\n\tv_mov_b32 v7, 0\n"
+        "\tglobal_store_dwordx4 v20, v[4:7], s[8:9]\n\ts_endpgm\n"
+    )
+    got, _ = _run(text, [np.zeros(64, np.uint32)] * 2 + [np.zeros(256, np.uint32)])
+    r = got[2][:3]
+    assert [hex(int(r[0])), hex(int(r[1])), float(r[2:3].view(np.float32)[0])] == [
+        "0x0",
+        "0xffff",
+        5.0,
+    ]

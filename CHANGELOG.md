@@ -5,6 +5,8 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator: `v_dot2c_f32_f16`; SDWA `v_add/sub_u16`, `v_add/sub_u32` with
+  clamp (saturating).
 - Emulator, false positives removed (each a read whose value cannot depend on
   the order): the scope model lets several L2s hold bytes they all stored with
   the same value (a read through any of them, or after any write-back, gets

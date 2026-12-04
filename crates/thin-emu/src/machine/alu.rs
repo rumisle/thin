@@ -1362,8 +1362,9 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
                 return Ok(false);
             }
         }
-        "v.fma.f32" | "v.fmac.f32" | "v.dot2.f32.bf16" | "v.dot2c.f32.bf16" | "v.dot2.f32.f16" => {
-            let is_dot2c = canon == "v.dot2c.f32.bf16";
+        "v.fma.f32" | "v.fmac.f32" | "v.dot2.f32.bf16" | "v.dot2c.f32.bf16" | "v.dot2.f32.f16"
+        | "v.dot2c.f32.f16" => {
+            let is_dot2c = canon.starts_with("v.dot2c.");
             let (x, y) = if is_dot2c {
                 (dot2c_src(wv, arg(1)?)?, dot2c_src(wv, arg(2)?)?)
             } else {
@@ -1395,7 +1396,7 @@ fn valu_inner(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, canon: &str) -> Result
                 (0, 0, false)
             };
             for l in 0..w {
-                let mut r = if canon == "v.dot2.f32.f16" {
+                let mut r = if canon == "v.dot2.f32.f16" || canon == "v.dot2c.f32.f16" {
                     dot2_f16(x.v[l] ^ xm, y.v[l] ^ ym, z.v[l])
                 } else if canon.contains("dot2") {
                     dot2_bf16(x.v[l] ^ xm, y.v[l] ^ ym, z.v[l])

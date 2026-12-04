@@ -1015,7 +1015,16 @@ fn sdwa_sext(ins: &Ins, src: usize) -> bool {
 fn sdwa(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, base: &str) -> Result<bool, EmuError> {
     let w = wv.w;
     let exec = wv.exec;
-    refuse_mods(ins, &["clamp", "omod"])?;
+    // CLAMP on an unsigned add / sub saturates ("for integer operations, it
+    // clamps the result to the largest and smallest representable value",
+    // CDNA 4 ISA 6.5); elsewhere not modelled.
+    const SATURATING: [&str; 4] = ["v.add.u16", "v.sub.u16", "v.add.u32", "v.sub.u32"];
+    let saturate = ins.field("clamp").is_some() && SATURATING.contains(&base);
+    if saturate {
+        refuse_mods(ins, &["omod"])?;
+    } else {
+        refuse_mods(ins, &["clamp", "omod"])?;
+    }
     let ops = &ins.operands;
     if matches!(base, "v.cvt.pk.f32.fp8" | "v.cvt.pk.f32.bf8") {
         // src0_sel WORD_1 (5) converts bytes 2-3, WORD_0 / DWORD bytes 0-1.
@@ -1103,6 +1112,8 @@ fn sdwa(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, base: &str) -> Result<bool, 
             "v.lshlrev.b32" => b << (a & 31),
             "v.lshrrev.b32" => b >> (a & 31),
             "v.ashrrev.i32" => ((b as i32) >> (a & 31)) as u32,
+            "v.add.u32" if saturate => a.saturating_add(b),
+            "v.sub.u32" if saturate => a.saturating_sub(b),
             "v.add.u32" => a.wrapping_add(b),
             "v.sub.u32" => a.wrapping_sub(b),
             "v.mul.u32.u24" => (a & 0xFF_FFFF).wrapping_mul(b & 0xFF_FFFF),
@@ -1126,6 +1137,8 @@ fn sdwa(e: &mut Exec<'_>, wv: &mut Wave, ins: &Ins, base: &str) -> Result<bool, 
             "v.min.u16" => (a & 0xFFFF).min(b & 0xFFFF),
             "v.max.i16" => (a as u16 as i16).max(b as u16 as i16) as u16 as u32,
             "v.min.i16" => (a as u16 as i16).min(b as u16 as i16) as u16 as u32,
+            "v.add.u16" if saturate => (a & 0xFFFF) + (b & 0xFFFF).min(0xFFFF - (a & 0xFFFF)),
+            "v.sub.u16" if saturate => (a & 0xFFFF).saturating_sub(b & 0xFFFF),
             "v.add.u16" => a.wrapping_add(b) & 0xFFFF,
             "v.sub.u16" => a.wrapping_sub(b) & 0xFFFF,
             "v.lshlrev.b16" => (b << (a & 15)) & 0xFFFF,

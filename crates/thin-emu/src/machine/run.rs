@@ -1406,6 +1406,13 @@ fn semantics_inner(
                 || ins.canon == "v.dot2.f32.f16"
                 || ins.canon.trim_end_matches(".e64") == "v.cvt.pk.bf16.f32"
                 || [
+                    "v.add.u16.sdwa",
+                    "v.sub.u16.sdwa",
+                    "v.add.u32.sdwa",
+                    "v.sub.u32.sdwa",
+                ]
+                .contains(&ins.canon.as_str())
+                || [
                     "v.add.u32",
                     "v.sub.u32",
                     "v.subrev.u32",
