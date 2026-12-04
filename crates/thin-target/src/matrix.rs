@@ -136,6 +136,14 @@ pub enum Summation {
         /// The bits kept below a group's largest exponent sum.
         fraction: i32,
     },
+    /// Groups of 128 / (input bits) consecutive k (8 for 16-bit inputs, 16
+    /// for 8-bit, 4 for xf32) in the aligned adder measured on gfx942: with `E` a
+    /// group's largest exponent-field sum `ea + eb` plus one, and `Ea` the
+    /// accumulator's exponent field minus one, the products truncated toward
+    /// zero at `2^(E - 25)` and summed, that sum floored at `2^(max(E, Ea) -
+    /// 30)`, the accumulator floored at `2^(max(E, Ea) - 25)`, the exact total
+    /// rounded to f32 (ties to even) after every group.
+    AlignedGroups,
     /// gfx1201's dot unit (thin_emu `machine::dot`): steps of four (16-bit
     /// inputs) or eight (8-bit) products, each step's exact products
     /// aligned in two groups by floor and rounded once into the

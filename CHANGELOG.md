@@ -5,6 +5,13 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator, gfx942 MFMA: the float XDL forms sum in the aligned adder measured on gfx942
+  (`Summation::AlignedGroups`: groups of 128 / input bits, products truncated toward zero, their
+  sum and the accumulator floored at fixed widths below the group's alignment exponent): the f16,
+  bf16 and xf32 forms bit for bit on every captured lane; an xf32 product past f32's range is an
+  infinity (both signs: the default NaN). A group sum overflowing to ±inf now stays infinite in
+  the later groups (it was decomposed as a finite value). Captures in
+  `tests/data/emu/gfx942_captures.json.gz`.
 - Emulator, gfx942: `v_dot2_f32_f16` / `v_dot2c_f32_f16` sum as the hardware's aligned adder does
   (products truncated toward zero, their sum and S2 floored at fixed widths below the largest
   alignment exponent, one rounding; a NaN source gives the default NaN), fitted to 356,874

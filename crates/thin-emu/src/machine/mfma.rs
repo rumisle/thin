@@ -334,12 +334,21 @@ fn decode_elem(dwords: &[u32; MAX_DWORDS], ty: Elem, dw: usize, bit_lo: usize) -
 /// Evaluates an XDLOP `f32`-accumulating dot product (`f16`, `bf16`, `xf32`,
 /// `fp8`, `bf8`, `f8f6f4`, dense and sparse `v_smfmac_*`) using the grouped dot model:
 /// - Any `NaN` in `A`, `B`, or `C`, or `0 * Inf` / `+Inf + (-Inf)`, returns `0xFFC0_0000`.
+/// - `prod_overflow`: a product beyond f32's largest finite value counts as an
+///   infinity of its sign (measured for gfx942's xf32 forms: one or more of one
+///   sign give that infinity, both signs the default NaN, on 29,782 lanes).
 /// - Active reduction terms are processed sequentially in contiguous groups of `group_size`.
 /// - Within each group, `top = max_q (floor_log2(|a[q]|) + floor_log2(|b[q]|))` over
 ///   non-zero products sets `qe = top - 24`; products are truncated toward zero at `2^qe`,
 ///   combined with `acc` (exact if `lsb_exp(acc) >= qe`, floored at `2^qe` below), and
 ///   rounded RNE to `f32` after every group.
-fn eval_xdlop_dot(av: &[f64], bv: &[f64], c_bits: u32, group_size: usize) -> u32 {
+fn eval_xdlop_dot(
+    av: &[f64],
+    bv: &[f64],
+    c_bits: u32,
+    group_size: usize,
+    prod_overflow: bool,
+) -> u32 {
     if num::is_nan32(c_bits) || av.iter().chain(bv).any(|v| v.is_nan()) {
         return num::DNAN32;
     }
@@ -353,9 +362,14 @@ fn eval_xdlop_dot(av: &[f64], bv: &[f64], c_bits: u32, group_size: usize) -> u32
         if p.is_nan() {
             return num::DNAN32;
         }
-        if p == f64::INFINITY {
+        let top = if prod_overflow {
+            f64::from(f32::MAX)
+        } else {
+            f64::MAX
+        };
+        if p > top {
             has_pos_inf = true;
-        } else if p == f64::NEG_INFINITY {
+        } else if p < -top {
             has_neg_inf = true;
         }
     }
@@ -402,6 +416,10 @@ fn eval_xdlop_dot(av: &[f64], bv: &[f64], c_bits: u32, group_size: usize) -> u32
                 round_exact(floored + s, qe, Elem::F32)
             }
         };
+        // a group's sum past f32's range: ±inf, which finite groups keep
+        if acc.is_infinite() {
+            break;
+        }
     }
 
     if acc == 0.0 {
@@ -531,6 +549,10 @@ fn eval_xdlop_terms(
                 round_exact(floored + s, qe, Elem::F32)
             }
         };
+        // a group's sum past f32's range: ±inf, which finite groups keep
+        if acc.is_infinite() {
+            break;
+        }
     }
     if acc == 0.0 {
         let neg = |x: f64| x == 0.0 && x.is_sign_negative();
@@ -538,6 +560,110 @@ fn eval_xdlop_terms(
         return if all_neg { 0x8000_0000 } else { 0 };
     }
     (acc as f32).to_bits()
+}
+
+/// The least field exponent of an element type (a subnormal's).
+fn least_field(ty: Elem) -> i32 {
+    match ty {
+        Elem::F16 => -14,
+        Elem::Bf16 | Elem::Xf32 | Elem::F32 => -126,
+        _ => least_exponent(ty),
+    }
+}
+
+/// [`Summation::AlignedGroups`] on finite inputs and C (no xf32 product
+/// past f32's range), bit for bit in integers: each group's products
+/// truncated toward zero at `2^(E - 25)` (`E` its largest exponent-field
+/// sum plus one), their sum floored at `2^(max(E, Ea) - 30)` and the
+/// accumulator at `2^(max(E, Ea) - 25)` (`Ea` its exponent field minus one),
+/// the total rounded to f32 after every group (thin-target `Summation`).
+fn eval_aligned_groups(
+    at: &[Term],
+    bt: &[Term],
+    av: &[f64],
+    bv: &[f64],
+    least: (i32, i32),
+    c_bits: u32,
+    group: usize,
+) -> u32 {
+    let n = at.len();
+    let g = group.max(1);
+    let mut acc = c_bits;
+    // a right shift past the width: the floor's 0 or -1, the truncation's 0
+    let floor_shift = |v: i128, sh: i32| -> i128 {
+        if sh >= 0 {
+            v << sh
+        } else {
+            v >> (-sh).min(127)
+        }
+    };
+    let trunc_shift = |v: i128, sh: i32| -> i128 {
+        if v < 0 {
+            -floor_shift(-v, sh)
+        } else {
+            floor_shift(v, sh)
+        }
+    };
+    for s0 in (0..n).step_by(g) {
+        let end = (s0 + g).min(n);
+        let top = (s0..end)
+            .filter(|&q| at[q].m != 0 && bt[q].m != 0)
+            .map(|q| at[q].fl.max(least.0) + bt[q].fl.max(least.1))
+            .max();
+        let Some(top) = top else { continue };
+        let ep = top + 1;
+        let qe = ep - 25;
+        let s: i128 = (s0..end)
+            .filter(|&q| at[q].m != 0 && bt[q].m != 0)
+            .map(|q| {
+                trunc_shift(
+                    i128::from(at[q].m) * i128::from(bt[q].m),
+                    at[q].e + bt[q].e - qe,
+                )
+            })
+            .sum();
+        let a = f32_of(acc);
+        let ea = if a == 0.0 || !a.is_normal() {
+            -126
+        } else {
+            floor_log2(f64::from(a).abs())
+        } - 1;
+        let e = ep.max(ea);
+        // the products' sum at 2^ps, floored at 2^(e - 30)
+        let (mut p, mut ps) = (s, qe);
+        if e - 30 > ps {
+            p = floor_shift(p, ps - (e - 30));
+            ps = e - 30;
+        }
+        // the accumulator floored at 2^(e - 25), then at 2^ps
+        let c = if a == 0.0 {
+            0
+        } else {
+            let (am, ae) = parts(f64::from(a));
+            floor_shift(am, ae - (e - 25))
+        };
+        let total = p + floor_shift(c, (e - 25) - ps);
+        acc = if total == 0 {
+            0
+        } else {
+            (round_exact(total, ps, Elem::F32) as f32).to_bits()
+        };
+        // a group's sum past f32's range: ±inf, which finite groups keep
+        if acc & 0x7FFF_FFFF == 0x7F80_0000 {
+            return acc;
+        }
+    }
+    if acc & 0x7FFF_FFFF != 0 {
+        return acc;
+    }
+    // an exact zero: -0 only when C and every product are negative zeros
+    let neg = |x: f64| x == 0.0 && x.is_sign_negative();
+    let all_neg = c_bits == 0x8000_0000 && (0..n).all(|q| neg(av[q] * bv[q]));
+    if all_neg {
+        0x8000_0000
+    } else {
+        0
+    }
 }
 
 /// The least exponent of a small float format's elements (a subnormal's),
@@ -810,6 +936,10 @@ pub fn mfma(w: &mut Wave, ins: &Ins, form: &MatrixForm) -> Result<(), EmuError> 
     let d_bits = form.d.bits() as usize;
     let is_int = form.d.integer();
     let dot_group = if is_f8f6f4 { 32 } else { 128 / a_bits };
+    let aligned = form.sum == Summation::AlignedGroups;
+    let least = (least_field(a_ty), least_field(b_ty));
+    // xf32 products past f32's range are infinities (measured on gfx942)
+    let xf32 = form.a == Elem::Xf32;
     let group_adds = match form.sum {
         Summation::GroupAdds { group, fraction } => Some((group as usize, fraction)),
         _ => None,
@@ -1040,15 +1170,23 @@ pub fn mfma(w: &mut Wave, ins: &Ins, form: &MatrixForm) -> Result<(), EmuError> 
                         g,
                         fr,
                     );
-                } else if terms && a_fin[i] && b_fin[j] && f32_of(c_regs[d_lane][d_dw]).is_finite()
+                } else if terms
+                    && a_fin[i]
+                    && b_fin[j]
+                    && f32_of(c_regs[d_lane][d_dw]).is_finite()
+                    && !(xf32 && (0..av.len()).any(|q| (av[q] * bv[q]).abs() > f64::from(f32::MAX)))
                 {
                     let c_bits = c_regs[d_lane][d_dw];
                     let (ra, rb) = (i * k..(i + 1) * k, j * k..(j + 1) * k);
-                    out[d_dw][d_lane] =
-                        eval_xdlop_terms(&a_term[ra], &b_term[rb], av, bv, c_bits, dot_group);
+                    out[d_dw][d_lane] = if aligned {
+                        let (ta, tb) = (&a_term[ra], &b_term[rb]);
+                        eval_aligned_groups(ta, tb, av, bv, least, c_bits, dot_group)
+                    } else {
+                        eval_xdlop_terms(&a_term[ra], &b_term[rb], av, bv, c_bits, dot_group)
+                    };
                 } else {
                     let c_bits = c_regs[d_lane][d_dw];
-                    out[d_dw][d_lane] = eval_xdlop_dot(av, bv, c_bits, dot_group);
+                    out[d_dw][d_lane] = eval_xdlop_dot(av, bv, c_bits, dot_group, xf32);
                 }
             }
         }
@@ -1425,7 +1563,7 @@ mod tests {
             let bt: Vec<Term> = bv.iter().map(|&x| Term::of(x)).collect();
             assert_eq!(
                 eval_xdlop_terms(&at, &bt, &av, &bv, c, g),
-                eval_xdlop_dot(&av, &bv, c, g),
+                eval_xdlop_dot(&av, &bv, c, g, false),
                 "{av:?} {bv:?} {c:#x} {g}"
             );
             checked += 1;

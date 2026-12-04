@@ -71,6 +71,19 @@ static MATRIX: [&str; 46] = [
 /// Authoritative CDNA 3 matrix form table covering all 32 dense `v_mfma_*` and
 /// 14 4:2 sparse `v_smfmac_*` instructions (`passes = cycles / 4`).
 fn mfma_form(mnemonic: &str) -> Option<MatrixForm> {
+    mfma_form_table(mnemonic).map(aligned)
+}
+
+/// gfx942's float XDL forms sum in the aligned adder (`Summation::AlignedGroups`):
+/// f16 / bf16 / xf32 forms bit for bit on 65,536-262,144 captured lanes each.
+fn aligned(mut mf: MatrixForm) -> MatrixForm {
+    if matches!(mf.sum, Summation::Grouped { .. }) {
+        mf.sum = Summation::AlignedGroups;
+    }
+    mf
+}
+
+fn mfma_form_table(mnemonic: &str) -> Option<MatrixForm> {
     if let Some(mf) = cdna::common_mfma_form(mnemonic, true, false) {
         return Some(mf);
     }
