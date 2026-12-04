@@ -5,6 +5,9 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator, CDNA IEEE-mode f32 min / max: two quiet NaNs give S0 (was S1); `v_med3_f32` compares
+  its max3 with S0 / S1 by bits (−0 and +0 differ: med3(−2, −0, +0) = −0). Measured on gfx942 over
+  every pairing of quiet / signaling NaNs, signed zeros, infinities and numbers.
 - Emulator, gfx942 MFMA: the float XDL forms sum in the aligned adder measured on gfx942
   (`Summation::AlignedGroups`: groups of 128 / input bits, products truncated toward zero, their
   sum and the accumulator floored at fixed widths below the group's alignment exponent): the f16,

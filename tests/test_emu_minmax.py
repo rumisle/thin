@@ -45,8 +45,9 @@ CASES = [
     ("v_min3_f32", (SNAN, ONE, TWO), TWO),
     # med3 with a NaN is min3
     ("v_med3_f32", (ONE, SNAN, THREE), THREE),
-    # med3 compares max3 by value: -0 == +0, so max(S0, S2)
-    ("v_med3_f32", (NEG4, NEG0, POS0), POS0),
+    # med3 compares max3 by bits: -0 != +0, so max(S0, S1) (measured on gfx942;
+    # gfx950 shares the rule, not measured there)
+    ("v_med3_f32", (NEG4, NEG0, POS0), NEG0),
     ("v_med3_f32", (ONE, THREE, TWO), TWO),
 ]
 

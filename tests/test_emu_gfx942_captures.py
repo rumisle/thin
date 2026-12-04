@@ -2,8 +2,10 @@
 
 `tests/data/emu/gfx942_captures.json.gz` holds, per form, the input registers
 of each lane, the instruction(s) and the destination as the hardware left it
-(denormals kept, IEEE mode): MFMA sums (f16, bf16, xf32, including xf32
-products past f32's range), `v_dot2_f32_f16` (plain, `neg_lo`, `v_dot2c`) and
+(denormals kept, IEEE mode): the f32 min / max / min3 / max3 / med3 NaN and
+signed-zero rules (every pairing of quiet and signaling NaNs, zeros,
+infinities and numbers), MFMA sums (f16, bf16, xf32, including xf32 products
+past f32's range), `v_dot2_f32_f16` (plain, `neg_lo`, `v_dot2c`) and
 `v_div_scale_f32`, the waves chosen where an earlier model differed. Each case
 runs on one 64-lane wave per 64 lanes, as tests/test_emu_gfx950_captures.py.
 """

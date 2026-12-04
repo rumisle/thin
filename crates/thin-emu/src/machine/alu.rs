@@ -173,13 +173,17 @@ pub fn fmin_ieee(x: u32, y: u32) -> u32 {
 }
 
 /// The NaN cases of the IEEE-mode min / max: a signaling S0, then S1,
-/// quieted; else a NaN gives the other operand.
+/// quieted; two quiet NaNs give S0; else a NaN gives the other operand
+/// (measured on gfx942 over every pairing of two quiet and two signaling
+/// NaNs with numbers, and through min3 / max3 / med3).
 fn ieee_nans(x: u32, y: u32) -> Option<u32> {
     let snan = |u: u32| num::is_nan32(u) && u & 0x0040_0000 == 0;
     if snan(x) {
         Some(x | 0x0040_0000)
     } else if snan(y) {
         Some(y | 0x0040_0000)
+    } else if num::is_nan32(x) && num::is_nan32(y) {
+        Some(x)
     } else if num::is_nan32(x) {
         Some(y)
     } else if num::is_nan32(y) {
@@ -191,16 +195,16 @@ fn ieee_nans(x: u32, y: u32) -> Option<u32> {
 
 /// `v_med3_f32` with the wave's IEEE mode set (CDNA4 ISA guide 12.11
 /// V_MED3_F32): any NaN → min3; else with m = max3: m == S0 → max(S1, S2),
-/// m == S1 → max(S0, S2), else max(S0, S1); the equalities compare values
-/// (−0 == +0).
+/// m == S1 → max(S0, S2), else max(S0, S1); the equalities compare bits, so
+/// −0 and +0 differ (measured on gfx942: med3(−2, −0, +0) = −0).
 fn med3_ieee(x: u32, y: u32, z: u32) -> u32 {
     if [x, y, z].iter().any(|v| num::is_nan32(*v)) {
         return fmin_ieee(fmin_ieee(x, y), z);
     }
-    let m = f(fmax_ieee(fmax_ieee(x, y), z));
-    if m == f(x) {
+    let m = fmax_ieee(fmax_ieee(x, y), z);
+    if m == x {
         fmax_ieee(y, z)
-    } else if m == f(y) {
+    } else if m == y {
         fmax_ieee(x, z)
     } else {
         fmax_ieee(x, y)

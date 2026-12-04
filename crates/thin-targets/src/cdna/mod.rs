@@ -458,6 +458,7 @@ pub(crate) fn unverified_semantics(target: &str, mnemonic: &str) -> Option<&'sta
                 | "v_dot2_f32_f16"
                 | "v_dot2c_f32_f16"
                 | "v_div_scale_f32"
+                | "v_med3_f32"
         )
     {
         return None;
