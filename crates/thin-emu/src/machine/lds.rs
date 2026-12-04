@@ -72,6 +72,11 @@ pub struct Lds {
     /// epoch, even when the second writes the value already there (by
     /// default such equal-value writes are benign and pass).
     pub strict_ww: bool,
+    /// The last checked write's bytes that it leaves as they are (a plain
+    /// write, unless `strict_ww`, of the bytes an earlier write left
+    /// there): not recorded as written, so a read sees the earlier
+    /// writer; its value cannot depend on the order against this one.
+    unchanged: Vec<u32>,
     /// Per wave, its ops in flight.
     pub waves: Vec<WaveOps>,
     /// Bytes read that the workgroup had not written, per instruction.
@@ -131,6 +136,7 @@ impl Lds {
             wrwho: vec![-1; size],
             watomic: vec![false; size],
             strict_ww: false,
+            unchanged: Vec::new(),
             waves: vec![WaveOps::default(); waves],
             unwritten: Vec::new(),
             soft: false,
@@ -275,6 +281,7 @@ impl Lds {
         wtext: &str,
     ) -> Result<(), EmuError> {
         let me = 1u32 << w;
+        self.unchanged.clear();
         for (i, &j) in bytes.iter().enumerate() {
             let j = j as usize;
             // A plain write of the byte already there: a read before or
@@ -284,6 +291,9 @@ impl Lds {
                 && vals
                     .and_then(|v| v.get(i))
                     .is_some_and(|v| self.data.get(j) == Some(v));
+            if unchanged && self.writer[j] >= 0 {
+                self.unchanged.push(j as u32);
+            }
             let others = if unchanged { 0 } else { self.rmask[j] & !me };
             let covered = if concurrent(self.rcov_ep[j], e) {
                 self.rcov[j] & !me
@@ -355,7 +365,11 @@ impl Lds {
                 }
             }
         }
+        self.unchanged.sort_unstable();
         for &j in bytes {
+            if self.unchanged.binary_search(&j).is_ok() {
+                continue;
+            }
             let j = j as usize;
             let a = self.writer[j];
             let other = a >= 0 && a as usize != w;
@@ -408,6 +422,16 @@ impl Lds {
         vm: bool,
     ) {
         let q = 2 * seq as i64 + i64::from(atomic);
+        // the bytes the check found unchanged (sorted there) stay unrecorded
+        let keep = std::mem::take(&mut self.unchanged);
+        let bytes: Vec<u32> = if keep.is_empty() {
+            bytes
+        } else {
+            bytes
+                .into_iter()
+                .filter(|j| keep.binary_search(j).is_err())
+                .collect()
+        };
         for &j in &bytes {
             let j = j as usize;
             self.epoch[j] = e;

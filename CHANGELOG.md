@@ -5,6 +5,9 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator: an LDS write that leaves the bytes as they were (a plain write of
+  the value an earlier write left there) is not recorded as their writer, so a
+  read of them is no race against it (except under strict write checking).
 - Emulator: `v_dot2c_f32_f16`; SDWA `v_add/sub_u16`, `v_add/sub_u32` with
   clamp (saturating).
 - Emulator, false positives removed (each a read whose value cannot depend on

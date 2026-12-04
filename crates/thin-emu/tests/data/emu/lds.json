@@ -257,7 +257,41 @@
    "error": "wave 1 write: writes LDS byte 0 that wave 0's `write` writes, still in flight at a barrier since (not covered by its ds wait): the two writes may land in either order"
   },
   {
-   "name": "a write in flight at a barrier, covered after it, overwritten by another wave, then read",
+   "name": "a write in flight at a barrier, covered after it, overwritten by another wave with another value, then read",
+   "script": [
+    [
+     0,
+     [
+      "write"
+     ]
+    ],
+    "barrier",
+    [
+     0,
+     [
+      "wait_ds"
+     ]
+    ],
+    [
+     1,
+     [
+      "write8",
+      "wait_ds"
+     ]
+    ],
+    "barrier",
+    [
+     "all",
+     [
+      "read",
+      "wait_ds"
+     ]
+    ]
+   ],
+   "error": "wave 0 read: reads LDS byte 0, which wave 0's `write` and wave 1's later write both wrote, the first in flight at a barrier between them (a barrier waits for no LDS op; waited for only after it, or not yet): the two writes may land in either order"
+  },
+  {
+   "name": "the same with the overwrite storing the value already there: either order leaves those bytes, no race",
    "script": [
     [
      0,
@@ -288,7 +322,7 @@
      ]
     ]
    ],
-   "error": "wave 0 read: reads LDS byte 0, which wave 0's `write` and wave 1's later write both wrote, the first in flight at a barrier between them (a barrier waits for no LDS op; waited for only after it, or not yet): the two writes may land in either order"
+   "error": null
   },
   {
    "name": "the fix",

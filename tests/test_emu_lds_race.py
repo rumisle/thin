@@ -47,6 +47,27 @@ CASES = {
         "\tds_load_b32 v2, v4\n" + END,
         "a WAR race",
     ),
+    # Everyone zeroes its slot, a barrier; then wave 0 stores 0 over wave 1's slot and wave
+    # 1 reads its slot, no barrier between: the write leaves the bytes as they were, so the
+    # read gets them in either order, no race.
+    "C2_raw_unchanged": (
+        HDR
+        + "\tv_mov_b32 v6, 0\n\tds_store_b32 v1, v6\n\ts_wait_dscnt 0\n"
+        + BARRIER
+        + "\ts_cmp_eq_u32 s10, 0\n\ts_cbranch_scc0 .Lr\n\tv_xor_b32 v4, 0x80, v1\n"
+        "\tds_store_b32 v4, v6\n.Lr:\n\tds_load_b32 v2, v1\n" + END,
+        None,
+    ),
+    # The same, but wave 0 stores 7: a race (which side the schedule sees first decides
+    # whether it is reported at the read or at the write).
+    "C3_raw_changed": (
+        HDR
+        + "\tv_mov_b32 v6, 0\n\tds_store_b32 v1, v6\n\ts_wait_dscnt 0\n"
+        + BARRIER
+        + "\ts_cmp_eq_u32 s10, 0\n\ts_cbranch_scc0 .Lr\n\tv_xor_b32 v4, 0x80, v1\n"
+        "\tds_store_b32 v4, v3\n.Lr:\n\tds_load_b32 v2, v1\n" + END,
+        "race|since the last barrier",
+    ),
     # Both waves write the same bytes (their work-item ids: different values), no barrier.
     "B_ww_same_epoch": (HDR + SAME + "\tds_store_b32 v5, v0\n" + END, "a WAW race"),
     # The same, then a barrier and everyone reads the bytes.
@@ -94,6 +115,8 @@ def test_lds_races_between_two_waves(name, strict):
     text, want = CASES[name]
     if strict and name == "A2_war_same_value":
         want = "a WAR race"  # strict write checking: equal-value writes race too
+    if strict and name == "C2_raw_unchanged":
+        want = "race|since the last barrier"
     text = _wave_ids(text)
     if want is None:
         assert all(w.done for w in _run(text, strict))
