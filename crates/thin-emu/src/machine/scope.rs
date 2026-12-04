@@ -1,7 +1,7 @@
 //! The scope model: stores below agent scope held in one L2,
 //! kept lines that go stale, write-back and invalidate.
 
-use std::collections::HashMap;
+use crate::fastmap::HashMap;
 
 use super::paged::{Implicit, Paged};
 

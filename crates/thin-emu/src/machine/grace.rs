@@ -36,7 +36,7 @@
 //! unordered conflict whose sides are not both possibly atomic, unless
 //! synchronisation through LDS (not modelled) could connect them.
 
-use std::collections::{HashMap, HashSet};
+use crate::fastmap::{HashMap, HashSet};
 
 use super::paged::{Implicit, Paged};
 use super::position::ordered;
@@ -244,7 +244,7 @@ impl Default for Sets {
     fn default() -> Sets {
         let mut s = Sets {
             list: Vec::new(),
-            index: HashMap::new(),
+            index: HashMap::default(),
             refs: Vec::new(),
             free: Vec::new(),
             dead: Vec::new(),
@@ -917,9 +917,9 @@ impl Races {
     ) -> Vec<Conflict> {
         let me = self.get(id).clone();
         let write = me.write;
-        let mut orders: HashMap<(u32, bool), (Order, String)> = HashMap::new();
-        let mut found: HashMap<u32, (Order, u64, String)> = HashMap::new();
-        let mut moved: HashMap<(u32, u32), (u32, u32)> = HashMap::new();
+        let mut orders: HashMap<(u32, bool), (Order, String)> = HashMap::default();
+        let mut found: HashMap<u32, (Order, u64, String)> = HashMap::default();
+        let mut moved: HashMap<(u32, u32), (u32, u32)> = HashMap::default();
         let mut page = self
             .shadow
             .remove(&buf)

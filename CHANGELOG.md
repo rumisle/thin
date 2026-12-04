@@ -5,6 +5,8 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Emulator: its race, scope and flight tables hash with a multiply-xor
+  hasher instead of SipHash (about 8% faster on an MFMA-heavy kernel).
 - Emulator: 64-bit vector atomics other than add and max computed an add
   (`global_atomic_cmpswap_x2`, `smax_x2`, `swap_x2`, `and/or/xor_x2`, …);
   each now computes its own op, signed or unsigned as spelled, and an

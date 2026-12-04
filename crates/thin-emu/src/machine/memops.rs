@@ -626,7 +626,7 @@ impl Exec<'_> {
 /// Lanes of one store writing different values to one byte: the first such
 /// byte and the lanes involved, from `(lane, offset, value)` in store order.
 fn same_address(writes: impl Iterator<Item = (usize, u64, u8)>) -> Option<(u64, u64)> {
-    let mut seen: std::collections::HashMap<u64, (usize, u8)> = std::collections::HashMap::new();
+    let mut seen: crate::fastmap::HashMap<u64, (usize, u8)> = crate::fastmap::HashMap::default();
     let (mut first, mut mask) = (None, 0u64);
     for (l, o, v) in writes {
         if let Some(&(pl, pv)) = seen.get(&o) {

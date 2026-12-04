@@ -1,7 +1,8 @@
 //! Writes in flight and stale reads: the flight model plays
 //! an adversary that may perform a flag first and the data late.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use crate::fastmap::{HashMap, HashSet};
+use std::collections::BTreeMap;
 
 use crate::tags::Tag;
 
