@@ -8,7 +8,9 @@ use std::sync::Arc;
 use thin_ir::{Attr, Diag, DiagClass, FieldId, FieldValue, Imm, Instr, Operand, Part, Snapshot};
 use thin_target::{Target, WaitCounts};
 
-pub use rules::{Dep, DynamicStates, Engine, Pair, Rule, Side, States, Test};
+pub use rules::{
+    elapsed, Dep, DynamicStates, Engine, Pair, Rule, Side, States, Test, Timing, UNIT,
+};
 
 use crate::need::{delay_text, Need, Valu};
 
@@ -73,11 +75,10 @@ pub enum Effect {
 /// needs, measured, where that is known ([`Bound::Measured`]); else the
 /// rule's own states, marked unmeasured.
 pub trait HwBounds: Sync {
-    /// The wait states instruction `i` gives on the hardware where that
-    /// differs from the rules' count (one per instruction; `s_nop N`
-    /// N + 1).
-    fn cost(&self, s: &Snapshot, i: &Instr) -> Option<u32> {
-        let _ = (s, i);
+    /// Instruction `i`'s timing on the hardware (`bytes`: its encoding's
+    /// length) where known; else one wait state (`s_nop N` N + 1).
+    fn timing(&self, s: &Snapshot, i: &Instr, bytes: Option<u32>) -> Option<Timing> {
+        let _ = (s, i, bytes);
         None
     }
 
@@ -126,7 +127,8 @@ impl HwPair {
     /// None when only unmeasured bounds decide.
     pub fn inside(&self) -> Option<bool> {
         let measured = |b: &Bound| matches!(b, Bound::Measured(_));
-        if (self.dwords.iter()).any(|(_, b)| measured(b) && self.pair.hw_dist < b.states()) {
+        let short = |b: &Bound| self.pair.hw_dist < b.states() * UNIT;
+        if (self.dwords.iter()).any(|(_, b)| measured(b) && short(b)) {
             return Some(true);
         }
         if !self.dwords.is_empty() && self.dwords.iter().all(|(_, b)| measured(b)) {
@@ -141,12 +143,43 @@ impl HwPair {
     }
 }
 
+/// An instruction's timing by the rules' count: one wait state, `s_nop N`
+/// N + 1.
+pub fn default_timing(i: &Instr) -> Timing {
+    let states = match (i.form().op.as_str(), i.ops().first()) {
+        (
+            "s_nop",
+            Some(Operand::Imm(Imm {
+                value: thin_ir::ImmValue::Int(n),
+                ..
+            })),
+        ) => *n as u32 + 1,
+        _ => 1,
+    };
+    Timing {
+        cost: states * UNIT,
+        passes: 0,
+    }
+}
+
+/// Instruction `i`'s timing by `bounds`, else [`default_timing`].
+pub fn timing_of(bounds: &dyn HwBounds, s: &Snapshot, i: &Instr, bytes: Option<u32>) -> Timing {
+    bounds
+        .timing(s, i, bytes)
+        .unwrap_or_else(|| default_timing(i))
+}
+
 /// Every rule match of the stream within the rule's reach on some path
 /// ([`Engine::pairs`]), with the registers it concerns and the hardware's
-/// bound for each.
-pub fn hw_pairs(s: &Snapshot, model: &dyn HazardModel, bounds: &dyn HwBounds) -> Vec<HwPair> {
+/// bound for each; `bytes` gives instruction k's encoding length.
+pub fn hw_pairs(
+    s: &Snapshot,
+    model: &dyn HazardModel,
+    bounds: &dyn HwBounds,
+    bytes: &dyn Fn(usize) -> Option<u32>,
+) -> Vec<HwPair> {
     let e = Engine::new(s, model.rules());
-    let cost = |i: &Instr| bounds.cost(s, i);
+    let cost = |k: usize| timing_of(bounds, s, &s.instrs()[k], bytes(k));
     let rules = model.rules();
     let ins = s.instrs();
     let hit =

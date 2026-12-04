@@ -139,8 +139,37 @@ pub struct Pair {
     /// The fewest states between the two over the paths seen, as the rules
     /// count them.
     pub dist: u32,
-    /// The same counted by the hardware's costs.
+    /// The same by the hardware's timing, in [`UNIT`]s.
     pub hw_dist: u32,
+}
+
+/// The hardware's timing unit: a sixth of a wait state (an `s_nop 0` is 6).
+pub const UNIT: u32 = 6;
+
+/// An instruction's timing on the hardware: what it covers of a wait-state
+/// bound, issued between a producer and its reader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timing {
+    /// Its issue cost in [`UNIT`]s.
+    pub cost: u32,
+    /// The matrix pipe passes it occupies (0: not a matrix op).
+    pub passes: u32,
+}
+
+/// The time between a producer and its reader, in [`UNIT`]s, when
+/// `fillers` issue between them in order: each takes its cost; a matrix op
+/// issues only once the matrix pipe is free, the pipe busy for each matrix
+/// op's passes (a wait state each) from its issue, the producer's included.
+pub fn elapsed(producer_passes: u32, fillers: impl IntoIterator<Item = Timing>) -> u32 {
+    let (mut t, mut pipe) = (UNIT, producer_passes * UNIT);
+    for f in fillers {
+        let start = if f.passes > 0 { t.max(pipe) } else { t };
+        if f.passes > 0 {
+            pipe = start + f.passes * UNIT;
+        }
+        t = start + f.cost;
+    }
+    t - UNIT
 }
 
 /// A register operand's physical extent: (file, first, count).
@@ -326,12 +355,12 @@ impl<'a> Engine<'a> {
 
     /// Every rule match within its reach on some path of the stream, as
     /// written (no wait states placed): one [`Pair`] per (prev, cur, rule)
-    /// with the fewest states between over the paths seen. `hw_cost` gives
-    /// an instruction's wait states on the hardware where they differ from
-    /// the rules' count (one per instruction, `s_nop N` N + 1); the pair's
-    /// `hw_dist` counts by it.
-    pub fn pairs(&self, hw_cost: &dyn Fn(&Instr) -> Option<u32>) -> Vec<Pair> {
-        Placer::new(self).with_cost(hw_cost).pairs()
+    /// with the fewest states between over the paths seen. `timing` gives
+    /// instruction k's issue cost on the hardware (in [`UNIT`]s) and its
+    /// matrix pipe passes; the pair's `hw_dist` counts by it ([`elapsed`]
+    /// along straight code, the costs summed across a join).
+    pub fn pairs(&self, timing: &dyn Fn(usize) -> Timing) -> Vec<Pair> {
+        Placer::new(self).with_cost(timing).pairs()
     }
 
     /// The most wait states any rule asks between prev and cur.
@@ -400,8 +429,8 @@ enum Entry {
     Nop(u32),
 }
 
-/// An instruction's wait states on the hardware where they differ.
-type HwCost<'e> = &'e dyn Fn(&Instr) -> Option<u32>;
+/// An instruction's timing on the hardware, by index.
+type HwCost<'e> = &'e dyn Fn(usize) -> Timing;
 
 /// Walk the dependence rules over the instruction stream.
 struct Placer<'e, 'a> {
@@ -409,7 +438,7 @@ struct Placer<'e, 'a> {
     entries: Vec<Entry>,
     labels: HashMap<String, usize>,
     forward: HashMap<String, Vec<usize>>,
-    /// The hardware's cost of an instruction where it differs (pairs only).
+    /// The hardware's timing of instruction k (pairs only).
     cost: Option<HwCost<'e>>,
 }
 
@@ -429,18 +458,36 @@ impl<'e, 'a> Placer<'e, 'a> {
         self
     }
 
-    /// The wait states an entry gives on the hardware.
-    fn hw_states(&self, entry: usize) -> u32 {
+    /// An entry's timing on the hardware.
+    fn hw_timing(&self, entry: usize) -> Timing {
         match (self.entries[entry], self.cost) {
-            (Entry::Instr(k), Some(c)) => {
-                let i = self.instr(k);
-                match i.form().kind {
-                    Kind::Label | Kind::Comment => 0,
-                    _ => c(i).unwrap_or_else(|| self.states(entry)),
-                }
-            }
-            _ => self.states(entry),
+            (Entry::Instr(k), Some(c)) => match self.instr(k).form().kind {
+                Kind::Label | Kind::Comment => Timing { cost: 0, passes: 0 },
+                _ => c(k),
+            },
+            _ => Timing {
+                cost: self.states(entry) * UNIT,
+                passes: 0,
+            },
         }
+    }
+
+    /// The cost an entry gives on the hardware, in [`UNIT`]s.
+    fn hw_states(&self, entry: usize) -> u32 {
+        self.hw_timing(entry).cost
+    }
+
+    /// The hardware time from entry q to the end of the list along straight
+    /// code (no label between), by [`elapsed`].
+    fn straight_time(&self, q: usize) -> Option<u32> {
+        let rest = q + 1..self.entries.len();
+        if rest.clone().any(|e| self.kind(e) == Some(Kind::Label)) {
+            return None;
+        }
+        Some(elapsed(
+            self.hw_timing(q).passes,
+            rest.map(|e| self.hw_timing(e)),
+        ))
     }
 
     fn instr(&self, k: usize) -> &Instr {
@@ -629,6 +676,7 @@ impl<'e, 'a> Placer<'e, 'a> {
                     let Entry::Instr(qk) = self.entries[q] else {
                         continue;
                     };
+                    let h = self.straight_time(q).unwrap_or(h);
                     for (rule, states) in self.e.matching(self.instr(qk), &i) {
                         if states > s {
                             note(Pair {

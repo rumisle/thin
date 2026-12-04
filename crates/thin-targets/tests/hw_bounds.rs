@@ -1,16 +1,21 @@
 //! The hardware bounds of the CDNA wait-state rules (`thin_targets::hw_bounds`)
 //! and the rule matches they judge (`thin_passes::hazards::hw_pairs`).
 
-use thin_passes::hazards::{hw_pairs, Bound, Effect, HwPair};
+use thin_passes::hazards::{hw_pairs, Bound, Effect, HwPair, UNIT};
 
 /// The rule matches of `lines` on `target` by the foreign-code model,
-/// judged by the target's hardware bounds.
-fn pairs(target: &str, lines: &[&str]) -> Vec<HwPair> {
+/// judged by the target's hardware bounds, every instruction `bytes` long.
+fn pairs_sized(target: &str, lines: &[&str], bytes: Option<u32>) -> Vec<HwPair> {
     let t = thin_targets::get(target).unwrap();
     let s = thin_test_support::asm::snapshot(t, thin_test_support::asm::read(t, lines).unwrap());
     let model = thin_targets::hazards_foreign(target).unwrap();
     let bounds = thin_targets::hw_bounds(target).unwrap();
-    hw_pairs(&s, model, bounds)
+    hw_pairs(&s, model, bounds, &|_| bytes)
+}
+
+/// [`pairs_sized`] with 4-byte instructions.
+fn pairs(target: &str, lines: &[&str]) -> Vec<HwPair> {
+    pairs_sized(target, lines, None)
 }
 
 /// The match of `rule` ending at `cur`.
@@ -27,7 +32,10 @@ fn an_xdl_result_read_is_bounded_by_register_on_gfx942() {
     // 4-pass XDL: registers 0-1 land after 5 states, 2-3 after 7 (the rule's).
     let ps = pairs("gfx942", &[MFMA, "s_nop 1", "v_add_f32 v20, v10, v13"]);
     let p = of(&ps, "matrix_valu", 2);
-    assert_eq!((p.pair.states, p.pair.dist, p.pair.hw_dist), (7, 2, 2));
+    assert_eq!(
+        (p.pair.states, p.pair.dist, p.pair.hw_dist),
+        (7, 2, 2 * UNIT)
+    );
     assert_eq!(p.effect, Effect::Read);
     assert_eq!(
         p.dwords,
@@ -51,14 +59,35 @@ fn a_packed_f32_op_covers_six_states_on_gfx942() {
     let p = of(&ps, "matrix_valu", 2);
     assert_eq!(
         (p.pair.dist, p.pair.hw_dist, p.inside()),
-        (1, 6, Some(true))
+        (1, 6 * UNIT, Some(true))
     );
     let ps = pairs("gfx942", &[MFMA, pk, pk, "v_mov_b32 v20, v13"]);
     let p = of(&ps, "matrix_valu", 3);
     assert_eq!(
         (p.pair.dist, p.pair.hw_dist, p.inside()),
-        (2, 12, Some(false))
+        (2, 12 * UNIT, Some(false))
     );
+}
+
+#[test]
+fn eight_byte_fillers_cover_seven_sixths_and_matrix_fillers_wait_for_the_pipe() {
+    // Six 8-byte VOP3 fillers cover the 7 states of a 4-pass result's last register.
+    let fma = "v_fma_f32 v6, v6, v6, v6";
+    let mut lines = vec![MFMA];
+    lines.extend([fma; 6]);
+    lines.push("v_mov_b32 v20, v13");
+    let p = of(&pairs_sized("gfx942", &lines, Some(8)), "matrix_valu", 7).clone();
+    assert_eq!((p.pair.hw_dist, p.inside()), (42, Some(false)));
+    lines.remove(1);
+    let p = of(&pairs_sized("gfx942", &lines, Some(8)), "matrix_valu", 6).clone();
+    assert_eq!((p.pair.hw_dist, p.inside()), (35, Some(true)));
+    // Two independent 2-pass MFMAs after a 4-pass one: the first issues once
+    // the producer's 4 passes are done, the second after the first's 2:
+    // 6 1/6 states, short of 7.
+    let small = "v_mfma_f32_4x4x4_16b_f16 v[88:91], v[2:3], v[4:5], 0";
+    let lines = [MFMA, small, small, "v_mov_b32 v20, v13"];
+    let p = of(&pairs_sized("gfx942", &lines, Some(8)), "matrix_valu", 3).clone();
+    assert_eq!((p.pair.hw_dist, p.inside()), (37, Some(true)));
 }
 
 #[test]

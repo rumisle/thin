@@ -113,7 +113,7 @@ impl MatClass {
         Some((cls, mf.sparse))
     }
 
-    fn passes(self) -> u32 {
+    pub(super) fn passes(self) -> u32 {
         match self {
             MatClass::Xdl(p) | MatClass::Smfma(p) | MatClass::Dgemm(p) => p,
         }

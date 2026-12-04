@@ -73,7 +73,9 @@ pub fn check(img: &[u8], name: &str) -> Result<Report, LoadError> {
     let bounds = thin_targets::hw_bounds(target.name()).map_err(|e| LoadError(e.to_string()))?;
     let mut hw: std::collections::HashMap<usize, Vec<thin_passes::hazards::HwPair>> =
         std::collections::HashMap::new();
-    for p in thin_passes::hazards::hw_pairs(s, model, bounds) {
+    let sizes = row_bytes(&rendering, code.len());
+    let bytes = |k: usize| sizes.get(&k).copied();
+    for p in thin_passes::hazards::hw_pairs(s, model, bounds, &bytes) {
         if p.pair.dist < p.pair.states {
             hw.entry(p.pair.cur).or_default().push(p);
         }
@@ -145,7 +147,7 @@ fn hw_column(
                 "; inside the hardware's measured bound ({}: {} wait states after `{}`, the \
                  hardware needs {need})",
                 p.rule,
-                p.pair.hw_dist,
+                states_text(p.pair.hw_dist),
                 text(p.pair.prev)
             ),
         );
@@ -154,6 +156,34 @@ fn hw_column(
         return ("outside", "; outside the hardware's measured bound".into());
     }
     ("unmeasured", String::new())
+}
+
+/// A time in timing units as wait states (`6`, `6.8`).
+pub fn states_text(units: u32) -> String {
+    let u = thin_passes::hazards::UNIT;
+    if units % u == 0 {
+        format!("{}", units / u)
+    } else {
+        format!("{:.1}", f64::from(units) / f64::from(u))
+    }
+}
+
+/// Each instruction row's encoding length, from the rendering's offsets.
+fn row_bytes(
+    rendering: &crate::program::Rendering,
+    end: usize,
+) -> std::collections::HashMap<usize, u32> {
+    let mut rows: Vec<(u32, usize)> = rendering.rows().map(|(r, o)| (o, r)).collect();
+    rows.sort_unstable();
+    let ends = rows
+        .iter()
+        .skip(1)
+        .map(|r| r.0)
+        .chain(std::iter::once(end as u32));
+    rows.iter()
+        .zip(ends)
+        .map(|(&(o, r), e)| (r, e.saturating_sub(o)))
+        .collect()
 }
 
 /// One rule match of a kernel for the emulator's model of reads inside the
@@ -180,8 +210,10 @@ pub struct HwSite {
 pub struct HwModel {
     /// The matches.
     pub sites: Vec<HwSite>,
-    /// (virtual address, wait states) of the instructions not giving one.
-    pub costs: Vec<(u64, u32)>,
+    /// (virtual address, issue cost in timing units, matrix passes) of the
+    /// instructions not costing one wait state or occupying the matrix
+    /// pipe ([`thin_passes::hazards::Timing`]).
+    pub costs: Vec<(u64, u32, u32)>,
 }
 
 /// The model of kernel `name` of `img` ([`HwModel`]); none when the code
@@ -214,7 +246,9 @@ pub fn hw_model(img: &[u8], name: &str) -> Result<Option<HwModel>, LoadError> {
         .map(|(row, off)| (row, k.addr + u64::from(off)))
         .collect();
     let mut out = HwModel::default();
-    for p in thin_passes::hazards::hw_pairs(s, model, bounds) {
+    let sizes = row_bytes(&rendering, code.len());
+    let bytes = |k: usize| sizes.get(&k).copied();
+    for p in thin_passes::hazards::hw_pairs(s, model, bounds, &bytes) {
         if p.effect == Effect::None {
             continue;
         }
@@ -238,22 +272,9 @@ pub fn hw_model(img: &[u8], name: &str) -> Result<Option<HwModel>, LoadError> {
         });
     }
     for (row, off) in rendering.rows() {
-        let i = &s.instrs()[row];
-        let states = bounds.cost(s, i).unwrap_or_else(|| {
-            if i.form().op == "s_nop" {
-                match i.ops().first() {
-                    Some(thin_ir::Operand::Imm(thin_ir::Imm {
-                        value: thin_ir::ImmValue::Int(n),
-                        ..
-                    })) => *n as u32 + 1,
-                    _ => 1,
-                }
-            } else {
-                1
-            }
-        });
-        if states != 1 {
-            out.costs.push((k.addr + u64::from(off), states));
+        let t = thin_passes::hazards::timing_of(bounds, s, &s.instrs()[row], bytes(row));
+        if t.cost != thin_passes::hazards::UNIT || t.passes > 0 {
+            out.costs.push((k.addr + u64::from(off), t.cost, t.passes));
         }
     }
     Ok(Some(out))
@@ -275,10 +296,8 @@ pub fn hw_tables(
         .map_or_else(Vec::new, |l| l.ranges.iter().map(|r| r.0).collect());
     let pc = |a: u64| starts.binary_search(&a).ok();
     let n = spec.code.ins.len();
-    let costs: Vec<(usize, u32)> = m
-        .costs
-        .iter()
-        .filter_map(|&(a, c)| Some((pc(a)?, c)))
+    let costs: Vec<(usize, u32, u32)> = (m.costs.iter())
+        .filter_map(|&(a, c, p)| Some((pc(a)?, c, p)))
         .collect();
     let table = |all: bool| {
         let reads = (m.sites.iter())

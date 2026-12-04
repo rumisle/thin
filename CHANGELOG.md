@@ -5,6 +5,10 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Hazards against the hardware, timing: the gfx942 model counts what interleaved instructions
+  cover as measured (4-byte 1 wait state, 8-byte 7/6, packed f32 6, transcendental 4; a matrix
+  op waits for the matrix pipe, busy for each matrix op's passes), in sixths of a wait state
+  (`hazards::Timing`, `hazards::elapsed`); `hw_pairs` takes the instructions' encoding lengths.
 - Hazards against the hardware: `thin_targets::hw_bounds` gives each CDNA wait-state rule the
   hardware's bound, measured on gfx942 (MFMA results by register, packed-f32 fillers as 6 wait
   states, SGPR constant reads 0, lane selects 4, ...; gfx950 unmeasured). The static check's

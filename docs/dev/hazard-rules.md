@@ -70,11 +70,24 @@ smallest N from which no read was stale.
 | `valu_dpp` | 2 | 0 |
 | `m0_read`, an LDS DMA's M0 | 1 | 0 |
 
-Costs: `v_pk_{fma,mul,add}_f32` cover 6 wait states each (one covers the 5 of
-a 4-pass result's first register, not the 7 of its last; two cover 11);
-`v_fma_f32` and `v_mov_b32` fillers count as `s_nop 0` (an `v_fma_f32`
-covers slightly more: 6 cover 7, so the model may call a read stale that
-the hardware just makes). Every other rule (and `matrix_valu` for other
+Timing (gfx942; `HwBounds::timing`, in sixths of a wait state): measured
+with N fillers of one kind between an MFMA and the read of its first / last
+result register (4-pass: 5 / 7 states needed, 8-pass: 4 / 11), at 1 and 4
+waves per SIMD. A 4-byte instruction (SALU, `s_waitcnt`, VOP1 / VOP2 f32 and
+integer) covers 1 wait state, an 8-byte one (VOP3 such as `v_fma_f32` or
+`v_mul_f32 ... clamp`, `v_perm_b32`, buffer / DS / SMEM loads) 7/6 (6 cover
+7, 10 cover 11, 5 do not cover 7); `v_pk_{fma,mul,add}_f32` 6 (one covers 5
+but not 7, two cover 11); a transcendental (`v_exp_f32`) 4. A matrix op
+issues once the matrix pipe is free, the pipe busy for each matrix op's
+passes from its issue, the producer's included (`hazards::elapsed`): a
+2-pass MFMA after a 4-pass producer covers 4, two cover 6, three 8; after an
+8-pass producer three are needed for 11. Along straight code the static
+column simulates this; across a join it sums the costs. Near a bound the
+hardware is probabilistic: 4 `v_fma_f32` (4.7 states) before a read needing
+5 are stale in 71 % of reads at 1 wave per SIMD and 39 % at 4; the model
+takes the no-stall case, so a read it calls stale may come out right on the
+hardware some or most of the time.
+Every other rule (and `matrix_valu` for other
 pass counts, sparse forms, WAW; `v_div_fmas`'s VCC; matrix readers; M0
 read by anything but an LDS DMA; matrix results read by VMEM / DS) is
 unmeasured. gfx950: none measured. gfx1201: its model is a pass, not
@@ -83,9 +96,10 @@ wait-state rules; nothing to bound.
 Validation: a family of fp8 MoE GEMM kernels whose outputs are wrong on the
 MI300X because of such reads (a VALU reading an MFMA result 2 instructions
 later): with the model the emulator gives wrong outputs for all 36 kernels,
-the relative error equal to the hardware's in 7 and somewhat larger in most
-others (non-`s_nop` fillers; the hardware's own run-to-run variation, up to
-9 distinct outputs over 1000 runs). 144 other kernels with about 17 000
+the relative error equal to the hardware's in 8 and somewhat larger in most
+others (reads within a fraction of a state of their bound, stale on the
+hardware only some of the time; the hardware's own run-to-run variation, up
+to 9 distinct outputs over 1000 runs). 144 other kernels with about 17 000
 rule findings between them give no `hazard_hw`.
 
 ## Two models

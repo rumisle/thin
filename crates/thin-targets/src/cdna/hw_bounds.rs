@@ -11,8 +11,8 @@
 //! every bound the rule's own (LLVM's reading), marked unmeasured.
 
 use thin_ir::{Instr, Operand, Snapshot};
-use thin_passes::hazards::{Bound, HwBounds, Rule};
-use thin_target::{phys_named, Kind};
+use thin_passes::hazards::{Bound, HwBounds, Rule, Timing, UNIT};
+use thin_target::{phys_named, Flags, Kind};
 
 use super::hazards::MatClass;
 
@@ -68,12 +68,35 @@ fn dgemm(p: u32, n: u32, d: u32) -> Option<u32> {
 }
 
 impl HwBounds for Gfx942 {
-    /// A packed-f32 VALU op covers 6 wait states: one covers the 5 an XDL
-    /// result's first register needs but not the 7 of its last (4-pass),
-    /// two cover 11 (8-pass). Other instructions count as `s_nop 0`
-    /// (`v_fma_f32` and `v_mov_b32` fillers measured so).
-    fn cost(&self, _: &Snapshot, i: &Instr) -> Option<u32> {
-        packed_f32(i).then_some(6)
+    /// Measured with N fillers of one kind between an MFMA and the read of
+    /// its first / last result register (4-pass: 5 / 7 states needed;
+    /// 8-pass: 4 / 11), at 1 and 4 waves per SIMD:
+    ///
+    /// - a 4-byte instruction (SALU, `s_waitcnt`, VOP1 / VOP2) covers one
+    ///   wait state, an 8-byte one (VOP3, `v_perm_b32`, buffer / DS / SMEM
+    ///   loads) 7/6 (6 of them cover 7, 10 cover 11, 5 not 7);
+    /// - `v_pk_{fma,mul,add}_f32` 6 (one covers 5 but not 7, two cover 11);
+    /// - a transcendental (`v_exp_f32`) 4;
+    /// - a matrix op issues once the matrix pipe is free: the producer's
+    ///   passes, then each one's own (a 2-pass filler after a 4-pass
+    ///   producer covers 4, two 6, three 8; after an 8-pass one, three
+    ///   needed for 11).
+    ///
+    /// Longer encodings (a VOP3 literal) are taken as 8-byte ones.
+    fn timing(&self, s: &Snapshot, i: &Instr, bytes: Option<u32>) -> Option<Timing> {
+        if i.form().op == "s_nop" {
+            return None;
+        }
+        let by_size = if bytes.unwrap_or(4) > 4 { 7 } else { UNIT };
+        let passes = MatClass::of(s, i).map_or(0, |(c, _)| c.passes());
+        let cost = if packed_f32(i) {
+            6 * UNIT
+        } else if i.form().flags.has(Flags::TRANS) {
+            4 * UNIT
+        } else {
+            by_size
+        };
+        Some(Timing { cost, passes })
     }
 
     fn bound(

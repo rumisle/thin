@@ -45,28 +45,61 @@ pub struct HwTable {
     /// Per instruction, the dwords it writes that a later instruction may
     /// read inside their bound: kept before and after it runs.
     pub keep: Vec<Vec<(char, u32)>>,
-    /// Per instruction, its wait states on the hardware.
+    /// Per instruction, its issue cost on the hardware in [`UNIT`]s.
     pub cost: Vec<u32>,
+    /// Per instruction, the matrix pipe passes it occupies (0: none).
+    pub passes: Vec<u32>,
+}
+
+/// The timing unit: a sixth of a wait state (thin-passes `hazards::UNIT`).
+pub const UNIT: u32 = 6;
+
+/// The time between a producer and its reader in [`UNIT`]s, the fillers
+/// (cost, passes) issued between them in order: a matrix op issues once the
+/// matrix pipe is free, busy for each matrix op's passes from its issue
+/// (thin-passes `hazards::elapsed`, the same rule).
+pub fn elapsed(producer_passes: u32, fillers: impl IntoIterator<Item = (u32, u32)>) -> u32 {
+    let (mut t, mut pipe) = (UNIT, producer_passes * UNIT);
+    for (cost, passes) in fillers {
+        let start = if passes > 0 { t.max(pipe) } else { t };
+        if passes > 0 {
+            pipe = start + passes * UNIT;
+        }
+        t = start + cost;
+    }
+    t - UNIT
+}
+
+/// A time in [`UNIT`]s as wait states (`6`, `6.8`).
+fn states_text(units: u32) -> String {
+    if units % UNIT == 0 {
+        format!("{}", units / UNIT)
+    } else {
+        format!("{:.1}", f64::from(units) / f64::from(UNIT))
+    }
 }
 
 impl HwTable {
     /// The table over `n` instructions from the matches (reader index,
-    /// match) and the instructions not giving one wait state.
+    /// match) and the timing (index, cost in [`UNIT`]s, matrix passes) of
+    /// the instructions not costing one wait state or using the matrix pipe.
     pub fn new(
         target: &str,
         n: usize,
         reads: Vec<(usize, HwRead)>,
-        costs: &[(usize, u32)],
+        costs: &[(usize, u32, u32)],
     ) -> HwTable {
         let mut t = HwTable {
             target: target.into(),
             at: vec![Vec::new(); n],
             keep: vec![Vec::new(); n],
-            cost: vec![1; n],
+            cost: vec![UNIT; n],
+            passes: vec![0; n],
         };
-        for &(pc, c) in costs {
-            if let Some(x) = t.cost.get_mut(pc) {
-                *x = c;
+        for &(pc, c, p) in costs {
+            if pc < n {
+                t.cost[pc] = c;
+                t.passes[pc] = p;
             }
         }
         for (pc, r) in reads {
@@ -193,23 +226,31 @@ impl Machine {
         };
         let id = w.nins.wrapping_sub(1);
         for r in &t.at[pc] {
-            let most = r.dwords.iter().map(|d| d.2).max().unwrap_or(0);
+            let most = r.dwords.iter().map(|d| d.2).max().unwrap_or(0) * UNIT;
             let n = w.recent.len();
-            let (mut states, mut back) = (0u32, None);
+            // the producer's latest issue (the costs summed bound the time
+            // from below: the matrix pipe only adds)
+            let (mut sum, mut back) = (0u32, None);
             for j in 1..n {
                 let q = w.recent[n - 1 - j];
                 if q == r.prev {
-                    back = Some(j as u64);
+                    back = Some(j);
                     break;
                 }
-                states += t.cost.get(q).copied().unwrap_or(1);
-                if states >= most {
+                sum += t.cost.get(q).copied().unwrap_or(UNIT);
+                if sum >= most {
                     break;
                 }
             }
-            let Some(back) = back else { continue };
+            let Some(j) = back else { continue };
+            let between = (n - j..n - 1).map(|e| {
+                let q = w.recent[e];
+                (t.cost[q], t.passes[q])
+            });
+            let time = elapsed(t.passes[r.prev], between);
+            let back = j as u64;
             let inside: Vec<&(char, u32, u32, bool)> =
-                r.dwords.iter().filter(|d| states < d.2).collect();
+                r.dwords.iter().filter(|d| time < d.2 * UNIT).collect();
             if inside.is_empty() {
                 continue;
             }
@@ -242,16 +283,17 @@ impl Machine {
             };
             let what = if r.late {
                 format!(
-                    "overwrites {} {states} wait states after `{}` began reading them as its \
-                     SrcC; the hardware needs {need}",
+                    "overwrites {} {} wait states after `{}` began reading them as its SrcC; \
+                     the hardware needs {need}",
                     regs_text(&names),
+                    states_text(time),
                     self.texts[r.prev]
                 )
             } else {
                 format!(
-                    "reads {} {states} wait states after `{}` wrote them; the hardware needs \
-                     {need}",
+                    "reads {} {} wait states after `{}` wrote them; the hardware needs {need}",
                     regs_text(&names),
+                    states_text(time),
                     self.texts[r.prev]
                 )
             };
