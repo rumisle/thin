@@ -31,6 +31,15 @@ C_ROW = 2.0
 E_L0 = 2.3  # a byte into L0 (with C_ROW: see above)
 E_DRAM = 14.0  # a byte from beyond L2 (W read again by each group of g rows of tiles): 28672 x
 #                4096 x 4096 f16, 256 x 256 g 1 against g 4, 8308 / 7733 us
+# The last-level caches' bytes: L2 (8 MB) and the Infinity Cache (64 MB), the chip's. A group of
+# tiles' A rows are read again by each round of its sweep along N where they pass it (dense's g:
+# scans of g, f16 / fp8 / w4 / Q4_K at M 1024 - 8192)
+LLC = 72 << 20
+# A byte from beyond L2 (the Infinity Cache or DRAM; DRAM's own E_DRAM besides), in MACs' energy: a
+# round of a group reads its g rows of tiles' A and its columns' W from there. Fitted (the g scans,
+# 256 points, f16 / fp8 / w4 / Q4_K at M 1024 - 8192: the same choices from 1 to 5); it keeps g at
+# 4 - 8 where W re-read once a group is cheap (8-bit and decoded W, and short K)
+E_LLC = 3.0
 RATE8 = 262 / 147  # 8-bit WMMA's rate against 16-bit's (the 256 x 256 tile, M = N = K = 4096)
 DECODE = (
     1 - 137 / 147
@@ -141,8 +150,10 @@ def tile_us(m, n, k, tile, w_bytes, eight=False, decode=False) -> float:
     The rounds of its grid over the WGPs (rounds_us: the cap's clock headroom), each tile's WMMA
     clocks with its row work (C_ROW, relative to 256 x 256's) and scaled by its energy a MAC: 1 +
     E_L0 x its bytes a MAC into L0 (2 (bm + bn) / (bm bn) elements) + E_DRAM x the bytes a MAC from
-    beyond L2 (W read once a group of g rows of tiles; once a row in a resident grid) +
-    the decode's share; or DRAM, if longer. The grid has g rows of tiles a group, the last group
+    beyond L2 (W read once a group of g rows of tiles; once a row in a resident grid; A once, or
+    once a round of its group's sweep where the group's A rows pass the last-level caches, LLC) +
+    E_LLC x the bytes a round reads from beyond L2 (its group's A rows and its columns' W) + the
+    decode's share; or DRAM, if longer. The grid has g rows of tiles a group, the last group
     padded (launch contract): those tiles count.
     """
     bm, g, _, _, bn = tile[:5]
@@ -152,14 +163,40 @@ def tile_us(m, n, k, tile, w_bytes, eight=False, decode=False) -> float:
     # follow each other through L2); a resident grid's rows all run at once, a group's out of phase
     # (dense's odd workgroups start halfway round K): W once a row of tiles (4096^2 M 512 g 2 1.28 x
     # g 1; sharing in phase measured partial: 128 x 256 1.16 x 256 x 128 at M 256)
-    reads = mt if mt * nt <= WGPS * resident(tile) else -(-mt // g)
+    per_round = WGPS * resident(tile)
+    reads = mt if mt * nt <= per_round else -(-mt // g)
+    # (a round holds g rows of tiles of each of per_round / g columns; the group sweeps N's)
+    cols = max(1, per_round // g)
+    a_reads = 1 if g * bm * k * ab <= LLC else -(-nt // cols)
+    moved = n * k * w_bytes * reads + m * k * ab * a_reads + m * n * 2
+    beyond = -(-mt // g) * g * nt / per_round * (g * bm * ab + cols * bn * w_bytes) * k
     energy = 1 + E_L0 * (bm + bn) / (bm * bn) * ab + (DECODE * 256 / bm if decode else 0)
-    energy += E_DRAM * (n * k * w_bytes * reads + m * k * ab + m * n * 2) / (m * n * k)
+    energy += (E_DRAM * moved + E_LLC * beyond) / (m * n * k)
     kappa = C_ROW * 128 / CLK_WMMA * (RATE8 if eight else 1)  # (row work against WMMAs)
     rows = (1 + kappa * (bm + bn) / (bm * bn)) / (1 + kappa / 128)  # (relative to 256 x 256)
     cyc = tile_cycles(bm, bn, k) / (RATE8 if eight else 1) * rows * energy
-    mem = (n * k * w_bytes * reads + m * k * ab + m * n * 2) / BW * 1e6
-    return max(mem, rounds_us(-(-mt // g) * g * nt, cyc))
+    return max(moved / BW * 1e6, rounds_us(-(-mt // g) * g * nt, cyc))
+
+
+# Dense's g: rows of tiles a group. Not 2: workgroup x is row x % g of its group, and odd
+# workgroups start halfway round K, so at g 2 the two tiles of a column of W read it half a slice
+# apart, never together (g 2 1.02 - 1.11 x g 1 and g 4 in every scan, M 256 - 8192)
+GROUPS = (1, 4, 8, 16)
+
+
+def group(m, n, k, tile, w_bytes, eight=False, decode=False) -> tuple:
+    """The tile with the g of least modelled time (tile_us; the smaller on a tie).
+
+    A grid of fewer than 4 rows of tiles keeps its tile's g: there a group pads (its tiles past M
+    exit at once, which the model counts as tiles), measured both ways (the table's padded g 4 / 2
+    on the gateups at M 512 1.03 - 1.07 x faster than g 1; g 8 at 4 rows 1.16 - 1.23 x slower).
+    """
+    if -(-m // tile[0]) < 4:
+        return tuple(tile)
+    return min(
+        ((tile[0], g, *tile[2:]) for g in GROUPS),
+        key=lambda t: (tile_us(m, n, k, t, w_bytes, eight, decode), t[1]),
+    )
 
 
 def resident(tile) -> int:

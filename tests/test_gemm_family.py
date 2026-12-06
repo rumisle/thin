@@ -2188,6 +2188,20 @@ def test_fuzz_smoke(monkeypatch):
     assert not fails, [(why, fuzz.repro(c)) for c, why in fails]
 
 
+def test_dense_group_by_the_model():
+    """Dense's g (rows of tiles a group) is the model's: no group past the grid's rows (its
+    padded tiles count), none whose A rows pass the last-level caches (re-read each round), g 8
+    where W re-read once a group costs (f16 K 14336: 0.97 x g 4 measured)."""
+    from examples.gfx1201.gemm import model
+
+    t = (256, 1, 1, 2, 256, 64, 64)
+    assert model.group(1024, 4096, 4096, t, 2)[1] == 4  # (4 rows of tiles)
+    assert model.group(64, 4096, 4096, t, 2)[1] == 1
+    assert model.group(4096, 4096, 14336, t, 2)[1] == 8
+    g = model.group(8192, 5120, 32768, t, 2)[1]
+    assert g * 256 * 32768 * 2 <= model.LLC
+
+
 def test_typed_plans_fill_the_gaps_and_refuse_clearly():
     """plan.plan: every knob explicit and checked. An output quantization of 64 plans skinny's
     64-row groups (N in 64s) or a dense tile whose wave columns are whole groups; K 64 past M 64 a

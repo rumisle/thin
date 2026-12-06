@@ -293,11 +293,9 @@ def schedule(weight, half, m, tile, options, stream=None) -> tuple:
 
 
 # The tiles tile_plan ranks (bm, g, split, depth, bn, wm, wn): those the measured table picks, in
-# the order of how often it does (the model's ties: the first), and 256 x 256 in groups of 2.
+# the order of how often it does (the model's ties: the first); g the model's (model.group).
 TILES = (
     (256, 1, 1, 2, 256, 64, 64),
-    (256, 4, 1, 2, 256, 64, 64),
-    (256, 2, 1, 2, 256, 64, 64),
     (128, 1, 1, 2, 256, 64, 32),
     (64, 1, 1, 2, 128, 32, 32),
     (64, 1, 1, 2, 64, 32, 32),
@@ -333,18 +331,25 @@ def _decode_us(weight: PackedWeight, m: int, half: str, tile) -> float:
     return model.tile_mem_us(m, weight.n, weight.k, tile, _w_bytes(weight), ab, wf.decoded)
 
 
+def _grouped(w: PackedWeight, m: int, tile) -> tuple:
+    """The tile with the model's g for the weight at M up to m (model.group)."""
+    key = w.dtype if w.dtype in RATE else plumbing(w.dtype)
+    eight, decode = key in ("fp8", "bf8", "i8"), key not in ("f16", "fp8", "bf8", "i8")
+    return model.group(m, w.n, w.k, tuple(tile), B_BYTES[key], eight, decode)
+
+
 def tile_plan(weight: PackedWeight, m: int, half: str = "f16", options=None, decode_m=False):
     """Return dense's tile (bm, g, 1, depth, bn, wm, wn) of least modelled time at M up to m.
 
-    model.tile_us ranks TILES (decode_m: model.tile_mem_us, the smaller bm first on a tie: less
-    of its WMMAs wasted); the first whose registers fit with the weight's format is returned, at
-    depth 2 or else 1 (a K of depth 1's tail only: 2 blocks).
+    model.tile_us ranks TILES, each at its g (model.group; decode_m: model.tile_mem_us, the
+    smaller bm first on a tie: less of its WMMAs wasted); the first whose registers fit with the
+    weight's format is returned, at depth 2 or else 1 (a K of depth 1's tail only: 2 blocks).
     """
     dtype, n, k, fmt = weight.dtype, weight.n, weight.k, weight.fmt
     key = dtype if dtype in RATE else plumbing(dtype)  # (its plane form's bytes)
     kb = bk(key)
     eight, decode = key in ("fp8", "bf8", "i8"), key not in ("f16", "fp8", "bf8", "i8")
-    cands = _tiles(weight, options)
+    cands = [_grouped(weight, m, t) for t in _tiles(weight, options)]
     if decode_m:
         cands.sort(key=lambda t: (round(_decode_us(weight, m, half, t), 1), t[0]))
     else:
@@ -583,7 +588,7 @@ def _dense(w, half, m, o, table_tile, decode_m=False) -> DensePlan:
     mistral24b.down M 256, 256 x 256: depth 1 with stream-K 830 us, depth 2 without 1110.)
     """
     for tile in (table_tile, None) if table_tile else (None,):
-        tile = tile or tile_plan(w, m[1], half, o, decode_m)
+        tile = _grouped(w, m[1], tile) if tile else tile_plan(w, m[1], half, o, decode_m)
         tile, stream, slots = schedule(w, half, m, tuple(tile), o)
         p = DensePlan(w, half, m, tile, stream, slots, options=o)
         shallow = replace(p, tile=(*p.tile[:3], 1, *p.tile[4:]))
