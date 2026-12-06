@@ -68,6 +68,8 @@ class GridDecode:
             self.lsign = lds.region("gsign", (self.nsign, 2 if sign8 else 4), "u32", align=16)
             self.lgrid = lds.region("ggrid", (self.gbytes // 4,), "u32", align=16)
         self.magic = s.u32(0x64646464, name="gmagic")  # (a v_perm_b32 picks its bytes)
+        # (the scale's factor, a power of 2, in f16: 0.125 0x3000, 0.25 0x3400)
+        self.sc16 = s.u32({0.125: 0x3000, 0.25: 0x3400, 1.0: 0x3C00}[self.scale], name="gsc16")
         # (1024 + byte) - 1024; IQ1: - 1040 (its bytes are c + 16)
         self.m1024 = s.u32(0xE410E410 if fmt in IQ1 else 0xE400E400, name="gm1024")
 
@@ -124,10 +126,27 @@ class GridDecode:
         return x
 
     def _a(self, ks, rec, d32, s4):
-        """A scale's f32 a and (f16) its pair."""
-        a32 = self.b.v.f32(d32 * cvt_f32(s4 * 2 + 1) * self.scale, name="ga")
+        """A scale a = d (2 s + 1) scale: f32 a (bf16, IQ1), or f16 its pair (f16).
+
+        f16: (2 s + 1) scale exact in f16, its product with d rounded once (v_fma_mixlo_f16), as
+        the f32 product (exact) rounded once to f16.
+        """
+        b, v = self.b, self.b.v
+        if self.half == "f16" and self.fmt not in IQ1:
+            c = v.u32(name="gc")
+            b.emit(O.op("v_cvt_f16_u16", c, v.u32(s4 * 2 + 1, name="gs21")))
+            if self.scale != 1.0:
+                b.emit(O.op("v_mul_f16", c, self.sc16, c))  # (a power of 2: exact)
+            # (into c's low half: mixlo keeps its high half, so its destination is read)
+            b.emit(
+                O.op("v_fma_mixlo_f16", c, ks.d16(rec), c, 0, op_sel=(0, 0, 0), op_sel_hi=(1, 1, 0))
+            )
+            a2 = v.u32(name="ga2")
+            b.emit(O.op("v_pack_b32_f16", a2, c, c))
+            return None, a2
+        a32 = v.f32(d32() * cvt_f32(s4 * 2 + 1) * self.scale, name="ga")
         if self.half == "f16":
-            (a2,) = to_half(self.b, [a32, a32], "f16")
+            (a2,) = to_half(b, [a32, a32], "f16")
             return a32, a2
         return a32, None
 
@@ -141,7 +160,12 @@ class GridDecode:
         """
         b, v, fmt = self.b, self.b.v, self.fmt
         x = rec["x"]
-        d32 = ks.d32(rec)
+        d32s = []
+
+        def d32():  # (the record's d in f32: made once, where a path needs it)
+            if not d32s:
+                d32s.append(ks.d32(rec))
+            return d32s[0]
 
         def off(at, c):
             return at + c if isinstance(at, int) else v.u32(at + c, name="gat")

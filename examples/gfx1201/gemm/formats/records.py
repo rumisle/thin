@@ -186,9 +186,13 @@ class Record:
         """Group j + t's f32 a, and b (None: the offset's)."""
         raise NotImplementedError
 
+    def d16(self, ks, x):
+        """The record's d: f16, in the low half of the register returned."""
+        return x[0]
+
     def d32(self, ks, x):
         """The record's d in f32."""
-        return _f16(ks.b, x[0], 0, "kd")
+        return _f16(ks.b, self.d16(ks, x), 0, "kd")
 
     consts = ()  # (pairs16's f16 pair constants: SGPRs, set up once)
 
@@ -404,16 +408,15 @@ class Grid(Record):
 class IQ1M(Grid):
     """IQ1_M: d's nibbles are the top of its 4 scale u16s."""
 
-    def d32(self, ks, x):
+    def d16(self, ks, x):
         """Its d (see the class)."""
-        d16 = ks.b.v.u32(
+        return ks.b.v.u32(
             ((x[0] >> 12) & 0xF)
             | ((x[0] >> 24) & 0xF0)
             | ((x[1] >> 4) & 0xF00)
             | ((x[1] >> 16) & 0xF000),
             name="kd16",
         )
-        return _f16(ks.b, d16, 0, "kd")
 
 
 _D = (0, 0, 0, 2)  # d
@@ -479,6 +482,10 @@ class KScale:
     def d32(self, r: dict):
         """The record's d (an I-quant's: f32)."""
         return self.rec.d32(self, r["x"])
+
+    def d16(self, r: dict):
+        """The record's d in f16 (the low half of the register returned)."""
+        return self.rec.d16(self, r["x"])
 
     def pairs(self, r: dict) -> list:
         """Each group's (a, b) dword, of `half`."""
