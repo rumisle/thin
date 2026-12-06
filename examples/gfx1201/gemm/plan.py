@@ -288,8 +288,9 @@ def schedule(weight, half, m, tile, options, stream=None) -> tuple:
     size = FORMS[wf.plumb][1]
     tl = Tile(*tile)
     ok = stream_fits(wf, size, (w.k, w.k), Output(half, o.out, o.oquant), o.oquant)
-    if tl.split > 1 and ok and stream is not False:
-        tl, stream = Tile(tl.bm, tl.g, 1, *tuple(tile)[3:]), True
+    if tl.split > 1:  # (stream-K where the build takes it, else data-parallel: f32 D, ...)
+        tl = Tile(tl.bm, tl.g, 1, *tuple(tile)[3:])
+        stream = True if ok and stream is not False else stream
     if stream is None:
         form = wf.name if wf.name in RATE else wf.plumb
         stream = ok and model.stream_pays(m[1], w.n, w.k, tl.bm, tl.bn, B_BYTES[form])

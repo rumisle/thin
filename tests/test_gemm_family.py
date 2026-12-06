@@ -215,6 +215,18 @@ def _split1(tile):
     return (tile[0], tile[1], 1, *tile[3:])
 
 
+def test_split_tile_without_stream_k_is_data_parallel():
+    """A table tile's split where stream-K is not built (f32 D) runs data-parallel: the plan
+    builds (the build refuses a split)."""
+    from examples.gfx1201.gemm import plan, weight
+
+    w = weight.facts("i8", 128, 2048)
+    o = plan.Options(out="f32")
+    tile, stream, _ = plan.schedule(w, "f16", (65, 128), (128, 1, 2, 2, 128, 32, 64), o)
+    assert tile[2] == 1 and not stream
+    plan.DensePlan(w, "f16", (65, 128), tile, stream, options=o).build()
+
+
 def test_tiled_split_tile_is_stream_k():
     """A table tile's split 2 runs as stream-K (K known; plan.schedule), its cut tiles summed in
     the kernel; the build refuses a split (split K's slices and sum kernel are gone)."""
