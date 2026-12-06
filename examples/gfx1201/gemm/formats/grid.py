@@ -48,21 +48,24 @@ BYTE_STEPS = ("iq2_xxs", *IQ1)  # a step's code is a byte (else a u16)
 class GridDecode:
     """The decode of one I-quant's steps (see the module's docstring)."""
 
-    def __init__(self, b, fmt: str, half: str, grid_ptr, lds=None):
+    def __init__(self, b, fmt: str, half: str, grid_ptr, lds=None, sign8=False):
         """Make the constants (on the scalar unit).
 
-        lds (a layout; f16, not IQ1): the sign masks (a 16 B entry a sign byte or 7-bit sign index:
-        4 xor masks) and the grid in the LDS, filled by fill() (the skeleton's barrier after).
+        lds (a layout; f16, not IQ1): the signs and the grid in the LDS, filled by fill() (the
+        skeleton's barrier after). A sign entry (a sign byte or 7-bit sign index): its 4 xor masks
+        (16 B), or with sign8 8 B, byte j 0x80 where sign j is set, a v_perm_b32 making a pair's
+        mask (half the LDS reads for 4 more VALU ops a step: skinny at M <= 16 0.87 - 0.98, where
+        the lookups' LDS reads bound the decode; at M 64, its WMMAs' VALU contending, 1.00 - 1.05)
         """
         assert fmt in FORMS and half in ("f16", "bf16")
-        self.b, self.fmt, self.half, self.grid = b, fmt, half, grid_ptr
+        self.b, self.fmt, self.half, self.grid, self.sign8 = b, fmt, half, grid_ptr, sign8
         _, self.row, self.scale, gname = FORMS[fmt]
         s = b.s
         self.tabs = lds is not None and half == "f16" and fmt not in IQ1
         if self.tabs:
             self.nsign = 128 if fmt in SIGN7 else 256
             self.gbytes = GRID_ROWS[gname] * self.row
-            self.lsign = lds.region("gsign", (self.nsign, 4), "u32", align=16)
+            self.lsign = lds.region("gsign", (self.nsign, 2 if sign8 else 4), "u32", align=16)
             self.lgrid = lds.region("ggrid", (self.gbytes // 4,), "u32", align=16)
         self.magic = s.u32(0x64646464, name="gmagic")  # (a v_perm_b32 picks its bytes)
         # (1024 + byte) - 1024; IQ1: - 1040 (its bytes are c + 16)
@@ -76,15 +79,21 @@ class GridDecode:
         if not self.tabs:
             return
         b, v = self.b, self.b.v
-        for c in range(self.nsign // 32):  # entry e: masks of bits 2 i, 2 i + 1 (+ parity)
+        for c in range(self.nsign // 32):  # entry e: its signs (+ parity)
             with b.waves([c % waves]):
                 e = v.u32(lane + 32 * c, name="ge")
                 sg = e | ((popcount(e) & 1) << 7) if self.nsign == 128 else e
                 sg = v.u32(sg, name="gsgn")
-                m = v.u32(n=4, name="gm")
-                for i in range(4):
-                    two = self._bfe(sg, 2 * i, 2, "g2")
-                    m[i] = ((two << 15) | (two << 30)) & 0x80008000
+                if self.sign8:  # sign j (+ parity) at bit 7 of byte j
+                    m = v.u32(n=2, name="gm")
+                    for h in range(2):
+                        bits = [self._bfe(sg, 4 * h + j, 1, "g1") for j in range(4)]
+                        m[h] = (bits[0] << 7) | (bits[1] << 15) | (bits[2] << 23) | (bits[3] << 31)
+                else:  # masks of bits 2 i, 2 i + 1
+                    m = v.u32(n=4, name="gm")
+                    for i in range(4):
+                        two = self._bfe(sg, 2 * i, 2, "g2")
+                        m[i] = ((two << 15) | (two << 30)) & 0x80008000
                 b.emit(O.ds_write(self.lsign.at(e, 0), m))
         for c in range(self.gbytes // 16 // 32):  # the grid, 16 B a lane
             with b.waves([(self.nsign // 32 + c) % waves]):
@@ -153,7 +162,8 @@ class GridDecode:
             per32 = self._a(ks, rec, d32, self._bfe(x[1], 12, 3, "gs4"))
         halves = {}  # IQ2_XS / IQ2_S: a scale each 16 (steps l / 2)
         cs = {}  # each scale pair's -1024 a
-        out = []
+        issued = []  # each step's loads in flight, its signs and scale: every step's lookups are
+        #              issued before the first is waited for (one round trip for all, not one each)
         hkeys = [st // 2 if isinstance(st, int) else "lane" for st in ls]
         for st, (dw, at), key in zip(ls, idx, hkeys, strict=True):
             # the grid indices
@@ -212,9 +222,14 @@ class GridDecode:
                     sh = 4 * (st // 2) if isinstance(st, int) else v.u32((st >> 1) << 2, name="gsh")
                     halves[key] = self._a(ks, rec, d32, self._bfe(x[-1], sh, 4, "gs4"))
                 a32, a2 = halves[key]
-            if self.tabs and sgn is not None:  # the 4 xor masks of the 8 signs
-                masks = v.u32(n=4, name="gm")
-                b.emit(O.ds_read(masks, self.lsign + v.u32(sgn << 4, name="gsa")))
+            masks = None
+            if self.tabs and sgn is not None:  # the 8 signs' entry
+                masks = v.u32(n=2 if self.sign8 else 4, name="gm")
+                at = v.u32(sgn << (3 if self.sign8 else 4), name="gsa")
+                b.emit(O.ds_read(masks, self.lsign + at))
+            issued.append((rows, masks, sgn, a32, a2))
+        out = []
+        for rows, masks, sgn, a32, a2 in issued:
             b.wait(rows)
             if self.half == "f16":
                 w = v.u32(n=4, name="gw")
@@ -235,7 +250,11 @@ class GridDecode:
                 for i in range(
                     4 if sgn is not None else 0
                 ):  # the signs: bit 2 i to 15, 2 i + 1 to 31
-                    if self.tabs:
+                    if self.tabs and self.sign8:  # (bytes 2 i, 2 i + 1 to bytes 1, 3; zeros)
+                        m = v.u32(name="gm")
+                        sel = 0x030C020C if i & 1 else 0x010C000C
+                        b.emit(O.op("v_perm_b32", m, 0, masks[i >> 1], sel))
+                    elif self.tabs:
                         m = masks[i]
                     else:
                         two = self._bfe(sgn, 2 * i, 2, "g2")

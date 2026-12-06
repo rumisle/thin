@@ -124,15 +124,16 @@ class WeightBody:
         self.ks = KScale(b, self.fmt.kscale, self.fmt.half, groups, gsc)
         return self.ks
 
-    def decoder(self, lds=None):
+    def decoder(self, lds=None, sign8=False):
         """Make the code decoder: an I-quant's GridDecode (GRID loaded), f8's, else the pairs'.
 
-        lds: an I-quant's tables in this LDS layout (GridDecode; its fill() then a barrier).
+        lds: an I-quant's tables in this LDS layout (GridDecode, sign8 its sign entries' size;
+        its fill() then a barrier).
         """
         f = self.fmt
         if f.igrid:
             (grid_ptr,) = self.kern.load("GRID")
-            self.gd = GridDecode(self.b, f.name, f.half, grid_ptr, lds)
+            self.gd = GridDecode(self.b, f.name, f.half, grid_ptr, lds, sign8)
             return self.gd
         if f.name == "f8":
             self.dequant = F8Decoder(self.b, f.half)

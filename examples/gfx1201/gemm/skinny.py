@@ -185,7 +185,8 @@ def grid_x(name: str, mt: int, wr: int, sl: int, tables: bool) -> int:
     lds = sl * wr * mt * 2 * 32 * 16
     if tables:
         _, row, _, gname = grid.FORMS[name]
-        lds += (128 if name in grid.SIGN7 else 256) * 16 + grid.GRID_ROWS[gname] * row
+        sign = 8 if mt == 1 else 16  # (GridDecode's sign entries: sign8 at mt 1)
+        lds += (128 if name in grid.SIGN7 else 256) * sign + grid.GRID_ROWS[gname] * row
     return model.WGPS * max(1, min(WGS // model.WGPS, WGP_LDS // lds))
 
 
@@ -266,7 +267,7 @@ class _Skinny:
         ]
         lds = b.lds()
         if self.p.wf.decoded:
-            self.w.decoder(lds=lds if self.p.tables else None)
+            self.w.decoder(lds=lds if self.p.tables else None, sign8=lay.a_blocks == 1)
         self._setup_finish(lds)
         self._fetch()  # the first unit, before the loop
         if self.p.tables:  # (the tables are filled while the first unit loads)
