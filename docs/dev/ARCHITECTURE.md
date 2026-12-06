@@ -116,6 +116,14 @@ own their arguments and retain allocations while launches or captures need
 them. HIP errors are reported at the boundary where they occur. Store entries
 are content-addressed and their headers are validated before reuse.
 
+`thin.profile` is the third executor of a Bound: `joint_run` with an HsaDevice
+on a ROCm runtime queue of thin's own (`thin.runtime.hsa`), PM4 command buffers
+around the dispatch built from a generated per-arch register table
+(`tables_gfx12.py`, `tools/gen_profile_tables.py`) and sequences
+(`gfx12.py`) and a thread-trace decoder (`sqtt.py`). The hardware tests check
+the counts and traced waves against the emulator's (`Reports.pcs`,
+`Reports.sequences`, through `tests/profile_emu.py`).
+
 `thin.opspec` declares operations, implementations and checks. Selection uses
 the first covering pair in declaration order; a broken implementation contract
 raises immediately. `metron` compares candidates with randomized timing rounds

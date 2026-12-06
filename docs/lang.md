@@ -2171,7 +2171,106 @@ emulator reports no bank conflicts for it. `thin.emu` is the emulator's
 own API (programs, memories, clusters of ranks); its design is in
 [dev/emulator.md](dev/emulator.md).
 
-## 11.5 Limits
+## 11.5 Profiling
+
+`bound.profile(counters=None, trace=False)` runs the call once on the GPU
+with its hardware performance counters and, with `trace=True`, an SQ thread
+trace, and returns a `thin.profile.Profile`. It is a third way to run a
+`Bound`, beside `run` and `emulate`, and takes the path `emulate` takes: the
+arguments are copied to device buffers between guards, and the caller's
+arrays get the outputs. The launch goes through the ROCm runtime already in
+the process (torch's, if torch is loaded; else the one thin's HIP runtime
+loads), on a queue of thin's own, with PM4 command buffers before and after
+its dispatch that program, start, stop and read the counters and the trace.
+gfx1201 only; another target is refused.
+
+| Member | Is |
+|---|---|
+| `p.counters` | each counter named (default `thin.profile.DEFAULT`: the instruction mix, `GL2C_HIT` / `GL2C_MISS`, `GRBM_GUI_ACTIVE` / `GRBM_COUNT`), summed over its instances |
+| `p.trace.listing(wave=0)` | one traced wave's instructions: issue clock, clocks since the wave's previous instruction, address, assembly |
+| `p.trace.waves` | every traced wave (the trace follows SIMD 0 of WGP 0 of the first array of each shader engine) |
+
+`Profile` and `Trace` are plain dataclasses of ints and bytes (the trace
+keeps each shader engine's bytes and the code object, and decodes on
+demand): pickle one to keep it. `thin.profile.counter_names()` lists the
+counters. A block counts a few at once (8 SQ counters, 4 GL2C, 2 GRBM):
+more is refused, and a second call profiles the rest. SQ counters are 32
+bits wide.
+
+`profile` only measures; it never runs the emulator. Two guards refuse
+counters that did not count: the power state (below) must read back
+unchanged after the launch, and when `SQ_WAVES` is read it must be the
+launch's wave count, with not every `SQ_INSTS_*` counter read at zero (the
+signature of gated counters). The counter tables and the trace decoder are
+validated in the hardware tests: there the SQ instruction counters of a
+vector add and of GEMMs equal the emulator's per-class counts of the same
+launch, and every traced wave issues the instructions of an emulated wave.
+
+**The power state.** Most counters count only with the clock and power
+gating off that the driver's `profile_standard` level turns off. For the
+call's duration thin holds the GPU in the standard stable power state
+through a DRM context on its render node (`AMDGPU_CTX_OP_SET_STABLE_PSTATE`,
+as Mesa does for its counters), and never writes sysfs. The driver gives the
+state to one context at a time: while another process holds it, `profile`
+raises `LaunchError` saying so. A write to the power level in sysfs during
+the call is not blocked by the driver; thin reads the state back after the
+launch and refuses the counts if it changed. When the context closes (also
+when the process dies) the driver restores the level it found, as one of
+its stable states: from `manual` it returns to `auto`. Restoring a site's own
+baseline (a manual level, clock caps) after profiling is the site's job.
+
+```python gpu
+import numpy as np
+from thin import KernelDef, compile
+
+
+def vadd():
+    def body(b, k):
+        V = b.v
+        x, y, z, n = k.load()
+        i = V.u32(k.wgid * 64 + k.tid, name="i")
+        with b.lanes(i < n):
+            off = V.u32(i * 4, name="off")
+            a, c = V.f32(name="a"), V.f32(name="c")
+            b.emit(O.global_load(a, off, x))
+            b.emit(O.global_load(c, off, y))
+            b.wait(a, c)
+            a += c
+            b.emit(O.global_store(off, a, z))
+
+    return KernelDef("vadd", Args(x=ptr, y=ptr, z=ptr, n=u32), body, wgsize=64)
+
+
+n = 1 << 16
+x, y, z = np.arange(n, dtype=np.float32), np.ones(n, np.float32), np.zeros(n, np.float32)
+p = compile(vadd).bind(grid=n // 64, args={"x": x, "y": y, "z": z, "n": n}).profile(trace=True)
+print(np.array_equal(z, x + y), p.counters["SQ_WAVES"], p.counters["SQ_INSTS_VALU"])
+print(p.trace.listing(0))
+```
+
+```text
+True 1024 8192
+wave 0: SE0 SIMD0 slot 0, 16 traced instructions, 4294 clocks
+   clock  stall       pc  instruction
+       0      0   0x1500  s_mov_b32 s2, ttmp9
+       9      9   0x1504  s_load_b128 s[4:7], s[0:1], 0
+      10      1   0x150c  s_load_b64 s[8:9], s[0:1], 16
+      11      1   0x1514  s_load_b32 s3, s[0:1], 24
+      12      1   0x151c  v_lshl_add_u32 v1, s2, 6, v0
+    1439   1427   0x1524  s_wait_kmcnt 0
+    1440      1   0x1528  v_cmp_gt_u32_e32 vcc_lo, s3, v1
+    1460     20   0x152c  s_mov_b32 exec_lo, vcc_lo
+    1469      9   0x1530  v_lshlrev_b32_e32 v0, 2, v1
+    1487     18   0x1534  global_load_b32 v1, v0, s[4:5]
+    1488      1   0x1540  global_load_b32 v2, v0, s[6:7]
+    3187   1699   0x154c  s_wait_loadcnt 0
+    3188      1   0x1550  v_add_f32_e32 v1, v1, v2
+    3205     17   0x1554  global_store_b32 v0, v1, s[8:9]
+    3206      1   0x1560  s_mov_b32 exec_lo, -1
+    4294   1088   0x1564  s_endpgm
+```
+
+## 11.6 Limits
 
 - gfx1201 is the only target. thin has no LDS DMA, no AGPR authoring
   and no MX-scaled instructions; MX formats exist on the host, in

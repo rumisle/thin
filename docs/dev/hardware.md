@@ -54,6 +54,9 @@ Rebuild the extension after pulling Rust changes. Tests are held to
   adversarial inputs. NaN payloads, midpoint rounding, cancellation and
   denormals are compared bit for bit.
 - Laps readback and decoding with the target's clock hooks.
+- `Bound.profile` (thin.profile): the SQ instruction counters of a vector add
+  and a GEMM equal the emulator's counts, their traced waves issue emulated
+  waves' instructions, and a held stable power state is refused.
 
 Measured WMMA cases and randoms are in
 `crates/thin-emu/tests/data/emu`. `python -m tests.hw.wmma_probe out.json`

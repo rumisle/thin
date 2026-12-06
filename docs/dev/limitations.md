@@ -1,7 +1,7 @@
 # Limits and intentional behavior
 
 The limits a kernel writer meets are in the language reference,
-[lang.md 11.5](../lang.md#115-limits); these are the internals'.
+[lang.md 11.6](../lang.md#116-limits); these are the internals'.
 
 ## Target and encoding
 

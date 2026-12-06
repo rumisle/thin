@@ -5,6 +5,17 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Runtime: `Bound.profile(counters=None, trace=False)` runs the call once on a gfx1201 with
+  hardware perf counters (SQ, GL2C, GRBM) and an SQ thread trace, through the ROCm runtime
+  already in the process on a queue of thin's own, PM4 command buffers around the dispatch;
+  returns a `thin.profile.Profile` (`counters`, `trace.listing(wave)`).
+  It only measures: guards refuse counts taken outside the stable power state, an `SQ_WAVES`
+  other than the launch's waves, and gated SQ counters. The GPU is held in the standard stable
+  power state through a DRM context for the call (one holder at a time; on release the driver
+  returns to `auto`); thin never writes sysfs. The hardware tests check the counters and the
+  trace against the emulator. docs/lang.md 11.5.
+- Emulator: executions by instruction (`Reports.pcs`, every run) and each wave's instruction
+  sequence (`Options.wave_sequences`, `Reports.sequences`).
 - Runtime: `Bound.emulate(sched, poison=True)` starts the kernel's scratch as the poison pattern and
   reports a read of a byte of it the kernel did not write as an `UninitializedReads` warning
   (`Device.poison`, a no-op on a GPU).
