@@ -87,6 +87,12 @@ fn target_icache_inv(
     Ok(hook.map(|i| (i.instruction, i.nop, i.nops, i.per_cu)))
 }
 
+/// The family of thin.profile's tables for the target, or None.
+#[pyfunction]
+fn target_profile(py: Python<'_>, name: &str) -> PyResult<Option<&'static str>> {
+    Ok(get(py, name)?.hooks().profile_tables())
+}
+
 /// The kernel library's hooks by name: each a value or None.
 #[pyfunction]
 fn target_lib_hooks(py: Python<'_>, name: &str) -> PyResult<Vec<(&'static str, Option<String>)>> {
@@ -329,6 +335,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(target_info, m)?,
         wrap_pyfunction!(target_lib_hooks, m)?,
         wrap_pyfunction!(target_icache_inv, m)?,
+        wrap_pyfunction!(target_profile, m)?,
         wrap_pyfunction!(target_forms, m)?,
         wrap_pyfunction!(form_id, m)?,
         wrap_pyfunction!(spell, m)?,

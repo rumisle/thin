@@ -173,6 +173,11 @@ pub trait Hooks: Syntax + Send + Sync {
     fn icache_invalidate(&self) -> Option<crate::IcacheInvalidate> {
         None
     }
+    /// The family of thin.profile's tables for the target's perf counters and
+    /// thread trace (thin/profile/<family>.py), or none: not profiled.
+    fn profile_tables(&self) -> Option<&'static str> {
+        None
+    }
     /// Whether FP8 (`fp8` / `bf8`) instructions use FNUZ (`e4m3fnuz` / `e5m2fnuz`)
     /// rather than OCP (`e4m3fn` / `e5m2`).
     fn fnuz_fp8(&self) -> bool {

@@ -601,6 +601,11 @@ impl Hooks for Gfx1201 {
         })
     }
 
+    /// RDNA 4's perf counters and thread trace (measured on this target).
+    fn profile_tables(&self) -> Option<&'static str> {
+        Some("gfx12")
+    }
+
     fn lib_hooks(&self) -> LibHooks {
         // A whole hardware register in s_getreg_b32's selector: the id,
         // offset 0, size 32 (encoded as size - 1 at bit 11).

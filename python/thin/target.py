@@ -223,6 +223,8 @@ class Target:
         self.lib_hooks = dict(_native.target_lib_hooks(name))
         #: The instruction-cache invalidate: (instruction, nop, nops, per_cu) or None.
         self.icache_inv = _native.target_icache_inv(name)
+        #: The family of thin.profile's tables (thin/profile/<family>.py), or None: not profiled.
+        self.profile = _native.target_profile(name)
         self.phys = PHYS
         all_forms = [Form(name, head, tail) for head, tail in _native.target_forms(name)]
         self._forms = [f for f in all_forms if f.id >= 0]
