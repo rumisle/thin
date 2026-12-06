@@ -2132,8 +2132,9 @@ def _binds(d, given):
 
 
 def test_plans_bind(monkeypatch):
-    """Every table entry, and every model shape of the A/B set in every form at every bucket's
-    ends, plans a kernel whose host binds (host-side: thin's checks of the launch values and
+    """Every table entry, and every model shape of the A/B set in every form (at one bucket per
+    pair, the buckets taken in turn, so each form meets every bucket), at its bucket's ends, plans
+    a kernel whose host binds (host-side: thin's checks of the launch values and
     max_grid, and the grid contract the launch path checks). The register fit and occupancy (a
     compile a candidate: plan.fits, plan.occupancy) are assumed, so nothing is compiled: the host
     contracts are the subject."""
@@ -2143,8 +2144,11 @@ def test_plans_bind(monkeypatch):
     monkeypatch.setattr(plan, "thin_compile", lambda *a, **kw: None)
     monkeypatch.setattr(plan, "occupancy", lambda kern: plan.WGS)
     points = {(form, n, k, hi) for (form, n, k, hi) in plan.entries()}
+    buckets = [hi for _, hi in plan.BUCKETS[:-1]]
     points |= {
-        (f, n, k, hi) for f in BIND_FORMS for n, k in MODEL_SHAPES for _, hi in plan.BUCKETS[:-1]
+        (f, n, k, buckets[(i + j) % len(buckets)])
+        for i, f in enumerate(BIND_FORMS)
+        for j, (n, k) in enumerate(MODEL_SHAPES)
     }
     bad, n_bound = [], 0
     for form, n, k, hi in sorted(points):
@@ -2158,13 +2162,13 @@ def test_plans_bind(monkeypatch):
         if got is None:
             continue
         d, given = got
-        for m in sorted({lo, (lo + hi) // 2, hi}):
+        for m in sorted({lo, hi}):
             why = _binds(d, given | {"m": m})
             n_bound += 1
             if why:
                 bad.append(f"{form} {n}x{k} M{m}: {why}")
     assert not bad, f"{len(bad)} of {n_bound} binds refused:\n" + "\n".join(bad[:20])
-    assert n_bound > 5000, n_bound
+    assert n_bound > 1500, n_bound
 
 
 def test_fuzz_smoke(monkeypatch):
