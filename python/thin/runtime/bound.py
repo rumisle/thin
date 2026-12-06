@@ -198,9 +198,13 @@ class Bound:
             self.kernel, prover=prover, tier=tier, timeout=timeout, keep=keep, hints=self.hints
         )
 
-    def emulate(self, sched=None):
-        """Runs on the emulated device; returns the caller's arrays by name."""
-        return emulate(self, sched)
+    def emulate(self, sched=None, poison=False):
+        """Runs on the emulated device; returns the caller's arrays by name.
+
+        poison: the kernel's scratch starts as the poison pattern, and a read of a byte of it the
+        kernel did not write is an UninitializedReads warning.
+        """
+        return emulate(self, sched, poison)
 
     def run(self):
         """Launches on the GPU on the current torch stream."""
@@ -413,8 +417,8 @@ def _co_target(co) -> str | None:
         return None
 
 
-def emulate(b: Bound, sched=None) -> dict:
-    """One Bound on an emulated device, rank 0, the process's held table."""
+def emulate(b: Bound, sched=None, poison=False) -> dict:
+    """One Bound on an emulated device, rank 0, the process's held table (poison: Bound.emulate)."""
     from thin.runtime.emulated import EmulatedDevice, group
 
     k = b.kernel.name
@@ -430,7 +434,7 @@ def emulate(b: Bound, sched=None) -> dict:
     target = _co_target(b.kernel.co)
     device = group(1, target=target, **sched)[0] if sched else EmulatedDevice(target=target)
     try:
-        joint_run([b], [device], PROCESS_HELD, lambda _: "emulated", ())
+        joint_run([b], [device], PROCESS_HELD, lambda _: "emulated", (), poison)
     finally:
         if not device.closed:
             device.close()
@@ -457,7 +461,8 @@ def _copy_index(peers, v) -> int:
 class _Joint:
     """One joint run's buffers: made once each, before any launch."""
 
-    def __init__(self, bounds, devices, held, where, staged):
+    def __init__(self, bounds, devices, held, where, staged, poison=False):
+        self.poison = poison
         self.device_of: dict = {}
         for b, d in zip(bounds, devices, strict=True):
             self.device_of.setdefault(_rank(b), d)
@@ -501,6 +506,8 @@ class _Joint:
         size = len(given) if isinstance(given, (bytes, bytearray)) else given
         if owned == "scratch":
             t = device.tensor("u8", nbytes=size, fill=0xFF)
+            if self.poison:
+                device.poison(t)
             return t, t.ptr, None
         if owned == "mapped":
             if b.group is None:
@@ -545,7 +552,7 @@ class _Joint:
         return t, t.ptr, v
 
 
-def joint_run(bounds, devices, held, where, staged) -> None:
+def joint_run(bounds, devices, held, where, staged, poison=False) -> None:
     """Runs Bounds together, each on its rank's device.
 
     Every buffer is made before any launch; each Bound is dispatched with
@@ -556,7 +563,7 @@ def joint_run(bounds, devices, held, where, staged) -> None:
     """
     from thin.runtime.device import dispatch, program
 
-    joint = _Joint(bounds, devices, held, where, staged)
+    joint = _Joint(bounds, devices, held, where, staged, poison)
     plans = []
     for b, device in zip(bounds, devices, strict=True):
         prog = program(device, b.kernel.co, b.kernel.asm, b.kernel.name)

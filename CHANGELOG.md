@@ -5,6 +5,12 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 ## Unreleased
 
+- Runtime: `Bound.emulate(sched, poison=True)` starts the kernel's scratch as the poison pattern and
+  reports a read of a byte of it the kernel did not write as an `UninitializedReads` warning
+  (`Device.poison`, a no-op on a GPU).
+- Emulator: a read-modify-write is never served a stale value by the flight model (the writes to a
+  location form one order and an RMW reads the one just before its own): the false `StaleReads`
+  on cross-workgroup arrival counts.
 - Emulator: `v_fract_f32`, `v_cvt_flr_i32_f32`, `v_cvt_rpi_i32_f32`, `v_sad_u32`, `v_msad_u8`,
   `v_lerp_u8`, CDNA `v_max_f16` / `v_min_f16` / `v_pk_max_f16` / `v_pk_min_f16` (IEEE mode),
   `neg_lo` / `neg_hi` on `v_pk_{fma,mul,add}_f16`, the SDWA `v_cvt_f32_{fp8,bf8}` (a byte by

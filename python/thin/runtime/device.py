@@ -125,6 +125,9 @@ class Device:
         """Sets n bytes to byte, in stream order."""
         raise NotImplementedError(f"{type(self).__name__}.fill_bytes")
 
+    def poison_bytes(self, allocation, offset: int, n: int) -> None:
+        """Marks n bytes never written, in stream order (optional: by default nothing)."""
+
     def sync(self, what: str) -> None:
         """Ends what is enqueued; ``what`` names the launches it ends."""
         raise NotImplementedError(f"{type(self).__name__}.sync")
@@ -222,6 +225,16 @@ class Device:
         if not (type(byte) is int and 0 <= byte <= 255):
             raise LaunchError(f"a fill of {byte!r}: a byte")
         self.fill_bytes(t._allocation.handle, self.guard + t._offset, t.nbytes, byte)
+
+    def poison(self, t) -> None:
+        """Enqueues marking t's bytes never written.
+
+        An emulated device fills them with the poison pattern and reports a launch's read of one
+        nothing wrote (UninitializedReads); a GPU does nothing.
+        """
+        self._open()
+        t = self._mine(t)
+        self.poison_bytes(t._allocation.handle, self.guard + t._offset, t.nbytes)
 
     def wait(self) -> None:
         """Ends what is enqueued, then checks the guards of its launches."""

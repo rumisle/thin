@@ -539,6 +539,48 @@ def test_scratch_arrives_ff_and_is_read_back_owned(no_store):
     assert isinstance(owned, np.ndarray) and owned.dtype == np.uint8 and owned.size == 256
 
 
+def gen_scratch_written():
+    """m[t] = t, waited for, then out[t] = m[t]: scratch the kernel wrote before it read."""
+    from thin import KernelDef
+    from thin.dsl import VM, Args, O, ptr, scratch
+
+    def body(b, k):
+        V = b.v  # noqa: N806 - the DSL's spelling
+        out, m = k.load()
+        off = V.u32(k.tid * 4, name="off")
+        b.emit(O.global_store(off, V.u32(k.tid, name="t"), m))
+        b.wait(VM, comment="m written")
+        v = V.u32(name="v")
+        b.emit(O.global_load(v, off, m))
+        b.wait(v, "m landed")
+        b.emit(O.global_store(off, v, out))
+
+    return KernelDef("scratch_written", Args(out=ptr, m=scratch), body, wgsize=64, max_grid=(1,))
+
+
+def test_poisoned_scratch_reports_a_read_of_bytes_never_written(no_store):
+    """Bound.emulate(poison=True): scratch starts as the poison pattern, and a read of bytes the
+    kernel never wrote is an UninitializedReads warning; scratch written first is silent."""
+    import warnings
+
+    import numpy as np
+
+    import thin
+    from thin.emu.memory import poisoned
+    from thin.runtime.emulated import UninitializedReads
+
+    k = thin.compile(gen_own, kind="scratch")
+    out = np.zeros(64, np.uint32)
+    with pytest.warns(UninitializedReads, match=r"own_scratch: 1 reads of bytes never written"):
+        k.bind(grid=1, args={"out": out, "m": 256}).emulate(poison=True)
+    assert out.tobytes() == poisoned(256).tobytes()
+    k = thin.compile(gen_scratch_written)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        k.bind(grid=1, args={"out": out, "m": 256}).emulate(poison=True)
+    assert out.tolist() == list(range(64))
+
+
 def test_an_overread_of_own_memory_is_refused(no_store):
     import numpy as np
 

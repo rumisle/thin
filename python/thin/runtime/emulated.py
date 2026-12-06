@@ -42,6 +42,13 @@ class StaleReads(UserWarning):
     """
 
 
+class UninitializedReads(UserWarning):
+    """A launch read bytes nothing wrote since they were marked never written.
+
+    Device.poison marks them; Bound.emulate(poison=True) marks the kernel's scratch.
+    """
+
+
 class Emulator:
     """The emulator as the device sees it: its target, wave width, memory and run."""
 
@@ -135,6 +142,17 @@ class Emulator:
             raise fault from None
         machines = [RankMachine(SimpleNamespace(_native=c), r) for r in range(world)]
         _bank_warning(whats, machines, c.texts(), self.target)
+        unread = [
+            f.message
+            for m in machines
+            for f in (m._reports or {}).get("findings", ())
+            if f.kind == "uninitialized_read"
+        ]
+        if unread:
+            shown = "\n  ".join(unread[:8])
+            more = f"\n  ({len(unread) - 8} more)" if len(unread) > 8 else ""
+            text = f"{whats}: {len(unread)} reads of bytes never written\n  {shown}{more}"
+            warnings.warn(text, UninitializedReads, stacklevel=3)
         events = self.memory.flight.events
         new, self.stale_seen = events[self.stale_seen :], len(events)
         if new:
@@ -217,6 +235,21 @@ class EmulatedDevice(Device):
         """A fill, after the launches enqueued before it."""
         emu = self.shared.emu
         self._after(lambda: emu.write(allocation, offset, bytes([byte]) * n))
+
+    def poison_bytes(self, allocation, offset, n):
+        """The poison pattern, its bytes tracked as never written, after the queued launches.
+
+        The whole buffer is tracked: an emulated buffer has no guards.
+        """
+        from thin.emu.memory import filled
+
+        emu = self.shared.emu
+
+        def op():
+            emu.write(allocation, offset, filled(n, "poison"))
+            emu.memory.mark_fresh(emu.buffers[allocation])
+
+        self._after(op)
 
     def _after(self, op):
         """Does op once the launches queued before it ran.
