@@ -54,7 +54,7 @@ from examples.gfx1201.gemm.epilogue import (
 )
 from examples.gfx1201.gemm.formats import BITS, EIGHT, WeightFormat
 from examples.gfx1201.gemm.formats.layout import STRIPED
-from examples.gfx1201.gemm.launch import host_of
+from examples.gfx1201.gemm.launch import WGP_LDS, host_of
 from thin import KernelDef
 from thin.dsl import Args, O, first_lane, mul_wide, ptr, u32
 from thin.dsl import min as vmin
@@ -125,7 +125,7 @@ def build_skinny(
     rows ldb k apart (>= K, padded).
     """
     wf = WeightFormat(dtype, half, g, zero, kscale, table, side16)
-    lay = _layout(wf, k, g, mt, wr, sl, lb, ldb)
+    lay = _layout(wf, k, g, mt, wr, sl, lb, ldb, iqlds and wf.igrid and half == "f16")
     lay.stripes = lay.dtype in STRIPED  # W's codes in 16-row stripes (layout.stripe)
     assert not lay.stripes or STRIPED[lay.dtype] == lay.w_lane
     epilogue = Epilogue(*epilogue)  # (a build parameter is plain data; this its working form)
@@ -164,14 +164,31 @@ def build_skinny(
         args,
         body,
         wgsize=32 * sl,
-        max_grid=(WGS, -(-m[1] // (16 * mt))),
+        max_grid=(lay.wgs, -(-m[1] // (16 * mt))),
         wg=2,
         host=host,
         meta={"grid": lay.contract},
     )
 
 
-def _layout(wf, k, g, mt, wr, sl, lb, ldb) -> SimpleNamespace:
+def grid_x(name: str, mt: int, wr: int, sl: int, tables: bool) -> int:
+    """The persistent grid's workgroups: 4 a WGP (WGS), fewer where the LDS holds fewer at once.
+
+    A workgroup's LDS: its waves' partial sums (a 16 B part a lane, wr mt 2 parts a wave) and an
+    I-quant's tables. Workgroups past those resident would start only as others end, their whole
+    walk after (8 waves at M 33 - 64: 64 KB, 2 a WGP, half the grid a second round).
+    """
+    from examples.gfx1201.gemm import model
+    from examples.gfx1201.gemm.formats import grid
+
+    lds = sl * wr * mt * 2 * 32 * 16
+    if tables and name in grid.FORMS and name not in grid.IQ1:
+        _, row, _, gname = grid.FORMS[name]
+        lds += (128 if name in grid.SIGN7 else 256) * 16 + grid.GRID_ROWS[gname] * row
+    return model.WGPS * max(1, min(WGS // model.WGPS, WGP_LDS // lds))
+
+
+def _layout(wf, k, g, mt, wr, sl, lb, ldb, tables=False) -> SimpleNamespace:
     """The kernel's sizes, derived once from the build parameters (names as in the body)."""
     dtype = wf.plumb
     block_k = kb(dtype)
@@ -203,7 +220,8 @@ def _layout(wf, k, g, mt, wr, sl, lb, ldb) -> SimpleNamespace:
         qshift=(8 // BITS[dtype]).bit_length() - 1 if wf.packed else 0,
         pairs_per_block=max(1, block_k // 2 // g) if wf.grouped else 1,  # (s, z) pairs a lane block
         high_row=k * wf.hib // 8,  # a 6-bit form's high plane: bytes a row
-        contract=(("n", 16 * wr, 1, WGS), ("m", 16 * mt, 1, 0)),  # launch.grid_of
+        wgs=(wgs := grid_x(wf.name, mt, wr, sl, tables)),  # the grid's x at most
+        contract=(("n", 16 * wr, 1, wgs), ("m", 16 * mt, 1, 0)),  # launch.grid_of
     )
 
 
@@ -287,7 +305,7 @@ class _Skinny:
         self.r, self.h = v.u32(self.lane & 15, name="r"), v.u32(self.lane >> 4, name="h")
         self.m_first = s.u32(kern.wgid_y * (16 * lay.a_blocks), name="m0")
         self.units = s.u32(self.n_cols >> (lay.rows.bit_length() - 1), name="groups")  # row groups
-        self.stride = s.u32(vmin(self.units, WGS), name="X")  # the grid's x: the walk's step
+        self.stride = s.u32(vmin(self.units, lay.wgs), name="X")  # the grid's x: the walk's step
 
         # a lane's rows: row 16 i + r of A (row M - 1 past M) at k h * block_k / 2, and row
         # 16 j + r of the row group of W at the same k (its 16 B)

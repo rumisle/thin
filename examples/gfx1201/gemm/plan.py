@@ -37,7 +37,7 @@ from examples.gfx1201.gemm.model import (
     chain_bound,
     lockstep_conflict,
 )
-from examples.gfx1201.gemm.skinny import PLAIN, WGS, a_bytes, build_skinny, kb, lane
+from examples.gfx1201.gemm.skinny import PLAIN, WGS, a_bytes, build_skinny, grid_x, kb, lane
 from examples.gfx1201.gemm.weight import PackedWeight, code_bits
 from thin.runtime.kernel import compile as thin_compile
 
@@ -137,7 +137,7 @@ def _skinny_cfg(dtype, k, m, half, n, pairs, ldb, rows, fmt) -> dict:
             (sl, lb)
             for sl in ((8, 7, 6, 5, 4, 3, 2, 1) if odd else (8, 4, 2, 1))
             for lb in lbs
-            if blocks % (sl * lb) == 0 and sl * mt * r * 1024 <= 64 * 1024
+            if blocks % (sl * lb) == 0 and sl * mt * r * 1024 <= 32 * 1024
         ]
         est = [c for c in cands if 8 * mt * r + dq + c[1] * regs <= 216]
         # the most units first; odd waves after the SIMDs a workgroup reaches (min(sl, 4): 3 waves
@@ -203,13 +203,19 @@ def _skinny_cfg(dtype, k, m, half, n, pairs, ldb, rows, fmt) -> dict:
             cands.append({**base, "sl": sl, "lb": lb, "half": half, "stagger": st})
         # an I-quant's tables in the LDS where they fit, before more waves without them (A/B: at
         # M 1 - 32 0.70 - 0.97, IQ2/IQ3; at M 64, 4 waves with them against 8 without: 0.74 - 0.94)
-        for p in cands if iql else ():
-            if fits(build_skinny, **p, **fmt, iqlds=True):
-                return {**p, "iqlds": True}
-        for p in cands:
-            if fits(build_skinny, **p, **fmt):
+        tries = [{**p, "iqlds": True} for p in cands] if iql else []
+        tries += cands
+        first = next((p for p in tries if fits(build_skinny, **p, **fmt)), None)
+        # its waves with fewer blocks a unit where a WGP would not hold its grid at once (persistent
+        # workgroups past the resident start only as others end; the LDS's limit is the build's
+        # grid cap, skinny.grid_x): fewer registers, not fewer waves (Q4_K M 24 - 32 lb 2 -> 1
+        # 0.95 - 0.96; IQ2_XXS M 48 sl 4 -> 2 1.3 - 1.45)
+        groups = -(-n // (16 * r)) * -(-m // (16 * mt))
+        for p in [q for q in tries if first and q["sl"] == first["sl"] and q["lb"] <= first["lb"]]:
+            cap = grid_x(form, mt, r, p["sl"], bool(p.get("iqlds")))
+            if fits(build_skinny, **p, **fmt) and resident(p) >= -(-min(groups, cap) // WGPS):
                 return p
-        return None
+        return first
 
     def deepen(p):
         """More blocks a unit where the plan's waves keep too few bytes in flight (Little's law).

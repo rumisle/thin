@@ -2188,6 +2188,30 @@ def test_fuzz_smoke(monkeypatch):
     assert not fails, [(why, fuzz.repro(c)) for c, why in fails]
 
 
+@pytest.mark.parametrize(
+    ("dtype", "mt", "sl", "iqlds"),
+    [("f16", 4, 8, False), ("q4_k", 2, 8, False), ("iq2_xxs", 4, 4, True)],
+)
+def test_skinny_grid_within_its_lds(dtype, mt, sl, iqlds):
+    """skinny's persistent grid is at most the workgroups a WGP's LDS holds at once (those past
+    them would start only as others end): the build's estimate of its LDS against the compiled
+    kernel's."""
+    import re
+
+    import thin
+    from examples.gfx1201.gemm import launch, model, skinny
+
+    fmt = {"g": 32, "zero": "ab", "kscale": "q4_k"} if dtype == "q4_k" else {}
+    fmt |= {"g": 32, "zero": "ab", "kscale": "iq2_xxs"} if dtype == "iq2_xxs" else {}
+    dt = "w4" if dtype == "q4_k" else dtype
+    k = thin.compile(
+        skinny.build_skinny, dtype=dt, k=4096, mt=mt, wr=2, sl=sl, lb=1, iqlds=iqlds, **fmt
+    )
+    lds = int(re.search(r"\.group_segment_fixed_size:\s*(\d+)", k.asm).group(1))
+    assert k.manifest.max_grid[0] <= model.WGPS * min(4, launch.WGP_LDS // lds)
+    assert k.manifest.max_grid[0] == model.WGPS * min(4, launch.WGP_LDS // lds)  # (not fewer)
+
+
 def test_dense_group_by_the_model():
     """Dense's g (rows of tiles a group) is the model's: no group past the grid's rows (its
     padded tiles count), none whose A rows pass the last-level caches (re-read each round), g 8
