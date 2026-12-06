@@ -144,8 +144,8 @@ def tile_mem_us(m, n, k, tile, w_bytes, a_bytes, decode) -> float:
     return max(max(w / BW_STREAM, (mt * w + a) / B_L2, dec) * 1e6, chain) + C_DENSE
 
 
-def tile_us(m, n, k, tile, w_bytes, eight=False, decode=False) -> float:
-    """Dense's modelled data-parallel time of a tile (bm, g, split, depth, bn, wm, wn).
+def tile_us(m, n, k, tile, w_bytes, eight=False, decode=False, stream=False) -> float:
+    """Dense's modelled time of a tile (bm, g, split, depth, bn, wm, wn), data-parallel or stream-K.
 
     The rounds of its grid over the WGPs (rounds_us: the cap's clock headroom), each tile's WMMA
     clocks with its row work (C_ROW, relative to 256 x 256's) and scaled by its energy a MAC: 1 +
@@ -154,7 +154,9 @@ def tile_us(m, n, k, tile, w_bytes, eight=False, decode=False) -> float:
     once a round of its group's sweep where the group's A rows pass the last-level caches, LLC) +
     E_LLC x the bytes a round reads from beyond L2 (its group's A rows and its columns' W) + the
     decode's share; or DRAM, if longer. The grid has g rows of tiles a group, the last group
-    padded (launch contract): those tiles count.
+    padded (launch contract): those tiles count. Stream-K: the tiles past whole rounds of the WGPs
+    shared out (the rounds even, at F_CAP), the cut tiles' partials written and read twice over at
+    BW, and three round trips (the store's wait, the arrival's return, the partials' load).
     """
     bm, g, _, _, bn = tile[:5]
     ab = 1 if eight else 2  # (A's bytes an element: W's decoded or 8-bit elements alike)
@@ -174,7 +176,12 @@ def tile_us(m, n, k, tile, w_bytes, eight=False, decode=False) -> float:
     kappa = C_ROW * 128 / CLK_WMMA * (RATE8 if eight else 1)  # (row work against WMMAs)
     rows = (1 + kappa * (bm + bn) / (bm * bn)) / (1 + kappa / 128)  # (relative to 256 x 256)
     cyc = tile_cycles(bm, bn, k) / (RATE8 if eight else 1) * rows * energy
-    return max(moved / BW * 1e6, rounds_us(-(-mt // g) * g * nt, cyc))
+    tiles = mt * nt
+    if not stream or tiles % WGPS == 0:
+        return max(moved / BW * 1e6, rounds_us(-(-mt // g) * g * nt, cyc))
+    shared = tiles if tiles < WGPS else tiles % WGPS + WGPS
+    fix = min(shared, WGPS) * 2 * 2 * bm * bn * 4 / BW * 1e6 + 3 * L_UNIT
+    return max(moved / BW * 1e6, tiles / WGPS * cyc / F_CAP * 1e6) + fix
 
 
 GROUPS = (1, 2, 4, 8, 16)  # dense's g: rows of tiles a group
@@ -205,11 +212,6 @@ def resident(tile) -> int:
     return max(1, min(131072 // (128 * (bm + bn)), 64 // waves, SIMDS * (1536 // vgpr) // waves))
 
 
-def dram_us(m: int, n: int, k: int, w_bytes: float, a_bytes: int = 2, d_bytes: int = 2) -> float:
-    """W, A and D each moved once (the caches' reuse assumed whole)."""
-    return (n * k * w_bytes + m * k * a_bytes + m * n * d_bytes) / BW * 1e6
-
-
 def tile_cycles(bm: int, bn: int, k: int) -> float:
     """A tile's WMMA clocks on one WGP (its 4 SIMDs at once)."""
     return bm * bn * k / (16 * 16 * 16) / SIMDS * CLK_WMMA
@@ -229,31 +231,19 @@ def rounds_us(tiles: int, cycles: float) -> float:
     return t * 1e6
 
 
-def dense_us(m, n, k, bm, bn, w_bytes, stream: bool) -> float:
-    """Dense's modelled time: data-parallel, or stream-K.
-
-    Stream-K: the tiles past whole multiples of the WGPs shared out, plus the cut tiles' partials
-    written and read twice at BW.
-    """
-    tiles = -(-m // bm) * -(-n // bn)
-    cyc = tile_cycles(bm, bn, k)
-    mem = dram_us(m, n, k, w_bytes)
-    if not stream or tiles % WGPS == 0:
-        return max(mem, rounds_us(tiles, cyc))
-    shared = tiles if tiles < WGPS else tiles % WGPS + WGPS
-    # (a cut tile: its partials written and read twice over at BW, and three round trips: the
-    #  store's wait, the arrival's return, the partials' load)
-    fix = min(shared, WGPS) * 2 * 2 * bm * bn * 4 / BW * 1e6 + 3 * L_UNIT
-    return max(mem, tiles / WGPS * cyc / F_CAP * 1e6) + fix
-
-
 STREAM_MARGIN = 0.03  # (fitted: the gain stream-K must show)
 
 
-def stream_pays(m, n, k, bm, bn, w_bytes) -> bool:
-    """Whether stream-K's modelled time beats data-parallel's by STREAM_MARGIN."""
-    dp = dense_us(m, n, k, bm, bn, w_bytes, False)
-    return dense_us(m, n, k, bm, bn, w_bytes, True) < dp * (1 - STREAM_MARGIN)
+def stream_pays(m, n, k, tile, w_bytes, eight=False, decode=False) -> bool:
+    """Whether stream-K's modelled time (tile_us) beats data-parallel's by STREAM_MARGIN."""
+    dp = tile_us(m, n, k, tile, w_bytes, eight, decode)
+    return tile_us(m, n, k, tile, w_bytes, eight, decode, True) < dp * (1 - STREAM_MARGIN)
+
+
+def scheduled_us(m, n, k, tile, w_bytes, eight=False, decode=False, stream_ok=True) -> float:
+    """tile_us at the schedule plan.schedule takes: stream-K where it pays (and is built)."""
+    st = stream_ok and stream_pays(m, n, k, tile, w_bytes, eight, decode)
+    return tile_us(m, n, k, tile, w_bytes, eight, decode, st)
 
 
 # W rows (their codes plane's) that conflict in DRAM read in lockstep with the planners' widest

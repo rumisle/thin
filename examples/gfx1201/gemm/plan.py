@@ -285,16 +285,24 @@ def schedule(weight, half, m, tile, options, stream=None) -> tuple:
     """
     w, o = weight, options
     wf = WeightFormat(w.dtype, half, w.g or 128, w.zero or "sz", w.kscale, w.table, w.side16)
-    size = FORMS[wf.plumb][1]
     tl = Tile(*tile)
-    ok = stream_fits(wf, size, (w.k, w.k), Output(half, o.out, o.oquant), o.oquant)
+    ok = _stream_ok(w, half, o)
     if tl.split > 1:  # (stream-K where the build takes it, else data-parallel: f32 D, ...)
         tl = Tile(tl.bm, tl.g, 1, *tuple(tile)[3:])
         stream = True if ok and stream is not False else stream
     if stream is None:
         form = wf.name if wf.name in RATE else wf.plumb
-        stream = ok and model.stream_pays(m[1], w.n, w.k, tl.bm, tl.bn, B_BYTES[form])
+        eight, decode = form in ("fp8", "bf8", "i8"), form not in ("f16", "fp8", "bf8", "i8")
+        pays = model.stream_pays(m[1], w.n, w.k, astuple(tl), B_BYTES[form], eight, decode)
+        stream = ok and pays
     return astuple(tl), stream, (model.WGPS if stream else None)
+
+
+def _stream_ok(w: PackedWeight, half: str, o) -> bool:
+    """Whether the build takes stream-K for the weight and options (dense.stream_fits)."""
+    wf = WeightFormat(w.dtype, half, w.g or 128, w.zero or "sz", w.kscale, w.table, w.side16)
+    out = Output(half, o.out, o.oquant) if o else Output(half, None, None)
+    return stream_fits(wf, FORMS[wf.plumb][1], (w.k, w.k), out, o.oquant if o else None)
 
 
 # The tiles tile_plan ranks (bm, g, split, depth, bn, wm, wn): those the measured table picks, in
@@ -346,9 +354,10 @@ def _grouped(w: PackedWeight, m: int, tile) -> tuple:
 def tile_plan(weight: PackedWeight, m: int, half: str = "f16", options=None, decode_m=False):
     """Return dense's tile (bm, g, 1, depth, bn, wm, wn) of least modelled time at M up to m.
 
-    model.tile_us ranks TILES, each at its g (model.group; decode_m: model.tile_mem_us, the
-    smaller bm first on a tie: less of its WMMAs wasted); the first whose registers fit with the
-    weight's format is returned, at depth 2 or else 1 (a K of depth 1's tail only: 2 blocks).
+    model.scheduled_us ranks TILES, each at its g (model.group) and its schedule (stream-K where it
+    pays and is built; decode_m: model.tile_mem_us, the smaller bm first on a tie: less of its
+    WMMAs wasted); the first whose registers fit with the weight's format is returned, at depth 2
+    or else 1 (a K of depth 1's tail only: 2 blocks).
     """
     dtype, n, k, fmt = weight.dtype, weight.n, weight.k, weight.fmt
     key = dtype if dtype in RATE else plumbing(dtype)  # (its plane form's bytes)
@@ -357,8 +366,9 @@ def tile_plan(weight: PackedWeight, m: int, half: str = "f16", options=None, dec
     cands = [_grouped(weight, m, t) for t in _tiles(weight, options)]
     if decode_m:
         cands.sort(key=lambda t: (round(_decode_us(weight, m, half, t), 1), t[0]))
-    else:
-        cands.sort(key=lambda t: model.tile_us(m, n, k, t, B_BYTES[key], eight, decode))
+    else:  # (each at its schedule: stream-K where it pays and is built)
+        ok = _stream_ok(weight, half, options)
+        cands.sort(key=lambda t: model.scheduled_us(m, n, k, t, B_BYTES[key], eight, decode, ok))
     for t in cands:
         for depth in (2, 1):
             tile = (*t[:3], depth, *t[4:])
