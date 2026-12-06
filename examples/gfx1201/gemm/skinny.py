@@ -53,6 +53,7 @@ from examples.gfx1201.gemm.epilogue import (
     to_half,
 )
 from examples.gfx1201.gemm.formats import BITS, EIGHT, WeightFormat
+from examples.gfx1201.gemm.formats.grid import IQ1
 from examples.gfx1201.gemm.formats.layout import STRIPED
 from examples.gfx1201.gemm.launch import WGP_LDS, host_of
 from thin import KernelDef
@@ -110,7 +111,6 @@ def build_skinny(
     out: str | None = None,
     oquant: tuple | None = None,
     stagger: bool = False,
-    iqlds: bool = False,
     ldb: int | None = None,
 ):
     """Define the skinny kernel (the parameters in words: the module's docstring).
@@ -121,11 +121,13 @@ def build_skinny(
     the largest range whose byte offsets fit 32 bits).
     epilogue: Epilogue's tuple (bias, activation, residual, glu). out "f32": D in f32.
     oquant (qtype, G): D quantized in the store, groups of G (32 or 64) columns of a row group
-    (D the codes, DS f32 [M][N / G] the scales). iqlds: an I-quant's tables in the LDS. ldb: W's
+    (D the codes, DS f32 [M][N / G] the scales). An I-quant's tables (f16, not IQ1) are in the
+    LDS (formats.grid; every plan chose them: 750 of 750 model-shape plans at M 1 - 64). ldb: W's
     rows ldb k apart (>= K, padded).
     """
     wf = WeightFormat(dtype, half, g, zero, kscale, table, side16)
-    lay = _layout(wf, k, g, mt, wr, sl, lb, ldb, iqlds and wf.igrid and half == "f16")
+    tables = wf.igrid and half == "f16" and wf.name not in IQ1
+    lay = _layout(wf, k, g, mt, wr, sl, lb, ldb, tables)
     lay.stripes = lay.dtype in STRIPED  # W's codes in 16-row stripes (layout.stripe)
     assert not lay.stripes or STRIPED[lay.dtype] == lay.w_lane
     epilogue = Epilogue(*epilogue)  # (a build parameter is plain data; this its working form)
@@ -148,14 +150,13 @@ def build_skinny(
     args, host = _arguments(lay, wf, scales, output, epilogue, m, n)
     parts = SimpleNamespace(
         wf=wf, lay=lay, epilogue=epilogue, output=output, scales=scales, oquant=oquant,
-        stagger=stagger, iqlds=iqlds and wf.igrid, half=half,
+        stagger=stagger, tables=tables, half=half,
     )  # fmt: skip
 
     def body(b, kern):
         _Skinny(b, kern, parts).emit()
 
     name = wf.tag() + output.name() + ("_st" if stagger else "")
-    name += "_iql" if parts.iqlds else ""
     name += f"_ldb{ldb}" if ldb else ""
     return KernelDef(
         f"skinny_{wf.name}_k{k}{name}_mt{mt}_r{wr}_s{sl}_l{lb}"
@@ -182,7 +183,7 @@ def grid_x(name: str, mt: int, wr: int, sl: int, tables: bool) -> int:
     from examples.gfx1201.gemm.formats import grid
 
     lds = sl * wr * mt * 2 * 32 * 16
-    if tables and name in grid.FORMS and name not in grid.IQ1:
+    if tables:
         _, row, _, gname = grid.FORMS[name]
         lds += (128 if name in grid.SIGN7 else 256) * 16 + grid.GRID_ROWS[gname] * row
     return model.WGPS * max(1, min(WGS // model.WGPS, WGP_LDS // lds))
@@ -265,10 +266,10 @@ class _Skinny:
         ]
         lds = b.lds()
         if self.p.wf.decoded:
-            self.w.decoder(lds=lds if self.p.iqlds else None)
+            self.w.decoder(lds=lds if self.p.tables else None)
         self._setup_finish(lds)
         self._fetch()  # the first unit, before the loop
-        if self.p.iqlds and self.w.gd.tabs:  # (the tables are filled while the first unit loads)
+        if self.p.tables:  # (the tables are filled while the first unit loads)
             self.w.gd.fill(self.lane, lay.waves)
             b.wait(self.w.gd.lsign, self.w.gd.lgrid)
             b.barrier("the I-quant's tables stored")
@@ -299,7 +300,7 @@ class _Skinny:
         )
         tid = kern.tid
         self.wave = s.u32(first_lane(tid >> 5), name="wave")
-        if p.iqlds:  # (the tables' fill: each wave its own entries)
+        if p.tables:  # (the tables' fill: each wave its own entries)
             b.wave_index(self.wave, lay.waves)
         self.lane = v.u32(tid & 31, name="lane")
         self.r, self.h = v.u32(self.lane & 15, name="r"), v.u32(self.lane >> 4, name="h")

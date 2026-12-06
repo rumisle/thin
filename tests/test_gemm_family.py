@@ -1216,13 +1216,11 @@ def test_iq_side16():
     test_iq_grids("iq2_xxs", "skinny", 5, "f16", side16=True)
 
 
-@pytest.mark.parametrize(
-    ("fmt", "m"), [("iq2_xxs", 3), ("iq3_xxs", 18), ("iq2_xs", 5), ("iq2_s", 12), ("iq3_s", 7)]
-)
+@pytest.mark.parametrize(("fmt", "m"), [("iq2_xs", 40), ("iq3_s", 33)])
 def test_iq_global(fmt, m):
-    """skinny's I-quant decode with its sign masks computed and its grid rows loaded from GRID (the
-    plan's choice where the LDS tables do not fit; test_iq_grids: in the LDS)."""
-    test_iq_grids(fmt, "skinny", m, "f16", {"iqlds": False})
+    """The I-quant decode with its sign masks computed and its grid rows loaded from GRID (dense's,
+    f16; skinny's tables are in the LDS: test_iq_grids)."""
+    test_iq_grids(fmt, "dense", m, "f16")
 
 
 @pytest.mark.parametrize(
@@ -2188,11 +2186,8 @@ def test_fuzz_smoke(monkeypatch):
     assert not fails, [(why, fuzz.repro(c)) for c, why in fails]
 
 
-@pytest.mark.parametrize(
-    ("dtype", "mt", "sl", "iqlds"),
-    [("f16", 4, 8, False), ("q4_k", 2, 8, False), ("iq2_xxs", 4, 4, True)],
-)
-def test_skinny_grid_within_its_lds(dtype, mt, sl, iqlds):
+@pytest.mark.parametrize(("dtype", "mt", "sl"), [("f16", 4, 8), ("q4_k", 2, 8), ("iq2_xxs", 4, 4)])
+def test_skinny_grid_within_its_lds(dtype, mt, sl):
     """skinny's persistent grid is at most the workgroups a WGP's LDS holds at once (those past
     them would start only as others end): the build's estimate of its LDS against the compiled
     kernel's."""
@@ -2204,9 +2199,7 @@ def test_skinny_grid_within_its_lds(dtype, mt, sl, iqlds):
     fmt = {"g": 32, "zero": "ab", "kscale": "q4_k"} if dtype == "q4_k" else {}
     fmt |= {"g": 32, "zero": "ab", "kscale": "iq2_xxs"} if dtype == "iq2_xxs" else {}
     dt = "w4" if dtype == "q4_k" else dtype
-    k = thin.compile(
-        skinny.build_skinny, dtype=dt, k=4096, mt=mt, wr=2, sl=sl, lb=1, iqlds=iqlds, **fmt
-    )
+    k = thin.compile(skinny.build_skinny, dtype=dt, k=4096, mt=mt, wr=2, sl=sl, lb=1, **fmt)
     lds = int(re.search(r"\.group_segment_fixed_size:\s*(\d+)", k.asm).group(1))
     assert k.manifest.max_grid[0] <= model.WGPS * min(4, launch.WGP_LDS // lds)
     assert k.manifest.max_grid[0] == model.WGPS * min(4, launch.WGP_LDS // lds)  # (not fewer)

@@ -203,8 +203,7 @@ def _skinny_cfg(dtype, k, m, half, n, pairs, ldb, rows, fmt) -> dict:
             cands.append({**base, "sl": sl, "lb": lb, "half": half, "stagger": st})
         # an I-quant's tables in the LDS where they fit, before more waves without them (A/B: at
         # M 1 - 32 0.70 - 0.97, IQ2/IQ3; at M 64, 4 waves with them against 8 without: 0.74 - 0.94)
-        tries = [{**p, "iqlds": True} for p in cands] if iql else []
-        tries += cands
+        tries = cands
         first = next((p for p in tries if fits(build_skinny, **p, **fmt)), None)
         # its waves with fewer blocks a unit where a WGP would not hold its grid at once (persistent
         # workgroups past the resident start only as others end; the LDS's limit is the build's
@@ -212,7 +211,7 @@ def _skinny_cfg(dtype, k, m, half, n, pairs, ldb, rows, fmt) -> dict:
         # 0.95 - 0.96; IQ2_XXS M 48 sl 4 -> 2 1.3 - 1.45)
         groups = -(-n // (16 * r)) * -(-m // (16 * mt))
         for p in [q for q in tries if first and q["sl"] == first["sl"] and q["lb"] <= first["lb"]]:
-            cap = grid_x(form, mt, r, p["sl"], bool(p.get("iqlds")))
+            cap = grid_x(form, mt, r, p["sl"], iql)
             if fits(build_skinny, **p, **fmt) and resident(p) >= -(-min(groups, cap) // WGPS):
                 return p
         return first
@@ -265,8 +264,7 @@ def skinny_plan(weight: PackedWeight, m: int, half: str = "f16", options=None) -
     rows = 64 if o.oquant and o.oquant[1] == 64 else 32 if pairs else 16
     cfg = _skinny_cfg(w.dtype, w.k, bucket(m)[1], half, w.n, pairs, w.ldb, rows, w.fmt)
     knobs = {x: cfg[x] for x in ("mt", "wr", "sl", "lb")}
-    flags = {"stagger": bool(cfg.get("stagger")), "iqlds": bool(cfg.get("iqlds"))}
-    return SkinnyPlan(w, half, bucket(m), options=o, **knobs, **flags)
+    return SkinnyPlan(w, half, bucket(m), options=o, **knobs, stagger=bool(cfg.get("stagger")))
 
 
 # ================================================================================================
@@ -424,7 +422,6 @@ class SkinnyPlan:
     sl: int
     lb: int
     stagger: bool = False
-    iqlds: bool = False
     options: Options = Options()
     skeleton = "skinny"
 
@@ -449,7 +446,6 @@ class SkinnyPlan:
         w = self.weight
         p = {"dtype": w.dtype, "k": w.k, "half": self.half, "m": self.m, **w.fmt}
         p |= {x: getattr(self, x) for x in ("mt", "wr", "sl", "lb", "stagger")}
-        p |= {"iqlds": True} if self.iqlds else {}
         p |= {"ldb": w.ldb} if w.ldb else {}
         return p | self.options.build_params()
 
@@ -551,8 +547,7 @@ def plan(
     if hit and hit[0] == "skinny":
         cfg = hit[1]
         knobs = {x: cfg[x] for x in ("mt", "wr", "sl", "lb")}
-        flags = {"stagger": bool(cfg.get("stagger")), "iqlds": bool(cfg.get("iqlds"))}
-        p = SkinnyPlan(w, half, (lo, hi), options=o, **knobs, **flags)
+        p = SkinnyPlan(w, half, (lo, hi), options=o, **knobs, stagger=bool(cfg.get("stagger")))
     else:
         p = None
         if not hit and hi <= SKINNY and w.n % rows == 0:  # (skinny takes N in row groups)
