@@ -93,6 +93,8 @@ pub struct Options {
     /// Report same-address lanes of one store writing different values
     /// (`same_address_store`, not fatal).
     pub same_address_report: bool,
+    /// Record each wave's instruction sequence (`Reports::sequences`).
+    pub wave_sequences: bool,
     /// Continue past the kernel's fatal findings, poisoning what they
     /// leave undefined (`Machine::keep_going`).
     pub keep_going: bool,
@@ -143,6 +145,7 @@ impl Default for Options {
             hazard_watch: None,
             hazard_hw: None,
             same_address_report: false,
+            wave_sequences: false,
             keep_going: false,
             buffer_range_report: false,
             keep_going_poison: true,
@@ -267,6 +270,7 @@ impl Cluster {
             m.hazard_hw = (options.hazard_hw.clone())
                 .filter(|t| t.at.len() == m.program.ins.len() && !t.is_empty());
             m.same_address_report = options.same_address_report;
+            m.wave_sequences = options.wave_sequences;
             m.keep_going = options.keep_going;
             m.buffer_range_report = options.buffer_range_report;
             m.keep_going_poison = options.keep_going_poison;

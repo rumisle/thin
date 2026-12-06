@@ -130,6 +130,10 @@ pub struct Machine {
     pub clock_at: BTreeSet<usize>,
     /// Print each instruction.
     pub trace: bool,
+    /// Record each wave's sequence of instructions (`Reports::sequences`).
+    pub wave_sequences: bool,
+    /// The sequences of the waves still running, by (workgroup serial, wave).
+    live_sequences: HashMap<(usize, usize), Vec<u32>>,
     /// The last LDS a workgroup left.
     pub lds_last: Option<(Vec<u8>, Vec<i64>)>,
     /// A code object's entry: its entry state, the instruction a wave
@@ -237,6 +241,8 @@ impl Machine {
             clock_at,
             spin_at,
             trace: false,
+            wave_sequences: false,
+            live_sequences: HashMap::new(),
             lds_last: None,
             entry: None,
             mode: 0xF0,
@@ -683,6 +689,13 @@ impl Machine {
         w.pc += 1;
         w.nins += 1;
         self.reports.stats.ins += 1;
+        if self.reports.pcs.len() != self.program.ins.len() {
+            self.reports.pcs.resize(self.program.ins.len(), 0);
+        }
+        self.reports.pcs[pc] += 1;
+        if self.wave_sequences {
+            (self.live_sequences.entry((wg.serial, w.wid)).or_default()).push(pc as u32);
+        }
         if let Some(u) = self.unverified_at[pc] {
             self.reports.unverified.entry(u).or_insert((0, pc)).0 += 1;
         }
@@ -933,6 +946,10 @@ impl Machine {
         }
         w.done = true;
         w.at_barrier = false;
+        if let Some(seq) = self.live_sequences.remove(&(wg.serial, w.wid)) {
+            let first = (wg.serial, w.wid);
+            self.reports.sequences.entry(seq).or_insert((0, first)).0 += 1;
+        }
         super::pending::retire_all(w); // Every pending write lands.
         self.reports.stats.wave_ins_max = self.reports.stats.wave_ins_max.max(w.nins);
         if w.wid < lds.waves.len() {

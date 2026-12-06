@@ -69,6 +69,7 @@ def _options(
     hazard_watch=None,
     hazard_hw=0,
     same_address_report=False,
+    wave_sequences=False,
     keep_going=False,
     keep_going_poison=True,
     buffer_range_report=False,
@@ -105,6 +106,7 @@ def _options(
             "hazard_watch": None if hazard_watch is None else [int(a) for a in hazard_watch],
             "hazard_hw": int(hazard_hw),
             "same_address_report": bool(same_address_report),
+            "wave_sequences": bool(wave_sequences),
             "keep_going": bool(keep_going),
             "keep_going_poison": bool(keep_going_poison),
             "buffer_range_report": bool(buffer_range_report),
@@ -135,6 +137,19 @@ class RankMachine:
     def banks(self) -> dict:
         """Instruction index to [executions, cycles, conflict cycles]."""
         return self._reports["banks"]
+
+    @property
+    def pcs(self) -> list:
+        """Executions by instruction index, every wave's."""
+        return self._reports["pcs"]
+
+    @property
+    def sequences(self) -> list:
+        """Each distinct instruction sequence a wave issued (with ``wave_sequences``).
+
+        As (instruction indices, waves, the first one's (workgroup serial, wave)).
+        """
+        return self._reports["sequences"]
 
     @property
     def vmw(self) -> dict:
@@ -205,6 +220,7 @@ class Cluster:
             "hazard_watch": None,
             "hazard_hw": 0,
             "same_address_report": False,
+            "wave_sequences": False,
             "keep_going": False,
             "keep_going_poison": True,
             "buffer_range_report": False,

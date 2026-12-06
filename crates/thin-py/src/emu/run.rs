@@ -78,6 +78,11 @@ pub(super) fn reports<'py>(py: Python<'py>, r: &Reports) -> PyResult<Bound<'py, 
         .collect();
     d.set_item("continued_counts", counts)?;
     d.set_item("tainted", r.tainted)?;
+    d.set_item("pcs", r.pcs.clone())?;
+    let sequences: Vec<(Vec<u32>, u64, (usize, usize))> = (r.sequences.iter())
+        .map(|(s, (n, first))| (s.clone(), *n, *first))
+        .collect();
+    d.set_item("sequences", sequences)?;
     Ok(d)
 }
 
@@ -223,6 +228,7 @@ pub(super) struct HostOptions {
     pub(super) hazard_watch: Option<Vec<u64>>,
     pub(super) hazard_hw: u8,
     same_address_report: bool,
+    wave_sequences: bool,
     keep_going: bool,
     keep_going_poison: bool,
     buffer_range_report: bool,
@@ -245,11 +251,9 @@ fn field_config((q, n, g, seed): (u64, u64, u64, u64)) -> PyResult<thin_emu::fie
 /// The options; `hazard_watch` holds addresses the launch maps to instructions.
 pub(super) fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
     let order: Result<_, _> = o.order.iter().map(|t| api::order(t)).collect();
-    let carry = o
-        .carry
-        .into_iter()
+    let carry: Result<_, _> = (o.carry.into_iter())
         .map(|(m, d, t)| api::carry(&m, d, t))
-        .collect::<Result<_, _>>();
+        .collect();
     Ok(Options {
         resident: o.resident,
         cooperative: o.cooperative,
@@ -270,6 +274,7 @@ pub(super) fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
         vopd_run: o.vopd_run,
         hazard_window: o.hazard_window,
         same_address_report: o.same_address_report,
+        wave_sequences: o.wave_sequences,
         keep_going: o.keep_going,
         keep_going_poison: o.keep_going_poison,
         buffer_range_report: o.buffer_range_report,

@@ -100,6 +100,13 @@ pub struct Reports {
     /// Per [`facts::Facts::unverified`] op executed: its index there →
     /// (executions, the first instruction that ran it).
     pub unverified: BTreeMap<usize, (u64, usize)>,
+    /// Executions by instruction index, every wave's (an instruction a
+    /// wave issues counts once, as a hardware perf counter counts it).
+    pub pcs: Vec<u64>,
+    /// With `Machine::wave_sequences`: each distinct sequence of
+    /// instruction indices a wave issued, start to end → (its waves, the
+    /// first one's (workgroup serial, wave)).
+    pub sequences: BTreeMap<Vec<u32>, (u64, (usize, usize))>,
 }
 
 /// Barrier positions (the race checks' epochs). A wave's position is

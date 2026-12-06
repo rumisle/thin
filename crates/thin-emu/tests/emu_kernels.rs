@@ -7,6 +7,7 @@ use thin_emu::machine::cluster::{Cluster, Options};
 use thin_emu::machine::facts::Facts;
 use thin_emu::machine::memory::Memory;
 use thin_emu::machine::run::Machine;
+use thin_emu::machine::Reports;
 use thin_emu::EmuError;
 
 fn kernel(name: &str) -> Value {
@@ -38,6 +39,17 @@ fn run(
     grid: (u32, u32),
     kernarg: &dyn Fn(&[u64]) -> Vec<u8>,
 ) -> Result<(Memory, Vec<usize>), EmuError> {
+    run_with(name, bufs, grid, kernarg, Options::default()).map(|(mem, ids, _)| (mem, ids))
+}
+
+/// `run` with the cluster's options; also returns the machine's reports.
+fn run_with(
+    name: &str,
+    bufs: &[(&str, Vec<u8>)],
+    grid: (u32, u32),
+    kernarg: &dyn Fn(&[u64]) -> Vec<u8>,
+    options: Options,
+) -> Result<(Memory, Vec<usize>, Reports), EmuError> {
     let k = kernel(name);
     let s = k["s"].as_str().unwrap();
     let t = thin_targets::get(thin_targets::default_name()).expect("registered default target");
@@ -68,11 +80,12 @@ fn run(
         vec![vec![mem.bufs[kb].base]],
         grid,
         waves,
-        Options::default(),
+        options,
     );
     let mut tables = thin_emu::Tables::default();
     c.run(&mut mem, &mut tables)?;
-    Ok((mem, ids))
+    let reports = c.machines[0].reports.clone();
+    Ok((mem, ids, reports))
 }
 
 fn words(v: &[u32]) -> Vec<u8> {
@@ -83,6 +96,56 @@ fn read(mem: &Memory, b: usize, n: usize) -> Vec<u32> {
     (0..n)
         .map(|i| u32::from_le_bytes(mem.bufs[b].data[4 * i..4 * i + 4].try_into().unwrap()))
         .collect()
+}
+
+/// The scaled merge's kernarg: x, y, z, then n.
+fn merge_kernarg(n: usize) -> impl Fn(&[u64]) -> Vec<u8> {
+    move |b: &[u64]| {
+        let mut k: Vec<u8> = b[..3].iter().flat_map(|a| a.to_le_bytes()).collect();
+        k.extend_from_slice(&(n as u32).to_le_bytes());
+        k
+    }
+}
+
+#[test]
+fn executions_by_instruction_and_wave_sequences() {
+    let n = 1000usize;
+    let bufs = [
+        ("x", vec![0; 4 * n]),
+        ("y", vec![0; 4 * n]),
+        ("z", vec![0; 4 * n]),
+    ];
+    let on = Options {
+        wave_sequences: true,
+        ..Options::default()
+    };
+    let (_, _, r) = run_with("scaled_merge_b128", &bufs, (8, 1), &merge_kernarg(n), on).unwrap();
+    let waves = 8 * 4;
+    assert_eq!(r.pcs.iter().sum::<u64>(), r.stats.ins);
+    assert_eq!(
+        r.pcs[0], waves,
+        "every wave issues the first instruction once"
+    );
+    assert_eq!(r.sequences.values().map(|s| s.0).sum::<u64>(), waves);
+    // The sequences, weighted by their waves, are the executions by instruction.
+    let mut again = vec![0u64; r.pcs.len()];
+    for (seq, (count, _)) in &r.sequences {
+        for &pc in seq {
+            again[pc as usize] += count;
+        }
+    }
+    assert_eq!(again, r.pcs);
+    // Off by default: the executions are counted, no sequence is kept.
+    let (_, _, plain) = run_with(
+        "scaled_merge_b128",
+        &bufs,
+        (8, 1),
+        &merge_kernarg(n),
+        Options::default(),
+    )
+    .unwrap();
+    assert_eq!(plain.pcs, r.pcs);
+    assert!(plain.sequences.is_empty());
 }
 
 #[test]
