@@ -206,6 +206,17 @@ class Bound:
         """
         return emulate(self, sched, poison)
 
+    def profile(self, counters=None, trace=False):
+        """Runs once on the GPU with hardware perf counters; returns a ``thin.profile.Profile``.
+
+        counters: their names (``None``: thin.profile.DEFAULT); trace: an SQ thread trace too.
+        The caller's arrays get the outputs, as from ``emulate``. gfx1201; the GPU is held in the
+        standard stable power state meanwhile (thin.profile.drm).
+        """
+        from thin.profile import profile
+
+        return profile(self, counters, trace)
+
     def run(self):
         """Launches on the GPU on the current torch stream."""
         from thin.runtime.gpu import run
