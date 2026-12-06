@@ -8,7 +8,7 @@ import re
 import sys
 from typing import ClassVar
 
-from thin.opspec._tensor import check_given, place_of
+from thin.opspec._tensor import byte_range, check_given, place_of
 
 __all__ = ["Bool", "Choice", "Field", "Int", "Spec"]
 
@@ -125,8 +125,9 @@ def _place(cls) -> str:
 class Spec:
     """An op's contract; an instance is an op.
 
-    Declared as ``class X(Spec, name="ns.op", group=None)``. A subclass
-    defines ``signature``, ``inputs`` and ``check`` and may set ``dists``.
+    Declared as ``class X(Spec, name="ns.op", group=None, distinct=())``. A subclass
+    defines ``signature``, ``inputs`` and ``check`` and may set ``dists``. Each group in
+    ``distinct`` names tensors whose contiguous byte ranges must be pairwise disjoint.
     """
 
     dists: ClassVar[dict] = {}
@@ -134,9 +135,10 @@ class Spec:
 
     _name: str | None = None
     _group_field: str | None = None
+    _distinct: tuple = ()
 
-    def __init_subclass__(cls, *, name=None, group=None, **kwargs):
-        """Checks the group field, then the name, then registers the class."""
+    def __init_subclass__(cls, *, name=None, group=None, distinct=None, **kwargs):
+        """Checks the class contract and registers the class."""
         super().__init_subclass__(**kwargs)
         q = cls.__qualname__
         # A field may not shadow an op's own attribute (key(), name(),...):
@@ -160,6 +162,16 @@ class Spec:
             raise ValueError(
                 f'{q}: spec name {name!r}: dotted identifiers, a namespace first ("example.vadd")'
             )
+        if distinct is not None:
+            if not isinstance(distinct, (list, tuple)) or any(
+                not isinstance(g, (list, tuple))
+                or len(g) < 2
+                or any(not isinstance(n, str) for n in g)
+                or len(set(g)) != len(g)
+                for g in distinct
+            ):
+                raise TypeError(f"{q}: distinct: groups of two or more different tensor names")
+            cls._distinct = tuple(tuple(g) for g in distinct)
         place = _place(cls)
         held = _REGISTRY.get(name)
         if held is not None and (held[1], held[2]) != (place, q):
@@ -223,6 +235,19 @@ class Spec:
         places = {n: place_of(v) for n, v in tensors.items()}
         if len(set(places.values())) > 1:
             raise ValueError(f"{spec}: tensors on one device, not {places}")
+        for names in self._distinct:
+            for i, x in enumerate(names):
+                if x not in sig or sig[x].shared:
+                    raise ValueError(f"{spec}: distinct tensor {x}: not a local signature tensor")
+                if x not in tensors:
+                    continue
+                xb, xe = byte_range(tensors[x])
+                for y in names[:i]:
+                    if y not in tensors:
+                        continue
+                    yb, ye = byte_range(tensors[y])
+                    if not (xe <= yb or ye <= xb):
+                        raise ValueError(f"{spec}: distinct tensors {y} and {x} overlap")
         self.__dict__["_tensors"] = tensors
         self._take_group(spec, group, fields)
         for n, t in sig.items():

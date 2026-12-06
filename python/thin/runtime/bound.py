@@ -6,9 +6,11 @@ buffers; run and time on the GPU are in ``gpu``.
 
 from __future__ import annotations
 
+import json
 import operator
 import weakref
 from dataclasses import dataclass, field
+from functools import cache
 
 from thin.runtime.args import check, pack
 from thin.runtime.errors import DeviceFault, LaunchError
@@ -117,16 +119,34 @@ class Bound:
     overread: dict = field(default_factory=dict)
     group: object = None
     """The rank's handle for a group op's call, else None."""
+    extents: dict = field(default_factory=dict)
+    """Pointer argument → its bytes, a formula of the kernel's arguments: the sizes of the
+    op's tensors it was given (thin.opspec), the hints' extents. Empty for a call made by bind."""
+    distinct_args: tuple = ()
+    """Pointer argument pairs with a disjoint-byte-range contract from the op."""
+    allocation_args: tuple = ()
+    """Direct, unpadded tensor arguments whose declared ranges must fit the address space."""
 
     def __post_init__(self):
         self.owned = {}
         """The last call's own memory."""
+        self._proof_launch = None
 
-    def kernarg(self, address) -> bytes:
-        """The packed kernarg given ``address(name)`` for every pointer argument."""
+    def require_proof(self, verdict):
+        """Check the certificate against this launch, and retain its device-time checks."""
+        from thin.verify import checked_launch
+
+        plan = checked_launch(self, verdict)
+        plan.check(self)
+        self._proof_launch = plan
+        return self
+
+    def kernarg(self, address, *, kernarg_address=None) -> bytes:
+        """Pack the call; pass the real device kernarg address if the launcher exposes it."""
         rank = getattr(self.group, "rank", 0) if self.group is not None else 0
         recs = list(self.kernel.args.values())
 
+        @cache
         def addr(name):
             a = address(name)
             rec = self.kernel.args[name]
@@ -134,7 +154,49 @@ class Bound:
                 return [*a, a[rank]]
             return a
 
-        return pack(recs, self.kernel.manifest.kernarg_bytes, self.args, addr)
+        data = pack(recs, self.kernel.manifest.kernarg_bytes, self.args, addr)
+        for x in self.allocation_args:
+            if int(addr(x)) + self.args[x].nbytes > 1 << 64:
+                raise LaunchError(f"{self.kernel.name}: argument {x}'s range crosses 2^64")
+        for x, y in self.distinct_args:
+            xb, yb = int(addr(x)), int(addr(y))
+            if not (xb + self.args[x].nbytes <= yb or yb + self.args[y].nbytes <= xb):
+                raise LaunchError(f"{self.kernel.name}: distinct arguments {x} and {y} overlap")
+        if self._proof_launch is not None:
+            self._proof_launch.check(self, addr, data, kernarg_address=kernarg_address)
+        return data
+
+    @property
+    def hints(self) -> dict:
+        """The kernel's hints (Kernel.hints) with this call's extents.
+
+        Without an extent the prover takes a pointer's size as a precondition of its own.
+        An explicit opspec distinctness contract also exports the corresponding
+        pointer pairs. Having an extent does not imply distinctness.
+        """
+        doc = self.kernel.hints
+        if not self.extents:
+            return doc
+        doc = json.loads(json.dumps(doc))
+        for a in doc["interface"]["args"]:
+            if a["name"] in self.extents:
+                a["extent"] = self.extents[a["name"]]
+        if self.allocation_args:
+            doc["interface"].setdefault("pre", []).extend(
+                f"{x} + ({self.extents[x]}) <= {1 << 64}" for x in self.allocation_args
+            )
+        if self.distinct_args:
+            groups = doc["interface"].setdefault("noalias", [])
+            groups.extend(list(pair) for pair in self.distinct_args if list(pair) not in groups)
+        return doc
+
+    def verify(self, *, prover=None, tier="kernel", timeout=None, keep=None):
+        """The prover's Verdict on the kernel under this call's hints (thin.verify.verify)."""
+        from thin.verify import verify
+
+        return verify(
+            self.kernel, prover=prover, tier=tier, timeout=timeout, keep=keep, hints=self.hints
+        )
 
     def emulate(self, sched=None):
         """Runs on the emulated device; returns the caller's arrays by name."""
@@ -163,8 +225,13 @@ def _whole(m):
         return None
 
 
-def _grid(k, grid, max_grid) -> tuple:
-    """The grid as three positive ints: an int or one to three ints."""
+def _grid(k, grid, max_grid, dims=3) -> tuple:
+    """The grid as three positive ints: an int or one to three ints.
+
+    ``dims``: the workgroup ids the kernel reads (1: x, 2: x and y). Past
+    them the grid is 1: a workgroup there would redo another's work on the
+    same data, a race on what it writes.
+    """
     members = tuple(grid) if isinstance(grid, (tuple, list)) else (grid,)
     g = tuple(_whole(m) for m in members)
     if not (1 <= len(g) <= 3 and all(m is not None and m >= 1 for m in g)):
@@ -178,6 +245,12 @@ def _grid(k, grid, max_grid) -> tuple:
                 f"{k}: grid {g} past the kernel's max_grid {tuple(max_grid)} "
                 "(its ranges are proven for that)"
             )
+    if any(m > 1 for m in g[dims:]):
+        ids = "x" if dims == 1 else "x and y"
+        raise LaunchError(
+            f"{k}: grid {g}: the kernel reads workgroup id {ids} only (wg={dims}); a workgroup "
+            f"past them would redo another's work on the same data - grid {g[:dims]}"
+        )
     return g
 
 
@@ -200,7 +273,7 @@ def _overread(k, recs: dict, overread) -> dict:
     return overread
 
 
-def bind(kernel, grid=None, args=None, *, co_resident=False, overread=None) -> Bound:
+def bind(kernel, grid=None, args=None, *, co_resident=False, overread=None, verdict=None) -> Bound:
     """Validate the launch contract and construct the Bound."""
     k = kernel.name
     args = dict(args or {})
@@ -217,9 +290,14 @@ def bind(kernel, grid=None, args=None, *, co_resident=False, overread=None) -> B
         grid = kernel.manifest.grid
         if not grid:
             raise TypeError(f"{k}: no grid given and none in the manifest")
-    return Bound(
-        kernel, _grid(k, grid, kernel.manifest.max_grid), args, bool(co_resident), overread
+    bound = Bound(
+        kernel,
+        _grid(k, grid, kernel.manifest.max_grid, 1 + (kernel.manifest.wgy or 0)),
+        args,
+        bool(co_resident),
+        overread,
     )
+    return bound if verdict is None else bound.require_proof(verdict)
 
 
 # --- accepts ---------------------------------------------------------------------
@@ -271,7 +349,7 @@ def accepts(d, given):
         check(d.symbol, recs, dict(args or {}), lambda v: is_buffer(v) or isinstance(v, _StandIn))
         _overread(d.symbol, {r["name"]: r for r in recs}, overread)
         if grid is not None:
-            _grid(d.symbol, grid, d.max_grid)
+            _grid(d.symbol, grid, d.max_grid, d.wg)
 
     try:
         d.host(checking, **given)

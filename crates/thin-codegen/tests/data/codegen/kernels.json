@@ -114,7 +114,8 @@
     },
     "max_grid": [
      32768
-    ]
+    ],
+    "lds_epochs": []
    },
    "summary": "authored_scaled_merge: 17 instructions, vgpr 4 agpr 0 sgpr 10, 16 WGs per CU\n  v derived: 4 registers for a peak of 4 live at `v_mul_f32 v:t#1@<string>:11, 1067450368, v:x#1` (7 values; #.## s)\n  s derived: 10 registers for a peak of 10 live at `s_load_b32 s:count#1, s:kargx2, 0x18` (5 values; #.## s)\n  ranges: 3 address offsets proven not to wrap, 0 unproven",
    "pass_times_keys": [
@@ -237,7 +238,8 @@
     },
     "max_grid": [
      8192
-    ]
+    ],
+    "lds_epochs": []
    },
    "summary": "authored_scalar_reuse: 26 instructions, vgpr 3 agpr 0 sgpr 8, 32 WGs per CU\n  note: SALU 11 > VALU + MFMA 7 over the whole kernel: where the hot loop has this mix, the CU's one scalar issue per cycle is the bound once ~4 waves share it (an in-kernel clock says whether it is the loop)\n  v derived: 3 registers for a peak of 3 live at `v_add_nc_u32 v:second#1, s:c#1, v:first#1` (7 values; #.## s)\n  s derived: 8 registers for a peak of 8 live at `s_add_co_u32 s:e#1, s:t#4@<string>:7, 11` (12 values; #.## s)\n  ranges: 1 address offsets proven not to wrap, 0 unproven",
    "pass_times_keys": [
@@ -358,7 +360,8 @@
     },
     "max_grid": [
      4096
-    ]
+    ],
+    "lds_epochs": []
    },
    "summary": "authored_guarded_permute: 19 instructions, vgpr 4 agpr 0 sgpr 6, 32 WGs per CU\n  v derived: 4 registers for a peak of 4 live at `v_permlane16_b32 v:shuffled#1, v:signal#1, s:control#1, s:control#1` (6 values; #.## s)\n  s derived: 6 registers for a peak of 6 live at `s_load_b32 s:count#1, s:kargx2, 0x8` (5 values; #.## s)\n  ranges: 1 address offsets proven not to wrap, 0 unproven",
    "pass_times_keys": [
@@ -487,7 +490,8 @@
     },
     "max_grid": [
      1
-    ]
+    ],
+    "lds_epochs": []
    },
    "summary": "authored_matrix_recurrence: 17 instructions, vgpr 28 agpr 0 sgpr 8, 64 WGs per CU\n  v derived: 28 registers for a peak of 21 live at `v_wmma_f32_16x16x16_f16 v:second#1x8, v:first#1+0x4, v:y#1x4, v:first#1x8 neg_lo:[0,0,1]` (8 values; #.## s)\n  s derived: 8 registers for a peak of 8 live at `s_load_b64 s:out#1x2, s:kargx2, 0x10` (4 values; #.## s)\n  ranges: 6 address offsets proven not to wrap, 0 unproven",
    "pass_times_keys": [
@@ -623,7 +627,8 @@
     },
     "max_grid": [
      8192
-    ]
+    ],
+    "lds_epochs": []
    },
    "summary": "authored_loop_filter: 22 instructions, vgpr 5 agpr 0 sgpr 8, 32 WGs per CU\n  note: loop filter_1: 2 of its 3 VALU ops wait on a recent VALU op's result (2 on the op just before): told by s_delay_alu, the other waves issue meanwhile, but ops independent of the few before them need no wait\n  v derived: 5 registers for a peak of 4 live at `v_sub_f32 v:t#2@<string>:11, v:state#1, v:sample#1` (7 values; #.## s)\n  s derived: 8 registers for a peak of 8 live at `s_load_b32 s:rounds#1, s:kargx2, 0x10` (5 values; #.## s)\n  ranges: 2 address offsets proven not to wrap, 0 unproven",
    "pass_times_keys": [
@@ -673,8 +678,8 @@
      "offset": 0
     }
    ],
-   "s": "\t.amdgcn_target \"amdgcn-amd-amdhsa--gfx1201\"\n\t.amdhsa_code_object_version 6\n\t.text\n\t.protected\tauthored_lds_exchange\n\t.globl\tauthored_lds_exchange\n\t.p2align\t8\n\t.type\tauthored_lds_exchange,@function\nauthored_lds_exchange:\n; lds: 384 B\n;   offset     end   size  region           shape                strides\n;        0     384    384  slots            [96] u32             4\n\ts_mov_b32 s2, ttmp9                                          // wgid#1: ttmp9\n\ts_load_b64 s[4:5], s[0:1], 0x0                               // out\n\tv_xor_b32 v1, 85, v0                                         // value = (tid ^ 85) + 17\n\ts_delay_alu 1                                                // hazard: instid0(VALU_DEP_1)\n\tv_add_nc_u32 v2, 17, v1\n\tv_lshlrev_b32 v1, 2, v0                                      // adr = tid * 4\n\tds_store_b32 v1, v2                                          // slots + tid * 4\n\ts_wait_dscnt 0\n\ts_barrier_signal -1\n\ts_barrier_wait 65535                                         // all slots published\n\tv_add_nc_u32 v1, 48, v0                                      // adr = ((tid + 48) % 96) * 4\n\ts_delay_alu 1                                                // hazard: instid0(VALU_DEP_1)\n\tv_mul_hi_u32 v2, v1, 2863311531\n\ts_delay_alu 1                                                // hazard: instid0(VALU_DEP_1)\n\tv_lshrrev_b32 v2, 6, v2\n\ts_delay_alu 1                                                // hazard: instid0(VALU_DEP_1)\n\tv_mul_lo_u32 v1, v2, 96\n\tv_add_nc_u32 v2, 48, v0\n\ts_delay_alu 1                                                // hazard: instid0(VALU_DEP_1)\n\tv_sub_nc_u32 v3, v2, v1\n\ts_delay_alu 1                                                // hazard: instid0(VALU_DEP_1)\n\tv_lshlrev_b32 v1, 2, v3\n\tds_load_b32 v2, v1                                           // slots + ((tid + 48) % 96) * 4\n\ts_wait_dscnt 0\n\ts_mul_i32 s0, s2, 96                                         // where = ((wgid * 96) + tid) * 4\n\tv_add_nc_u32 v1, s0, v0\n\ts_delay_alu 1                                                // hazard: instid0(VALU_DEP_1)\n\tv_lshlrev_b32 v3, 2, v1\n\tv_add_nc_u32 v1, v2, v0                                      // result = received + tid\n\ts_wait_kmcnt 0                                               // kernel arguments\n\tglobal_store_b32 v3, v1, s[4:5]\n\ts_endpgm\n\t.section\t.rodata,\"a\",@progbits\n\t.p2align\t6, 0x0\n\t.amdhsa_kernel authored_lds_exchange\n\t\t.amdhsa_group_segment_fixed_size 384\n\t\t.amdhsa_private_segment_fixed_size 0\n\t\t.amdhsa_kernarg_size 8\n\t\t.amdhsa_user_sgpr_count 2\n\t\t.amdhsa_user_sgpr_dispatch_ptr 0\n\t\t.amdhsa_user_sgpr_queue_ptr 0\n\t\t.amdhsa_user_sgpr_kernarg_segment_ptr 1\n\t\t.amdhsa_user_sgpr_dispatch_id 0\n\t\t.amdhsa_user_sgpr_private_segment_size 0\n\t\t.amdhsa_wavefront_size32 1\n\t\t.amdhsa_uses_dynamic_stack 0\n\t\t.amdhsa_enable_private_segment 0\n\t\t.amdhsa_system_sgpr_workgroup_id_x 1\n\t\t.amdhsa_system_sgpr_workgroup_id_y 0\n\t\t.amdhsa_system_sgpr_workgroup_id_z 0\n\t\t.amdhsa_system_sgpr_workgroup_info 0\n\t\t.amdhsa_system_vgpr_workitem_id 0\n\t\t.amdhsa_next_free_vgpr 4\n\t\t.amdhsa_next_free_sgpr 6\n\t\t.amdhsa_reserve_vcc 1\n\t\t.amdhsa_float_round_mode_32 0\n\t\t.amdhsa_float_round_mode_16_64 0\n\t\t.amdhsa_float_denorm_mode_32 3\n\t\t.amdhsa_float_denorm_mode_16_64 3\n\t\t.amdhsa_fp16_overflow 0\n\t\t.amdhsa_workgroup_processor_mode 1\n\t\t.amdhsa_memory_ordered 1\n\t\t.amdhsa_forward_progress 1\n\t\t.amdhsa_round_robin_scheduling 0\n\t.end_amdhsa_kernel\n\t.text\n.Lfunc_end0:\n\t.size\tauthored_lds_exchange, .Lfunc_end0-authored_lds_exchange\n\t.amdgpu_metadata\n---\namdhsa.kernels:\n  - .args:\n      - .offset:         0\n        .size:           8\n        .value_kind:     by_value\n    .group_segment_fixed_size: 384\n    .kernarg_segment_align: 8\n    .kernarg_segment_size: 8\n    .language:       OpenCL C\n    .language_version:\n      - 2\n      - 0\n    .max_flat_workgroup_size: 96\n    .name:           authored_lds_exchange\n    .private_segment_fixed_size: 0\n    .sgpr_count:     8\n    .sgpr_spill_count: 0\n    .symbol:         authored_lds_exchange.kd\n    .uniform_work_group_size: 1\n    .uses_dynamic_stack: false\n    .vgpr_count:     4\n    .vgpr_spill_count: 0\n    .wavefront_size: 32\n    .workgroup_processor_mode: 1\namdhsa.target:   amdgcn-amd-amdhsa--gfx1201\namdhsa.version:\n  - 1\n  - 2\n...\n\t.end_amdgpu_metadata\n; thin.manifest {\"agpr\": 0, \"args\": [{\"bytes\": 8, \"kind\": \"ptr\", \"name\": \"out\", \"offset\": 0}], \"build\": {}, \"grid\": [], \"kernarg_bytes\": 8, \"lds\": 384, \"max_grid\": [4096], \"mix\": {\"barrier\": 1, \"delay\": 7, \"ds\": 2, \"salu\": 3, \"smem\": 1, \"valu\": 13, \"vmem\": 1, \"wait\": 3}, \"notes\": [], \"phases\": {\"s\": [{\"at\": \"s_load_b64 s:out#1x2, s:kargx2, 0x0\", \"base\": 0, \"peak\": 5, \"phase\": \"(derived)\", \"size\": null, \"used\": 6}], \"v\": [{\"at\": \"v_sub_nc_u32 v:t#2@<string>:10, v:t#6@<string>:10, v:t#5@<string>:10\", \"base\": 0, \"peak\": 4, \"phase\": \"(derived)\", \"size\": null, \"used\": 4}]}, \"resident\": 21, \"sgpr\": 6, \"symbol\": \"authored_lds_exchange\", \"vgpr\": 4, \"wgsize\": 96, \"wgy\": 0}\n",
-   "manifest_line": "; thin.manifest {\"agpr\": 0, \"args\": [{\"bytes\": 8, \"kind\": \"ptr\", \"name\": \"out\", \"offset\": 0}], \"build\": {}, \"grid\": [], \"kernarg_bytes\": 8, \"lds\": 384, \"max_grid\": [4096], \"mix\": {\"barrier\": 1, \"delay\": 7, \"ds\": 2, \"salu\": 3, \"smem\": 1, \"valu\": 13, \"vmem\": 1, \"wait\": 3}, \"notes\": [], \"phases\": {\"s\": [{\"at\": \"s_load_b64 s:out#1x2, s:kargx2, 0x0\", \"base\": 0, \"peak\": 5, \"phase\": \"(derived)\", \"size\": null, \"used\": 6}], \"v\": [{\"at\": \"v_sub_nc_u32 v:t#2@<string>:10, v:t#6@<string>:10, v:t#5@<string>:10\", \"base\": 0, \"peak\": 4, \"phase\": \"(derived)\", \"size\": null, \"used\": 4}]}, \"resident\": 21, \"sgpr\": 6, \"symbol\": \"authored_lds_exchange\", \"vgpr\": 4, \"wgsize\": 96, \"wgy\": 0}",
+   "s": "\t.amdgcn_target \"amdgcn-amd-amdhsa--gfx1201\"\n\t.amdhsa_code_object_version 6\n\t.text\n\t.protected\tauthored_lds_exchange\n\t.globl\tauthored_lds_exchange\n\t.p2align\t8\n\t.type\tauthored_lds_exchange,@function\nauthored_lds_exchange:\n; lds: 384 B\n;   offset     end   size  region           shape                strides\n;        0     384    384  slots            [96] u32             4\n\ts_mov_b32 s2, ttmp9                                          // wgid#1: ttmp9\n\ts_load_b64 s[4:5], s[0:1], 0x0                               // out\n\tv_xor_b32 v1, 85, v0                                         // value = (tid ^ 85) + 17\n\ts_delay_alu 1                                                // hazard: instid0(VALU_DEP_1)\n\tv_add_nc_u32 v2, 17, v1\n\tv_lshlrev_b32 v1, 2, v0                                      // adr = tid * 4\n\tds_store_b32 v1, v2                                          // slots + tid * 4\n\ts_wait_dscnt 0\n\ts_barrier_signal -1\n\ts_barrier_wait 65535                                         // all slots published\n\tv_add_nc_u32 v1, 48, v0                                      // adr = ((tid + 48) % 96) * 4\n\ts_delay_alu 1                                                // hazard: instid0(VALU_DEP_1)\n\tv_mul_hi_u32 v2, v1, 2863311531\n\ts_delay_alu 1                                                // hazard: instid0(VALU_DEP_1)\n\tv_lshrrev_b32 v2, 6, v2\n\ts_delay_alu 1                                                // hazard: instid0(VALU_DEP_1)\n\tv_mul_lo_u32 v1, v2, 96\n\tv_add_nc_u32 v2, 48, v0\n\ts_delay_alu 1                                                // hazard: instid0(VALU_DEP_1)\n\tv_sub_nc_u32 v3, v2, v1\n\ts_delay_alu 1                                                // hazard: instid0(VALU_DEP_1)\n\tv_lshlrev_b32 v1, 2, v3\n\tds_load_b32 v2, v1                                           // slots + ((tid + 48) % 96) * 4\n\ts_wait_dscnt 0\n\ts_mul_i32 s0, s2, 96                                         // where = ((wgid * 96) + tid) * 4\n\tv_add_nc_u32 v1, s0, v0\n\ts_delay_alu 1                                                // hazard: instid0(VALU_DEP_1)\n\tv_lshlrev_b32 v3, 2, v1\n\tv_add_nc_u32 v1, v2, v0                                      // result = received + tid\n\ts_wait_kmcnt 0                                               // kernel arguments\n\tglobal_store_b32 v3, v1, s[4:5]\n\ts_endpgm\n\t.section\t.rodata,\"a\",@progbits\n\t.p2align\t6, 0x0\n\t.amdhsa_kernel authored_lds_exchange\n\t\t.amdhsa_group_segment_fixed_size 384\n\t\t.amdhsa_private_segment_fixed_size 0\n\t\t.amdhsa_kernarg_size 8\n\t\t.amdhsa_user_sgpr_count 2\n\t\t.amdhsa_user_sgpr_dispatch_ptr 0\n\t\t.amdhsa_user_sgpr_queue_ptr 0\n\t\t.amdhsa_user_sgpr_kernarg_segment_ptr 1\n\t\t.amdhsa_user_sgpr_dispatch_id 0\n\t\t.amdhsa_user_sgpr_private_segment_size 0\n\t\t.amdhsa_wavefront_size32 1\n\t\t.amdhsa_uses_dynamic_stack 0\n\t\t.amdhsa_enable_private_segment 0\n\t\t.amdhsa_system_sgpr_workgroup_id_x 1\n\t\t.amdhsa_system_sgpr_workgroup_id_y 0\n\t\t.amdhsa_system_sgpr_workgroup_id_z 0\n\t\t.amdhsa_system_sgpr_workgroup_info 0\n\t\t.amdhsa_system_vgpr_workitem_id 0\n\t\t.amdhsa_next_free_vgpr 4\n\t\t.amdhsa_next_free_sgpr 6\n\t\t.amdhsa_reserve_vcc 1\n\t\t.amdhsa_float_round_mode_32 0\n\t\t.amdhsa_float_round_mode_16_64 0\n\t\t.amdhsa_float_denorm_mode_32 3\n\t\t.amdhsa_float_denorm_mode_16_64 3\n\t\t.amdhsa_fp16_overflow 0\n\t\t.amdhsa_workgroup_processor_mode 1\n\t\t.amdhsa_memory_ordered 1\n\t\t.amdhsa_forward_progress 1\n\t\t.amdhsa_round_robin_scheduling 0\n\t.end_amdhsa_kernel\n\t.text\n.Lfunc_end0:\n\t.size\tauthored_lds_exchange, .Lfunc_end0-authored_lds_exchange\n\t.amdgpu_metadata\n---\namdhsa.kernels:\n  - .args:\n      - .offset:         0\n        .size:           8\n        .value_kind:     by_value\n    .group_segment_fixed_size: 384\n    .kernarg_segment_align: 8\n    .kernarg_segment_size: 8\n    .language:       OpenCL C\n    .language_version:\n      - 2\n      - 0\n    .max_flat_workgroup_size: 96\n    .name:           authored_lds_exchange\n    .private_segment_fixed_size: 0\n    .sgpr_count:     8\n    .sgpr_spill_count: 0\n    .symbol:         authored_lds_exchange.kd\n    .uniform_work_group_size: 1\n    .uses_dynamic_stack: false\n    .vgpr_count:     4\n    .vgpr_spill_count: 0\n    .wavefront_size: 32\n    .workgroup_processor_mode: 1\namdhsa.target:   amdgcn-amd-amdhsa--gfx1201\namdhsa.version:\n  - 1\n  - 2\n...\n\t.end_amdgpu_metadata\n; thin.manifest {\"agpr\": 0, \"args\": [{\"bytes\": 8, \"kind\": \"ptr\", \"name\": \"out\", \"offset\": 0}], \"build\": {}, \"grid\": [], \"kernarg_bytes\": 8, \"lds\": 384, \"lds_epochs\": [{\"accesses\": [[0, true]], \"name\": \"entry\", \"pairs\": [[0, 0, \"apart\"]]}, {\"accesses\": [[1, false]], \"name\": \"after all slots published\", \"pairs\": []}], \"max_grid\": [4096], \"mix\": {\"barrier\": 1, \"delay\": 7, \"ds\": 2, \"salu\": 3, \"smem\": 1, \"valu\": 13, \"vmem\": 1, \"wait\": 3}, \"notes\": [], \"phases\": {\"s\": [{\"at\": \"s_load_b64 s:out#1x2, s:kargx2, 0x0\", \"base\": 0, \"peak\": 5, \"phase\": \"(derived)\", \"size\": null, \"used\": 6}], \"v\": [{\"at\": \"v_sub_nc_u32 v:t#2@<string>:10, v:t#6@<string>:10, v:t#5@<string>:10\", \"base\": 0, \"peak\": 4, \"phase\": \"(derived)\", \"size\": null, \"used\": 4}]}, \"resident\": 21, \"sgpr\": 6, \"symbol\": \"authored_lds_exchange\", \"vgpr\": 4, \"wgsize\": 96, \"wgy\": 0}\n",
+   "manifest_line": "; thin.manifest {\"agpr\": 0, \"args\": [{\"bytes\": 8, \"kind\": \"ptr\", \"name\": \"out\", \"offset\": 0}], \"build\": {}, \"grid\": [], \"kernarg_bytes\": 8, \"lds\": 384, \"lds_epochs\": [{\"accesses\": [[0, true]], \"name\": \"entry\", \"pairs\": [[0, 0, \"apart\"]]}, {\"accesses\": [[1, false]], \"name\": \"after all slots published\", \"pairs\": []}], \"max_grid\": [4096], \"mix\": {\"barrier\": 1, \"delay\": 7, \"ds\": 2, \"salu\": 3, \"smem\": 1, \"valu\": 13, \"vmem\": 1, \"wait\": 3}, \"notes\": [], \"phases\": {\"s\": [{\"at\": \"s_load_b64 s:out#1x2, s:kargx2, 0x0\", \"base\": 0, \"peak\": 5, \"phase\": \"(derived)\", \"size\": null, \"used\": 6}], \"v\": [{\"at\": \"v_sub_nc_u32 v:t#2@<string>:10, v:t#6@<string>:10, v:t#5@<string>:10\", \"base\": 0, \"peak\": 4, \"phase\": \"(derived)\", \"size\": null, \"used\": 4}]}, \"resident\": 21, \"sgpr\": 6, \"symbol\": \"authored_lds_exchange\", \"vgpr\": 4, \"wgsize\": 96, \"wgy\": 0}",
    "manifest": {
     "symbol": "authored_lds_exchange",
     "kernarg_bytes": 8,
@@ -730,6 +735,34 @@
     },
     "max_grid": [
      4096
+    ],
+    "lds_epochs": [
+     {
+      "accesses": [
+       [
+        0,
+        true
+       ]
+      ],
+      "name": "entry",
+      "pairs": [
+       [
+        0,
+        0,
+        "apart"
+       ]
+      ]
+     },
+     {
+      "accesses": [
+       [
+        1,
+        false
+       ]
+      ],
+      "name": "after all slots published",
+      "pairs": []
+     }
     ]
    },
    "summary": "authored_lds_exchange: 31 instructions, vgpr 4 agpr 0 sgpr 6, lds 384, 21 WGs per CU\n  v derived: 4 registers for a peak of 4 live at `v_sub_nc_u32 v:t#2@<string>:10, v:t#6@<string>:10, v:t#5@<string>:10` (14 values; #.## s)\n  s derived: 6 registers for a peak of 5 live at `s_load_b64 s:out#1x2, s:kargx2, 0x0` (4 values; #.## s)\n  ranges: 2 address offsets proven not to wrap, 1 unproven; 1 LDS accesses proven inside their regions, 1 unproven",
@@ -858,7 +891,8 @@
     "max_grid": [
      32,
      16
-    ]
+    ],
+    "lds_epochs": []
    },
    "summary": "authored_plane_store: 15 instructions, vgpr 3 agpr 0 sgpr 7, 64 WGs per CU\n  note: SALU 6 > VALU + MFMA 3 over the whole kernel: where the hot loop has this mix, the CU's one scalar issue per cycle is the bound once ~4 waves share it (an in-kernel clock says whether it is the loop)\n  v derived: 3 registers for a peak of 3 live at `v_xor_b32 v:payload#1, s:width#1, v:index#1` (4 values; #.## s)\n  s derived: 7 registers for a peak of 7 live at `s_load_b32 s:width#1, s:kargx2, 0x8` (9 values; #.## s)\n  ranges: 1 address offsets proven not to wrap, 0 unproven",
    "pass_times_keys": [

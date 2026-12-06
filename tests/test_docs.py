@@ -18,7 +18,9 @@ nothing.
 Each block is a file ``kernel.py`` of its own: a location in a message is
 a line of its block. A ```python gpu block needs the GPU: it is marked
 gfx1201, and the numbers of its output (timings, counts of cycles) match
-any number. Compiles go through no store.
+any number. A ```python prover block needs a machine-code prover
+(``THIN_PROVER``): it is marked prover, and its numbers match any number as
+a gpu block's do. Compiles go through no store.
 
 ``THIN_DOCS_UPDATE=1`` writes each block's actual output in place of the
 one under it: outputs are produced, never typed.
@@ -60,6 +62,8 @@ class Block:
     want: str | None
     span: tuple[int, int] | None
     """The output block's code lines [start, end) (0-based)."""
+    prover: bool = False
+    """Whether it needs a machine-code prover (```python prover)."""
 
     @property
     def id(self) -> str:
@@ -97,8 +101,8 @@ def blocks(path: Path) -> list[Block]:
         words = info.split()
         if not words or words[0] != "python":
             continue
-        if any(w != "gpu" for w in words[1:]):
-            raise ValueError(f"{path.name}:{start}: ```{info}: python or python gpu")
+        if any(w not in ("gpu", "prover") for w in words[1:]):
+            raise ValueError(f"{path.name}:{start}: ```{info}: python, python gpu or python prover")
         kind = want = span = None
         if j + 1 < len(fences):
             info2, s2, e2 = fences[j + 1]
@@ -106,7 +110,8 @@ def blocks(path: Path) -> list[Block]:
             if info2 in OUTPUTS and all(not x.strip() for x in between):
                 kind, want, span = info2, "\n".join(lines[s2:e2]), (s2, e2)
         code = "\n".join(lines[start:end]) + "\n"
-        out.append(Block(path, start + 1, code, "gpu" in words[1:], kind, want, span))
+        gpu, prover = "gpu" in words[1:], "prover" in words[1:]
+        out.append(Block(path, start + 1, code, gpu, kind, want, span, prover))
     return out
 
 
@@ -208,7 +213,7 @@ def _session(block: Block) -> dict:
 
 def _same(block: Block, got: str) -> bool:
     want = block.want or ""
-    if not block.gpu:
+    if not block.gpu and not block.prover:
         return got == want.rstrip()
     pattern = "".join(
         NUMBER.pattern if NUMBER.fullmatch(part) else re.escape(part)
@@ -243,6 +248,7 @@ def _no_store():
 
 def _param(b: Block):
     marks = [pytest.mark.gfx1201] if b.gpu else []
+    marks += [pytest.mark.prover] if b.prover else []
     return pytest.param(b, id=b.id, marks=marks)
 
 

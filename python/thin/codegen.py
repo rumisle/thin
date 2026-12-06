@@ -101,6 +101,8 @@ class Manifest:
     phases: dict = field(default_factory=dict)
     max_grid: list = field(default_factory=list)
     needs: dict = field(default_factory=dict)
+    lds_epochs: list = field(default_factory=list)
+    """The LDS race check's epochs and pairs, accesses by DS ordinal (Kernel.hints' ``lds``)."""
 
     @classmethod
     def of(cls, json_text: str) -> Manifest:

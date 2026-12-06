@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass, field
 
@@ -10,8 +11,8 @@ from thin.runtime.params import bind_params, declare, held_pairs
 __all__ = ["FORMAT", "Kernel", "KernelDef", "cdiv", "compile", "render_address", "use_store"]
 
 # Cache-identity encoding version, independent of the package version.
-FORMAT = 2
-"""The format of a stored render: members ``s`` and ``co``."""
+FORMAT = 3
+"""The format of a stored render: members ``s``, ``co`` and ``hints``."""
 
 _WAIT = 1800
 """How long a compile waits for another process's render (seconds)."""
@@ -96,6 +97,39 @@ class Kernel:
     """The render's address: the kernel's identity."""
     definition: KernelDef
     """The KernelDef the generator returned."""
+    hints_text: str = ""
+    """The stored hints member: the amdgpu-hints JSON, or ``{"refused": why}``."""
+
+    @property
+    def hints(self) -> dict:
+        """The kernel's amdgpu-hints document (thin.verify).
+
+        HintsRefused when a fact it needs could not be recovered from the code object.
+        """
+        from thin.verify import HintsRefused, hints_of
+
+        if not self.hints_text:
+            return hints_of(self.co, self.manifest)
+        doc = json.loads(self.hints_text)
+        if "refused" in doc:
+            raise HintsRefused(doc["refused"])
+        return doc
+
+    @property
+    def roles(self) -> dict:
+        """{pointer argument: "read", "write" or "inout"}, from the memory ops (thin-lift).
+
+        What the code does through each pointer it uses.
+        """
+        from thin import _native
+
+        return json.loads(_native.lift_roles(self.co, json.dumps(self.manifest.record())))
+
+    def verify(self, *, prover=None, tier="kernel", timeout=None, keep=None):
+        """The prover's Verdict (thin.verify.verify)."""
+        from thin.verify import verify
+
+        return verify(self, prover=prover, tier=tier, timeout=timeout, keep=keep)
 
     @property
     def args(self) -> dict:
@@ -107,11 +141,11 @@ class Kernel:
         recs = self.manifest.args if isinstance(self.manifest, Manifest) else self.manifest["args"]
         return {a["name"]: {**defaults, **a} for a in recs}
 
-    def bind(self, grid=None, args=None, *, co_resident=False, overread=None):
-        """A Bound: one call, not yet made."""
+    def bind(self, grid=None, args=None, *, co_resident=False, overread=None, verdict=None):
+        """A Bound, optionally restricted by a machine-code prover's verdict."""
         from thin.runtime.bound import bind
 
-        return bind(self, grid, args, co_resident=co_resident, overread=overread)
+        return bind(self, grid, args, co_resident=co_resident, overread=overread, verdict=verdict)
 
     def __call__(self, **given):
         """The kernel's own host."""
@@ -244,7 +278,8 @@ def compile(generator, **params) -> Kernel:
         from thin import codegen
 
         text = d.compile(build=dict(pairs)).text
-        return {"s": text.encode(), "co": codegen.code_object(text)}
+        co = codegen.code_object(text)
+        return {"s": text.encode(), "co": co, "hints": _hints_member(co, text)}
 
     root = _store()
     if root is None:
@@ -252,8 +287,20 @@ def compile(generator, **params) -> Kernel:
     else:
         from thin.runtime import store
 
-        members = store.get(root, addr, render, ("s", "co"), wait=_WAIT, sources=sources)
+        members = store.get(root, addr, render, ("s", "co", "hints"), wait=_WAIT, sources=sources)
     return _keep(generator, bound, addr, d, members)
+
+
+def _hints_member(co: bytes, text: str) -> bytes:
+    """The hints member of a render: the hints' JSON, or why there are none."""
+    from thin.codegen import split_manifest
+    from thin.verify import HintsRefused, hints_of
+
+    _, manifest = split_manifest(text)
+    try:
+        return json.dumps(hints_of(co, manifest)).encode()
+    except HintsRefused as e:
+        return json.dumps({"refused": str(e)}).encode()
 
 
 def _keep(generator, bound, addr, d, members) -> Kernel:
@@ -265,7 +312,8 @@ def _keep(generator, bound, addr, d, members) -> Kernel:
         raise ValueError(
             f"{generator.__qualname__}: the .s has no manifest line (emit_kernel writes it)"
         )
-    k = Kernel(manifest.symbol, asm, manifest, members["co"], bound, addr, d)
+    hints = members.get("hints", b"").decode()
+    k = Kernel(manifest.symbol, asm, manifest, members["co"], bound, addr, d, hints)
     _KERNELS[addr] = k
     return k
 

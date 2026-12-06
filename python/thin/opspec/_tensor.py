@@ -111,6 +111,12 @@ def place_of(v) -> str:
     return "host" if _module(v) == "numpy" else str(v.device)
 
 
+def byte_range(v) -> tuple[int, int]:
+    """The addresses of an already validated contiguous array or tensor."""
+    base = v.__array_interface__["data"][0] if _module(v) == "numpy" else v.data_ptr()
+    return base, base + v.nbytes
+
+
 def check_given(spec, name, t: Tensor, v) -> None:
     """A tensor given for signature tensor t: kind and dtype, shape, contiguity."""
     want, shape = t.storage()

@@ -21,6 +21,11 @@ peak_rss_mb = 200
 seconds = 30
 peak_rss_mb = 1536
 
+[prover]
+# A machine-code proof (THIN_PROVER): the prover's builds, mostly its own time.
+seconds = 1800
+peak_rss_mb = 1024
+
 [gfx1201]
 seconds = 30
 peak_rss_mb = 2048

@@ -685,3 +685,84 @@ fn race(
         b2.1
     ))])
 }
+
+/// Why a pair of an epoch's accesses, a write among them, does not race.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// Any two waves' bytes are apart (per-wave bytes, from tid and the wave blocks).
+    Apart,
+    /// The author's `ordered=`: an order thin takes on faith.
+    Ordered,
+    /// Two commuting atomics of one kind.
+    Commute,
+    /// A wave's bytes are not known (a loaded address): only the region's.
+    Region,
+    /// The author's `ordered=` over an access whose bytes per wave thin does not know (a loaded
+    /// address): the order rests on a claim about loaded data.
+    Loaded,
+}
+
+impl Why {
+    /// The word of the hints' `lds` section.
+    pub fn word(self) -> &'static str {
+        match self {
+            Why::Apart => "apart",
+            Why::Ordered => "ordered",
+            Why::Commute => "commute",
+            Why::Region => "region",
+            Why::Loaded => "loaded",
+        }
+    }
+}
+
+/// One epoch of the race check, as the hints state it: its name, its
+/// accesses (instruction, whether it writes) and its pairs with a write.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Epoch {
+    /// The epoch's name.
+    pub name: String,
+    /// Its accesses: instruction and whether it writes.
+    pub accesses: Vec<(usize, bool)>,
+    /// Its pairs with a write, `(k1, k2)` with `k1 <= k2`, and why they do not race.
+    pub pairs: Vec<(usize, usize, Why)>,
+}
+
+/// The pairs `races` considers, per epoch, with the reason each does not
+/// race (the race check itself is `races`; this states its work).
+pub fn certificates(s: &Snapshot, proof: &Proof, per_wave: &[WaveBytes]) -> Vec<Epoch> {
+    let a = Lds { s, g: s.cfg(None) };
+    let accesses: Vec<usize> = a.accesses().into_iter().map(|x| x.0).collect();
+    let known = |k: usize| per_wave.iter().all(|w| w.contains_key(&k));
+    (0..proof.epochs.len())
+        .map(|e| {
+            let inside: Vec<usize> = (accesses.iter().copied())
+                .filter(|&k| proof.of_instr[k].contains(&e))
+                .collect();
+            let mut pairs = Vec::new();
+            for (x, &k1) in inside.iter().enumerate() {
+                for &k2 in &inside[x..] {
+                    if !(a.writes(k1) || a.writes(k2)) {
+                        continue;
+                    }
+                    let why = if (a.ordered(k1) || a.ordered(k2)) && !(known(k1) && known(k2)) {
+                        Why::Loaded
+                    } else if a.ordered(k1) || a.ordered(k2) {
+                        Why::Ordered
+                    } else if a.commute(k1, k2) {
+                        Why::Commute
+                    } else if !(known(k1) && known(k2)) {
+                        Why::Region
+                    } else {
+                        Why::Apart
+                    };
+                    pairs.push((k1, k2, why));
+                }
+            }
+            Epoch {
+                name: proof.epochs[e].clone(),
+                accesses: inside.iter().map(|&k| (k, a.writes(k))).collect(),
+                pairs,
+            }
+        })
+        .collect()
+}

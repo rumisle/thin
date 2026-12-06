@@ -12,7 +12,8 @@ unless HIP has one, runs with the first matching device and ``targeting(...)``
 current, and is held to the ``[gfx1201]`` / ``[gfx942]`` / ``[gfx950]``
 budgets as a slow test is to its section. ``pytest -m gfx1201``,
 ``pytest -m gfx942`` or ``pytest -m gfx950`` runs that target's hardware
-suite alone.
+suite alone. A test marked ``prover`` needs a machine-code prover
+(``THIN_PROVER``, thin.verify): it skips without one and is held to ``[prover]``.
 
 ``THIN_BUDGET_SCALE`` multiplies the time budgets on a slower machine
 (tests/budgets.py); the header, the cost line and every time violation
@@ -104,6 +105,11 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers",
         "isolated: runs in a child process of its own (graph capture has a per-process limit)",
+    )
+    config.addinivalue_line(
+        "markers",
+        "prover: needs a machine-code prover (THIN_PROVER, thin.verify); skips without, "
+        "held to the [prover] budget",
     )
     t = time.perf_counter()
     TORCH_MB[0] = budgets.torch_baseline_mb()
@@ -208,6 +214,12 @@ def pytest_collection_modifyitems(items):
         if item.get_closest_marker("isolated") is not None and not os.environ.get(_CHILD):
             item.runtest = lambda item=item: _in_a_child(item)
             _ISOLATED.add(item.nodeid)
+        if item.get_closest_marker("prover") is not None:
+            from thin.verify import prover_command
+
+            SLOW.setdefault(item.nodeid, "prover")
+            if prover_command() is None:
+                item.add_marker(pytest.mark.skip(reason="needs a prover (THIN_PROVER)"))
         for arch in _HARDWARE_TARGETS:
             if item.get_closest_marker(arch) is not None:
                 SLOW.setdefault(item.nodeid, arch)  # an explicit slow section wins

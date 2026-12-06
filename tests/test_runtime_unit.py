@@ -775,6 +775,7 @@ def test_the_examples_read_nothing_outside_their_folder():
         import sys
         sys.path.insert(0, {ROOT!r})
         import examples.gfx942.gemm_bf16, examples.gfx950.gemm_bf16, examples.vadd, examples.vadd_op
+        import examples.matmul_op
         from thin import codegen
         from thin.target import targeting
         codegen.code_object(examples.vadd.build_vadd().compile().text)
