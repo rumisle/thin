@@ -1137,6 +1137,60 @@ def test_a_stale_read_the_flight_model_served_is_reported(no_store):
     assert o.tolist() == [0] * 32  # the previous data, served
 
 
+def gen_rmw_order():
+    """WG 0: wave 0 adds to X, wave 1 then adds to Y (no wait between: Y's add may be
+    performed first); WG 1 reads Y by an RMW, then adds to X by an RMW. Read-modify-writes to
+    one location are totally ordered and each reads the write just before it in that order:
+    WG 1's add on X is before or after WG 0's, never stale (the arrival counts' pattern)."""
+    from thin import KernelDef
+    from thin.dsl import Args, O, first_lane, ptr
+
+    def body(b, k):
+        V = b.v  # noqa: N806 - the DSL's spelling
+        x, y, o = k.load()
+        z = V.u32(0, name="z")
+        one = V.u32(1, name="one")
+        ret = {"th": "TH_ATOMIC_RETURN", "scope": "SCOPE_DEV"}
+        with b.when(k.wgid == 0):
+            wave = b.s.u32(first_lane(k.tid >> 5), name="wave")
+            with b.lanes(k.tid == 0):
+                b.emit(O.op("global_atomic_add_u32", z, one, x, scope="SCOPE_DEV"))
+            with b.when(wave == 1), b.lanes(k.tid == 32):
+                b.emit(O.op("global_atomic_add_u32", z, one, y, scope="SCOPE_DEV"))
+            busy = V.u32(0, name="busy")  # (WG 0 lives on: its atomics stay in flight)
+            for _ in b.loop(400, name="busy"):
+                busy[...] = busy + 1
+            b.discard(busy, "only time")
+        with b.otherwise(), b.lanes(k.tid == 0):
+            g = V.u32(name="g")
+            b.emit(O.op("global_atomic_add_u32", g, z, z, y, **ret))
+            b.wait(g, "Y's value")
+            old = V.u32(name="old")
+            b.emit(O.op("global_atomic_add_u32", old, z, one, x, **ret))
+            b.wait(old, "X's value")
+            b.emit(O.global_store(z, old, o))
+
+    return KernelDef("rmw_order", Args(x=ptr, y=ptr, o=ptr), body, wgsize=64, max_grid=(2,))
+
+
+@pytest.mark.parametrize(
+    "sched", [None, {"resident": 0, "quantum": 1}, {"resident": 0, "quantum": 4, "jitter": 11}]
+)
+def test_rmws_on_one_location_are_never_served_stale(no_store, sched):
+    import warnings
+
+    import numpy as np
+
+    import thin
+
+    k = thin.compile(gen_rmw_order)
+    x, y, o = np.zeros(1, np.uint32), np.zeros(1, np.uint32), np.full(1, 9, np.uint32)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # (a StaleReads warning fails the test)
+        k.bind((2,), {"x": x, "y": y, "o": o}).emulate(sched)
+    assert x.tolist() == [2] and o.tolist()[0] in (0, 1)  # (both adds; WG 1's before or after)
+
+
 def test_a_hip_error_raised_is_cleared_from_hips_sticky_error(monkeypatch):
     """A refusal HIP returned is raised once: its sticky last error is cleared, so
     the tensor library's next call does not report it as its own (found on

@@ -188,10 +188,20 @@ impl Exec<'_> {
         w.watch.entry(buf).or_insert(b.version);
         let mut data: Vec<u8> = offs.iter().map(|o| b.data[*o as usize]).collect();
         let mut tags: Vec<Tag> = offs.iter().map(|o| b.tags.get(*o)).collect();
+        // A read-modify-write is done at its scope's coherence point: the writes to a location
+        // form one order and an RMW reads the one just before its own, never a stale copy (it is
+        // ordered before a write still in flight, not served an older value). Observed all the
+        // same.
+        let rmw = ins.canon.contains("atomic");
         if self.mem.flight.active() {
             let reader = self.wg.serial;
             let current = &self.mem.bufs[buf].data;
-            if let Some((served, from)) = self.mem.flight.serve(reader, buf, offs, current) {
+            let served = if rmw {
+                None
+            } else {
+                self.mem.flight.serve(reader, buf, offs, current)
+            };
+            if let Some((served, from)) = served {
                 for (off, byte, tag) in &served.bytes {
                     for (k, o) in offs.iter().enumerate() {
                         if o == off {
