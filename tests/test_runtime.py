@@ -271,6 +271,7 @@ def _vadd_store(root: str):
 
     before = thin.use_store(root)
     kernel.forget()
+    counted = store.report()  # (renders earlier in the process are not vadd's)
     try:
         first = thin.compile(build_vadd)
         same = thin.compile(build_vadd, BLOCK=256)
@@ -278,8 +279,11 @@ def _vadd_store(root: str):
         again = thin.compile(build_vadd)
     finally:
         thin.use_store(before)
+    prefix = first.address.split("/")[0] + "."
     counts = {
-        k: v for k, v in store.report().items() if k.startswith(first.address.split("/")[0] + ".")
+        k: v - counted.get(k, 0)
+        for k, v in store.report().items()
+        if k.startswith(prefix) and v != counted.get(k, 0)
     }
     return first, same, again, counts, root
 
