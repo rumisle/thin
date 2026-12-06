@@ -160,9 +160,8 @@ def tile_us(m, n, k, tile, w_bytes, eight=False, decode=False) -> float:
     ab = 1 if eight else 2  # (A's bytes an element: W's decoded or 8-bit elements alike)
     mt, nt = -(-m // bm), -(-n // bn)
     # W from DRAM once a group of g rows of tiles where the grid runs in rounds (a group's rows
-    # follow each other through L2); a resident grid's rows all run at once, a group's out of phase
-    # (dense's odd workgroups start halfway round K): W once a row of tiles (4096^2 M 512 g 2 1.28 x
-    # g 1; sharing in phase measured partial: 128 x 256 1.16 x 256 x 128 at M 256)
+    # follow each other through L2); a resident grid's rows all run at once: W once a row of tiles
+    # (sharing in phase measured partial: 128 x 256 1.16 x 256 x 128 at M 256)
     per_round = WGPS * resident(tile)
     reads = mt if mt * nt <= per_round else -(-mt // g)
     # (a round holds g rows of tiles of each of per_round / g columns; the group sweeps N's)
@@ -178,21 +177,15 @@ def tile_us(m, n, k, tile, w_bytes, eight=False, decode=False) -> float:
     return max(moved / BW * 1e6, rounds_us(-(-mt // g) * g * nt, cyc))
 
 
-# Dense's g: rows of tiles a group. Not 2: workgroup x is row x % g of its group, and odd
-# workgroups start halfway round K, so at g 2 the two tiles of a column of W read it half a slice
-# apart, never together (g 2 1.02 - 1.11 x g 1 and g 4 in every scan, M 256 - 8192)
-GROUPS = (1, 4, 8, 16)
+GROUPS = (1, 2, 4, 8, 16)  # dense's g: rows of tiles a group
 
 
 def group(m, n, k, tile, w_bytes, eight=False, decode=False) -> tuple:
     """The tile with the g of least modelled time (tile_us; the smaller on a tie).
 
-    A grid of fewer than 4 rows of tiles keeps its tile's g: there a group pads (its tiles past M
-    exit at once, which the model counts as tiles), measured both ways (the table's padded g 4 / 2
-    on the gateups at M 512 1.03 - 1.07 x faster than g 1; g 8 at 4 rows 1.16 - 1.23 x slower).
+    A group past the grid's rows pads: its tiles past M exit at once, but they count (g 4 at 2
+    rows 1.51 - 1.68 x, g 8 at 4 rows 1.23 x g 1 - 4 measured).
     """
-    if -(-m // tile[0]) < 4:
-        return tuple(tile)
     return min(
         ((tile[0], g, *tile[2:]) for g in GROUPS),
         key=lambda t: (tile_us(m, n, k, t, w_bytes, eight, decode), t[1]),

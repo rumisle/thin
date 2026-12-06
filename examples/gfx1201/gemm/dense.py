@@ -613,17 +613,16 @@ class _Dense:
     def _setup_walk(self):
         """The walk over the slice (kf) and the LDS store places.
 
-        The next block's byte kf. An odd workgroup starts halfway round its slice (rows 2^n bytes
-        apart meet in the memory channels: the two of a pair of workgroups then do not). And
-        workgroups x >> 1 = 0 .. 3 (mod 4) start 256 B apart: a block's window of a row is 64 B
-        (128 B in flight), so rows a multiple of 1 KB apart read in lockstep reach 8 of the 32
-        DRAM slots (model.dram_slots) unless their k differ in address bits 8 - 9.
+        The next block's byte kf. Workgroups x = 0 .. 7 (mod 8) start 256 B apart: a block's
+        window of a row is 64 B (128 B in flight), so rows a multiple of 1 KB apart read in
+        lockstep reach 8 of the 32 DRAM slots (model.dram_slots) unless their k differ in address
+        bits 8 - 9. (Odd workgroups starting halfway round the slice as well cost 1 % at large M
+        and kept a column's two tiles of a group of 2 apart; they paid only on rows 64 KB apart,
+        K 32768: up to 1.06 there.)
         """
-        half_mask = ~127 if self.lay.b128 or self.lay.pair else ~63  # (b128: at an interval)
         sb, x = self.slice_bytes, self.kern.wgid
-        # (a stagger of 768 B at most, where the slice >= 2048 B: with half a slice, inside it)
-        stagger = select(sb >= 2048, ((x >> 1) & 3) << 8, 0)
-        rot = (x & 1) * ((sb >> 1) & half_mask) + stagger
+        # (1792 B at most, where the slice >= 2048 B: inside it)
+        rot = select(sb >= 2048, (x & 7) << 8, 0)
         if self.piece is not None:  # (a cut piece starts at its first k)
             rot = select(self.piece.full == 1, rot, 0)
         self.kf = self.b.s.u32(rot, name="kf")

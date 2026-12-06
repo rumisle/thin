@@ -590,8 +590,13 @@ def _dense(w, half, m, o, table_tile, decode_m=False) -> DensePlan:
     mistral24b.down M 256, 256 x 256: depth 1 with stream-K 830 us, depth 2 without 1110.)
     """
     for tile in (table_tile, None) if table_tile else (None,):
+        own_g = tile[1] if tile else 1  # (the table's g, or TILES')
         tile = _grouped(w, m[1], tile) if tile else tile_plan(w, m[1], half, o, decode_m)
         tile, stream, slots = schedule(w, half, m, tuple(tile), o)
+        # the model's g is a data-parallel grid's (model.tile_us): stream-K's order of tiles by g
+        # also decides which are shared pieces, so it keeps its tile's own g (the model's g 2 at
+        # M 256 - 512: 0.95 - 1.13)
+        tile = (tile[0], own_g, *tile[2:]) if stream else tile
         p = DensePlan(w, half, m, tile, stream, slots, options=o)
         shallow = replace(p, tile=(*p.tile[:3], 1, *p.tile[4:]))
         deep_only = w.k < Tile(*shallow.tile).tail * bk(plumbing(w.dtype)) or p.tile[3] == 1
