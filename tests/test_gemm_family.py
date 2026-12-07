@@ -2178,7 +2178,7 @@ def test_plans_bind(monkeypatch):
             if why:
                 bad.append(f"{form} {n}x{k} M{m}: {why}")
     assert not bad, f"{len(bad)} of {n_bound} binds refused:\n" + "\n".join(bad[:20])
-    assert n_bound > 1500, n_bound
+    assert n_bound > 1000, n_bound
 
 
 def test_fuzz_smoke(monkeypatch):

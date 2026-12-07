@@ -1,8 +1,9 @@
 """The planning side of the GEMM family on gfx1201: the dispatch table and the plans.
 
 The table. The table is measured offline (one JSON file a GPU, tables/<arch>.json) and looked up
-once when a layer's plan is bound, never per call. A shape the table lacks gets the defaults: the
-skinny kernel up to M 64 (skinny_plan), the tiled kernel past it (tile_plan).
+once when a layer's plan is bound, never per call: dense's tiles where the model's plan measured
+slower (by over 1 %, M 128 - 4096). A shape the table lacks gets the model's plan: the skinny
+kernel up to M 64 (skinny_plan), the tiled kernel past it (tile_plan).
 
     p = plan(pw, 128)         # a DensePlan: tile (bm, g, 1, depth, bn, wm, wn), stream
     p = plan(pw, 16, "f16", Options(epilogue=(True, "silu", False, False)))   # a SkinnyPlan
@@ -71,18 +72,14 @@ def bucket(m: int) -> tuple:
 
 @functools.cache
 def entries(arch: str = "gfx1201") -> dict:
-    """Return the table of `arch`: {(form, n, k, bucket hi): (skeleton, config)}."""
+    """Return the table of `arch`: {(form, n, k, bucket hi): dense's tile}."""
     path = os.path.join(os.path.dirname(__file__), "tables", f"{arch}.json")
     if not os.path.exists(path):
         return {}
     with open(path) as f:
         doc = json.load(f)
-    assert doc.get("version") == 1, path
-    out = {}
-    for e in doc["entries"]:
-        cfg = tuple(e["tile"]) if e["skeleton"] == "dense" else dict(e["plan"])
-        out[(e["form"], e["n"], e["k"], e["m"])] = (e["skeleton"], cfg)
-    return out
+    assert doc.get("version") == 2, path
+    return {(e["form"], e["n"], e["k"], e["m"]): tuple(e["tile"]) for e in doc["entries"]}
 
 
 # ================================================================================================
@@ -528,9 +525,9 @@ def plan(
 ):
     """The plan of an M x N x K GEMM of a packed weight (M up to m: its bucket's kernel).
 
-    half: the activations' 16-bit type (a 16-bit W's own; else f16 by default). The skeleton and
-    its knobs from the table (tables/<arch>.json, measured) or the model (skinny_plan up to M 64,
-    tile_plan past it); every knob explicit, the plan checked.
+    half: the activations' 16-bit type (a 16-bit W's own; else f16 by default). Dense's tile from
+    the table (tables/<arch>.json, measured), else the model's skeleton and knobs (skinny_plan up
+    to M 64, tile_plan past it); every knob explicit, the plan checked.
     """
     w, o = weight, options
     half = half or w.half or "f16"
@@ -553,20 +550,15 @@ def plan(
         hit = entries(arch).get((w.kscale, w.n, w.k, hi))
     else:
         hit = entries(arch).get((form, w.n, w.k, hi)) if fmt in ({}, {"g": 128}) else None
-    if hit and hit[0] == "dense" and group and hit[1][6] % group:
+    if hit and group and hit[6] % group:
         hit = None  # (a table tile whose waves' columns are not whole groups)
-    if hit and hit[0] == "skinny":
-        cfg = hit[1]
-        knobs = {x: cfg[x] for x in ("mt", "wr", "sl", "lb")}
-        p = SkinnyPlan(w, half, (lo, hi), options=o, **knobs, stagger=bool(cfg.get("stagger")))
-    else:
-        p = None
-        if not hit and hi <= SKINNY and w.n % rows == 0:  # (skinny takes N in row groups)
-            with contextlib.suppress(PlanError):  # (no waves / units fit: dense takes any M)
-                p = skinny_plan(w, hi, half, o)
-        decode_m = p is not None and _dense_faster(p, w, half, o)  # (the model's memory terms)
-        p = None if decode_m else p
-        p = p or _dense(w, half, (lo, hi), o, hit[1] if hit else None, decode_m)
+    p = None
+    if not hit and hi <= SKINNY and w.n % rows == 0:  # (skinny takes N in row groups)
+        with contextlib.suppress(PlanError):  # (no waves / units fit: dense takes any M)
+            p = skinny_plan(w, hi, half, o)
+    decode_m = p is not None and _dense_faster(p, w, half, o)  # (the model's memory terms)
+    p = None if decode_m else p
+    p = p or _dense(w, half, (lo, hi), o, hit, decode_m)
     p.check()
     return p
 
