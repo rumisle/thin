@@ -2,13 +2,15 @@
 //! each instruction implies, the checks, and the target's wait
 //! instructions in place of the markers.
 
+use std::cell::{Cell, OnceCell};
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use thin_ir::cfg::Cfg;
-use thin_ir::solve::{solve_forward, solve_forward_on};
-use thin_ir::{Attr, Diag, DiagClass, FieldValue, Instr, Part, Request, Snapshot, WaveClass};
+use thin_ir::sets::Bits;
+use thin_ir::solve::{solve_backward, solve_forward, solve_forward_on};
+use thin_ir::{Attr, Diag, DiagClass, FieldValue, Instr, Part, Request, Snapshot};
 use thin_target::{Flags, Kind, Target, WaitCounts};
 
 use crate::hazards::wait_instrs;
@@ -80,6 +82,9 @@ type Dword = (char, u32);
 
 /// The state at a point: per op in flight, the fewest younger ops
 /// of its counter on any path; per dword, the loads that last wrote it.
+/// At a block's end the state keeps only the dwords an instruction on
+/// some path onward names: nothing reads or changes the others again
+/// but a join, so they would only grow the state with the program.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct State {
     pend: BTreeMap<usize, u32>,
@@ -143,24 +148,59 @@ pub struct Options {
     pub ablation: bool,
 }
 
+/// A wave class's graph and, per block, the dwords (by their number in
+/// `Waits::numbers`) an instruction on some path from the block's end names.
+struct Class {
+    g: Arc<Cfg>,
+    keep: Vec<Bits>,
+}
+
+/// What the steady-state check of every loop of a class reads.
+struct Whole<'c> {
+    c: &'c Class,
+    edges: BTreeSet<(usize, usize)>,
+    reached: BTreeSet<usize>,
+    /// The block entry states, made at the first loop that needs them.
+    flow: OnceCell<Vec<Option<State>>>,
+}
+
 /// The analysis of one snapshot.
 pub struct Waits<'a> {
     s: &'a Snapshot,
     acts: Vec<Act>,
-    classes: Vec<(WaveClass, Arc<Cfg>)>,
+    classes: Vec<Class>,
+    numbers: HashMap<Dword, usize>,
     coherent: Vec<bool>,
     pub_counter: Option<usize>,
+    /// The work so far: per block run, its instructions and its entry
+    /// state's entries (how the pass scales, for a test).
+    work: Cell<u64>,
 }
 
 impl<'a> Waits<'a> {
     /// The acts and classes of a snapshot.
     pub fn new(s: &'a Snapshot) -> Waits<'a> {
+        let acts: Vec<Act> = (0..s.instrs().len()).map(|k| act(s, k)).collect();
+        // The dwords a load writes: the only ones the state holds.
+        let mut numbers: HashMap<Dword, usize> = HashMap::new();
+        for a in &acts {
+            if let Act::Issue { defs, .. } = a {
+                for d in defs {
+                    let next = numbers.len();
+                    numbers.entry(*d).or_insert(next);
+                }
+            }
+        }
+        let named: Vec<Bits> = (acts.iter()).map(|a| named(s, a, &numbers)).collect();
         let classes = s
             .wave_classes()
             .into_iter()
-            .map(|c| (c.clone(), s.cfg(c.as_deref())))
+            .map(|c| {
+                let g = s.cfg(c.as_deref());
+                let keep = keep(&g, &named);
+                Class { g, keep }
+            })
             .collect();
-        let acts = (0..s.instrs().len()).map(|k| act(s, k)).collect();
         let coherent: Vec<bool> = s.instrs().iter().map(|i| coherent(i)).collect();
         let firsts: BTreeSet<usize> = (s.instrs().iter().zip(&coherent))
             .filter(|(_, &c)| c)
@@ -171,8 +211,10 @@ impl<'a> Waits<'a> {
             s,
             acts,
             classes,
+            numbers,
             coherent,
             pub_counter: firsts.into_iter().next(),
+            work: Cell::new(0),
         }
     }
 
@@ -343,27 +385,37 @@ impl<'a> Waits<'a> {
         }
     }
 
-    /// A block run from a state.
+    /// A block run from a state, to the state at its end.
     fn run(
         &self,
-        g: &Cfg,
+        c: &Class,
         j: usize,
         st: &State,
         decide: &mut dyn FnMut(Key, Count) -> Count,
     ) -> State {
+        let size = c.g.block(j).len() + st.pend.len() + st.rd.len();
+        self.work.set(self.work.get() + size as u64);
         let mut st = st.clone();
-        g.block(j).for_each(|k| self.step(&mut st, k, decide));
+        c.g.block(j).for_each(|k| self.step(&mut st, k, decide));
+        let keep = &c.keep[j];
+        st.rd.retain(|d, _| keep.has(self.numbers[d]));
         st
     }
 
     /// Per class, the block entry states with decisions D.
-    fn flow(&self, d: &Decision, g: &Cfg) -> Vec<Option<State>> {
-        if g.nblocks() == 0 {
+    fn flow(&self, d: &Decision, c: &Class) -> Vec<Option<State>> {
+        if c.g.nblocks() == 0 {
             return Vec::new();
         }
         let through =
-            |st: &State, j: usize| self.run(g, j, st, &mut |key, _| d.get(&key).copied().flatten());
-        solve_forward(g, vec![(0, State::default())], through, State::join, None)
+            |st: &State, j: usize| self.run(c, j, st, &mut |key, _| d.get(&key).copied().flatten());
+        solve_forward(
+            &c.g,
+            vec![(0, State::default())],
+            through,
+            State::join,
+            None,
+        )
     }
 
     /// Every marker key, no wait.
@@ -382,10 +434,10 @@ impl<'a> Waits<'a> {
             let e = out.entry(key).or_insert(here);
             *e = stronger(*e, here);
         };
-        for (_, g) in &self.classes {
-            for (j, entry) in self.flow(d, g).iter().enumerate() {
+        for c in &self.classes {
+            for (j, entry) in self.flow(d, c).iter().enumerate() {
                 let Some(entry) = entry else { continue };
-                self.run(g, j, entry, &mut |key, here| {
+                self.run(c, j, entry, &mut |key, here| {
                     record(key, here);
                     d.get(&key).copied().flatten()
                 });
@@ -430,7 +482,8 @@ impl<'a> Waits<'a> {
         others: &Decision,
         back: &BTreeMap<usize, State>,
     ) -> (Decision, BTreeMap<usize, State>) {
-        let g = &self.classes[c].1;
+        let class = &self.classes[c];
+        let g = &class.g;
         let rpo = g.rpo();
         let edges = g.back_edges(&rpo);
         let reached: BTreeSet<usize> = rpo.iter().copied().collect();
@@ -449,7 +502,7 @@ impl<'a> Waits<'a> {
                 }
             }
             let Some(entry) = entry else { continue };
-            let exit = self.run(g, b, &entry, &mut |key, here| {
+            let exit = self.run(class, b, &entry, &mut |key, here| {
                 mine.insert(key, here);
                 stronger(here, others.get(&key).copied().flatten())
             });
@@ -623,6 +676,52 @@ fn act(s: &Snapshot, k: usize) -> Act {
     }
 }
 
+/// The dwords (by their numbers) instruction k's act names: an instruction's
+/// registers, a marker's.
+fn named(s: &Snapshot, a: &Act, numbers: &HashMap<Dword, usize>) -> Bits {
+    let mut out = Bits::new();
+    let mut add = |d: &Dword| {
+        if let Some(&n) = numbers.get(d) {
+            out.set(n);
+        }
+    };
+    match a {
+        Act::Issue { defs, uses, .. } | Act::Other { defs, uses } => {
+            defs.iter().chain(uses).for_each(&mut add);
+        }
+        Act::Mark(_, Request::Regs { regs, .. }) => {
+            regs.iter().flat_map(|r| dwords(s, r)).for_each(|d| add(&d));
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Per block of g, the dwords an instruction on some path from its end
+/// names.
+fn keep(g: &Cfg, named: &[Bits]) -> Vec<Bits> {
+    let union = |sets: &[&Bits]| {
+        let mut out = Bits::new();
+        sets.iter().for_each(|b| out.or(b));
+        out
+    };
+    let before = solve_backward(g, Bits::new(), union, |after, j| {
+        let mut out = after.clone();
+        g.block(j).for_each(|k| out.or(&named[k]));
+        out
+    });
+    (0..g.nblocks())
+        .map(|j| {
+            union(
+                &g.block_succ[j]
+                    .iter()
+                    .map(|&t| &before[t])
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect()
+}
+
 /// The wait pass's result: the counts and the stream with the waits in
 /// place, each placed instruction with the index it was placed for.
 pub struct Placed {
@@ -679,10 +778,22 @@ impl Waits<'_> {
     /// The steady-state check under decision d.
     fn steady(&self, d: &Decision, loops: &[Loop]) -> Result<(), Diag> {
         let mut findings: Vec<(Key, u32, Count, &Loop)> = Vec::new();
+        // What every loop of a class reads: made once, not per loop.
+        let wholes: Vec<Whole<'_>> = (self.classes.iter())
+            .map(|c| {
+                let rpo = c.g.rpo();
+                Whole {
+                    c,
+                    edges: c.g.back_edges(&rpo),
+                    reached: rpo.into_iter().collect(),
+                    flow: OnceCell::new(),
+                }
+            })
+            .collect();
         for lp in loops.iter().filter(|l| !l.conservative) {
-            for (_, g) in &self.classes {
+            for w in &wholes {
                 findings.extend(
-                    self.steady_class(d, g, lp)
+                    self.steady_class(d, w, lp)
                         .into_iter()
                         .map(|(k, e, s)| (k, e, s, lp)),
                 );
@@ -736,10 +847,9 @@ impl Waits<'_> {
     }
 
     /// One class's findings for a loop: (key, entry count, steady count).
-    fn steady_class(&self, d: &Decision, g: &Cfg, lp: &Loop) -> Vec<(Key, u32, Count)> {
-        let rpo = g.rpo();
-        let edges = g.back_edges(&rpo);
-        let reached: BTreeSet<usize> = rpo.iter().copied().collect();
+    fn steady_class(&self, d: &Decision, w: &Whole<'_>, lp: &Loop) -> Vec<(Key, u32, Count)> {
+        let (c, g) = (w.c, &*w.c.g);
+        let (edges, reached) = (&w.edges, &w.reached);
         let heads = edges
             .iter()
             .filter(|(q, t)| g.starts[*t] <= lp.first && g.end(*q) > lp.last);
@@ -755,11 +865,11 @@ impl Waits<'_> {
             return Vec::new();
         }
         let hi = srcs.iter().map(|&q| g.end(q)).max().expect("a source");
-        let flow = self.flow(d, g);
+        let flow = w.flow.get_or_init(|| self.flow(d, c));
         let exit = |b: usize| {
             flow[b]
                 .as_ref()
-                .map(|st| self.run(g, b, st, &mut |key, _| d.get(&key).copied().flatten()))
+                .map(|st| self.run(c, b, st, &mut |key, _| d.get(&key).copied().flatten()))
         };
         let join_all = |bs: &mut dyn Iterator<Item = usize>| {
             bs.filter_map(&exit).reduce(|a, b| State::join(&a, &b))
@@ -780,7 +890,7 @@ impl Waits<'_> {
         let evaluate = |start: State| {
             let mut seen: Vec<(Key, Count)> = Vec::new();
             let through = |st: &State, j: usize| {
-                self.run(g, j, st, &mut |key, here| {
+                self.run(c, j, st, &mut |key, here| {
                     if (lp.first..=lp.last).contains(&key.index()) {
                         match seen.iter_mut().find(|e| e.0 == key) {
                             Some(e) => e.1 = stronger(e.1, here),
@@ -811,7 +921,10 @@ pub fn place(s: &Snapshot, counts: &Decision) -> Vec<(Arc<Instr>, Option<usize>)
     let t = s.target();
     let mut items: Vec<(Arc<Instr>, Option<usize>)> = Vec::new();
     for (k, i) in s.instrs().iter().enumerate() {
-        let mut implied: Vec<(&str, u32, usize)> = (counts.iter())
+        // Instruction k's keys: the range from its marker to its last
+        // publication (keys order by instruction first).
+        let mine = counts.range(Key::Marker(k)..=Key::Pub(k, usize::MAX));
+        let mut implied: Vec<(&str, u32, usize)> = mine
             .filter_map(|(key, v)| match key {
                 Key::Use(q, c) | Key::Pub(q, c) if *q == k => {
                     Some((t.definition().counters[*c].name, (*v)?, *c))
@@ -911,4 +1024,67 @@ fn merge(
     }
     flush(&mut run, &mut out);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use thin_test_support::adapters::default_target;
+    use thin_test_support::asm;
+
+    /// n stages, each a load waited on after a loop of its own that
+    /// loads and waits; every stage's registers its own, as before
+    /// placement. With its loops.
+    fn stages(n: u32) -> (Snapshot, Vec<Loop>) {
+        let mut lines: Vec<String> = Vec::new();
+        let mut loops = Vec::new();
+        for i in 0..n {
+            let (a, b) = (100 + 2 * i, 101 + 2 * i);
+            lines.push(format!("global_load_b32 v{a}, v[0:1], off"));
+            let first = lines.len();
+            lines.extend([
+                format!(".Lk{i}:"),
+                format!("global_load_b32 v{b}, v[0:1], off offset:4"),
+                format!("@wait load regs v{b}"),
+                format!("v_add_f32 v2, v{b}, v2"),
+                "s_add_co_u32 s32, s32, 1".into(),
+                "s_cmp_lt_u32 s32, s33".into(),
+                format!("s_cbranch_scc1 .Lk{i}"),
+            ]);
+            loops.push(Loop {
+                stem: format!("k{i}"),
+                first,
+                last: lines.len() - 1,
+                conservative: false,
+            });
+            lines.push(format!("@wait load regs v{a}"));
+            lines.push(format!("v_add_f32 v2, v{a}, v2"));
+        }
+        lines.push("s_endpgm".into());
+        let t = default_target();
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let s = asm::snapshot(t, asm::read(t, &refs).expect("the lines"));
+        (s, loops)
+    }
+
+    /// The pass's work on n stages: the counts and the steady-state check.
+    fn work(n: u32) -> u64 {
+        let (s, loops) = stages(n);
+        let w = Waits::new(&s);
+        let counts = w.solve().expect("counts");
+        w.steady(&counts, &loops).expect("steady");
+        w.work.get()
+    }
+
+    #[test]
+    fn work_grows_linearly_with_the_program() {
+        // Twice the stages, about twice the work: a state that grew with
+        // the program, or a whole-program flow per loop, would make it
+        // four times or more.
+        let (one, two) = (work(40), work(80));
+        assert!(
+            10 * two <= 22 * one,
+            "work {one} for 40 stages, {two} for 80"
+        );
+    }
 }
