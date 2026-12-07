@@ -1,9 +1,10 @@
 //! Wave-dependent branches and barrier pairing.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use thin_ir::cfg::Cfg;
-use thin_ir::solve::solve_forward;
+use thin_ir::sets::Bits;
+use thin_ir::solve::{solve_backward, solve_forward};
 use thin_ir::{Diag, Instr, Operand, Part, Reg};
 use thin_target::{phys_named, Flags, Kind, Pseudo};
 
@@ -98,9 +99,73 @@ impl Lds<'_> {
         }
     }
 
-    /// The taint before each instruction, with the forced taints.
-    fn taints(&self, g: &Cfg, forced: &BTreeMap<usize, Taint>) -> Vec<Option<Taint>> {
+    /// Per block of g, the S dwords an instruction on some path from its
+    /// end names, by their numbers in the map.
+    fn named_onward(&self, g: &Cfg) -> (HashMap<(i32, u32), usize>, Vec<Bits>) {
         let s = self.s;
+        let mut numbers: HashMap<(i32, u32), usize> = HashMap::new();
+        let named: Vec<Bits> = (s.instrs().iter())
+            .map(|i| {
+                let mut b = Bits::new();
+                let regs = (i.ops().iter().filter_map(Operand::reg))
+                    .chain(i.uses())
+                    .chain(i.defs());
+                for d in regs.flat_map(dwords) {
+                    let next = numbers.len();
+                    b.set(*numbers.entry(d).or_insert(next));
+                }
+                b
+            })
+            .collect();
+        let union = |sets: &[&Bits]| {
+            let mut out = Bits::new();
+            sets.iter().for_each(|b| out.or(b));
+            out
+        };
+        let before = solve_backward(g, Bits::new(), union, |after, j| {
+            let mut out = after.clone();
+            g.block(j).for_each(|k| out.or(&named[k]));
+            out
+        });
+        let keep = (0..g.nblocks())
+            .map(|j| {
+                union(
+                    &g.block_succ[j]
+                        .iter()
+                        .map(|&t| &before[t])
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        (numbers, keep)
+    }
+
+    /// The branches divergent on the taint before them, with the forced
+    /// taints.
+    fn divergent_branches(&self, g: &Cfg, forced: &BTreeMap<usize, Taint>) -> Vec<usize> {
+        let mut out = Vec::new();
+        self.taints(g, forced, |k, t| {
+            if self.divergent(k, t) {
+                out.push(k);
+            }
+        });
+        out.sort_unstable();
+        out
+    }
+
+    /// The taint at each block's start, with the forced taints, and
+    /// `visit(k, taint)` before each instruction of a reached block. At a
+    /// block's end the taint keeps only the dwords some instruction on a
+    /// path onward names: nothing reads or ends the others again, and they
+    /// would grow the taint with the program.
+    fn taints(
+        &self,
+        g: &Cfg,
+        forced: &BTreeMap<usize, Taint>,
+        mut visit: impl FnMut(usize, &Taint),
+    ) -> Vec<Option<Taint>> {
+        let s = self.s;
+        let (numbers, keep) = self.named_onward(g);
         let seed: BTreeSet<(i32, u32)> = s.wave_reg().iter().flat_map(dwords).collect();
         let written = s
             .instrs()
@@ -123,6 +188,8 @@ impl Lds<'_> {
         let through = |t: &Taint, j: usize| {
             let mut t = t.clone();
             g.block(j).for_each(|k| step(&mut t, k));
+            t.sgprs
+                .retain(|d| numbers.get(d).is_some_and(|&x| keep[j].has(x)));
             t
         };
         let merge = |a: &Taint, b: &Taint| {
@@ -134,15 +201,14 @@ impl Lds<'_> {
             return Vec::new();
         }
         let entries = solve_forward(g, vec![(0, entry)], through, merge, None);
-        let mut before = vec![None; s.instrs().len()];
-        for (j, t) in entries.into_iter().enumerate() {
-            let Some(mut t) = t else { continue };
+        for (j, t) in entries.iter().enumerate() {
+            let Some(mut t) = t.clone() else { continue };
             for k in g.block(j) {
-                before[k] = Some(t.clone());
+                visit(k, &t);
                 step(&mut t, k);
             }
         }
-        before
+        entries
     }
 
     /// Whether branch k is divergent on the taint before it.
@@ -252,17 +318,16 @@ impl Lds<'_> {
         let ipdom = self.ipdoms();
         let mut forced: BTreeMap<usize, Taint> = BTreeMap::new();
         loop {
-            let before = self.taints(&self.g, &forced);
-            let divergent: Vec<(usize, Option<usize>, BTreeSet<usize>)> = (0..n)
-                .filter(|&k| before[k].as_ref().is_some_and(|t| self.divergent(k, t)))
-                .map(|k| {
-                    (
-                        k,
-                        ipdom[k],
-                        ipdom[k].map(|j| self.region(k, j)).unwrap_or_default(),
-                    )
-                })
-                .collect();
+            let divergent: Vec<(usize, Option<usize>, BTreeSet<usize>)> =
+                (self.divergent_branches(&self.g, &forced).into_iter())
+                    .map(|k| {
+                        (
+                            k,
+                            ipdom[k],
+                            ipdom[k].map(|j| self.region(k, j)).unwrap_or_default(),
+                        )
+                    })
+                    .collect();
             let mut next: BTreeMap<usize, Taint> = BTreeMap::new();
             for (_, join, region) in &divergent {
                 let Some(j) = join.filter(|&j| j < n) else {
@@ -420,5 +485,52 @@ impl Lds<'_> {
             queue.extend(self.g.succ[x].iter().copied());
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use thin_test_support::adapters::default_target;
+    use thin_test_support::asm;
+
+    use super::Lds;
+
+    /// The largest taint at a block's start on n stages, each a wave-varying
+    /// write of S registers of its own, read once, and a branch over it.
+    fn largest(n: usize) -> usize {
+        let mut lines: Vec<String> = Vec::new();
+        for i in 0..n {
+            let s = 100 + 2 * i;
+            lines.extend([
+                format!("v_cmp_eq_u32 s[{s}:{}], v0, v1", s + 1),
+                format!("s_and_b32 s2, s{s}, 1"),
+                "s_cmp_eq_u32 s3, 0".into(),
+                format!("s_cbranch_scc1 .Lj{i}"),
+                "v_mov_b32 v2, v0".into(),
+                format!(".Lj{i}:"),
+            ]);
+        }
+        lines.push("s_endpgm".into());
+        let t = default_target();
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let s = asm::snapshot(t, asm::read(t, &refs).expect("the lines"));
+        let a = Lds {
+            s: &s,
+            g: s.cfg(None),
+        };
+        let entries = a.taints(&a.g, &BTreeMap::new(), |_, _| {});
+        (entries.iter().flatten())
+            .map(|t| t.sgprs.len())
+            .max()
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn the_taint_holds_only_dwords_read_onward() {
+        // Each stage's wave-varying dwords are read only there: the taint
+        // at a block's start stays as small on twice the stages.
+        assert_eq!(largest(50), largest(100));
     }
 }
