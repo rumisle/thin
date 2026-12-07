@@ -2319,7 +2319,9 @@ def test_linear(case, m):
     _check(layout.values(got, half).reshape(m, n), want, tol)
 
 
-@pytest.mark.parametrize(("dtype", "m", "lb", "n", "k"), [("f16", 1, 5, 32, 2880), ("w4", 1, 1, 129 * 16, 576)])
+@pytest.mark.parametrize(
+    ("dtype", "m", "lb", "n", "k"), [("f16", 1, 5, 32, 2880), ("w4", 1, 1, 129 * 16, 576)]
+)
 def test_skinny_ragged_k(dtype, m, lb, n, k):
     """K not whole rounds of units at 8 waves (2880: gpt-oss's hidden size; 576: 9 units): the last
     round's later waves take one unit fewer, and each row group's walk starts again at the wave's

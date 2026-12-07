@@ -414,7 +414,8 @@ class _Skinny:
         lay, s = self.lay, self.b.s
         if not lay.ragged:
             return s.u32(lay.units_per_wave, name="trips")
-        return s.u32((lay.units_row + lay.waves - 1 - self.wave) >> (lay.waves.bit_length() - 1), name="trips")
+        shift = lay.waves.bit_length() - 1
+        return s.u32((lay.units_row + lay.waves - 1 - self.wave) >> shift, name="trips")
 
     def _first_k(self, u):
         """The wave's first k in row group u's walk: the stagger's rotation, the wave's place."""
