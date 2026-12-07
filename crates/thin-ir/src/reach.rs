@@ -9,10 +9,59 @@
 //! which rows write which keys and which writes kill; this module only
 //! solves. The alias check and the lift's register
 //! unassignment both use it.
+//!
+//! A state keeps its sites by key: a write ends its key's few sites, and
+//! a read asks for its key's, each at the cost of those sites, not of
+//! every site of the stream.
+
+use std::collections::BTreeMap;
 
 use crate::cfg::Cfg;
-use crate::sets::{Bits, Sparse};
 use crate::solve::solve_forward_all;
+
+/// A set of sites, by key: per key with a site in it, its sites
+/// ascending.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reach {
+    by_key: BTreeMap<usize, Vec<usize>>,
+}
+
+impl Reach {
+    /// The sites of `key`, ascending.
+    pub fn of_key(&self, key: usize) -> &[usize] {
+        self.by_key.get(&key).map_or(&[], Vec::as_slice)
+    }
+
+    /// Every site, ascending.
+    pub fn ones(&self) -> Vec<usize> {
+        let mut out: Vec<usize> = self.by_key.values().flatten().copied().collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// Adds site `site` of `key`.
+    fn add(&mut self, key: usize, site: usize) {
+        let sites = self.by_key.entry(key).or_default();
+        if let Err(at) = sites.binary_search(&site) {
+            sites.insert(at, site);
+        }
+    }
+
+    /// Adds o's sites.
+    fn or(&mut self, o: &Reach) {
+        for (&key, theirs) in &o.by_key {
+            let mine = self.by_key.entry(key).or_default();
+            if mine.is_empty() {
+                mine.clone_from(theirs);
+                continue;
+            }
+            let mut all: Vec<usize> = mine.iter().chain(theirs).copied().collect();
+            all.sort_unstable();
+            all.dedup();
+            *mine = all;
+        }
+    }
+}
 
 /// One row's write of one key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,9 +79,8 @@ pub struct Def {
 /// positions in the list given to [`Defs::new`].
 #[derive(Clone, Debug, Default)]
 pub struct Defs {
-    entry: Bits,
+    entry: Reach,
     sites: Vec<Def>,
-    by_key: Vec<Sparse>,
     gens: Vec<Vec<usize>>,
     kills: Vec<Vec<usize>>,
 }
@@ -44,15 +92,12 @@ impl Defs {
     /// # Panics
     /// If a site's row is not below `rows`.
     pub fn new(rows: usize, sites: Vec<Def>) -> Defs {
-        let nkeys = sites.iter().map(|d| d.key + 1).max().unwrap_or(0);
-        let mut by_key = vec![Bits::new(); nkeys];
         let mut gens = vec![Vec::new(); rows];
         let mut kills: Vec<Vec<usize>> = vec![Vec::new(); rows];
-        let mut entry = Bits::new();
+        let mut entry = Reach::default();
         for (k, d) in sites.iter().enumerate() {
-            by_key[d.key].set(k);
             let Some(row) = d.row else {
-                entry.set(k);
+                entry.add(d.key, k);
                 continue;
             };
             gens[row].push(k);
@@ -63,7 +108,6 @@ impl Defs {
         Defs {
             entry,
             sites,
-            by_key: by_key.iter().map(Bits::sparse).collect(),
             gens,
             kills,
         }
@@ -97,32 +141,34 @@ impl Defs {
 
     /// The state after a row from the state before it: its killing writes
     /// end their keys' sites, then all its sites reach.
-    pub fn step(&self, state: &mut Bits, row: usize) {
+    pub fn step(&self, state: &mut Reach, row: usize) {
         for &key in &self.kills[row] {
-            state.and_not_sparse(&self.by_key[key]);
+            state.by_key.remove(&key);
         }
-        state.add(self.gens[row].iter().copied());
+        for &site in &self.gens[row] {
+            state.add(self.sites[site].key, site);
+        }
     }
 
     /// Per block of `g`, the sites reaching its entry, the entry sites
     /// reaching block 0 (an unreached block's state is empty).
-    pub fn solve(&self, g: &Cfg) -> Vec<Bits> {
+    pub fn solve(&self, g: &Cfg) -> Vec<Reach> {
         if g.nblocks() == 0 {
             return Vec::new();
         }
-        let through = |st: &Bits, j: usize| {
+        let through = |st: &Reach, j: usize| {
             let mut st = st.clone();
             g.block(j).for_each(|k| self.step(&mut st, k));
             st
         };
-        let union = |a: &Bits, b: &Bits| {
+        let union = |a: &Reach, b: &Reach| {
             let mut m = a.clone();
             m.or(b);
             m
         };
         solve_forward_all(
             g,
-            Bits::new(),
+            Reach::default(),
             vec![(0, self.entry.clone())],
             through,
             union,
@@ -130,15 +176,13 @@ impl Defs {
     }
 
     /// The sites of `key` in a state, ascending.
-    pub fn of_key(&self, state: &Bits, key: usize) -> Vec<usize> {
-        self.by_key
-            .get(key)
-            .map_or_else(Vec::new, |sp| state.ones_in(sp))
+    pub fn of_key(&self, state: &Reach, key: usize) -> Vec<usize> {
+        state.of_key(key).to_vec()
     }
 
     /// Per row, `visit(row, state before it)`, block by block from the
     /// solved block entries.
-    pub fn walk(&self, g: &Cfg, entries: &[Bits], mut visit: impl FnMut(usize, &Bits)) {
+    pub fn walk(&self, g: &Cfg, entries: &[Reach], mut visit: impl FnMut(usize, &Reach)) {
         for (j, entry) in entries.iter().enumerate() {
             let mut st = entry.clone();
             for k in g.block(j) {

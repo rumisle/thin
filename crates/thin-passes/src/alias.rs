@@ -5,8 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use thin_ir::cfg::{cfg_of, Cfg};
-use thin_ir::reach::{Def, Defs};
-use thin_ir::sets::Bits;
+use thin_ir::reach::{Def, Defs, Reach};
 use thin_ir::solve::solve_forward;
 use thin_ir::{Diag, FieldValue, Instr, Operand, Part, Reg, Snapshot};
 use thin_target::{phys_named, Flags, Kind, Pseudo};
@@ -62,6 +61,8 @@ struct Check<'a> {
     reads: Vec<Vec<Access>>,
     sites: Vec<Site>,
     by_item: Vec<Vec<usize>>,
+    /// Per tracked dword, its key in the reaching definitions.
+    keys: HashMap<Dword, usize>,
     every: Defs,
     whole: Defs,
 }
@@ -225,6 +226,7 @@ impl<'a> Check<'a> {
             reads: Vec::new(),
             sites: Vec::new(),
             by_item: Vec::new(),
+            keys: HashMap::new(),
             every: Defs::default(),
             whole: Defs::default(),
         };
@@ -234,7 +236,7 @@ impl<'a> Check<'a> {
             c.reads.push(r);
         }
         c.find_sites();
-        let keys: BTreeMap<Dword, usize> = (c.sites.iter().map(|s| s.dword))
+        c.keys = (c.sites.iter().map(|s| s.dword))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .enumerate()
@@ -243,7 +245,7 @@ impl<'a> Check<'a> {
         let defs = |whole_only: bool| {
             let sites = c.sites.iter().map(|s| Def {
                 row: Some(s.item),
-                key: keys[&s.dword],
+                key: c.keys[&s.dword],
                 kills: !whole_only || !s.partial,
             });
             Defs::new(c.items.len(), sites.collect())
@@ -463,17 +465,22 @@ impl<'a> Check<'a> {
         }
     }
 
-    fn apply(&self, set: &mut Bits, k: usize, whole_only: bool) {
+    fn apply(&self, set: &mut Reach, k: usize, whole_only: bool) {
         self.defs(whole_only).step(set, k);
     }
 
     /// The reaching sites on entry to each block, for one rule.
-    fn reaching(&self, whole_only: bool) -> Vec<Bits> {
+    fn reaching(&self, whole_only: bool) -> Vec<Reach> {
         self.defs(whole_only).solve(&self.g)
     }
 
+    /// The sites of a dword in a state.
+    fn of_dword<'r>(&self, st: &'r Reach, d: Dword) -> &'r [usize] {
+        self.keys.get(&d).map_or(&[], |&key| st.of_key(key))
+    }
+
     /// The chains of partial sites to (dword, value) they write over.
-    fn chains(&self, whole: &[Bits]) -> BTreeMap<usize, BTreeSet<(Dword, u32)>> {
+    fn chains(&self, whole: &[Reach]) -> BTreeMap<usize, BTreeSet<(Dword, u32)>> {
         let mut out: BTreeMap<usize, BTreeSet<(Dword, u32)>> = BTreeMap::new();
         for (j, entry) in whole.iter().enumerate() {
             let mut st = entry.clone();
@@ -483,7 +490,7 @@ impl<'a> Check<'a> {
                     if !ps.partial {
                         continue;
                     }
-                    for n in st.ones() {
+                    for &n in self.of_dword(&st, ps.dword) {
                         let ns = self.sites[n];
                         if !ns.partial && ns.dword == ps.dword && ns.alias != ps.alias {
                             out.entry(p).or_default().insert((ps.dword, ns.alias));
@@ -509,19 +516,17 @@ impl<'a> Check<'a> {
                 let whole = full[k] || !self.lane_unit(k);
                 for read in &self.reads[k] {
                     for d in dwords(self.s, &read.reg) {
-                        let mut bad: BTreeSet<usize> = e
-                            .ones()
-                            .into_iter()
-                            .filter(|&s| {
-                                self.sites[s].dword == d && self.sites[s].alias != read.alias
-                            })
+                        // A site of another dword is no alias of this read,
+                        // and a chain holds only its own site's dword.
+                        let mut bad: BTreeSet<usize> = (self.of_dword(&e, d).iter().copied())
+                            .filter(|&s| self.sites[s].alias != read.alias)
                             .collect();
                         let rule1 = bad.clone();
                         if whole {
                             let chained = |s: &usize| {
                                 chains.get(s).is_some_and(|c| c.contains(&(d, read.alias)))
                             };
-                            bad.extend(w.ones().into_iter().filter(chained));
+                            bad.extend(self.of_dword(&w, d).iter().filter(|s| chained(s)));
                         }
                         self.waive(k, read, &mut bad);
                         let Some(site) = self.reported(k, &bad) else {
