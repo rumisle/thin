@@ -136,6 +136,8 @@ class Builder:
         self._records: dict = {0: {}}
         self._ids: list[int] = []
         self._index: dict[int, int] = {}
+        self._stale = False
+        """Whether the program's loops and regions are behind the stream."""
         self._options = current()
         self._n.set_options(self._options.audit, self._options.safe_barrier)
         self.layout = None
@@ -189,8 +191,10 @@ class Builder:
             fresh.append(_Row(desc, ins, vregs, loc, body))
         changed = bool(fresh) or start < len(body._layout)
         body._layout[start:] = fresh
-        if changed:
-            self._refresh_records()
+        # The loops and regions are remade at the next read of the program,
+        # not here: remade at every emission, they would cost each emission
+        # the kernel's count of them.
+        self._stale = self._stale or changed
         return body
 
     def _row(self, row_id):
@@ -203,6 +207,9 @@ class Builder:
     def program(self) -> Program:
         """The kernel's IR: its stream, values, loops and lane regions (synced)."""
         self._sync()
+        if self._stale:
+            self._refresh_records()
+            self._stale = False
         return self._program
 
     @property

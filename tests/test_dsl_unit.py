@@ -49,6 +49,22 @@ def test_loop_passes_make_the_same_groups():
     assert len(b.program.loops) == 1
 
 
+def test_emitting_does_not_remake_the_loops(monkeypatch):
+    # The program's loops and regions are remade when it is read, not at
+    # every emission: that cost each emission the kernel's loop count.
+    from thin.dsl._builder import Builder
+
+    made = []
+    refresh = Builder._refresh_records
+    monkeypatch.setattr(Builder, "_refresh_records", lambda b: made.append(1) or refresh(b))
+    src = 'n = S.u32(name="n", at=0)\nacc = V.u32(0, name="acc")\n' + (
+        "for lp in b.loop(n):\n    acc += lp.i\n" * 20
+    )
+    b = notation.run_snippet(src)
+    assert len(made) == 0
+    assert len(b.program.loops) == 20 and len(made) == 1
+
+
 def test_audit_refuses_an_iteration_dependent_body():
     from thin.ir import ScheduleError
 
