@@ -1995,9 +1995,10 @@ a deadlock. `Maker` is `O`'s class.
 ## 11.1 KernelDef and compile
 
 A kernel is given to the runtime as a `KernelDef(symbol, args, body,
-wgsize, max_grid=(), host=None, wg=1, preload=0, meta={}, grid=())`,
+wgsize, max_grid=(), host=None, wg=1, preload=0, meta={}, grid=(), vgprs=None)`,
 returned by a generator function: `body(b, k)` is called with a fresh
-Builder and its entry. `thin.compile(generator, **params)` calls the
+Builder and its entry (`Builder(vgprs=vgprs)`: a smaller VGPR file, the
+budget of a kernel whose workgroups must be resident together). `thin.compile(generator, **params)` calls the
 generator with its build parameters and compiles the kernel into a
 `Kernel`, through the store: a kernel compiled once (same generator
 source, parameters, options and target) is read back, not compiled

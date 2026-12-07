@@ -42,6 +42,9 @@ class KernelDef:
     """What a library keeps with the definition."""
     grid: tuple = ()
     """The grid a bind without one launches (empty: bind needs a grid)."""
+    vgprs: int | None = None
+    """The VGPR file the Builder takes (None: the target's): a kernel whose workgroups must be
+    resident together keeps under the budget their count sets."""
 
     def compile(self, build=None):
         """Builds and renders: derive, then compile_kernel; returns the Artifact.
@@ -51,7 +54,7 @@ class KernelDef:
         from thin import codegen, dsl
 
         def build_kernel():
-            b = dsl.Builder()
+            b = dsl.Builder(vgprs=self.vgprs)
             k = b.entry(self.args, wg=self.wg, preload=self.preload, wgsize=self.wgsize)
             self.body(b, k)
             return b

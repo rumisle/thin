@@ -1637,3 +1637,28 @@ def test_emulate_co_resident_past_what_the_chip_holds_is_refused(no_store):
         LaunchError, match="cooperative launch of 257 workgroups; the chip holds 256"
     ):
         k.bind(grid=257, args=args, co_resident=True).emulate()
+
+
+def _wide(vgprs=None):
+    from thin import KernelDef
+    from thin.dsl import Args, O, ptr
+
+    def body(b, k):
+        (out,) = k.load("out")
+        vs = [b.v.u32(i, name=f"w{i}") for i in range(40)]
+        tot = b.v.u32(0, name="tot")
+        for x in vs:
+            tot += x
+        with b.lanes(k.lane == 0):
+            b.emit(O.global_store(b.v.u32(0, name="o"), tot, out))
+
+    return KernelDef("wide", Args(out=ptr), body, wgsize=32, max_grid=(1,), vgprs=vgprs)
+
+
+def test_kerneldef_vgprs_is_the_builders_file():
+    """KernelDef(vgprs=) sizes the Builder's VGPR file: 40 live values fit in 64, not in 16."""
+    from thin.ir import AssignError
+
+    assert _wide(64).compile().text
+    with pytest.raises(AssignError, match="every aligned place in 16"):
+        _wide(16).compile()
