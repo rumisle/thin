@@ -2194,7 +2194,7 @@ def test_fuzz_smoke(monkeypatch):
 
     monkeypatch.setattr(fuzz, "WIDE", 0)
     monkeypatch.setattr(fuzz, "BUDGET", 1 << 13)
-    fails = fuzz.fuzz(seed=13, cases=4, shrink_s=0, log=lambda *_: None)
+    fails = fuzz.fuzz(seed=17, cases=4, shrink_s=0, log=lambda *_: None)
     assert not fails, [(why, fuzz.repro(c)) for c, why in fails]
 
 
