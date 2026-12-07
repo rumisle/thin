@@ -688,8 +688,13 @@ fn root(g: &Gather, k: usize) -> usize {
 
 /// The (name, alias) of each value's own name and hand-laid parts.
 fn gather_through(s: &mut Snapshot, g: &Gather) -> HashMap<(i32, u32), (u32, u32)> {
+    // Per (file, name), the first value of that name.
+    let mut first: HashMap<(char, &str), usize> = HashMap::new();
+    for (k, v) in g.values.iter().enumerate() {
+        first.entry((v.file, v.name.as_str())).or_insert(k);
+    }
     let alias = |file: char, t: &str| -> String {
-        let first = g.values.iter().position(|v| v.file == file && v.name == t);
+        let first = first.get(&(file, t)).copied();
         first.map_or(t.to_owned(), |k| g.values[root(g, k)].name.clone())
     };
     let mut out = HashMap::new();
