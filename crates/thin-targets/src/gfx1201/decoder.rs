@@ -985,6 +985,27 @@ impl Cx<'_, '_> {
                 "not a scalar load: no sdata and sbase".into(),
             ));
         };
+        if matches!(
+            self.info.mnemonic,
+            "s_prefetch_data" | "s_buffer_prefetch_data"
+        ) {
+            // The encoder's form: base, ioffset, the length's SGPR or 0 (NULL), the chunks.
+            let b = self.take(SBASE) * 2;
+            let base = self.reg_of(SBASE, b, false, u32::from(base.dwords))?;
+            let offset = sext(self.take(IOFFSET), 24);
+            let soffset = self.take(SOFFSET);
+            let chunks = self.take(SDATA);
+            self.push(base);
+            self.push(Opd::Int(offset));
+            if soffset == NULL {
+                self.push(Opd::Int(0));
+            } else {
+                let s = scalar(soffset, 1).ok_or_else(|| self.unnamed(SOFFSET, soffset, 1))?;
+                self.push(s);
+            }
+            self.push(Opd::Int(i64::from(chunks)));
+            return self.cache(Some(false));
+        }
         let data = self.register(SDATA, false)?;
         let b = self.take(SBASE) * 2;
         let base = self.reg_of(SBASE, b, false, u32::from(base.dwords))?;

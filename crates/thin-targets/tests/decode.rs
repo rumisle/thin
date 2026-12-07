@@ -907,3 +907,22 @@ fn cdna_gpr_idx_vcc_readlane_and_fp8_literal_round_trip() {
         }
     }
 }
+
+/// A data prefetch: its base, offset, length SGPR (0: none, llvm-mc's `null`) and chunks, as
+/// llvm-mc encodes `s_prefetch_data s[16:17], 0x0, null, 31` and the rest.
+#[test]
+fn data_prefetches_round_trip() {
+    agree_with_llvm_mc(&[
+        ("s_prefetch_data s[16:17], 0, 0, 31", "c8c704f4000000f8"),
+        ("s_prefetch_data s[16:17], 4096, 0, 7", "c8c104f4001000f8"),
+        ("s_prefetch_data s[16:17], 0, s4, 0", "08c004f400000008"),
+    ]);
+    let hooks = get(T).unwrap().hooks();
+    for refused in [
+        "s_prefetch_data s[16:17], 0, 0, 32",
+        "s_prefetch_data s[17:18], 0, 0, 1",
+        "s_prefetch_data s[16:17], 0, 5, 1",
+    ] {
+        assert!(hooks.encode(refused).is_err(), "{refused}");
+    }
+}

@@ -676,6 +676,9 @@ fn smem(word: &mut Word<'_>, op: &Op, mnemonic: &str, line: &Line) -> Refusal {
         word.put("soffset", 0)?;
         return Ok(());
     }
+    if matches!(mnemonic, "s_prefetch_data" | "s_buffer_prefetch_data") {
+        return prefetch(word, op, mnemonic, line);
+    }
     let (Some(data), Some(base)) = (op.operand("sdata"), op.operand("sbase")) else {
         return Err("not a scalar load".into());
     };
@@ -700,6 +703,38 @@ fn smem(word: &mut Word<'_>, op: &Op, mnemonic: &str, line: &Line) -> Refusal {
             word.put("ioffset", offset24(o.int().unwrap_or(0))?)?;
         }
         (o, _) => return Err(format!("`{}`: not an offset", o.text)),
+    }
+    cache(word, mnemonic, line, Some(false))
+}
+
+/// A data prefetch, `s_prefetch_data s[b:b+1], ioffset, soffset, chunks`: soffset an SGPR of the
+/// length or 0 (NULL, no length but the immediate's); chunks the immediate, 0 - 31 (one less than
+/// the 128 B chunks, as llvm-mc writes it).
+fn prefetch(word: &mut Word<'_>, op: &Op, mnemonic: &str, line: &Line) -> Refusal {
+    let Some(base) = op.operand("sbase") else {
+        return Err("a prefetch without sbase".into());
+    };
+    count(line, 4)?;
+    let ops = &line.operands;
+    let b = register(&ops[0], OperandKind::S, dwords(base))?;
+    if b % 2 != 0 {
+        return Err(format!("`{}`: the base is an even pair", ops[0].text));
+    }
+    word.put("sbase", u64::from(b / 2))?;
+    match &ops[1] {
+        o if o.kind == OperandKind::Int => word.put("ioffset", offset24(o.int().unwrap_or(0))?)?,
+        o => return Err(format!("`{}`: not an offset", o.text)),
+    }
+    match &ops[2] {
+        o if o.kind == OperandKind::S && o.count == 1 => word.put("soffset", u64::from(o.n))?,
+        o if o.kind == OperandKind::Int && o.int() == Some(0) => word.put("soffset", 124)?,
+        o => return Err(format!("`{}`: the length is an SGPR or 0", o.text)),
+    }
+    match ops[3].int() {
+        Some(v) if ops[3].kind == OperandKind::Int && (0..32).contains(&v) => {
+            word.put("sdata", v as u64)?;
+        }
+        _ => return Err(format!("`{}`: chunks 0 - 31", ops[3].text)),
     }
     cache(word, mnemonic, line, Some(false))
 }
