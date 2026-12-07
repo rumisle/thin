@@ -462,11 +462,7 @@ fn solve_req(v: &Value) -> Out {
         live,
         writes: key_lists(&v["writes"]),
         pinned: keys(&v["pinned"]),
-        held: list(&v["held"], |h| {
-            let mut b = thin_ir::sets::Bits::new();
-            b.add(keys(h));
-            b
-        }),
+        held: key_lists(&v["held"]),
         window_ends: list(&v["window_ends"], |b| b == true),
     };
     let got = regalloc::solve(&facts);

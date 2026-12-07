@@ -176,22 +176,33 @@ fn dead_findings(s: &Snapshot, first_only: bool) -> Vec<DeadWriteFinding> {
         rows.kills[k].clone_from(&a.writes);
     }
     rows.exit = (0..keys.index.len()).collect();
-    let live = live::solve(&rows);
+    // Per instruction, the keys it writes that are live after it: the
+    // liveness walked by block, no set per instruction.
+    let by = live::blocks(&rows, None);
+    let mut live_after: Vec<Vec<usize>> = vec![Vec::new(); acc.len()];
+    let mut words = Vec::new();
+    for (j, _) in by.ranges().enumerate() {
+        by.walk(j, &mut words, |k, after, _| {
+            let has = |w: usize| after.get(w / 64).is_some_and(|x| x >> (w % 64) & 1 == 1);
+            live_after[k] = acc[k].writes.iter().copied().filter(|&w| has(w)).collect();
+        });
+    }
     let names: BTreeMap<usize, (i32, u32)> = keys.index.iter().map(|(&k, &v)| (v, k)).collect();
     for j in 0..g.nblocks() {
         for k in g.block(j).rev() {
-            let live = live.live_out(k);
+            let live = &live_after[k];
             let dead: Vec<usize> = acc[k]
                 .writes
                 .iter()
                 .copied()
-                .filter(|&w| !live.has(w))
+                .filter(|w| !live.contains(w))
                 .collect();
             if let Some(&key) = dead.iter().min_by_key(|&&w| key_text(s, names[&w])) {
                 let mut written = acc[k].writes.clone();
                 written.sort_unstable();
                 written.dedup();
-                let live_written: Vec<_> = written.into_iter().filter(|w| live.has(*w)).collect();
+                let live_written: Vec<_> =
+                    written.into_iter().filter(|w| live.contains(w)).collect();
                 let mut dead = dead;
                 dead.sort_unstable();
                 dead.dedup();

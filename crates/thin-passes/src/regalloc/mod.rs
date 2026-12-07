@@ -11,7 +11,7 @@ use thin_ir::sets::{Bits, Runs};
 use thin_ir::{Diag, DiagClass, ImmValue, Instr, Operand, Part, Reg, Snapshot};
 use thin_target::{Flags, Kind, Pseudo};
 
-pub use occupancy::{solve, Facts, Occupancy};
+pub use occupancy::{solve, walk, Facts, Occupancy};
 
 use crate::hazards::{Engine, Rule};
 
@@ -118,6 +118,52 @@ fn taken_edge(s: &Snapshot, k: usize) -> Option<(usize, usize)> {
             && matches!(i.field_named("name"), Some(thin_ir::FieldValue::Text(x)) if *x == name)
     })?;
     Some((b, t))
+}
+
+/// Per key the runs of rows it is occupied at, made row by row.
+struct Spans {
+    keys: Vec<Runs>,
+    /// The keys occupied at the last row, as words.
+    now: Vec<u64>,
+    /// Per key occupied there, the row its run opened at.
+    open: Vec<u32>,
+}
+
+impl Spans {
+    fn new(nkeys: usize) -> Spans {
+        Spans {
+            keys: vec![Runs::new(); nkeys],
+            now: Vec::new(),
+            open: vec![0; nkeys],
+        }
+    }
+
+    /// Row r occupies the keys of `occ`, which differs from the last row's
+    /// only in the words `changed` names (none: in any word).
+    fn row(&mut self, r: u32, occ: &[u64], changed: Option<&[usize]>) {
+        if self.now.len() < occ.len() {
+            self.now.resize(occ.len(), 0);
+        }
+        let len = self.now.len();
+        let mut word = |w: usize| {
+            let new = occ.get(w).copied().unwrap_or(0);
+            let mut diff = self.now[w] ^ new;
+            self.now[w] = new;
+            while diff != 0 {
+                let key = w * 64 + diff.trailing_zeros() as usize;
+                diff &= diff - 1;
+                match self.keys.get_mut(key) {
+                    None => {}
+                    Some(_) if new >> (key % 64) & 1 == 1 => self.open[key] = r,
+                    Some(runs) => runs.push_run(self.open[key], r),
+                }
+            }
+        };
+        match changed {
+            Some(ws) => ws.iter().for_each(|&w| word(w)),
+            None => (0..len).for_each(word),
+        }
+    }
 }
 
 /// The analysis of one snapshot.
@@ -374,7 +420,7 @@ impl<'a> Assign<'a> {
                         .flatten()
                 })
                 .collect(),
-            held: vec![Bits::new(); n],
+            held: vec![Vec::new(); n],
             window_ends: (s.instrs().iter())
                 .map(|i| i.form().kind == Kind::Label || i.form().flags.has(Flags::BRANCH))
                 .collect(),
@@ -472,7 +518,7 @@ impl<'a> Assign<'a> {
             }
             (k + 1..q)
                 .filter(|_| q > k + 1)
-                .for_each(|h| f.held[h].add(keys.iter().copied()));
+                .for_each(|h| f.held[h].extend(keys));
         }
         if !HOLD_LOADS.load(std::sync::atomic::Ordering::Relaxed) {
             return; // the negative control: the allocator without load holds
@@ -483,7 +529,7 @@ impl<'a> Assign<'a> {
             .enumerate()
         {
             for j in flying {
-                f.held[q].add(self.statics[loads[j]].writes.iter().copied());
+                f.held[q].extend(&self.statics[loads[j]].writes);
             }
         }
     }
@@ -525,10 +571,12 @@ fn refusal(msg: Vec<Part>) -> Diag {
     }
 }
 
-/// Every row's occupied keys, the unwritten keys and the rows' count.
+/// Where keys are occupied, the unwritten keys and the rows' count: a row
+/// per instruction per class, the classes one after another.
 struct Rows {
     n: usize,
-    occupied: Vec<Bits>,
+    /// The rows of every class.
+    len: usize,
     /// Per key, the rows it is occupied at, as runs: placement asks
     /// whether keys overlap, not row by row.
     keys: Vec<Runs>,
@@ -543,48 +591,40 @@ impl Assign<'_> {
         let n = self.s.instrs().len();
         let mut rows = Rows {
             n,
-            occupied: Vec::new(),
-            keys: vec![Runs::new(); self.nkeys],
+            len: 0,
+            keys: Vec::new(),
             unwritten: Bits::new(),
             exec_kills: Vec::new(),
             facts: Vec::new(),
         };
+        // A key's runs open and close where its occupancy changes; an
+        // instruction no path reaches occupies nothing.
+        let mut spans = Spans::new(self.nkeys);
         for class in self.s.wave_classes() {
             let g = self.s.cfg(class.as_deref());
             let (facts, data_reads, exec_kills) = self.facts(&g, class.as_deref(), o);
-            let occ = solve(&facts);
-            for (k, reads) in data_reads.iter().enumerate() {
-                let mut r = Bits::new();
-                r.add(reads.iter().copied());
-                r.and_not(&occ.written[k]);
-                rows.unwritten.or(&r);
-            }
             let reached = g.reached();
-            rows.occupied
-                .extend(occ.occupied.into_iter().enumerate().map(|(k, b)| {
-                    if reached[k] {
-                        b
-                    } else {
-                        Bits::new()
+            let mut prev = false;
+            occupancy::walk(&facts, |k, occ, changed, din| {
+                for &key in &data_reads[k] {
+                    if !occupancy::has(din, key) {
+                        rows.unwritten.set(key);
                     }
-                }));
+                }
+                let r = (rows.len + k) as u32;
+                match (reached[k], prev) {
+                    (true, _) => spans.row(r, occ, changed.filter(|_| prev)),
+                    (false, true) => spans.row(r, &[], None),
+                    (false, false) => {}
+                }
+                prev = reached[k];
+            });
+            rows.len += n;
             rows.exec_kills.extend(exec_kills);
             rows.facts.push(facts);
         }
-        // A key's runs open and close where its occupancy changes.
-        let mut open = vec![0; self.nkeys];
-        let none = Bits::new();
-        for r in 0..=rows.occupied.len() {
-            let before = r.checked_sub(1).map_or(&none, |q| &rows.occupied[q]);
-            let now = rows.occupied.get(r).unwrap_or(&none);
-            for (key, opens) in before.changes(now) {
-                match (rows.keys.get_mut(key), opens) {
-                    (None, _) => {}
-                    (Some(_), true) => open[key] = r as u32,
-                    (Some(runs), false) => runs.push_run(open[key], r as u32),
-                }
-            }
-        }
+        spans.row(rows.len as u32, &[], None);
+        rows.keys = spans.keys;
         rows
     }
 
@@ -750,7 +790,7 @@ impl Assign<'_> {
 
     /// The load of each row: the values' dwords occupied there.
     fn loads(&self, rows: &Rows, values: &[usize]) -> Vec<u32> {
-        let mut delta = vec![0i64; rows.occupied.len() + 1];
+        let mut delta = vec![0i64; rows.len + 1];
         for &v in values {
             for rs in self.key_rows(rows, v) {
                 for &(a, b) in rs.runs() {
@@ -760,7 +800,7 @@ impl Assign<'_> {
             }
         }
         let mut at = 0;
-        (delta[..rows.occupied.len()].iter())
+        (delta[..rows.len].iter())
             .map(|d| {
                 at += d;
                 at as u32
@@ -901,13 +941,18 @@ impl Assign<'_> {
         for (q, kills) in whole.live.kills.iter_mut().enumerate() {
             kills.extend(&rows.exec_kills[c * rows.n + q]);
         }
-        let occ = solve(&whole);
+        let mut there = Vec::new();
+        occupancy::walk(&whole, |q, occ, _, _| {
+            if q == k {
+                there = occ.to_vec();
+            }
+        });
         (values.iter().copied())
             .filter(|&v| {
                 let base = self.key[v].unwrap_or(0);
                 let keys = base..base + self.width[v] as usize;
-                keys.clone().any(|key| rows.occupied[row].has(key))
-                    && !keys.into_iter().any(|key| occ.occupied[k].has(key))
+                keys.clone().any(|key| rows.keys[key].has(row as u32))
+                    && !keys.into_iter().any(|key| occupancy::has(&there, key))
             })
             .collect()
     }

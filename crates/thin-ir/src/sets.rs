@@ -29,6 +29,11 @@ impl Bits {
         Bits { words }
     }
 
+    /// The words: member k is bit k mod 64 of word k / 64.
+    pub fn words(&self) -> &[u64] {
+        &self.words
+    }
+
     /// Word w, 0 past the storage.
     fn word(&self, w: usize) -> u64 {
         self.words.get(w).copied().unwrap_or(0)
@@ -360,8 +365,31 @@ impl Runs {
     }
 
     /// Adds o's rows; overlapping and touching runs coalesce, and an empty
-    /// run (rows a..a) adds nothing, so the result stays canonical.
+    /// run (rows a..a) adds nothing, so the result stays canonical. Costs
+    /// o's runs and the runs they meet, plus a move of the runs after:
+    /// adding at the end, as a placement in row order mostly does, costs
+    /// no more than o.
     pub fn add(&mut self, o: &Runs) {
+        let (Some(&(lo, _)), Some(&(_, hi))) = (o.runs.first(), o.runs.last()) else {
+            return;
+        };
+        // The runs that may touch o's span: those ending at lo or later
+        // and starting at hi or before.
+        let a = self.runs.partition_point(|r| r.1 < lo);
+        let b = self.runs.partition_point(|r| r.0 <= hi);
+        if a >= b && o.runs.iter().all(|(x, y)| x < y) {
+            self.runs.splice(a..a, o.runs.iter().copied());
+            return;
+        }
+        let mut part = Runs {
+            runs: self.runs[a..b.max(a)].to_vec(),
+        };
+        part.add_all(o);
+        self.runs.splice(a..b.max(a), part.runs);
+    }
+
+    /// [`Runs::add`] by merging every run of both.
+    fn add_all(&mut self, o: &Runs) {
         let mut all: Vec<(u32, u32)> = (self.runs.iter().chain(&o.runs))
             .filter(|(a, b)| a < b)
             .copied()
@@ -375,5 +403,41 @@ impl Runs {
             }
         }
         self.runs = out;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Runs;
+
+    /// Runs from a pseudo-random script of pushes.
+    fn runs(seed: &mut u64, rows: u32) -> Runs {
+        let mut r = Runs::new();
+        let mut at = 0;
+        loop {
+            *seed ^= *seed << 13;
+            *seed ^= *seed >> 7;
+            *seed ^= *seed << 17;
+            let (gap, len) = ((*seed % 5) as u32, (*seed / 5 % 4) as u32);
+            if at + gap + len > rows {
+                return r;
+            }
+            r.push_run(at + gap, at + gap + len);
+            at += gap + len;
+        }
+    }
+
+    #[test]
+    fn adding_runs_is_the_union_of_their_rows() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15;
+        for _ in 0..2000 {
+            let (mut a, b) = (runs(&mut seed, 40), runs(&mut seed, 40));
+            let union: Vec<u32> = (0..40).filter(|&x| a.has(x) || b.has(x)).collect();
+            let mut want = a.clone();
+            want.add_all(&b);
+            a.add(&b);
+            assert_eq!(a, want, "the merge of every run");
+            assert_eq!((0..40).filter(|&x| a.has(x)).collect::<Vec<_>>(), union);
+        }
     }
 }

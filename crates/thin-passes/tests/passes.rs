@@ -481,6 +481,15 @@ fn list<T>(v: &Value, f: impl Fn(&Value) -> T) -> Vec<T> {
     v.as_array().into_iter().flatten().map(f).collect()
 }
 
+/// The occupied keys per row as the allocator's walk gives them.
+fn walked(f: &regalloc::Facts) -> Vec<Vec<usize>> {
+    let mut out = Vec::new();
+    regalloc::walk(f, |_, occ, _, _| {
+        out.push(thin_ir::sets::Bits::from_words(occ.to_vec()).ones());
+    });
+    out
+}
+
 /// `regalloc.json` `solve`: occupancy on facts given as lists.
 fn solve_case(case: &Case<'_>) -> Result<(), String> {
     let v = case.value;
@@ -497,15 +506,12 @@ fn solve_case(case: &Case<'_>) -> Result<(), String> {
         live,
         writes: key_lists(&v["writes"]),
         pinned: keys(&v["pinned"]),
-        held: list(&v["held"], |h| {
-            let mut b = thin_ir::sets::Bits::new();
-            b.add(keys(h));
-            b
-        }),
+        held: key_lists(&v["held"]),
         window_ends: list(&v["window_ends"], |b| b == true),
     };
     let got = regalloc::solve(&facts);
     let occupied: Vec<Vec<usize>> = got.occupied.iter().map(thin_ir::sets::Bits::ones).collect();
+    expect_eq(walked(&facts), occupied.clone())?;
     expect_eq(occupied, key_lists(&v["occupied"]))?;
     expect_eq(got.unwritten.ones(), keys(&v["unwritten"]))
 }

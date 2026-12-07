@@ -15,7 +15,15 @@
 //! what it loses, plus the facts the block makes live; a block's state is
 //! a sparse set of (context, lane) slots over one arena of words; the
 //! per-row results come from a single walk with contexts merged.
+//!
+//! A lane class no row before a block cuts (a lane region's, before its
+//! region) goes into it as every lane: both then lose only what rows end
+//! in every lane, so the sets are the same, and a block holds the classes
+//! of the regions around it, not one per region of the program. [`blocks`]
+//! keeps the sets by block and walks a block's rows on demand, a row
+//! costing the words its keys touch.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
@@ -135,6 +143,17 @@ impl Rows {
         self.succ[k][..] == [k + 1]
             && self.flow(k, 0) == Flow::Plain
             && self.edge_kills[k].is_empty()
+    }
+
+    /// The first rows of the solver's blocks, ascending: blocks of rows
+    /// that fall through, each entered only at its first row.
+    pub fn starts(&self) -> Vec<usize> {
+        let n = self.succ.len();
+        let mut preds = vec![0usize; n];
+        self.succ.iter().flatten().for_each(|&t| preds[t] += 1);
+        (0..n)
+            .filter(|&k| k == 0 || preds[k] != 1 || !self.falls_through(k - 1))
+            .collect()
     }
 }
 
@@ -278,13 +297,18 @@ impl State {
         (self.index.iter()).map(|&(s, at)| (s, &self.words[at..at + self.width]))
     }
 
-    /// Every key of every slot.
-    fn flat(&self) -> Bits {
+    /// Every key of every slot, as `width` words.
+    fn flat_words(&self) -> Vec<u64> {
         let mut out = vec![0; self.width];
         for (_, keys) in self.iter() {
             out.iter_mut().zip(keys).for_each(|(a, b)| *a |= b);
         }
-        Bits::from_words(out)
+        out
+    }
+
+    /// Every key of every slot.
+    fn flat(&self) -> Bits {
+        Bits::from_words(self.flat_words())
     }
 }
 
@@ -336,13 +360,20 @@ struct Edge {
 
 impl Edge {
     /// Adds the facts `before` its target to those `after` its block,
-    /// the new ones to `fresh` too; whether one was new.
-    fn carry(&self, before: &State, after: &mut State, fresh: &mut State) -> bool {
+    /// the new ones to `fresh` too; whether one was new. A lane class no
+    /// row at or before the block cuts on any path (`cut`, by its block)
+    /// goes as every lane: from there on both lose only what a row ends
+    /// in every lane, and the sets merge the classes.
+    fn carry(&self, before: &State, after: &mut State, fresh: &mut State, cut: &Bits) -> bool {
         let mut new = false;
         for (slot, keys) in before.iter() {
             if let Some(ctx) = self.flow.back(self.from, slot.ctx) {
-                let slot = Slot { ctx, ..slot };
-                new |= after.add_fresh(fresh, slot, keys, self.lost.as_deref());
+                let lane = match slot.lane {
+                    CUR => CUR,
+                    l if cut.has(l as usize) => l,
+                    _ => ANY,
+                };
+                new |= after.add_fresh(fresh, Slot { ctx, lane }, keys, self.lost.as_deref());
             }
         }
         new
@@ -484,15 +515,13 @@ impl<'a> Solver<'a> {
         }
     }
 
-    /// The least fixpoint, on blocks of rows that fall through.
-    fn solve(&self) -> Liveness {
+    /// The least fixpoint, on blocks of rows that fall through: per block
+    /// its effect and the facts after it. With `within`, per block the
+    /// keys whose facts go on before it: the others stop at its start.
+    fn fixpoint(&self, within: Option<&[Bits]>) -> (Vec<Effect>, Vec<State>) {
         let r = self.rows;
         let n = r.succ.len();
-        let mut preds = vec![0usize; n];
-        r.succ.iter().flatten().for_each(|&t| preds[t] += 1);
-        let firsts: Vec<usize> = (0..n)
-            .filter(|&k| k == 0 || preds[k] != 1 || !r.falls_through(k - 1))
-            .collect();
+        let firsts = r.starts();
         let mut block_of = vec![usize::MAX; n];
         let effects: Vec<Effect> = (firsts.iter().enumerate())
             .map(|(j, &a)| {
@@ -510,13 +539,18 @@ impl<'a> Solver<'a> {
                     .filter(|c| c.0 == t)
                     .map(|c| &c.1)
                     .collect();
-                let lost = (!claims.is_empty()).then(|| {
+                let stop = within.map(|w| &w[block_of[t]]);
+                let lost = (!claims.is_empty() || stop.is_some()).then(|| {
                     let mut keys = vec![0; self.width];
                     claims
                         .iter()
                         .copied()
                         .flatten()
                         .for_each(|&key| set(&mut keys, key));
+                    if let Some(go) = stop {
+                        let go = |w: usize| go.words().get(w).copied().unwrap_or(0);
+                        (keys.iter_mut().enumerate()).for_each(|(w, k)| *k |= !go(w));
+                    }
                     keys
                 });
                 into[block_of[t]].push(Edge {
@@ -525,6 +559,37 @@ impl<'a> Solver<'a> {
                     from,
                     lost,
                 });
+            }
+        }
+        // Per block, the lane classes a row at or before it cuts on some
+        // path: a lane region's class is cut only in its region, so before
+        // it the class is every lane's, and a block carries the classes of
+        // the regions around it, not of every region after it.
+        let mut cut: Vec<Bits> = (effects.iter())
+            .map(|e| {
+                let mut b = Bits::new();
+                (e.rows.clone()).for_each(|k| b.add(self.cut[k].iter().map(|&l| l as usize)));
+                b
+            })
+            .collect();
+        let mut out_of: Vec<Vec<usize>> = vec![Vec::new(); effects.len()];
+        for (j, edges) in into.iter().enumerate() {
+            edges.iter().for_each(|e| out_of[e.block].push(j));
+        }
+        let mut queue: BinaryHeap<Reverse<usize>> = (0..effects.len()).map(Reverse).collect();
+        let mut queued = vec![true; effects.len()];
+        while let Some(Reverse(p)) = queue.pop() {
+            queued[p] = false;
+            for &j in &out_of[p] {
+                let mut grown = cut[j].clone();
+                grown.or(&cut[p]);
+                if grown != cut[j] {
+                    cut[j] = grown;
+                    if !queued[j] {
+                        queued[j] = true;
+                        queue.push(Reverse(j));
+                    }
+                }
             }
         }
         let mut after: Vec<State> = (effects.iter())
@@ -544,7 +609,8 @@ impl<'a> Solver<'a> {
         let mut fresh = after.clone();
         for (j, e) in effects.iter().enumerate() {
             for edge in &into[j] {
-                edge.carry(&e.gen, &mut after[edge.block], &mut fresh[edge.block]);
+                let b = edge.block;
+                edge.carry(&e.gen, &mut after[b], &mut fresh[b], &cut[b]);
             }
         }
         let mut queue: BinaryHeap<usize> = (0..effects.len()).collect();
@@ -556,23 +622,36 @@ impl<'a> Solver<'a> {
             fresh[j].clear();
             effects[j].apply(&moved, &mut before);
             for e in &into[j] {
-                if e.carry(&before, &mut after[e.block], &mut fresh[e.block]) && !queued[e.block] {
-                    queued[e.block] = true;
-                    queue.push(e.block);
+                let b = e.block;
+                if e.carry(&before, &mut after[b], &mut fresh[b], &cut[b]) && !queued[b] {
+                    queued[b] = true;
+                    queue.push(b);
                 }
             }
         }
-        // Contexts merged: every row treats each context alike.
+        (effects, after)
+    }
+
+    /// The facts after a block with contexts merged: every row treats
+    /// each context alike.
+    fn merged(&self, after: &State) -> State {
+        let mut lanes = State::new(self.width);
+        for (slot, keys) in after.iter() {
+            lanes.add(Slot::top(slot.lane), keys, None);
+        }
+        lanes
+    }
+
+    /// The fixpoint's sets per row.
+    fn solve(&self) -> Liveness {
+        let n = self.rows.succ.len();
+        let (effects, after) = self.fixpoint(None);
         let mut live = Liveness {
             live_in: vec![Bits::new(); n],
             exits: vec![None; n],
         };
-        let mut lanes = State::new(self.width);
         for (e, after) in effects.iter().zip(&after) {
-            lanes.clear();
-            for (slot, keys) in after.iter() {
-                lanes.add(Slot::top(slot.lane), keys, None);
-            }
+            let mut lanes = self.merged(after);
             live.exits[e.rows.end - 1] = Some(lanes.flat());
             for k in e.rows.clone().rev() {
                 self.step(k, &mut lanes);
@@ -587,4 +666,88 @@ impl<'a> Solver<'a> {
 /// least fixpoint over every context and lane class.
 pub fn solve(rows: &Rows) -> Liveness {
     Solver::new(rows).solve()
+}
+
+/// The liveness of [`solve`] kept by block: a set per block of rows that
+/// fall through, and a block's rows walked on demand, each row costing
+/// the words its own keys touch, not a set of every key.
+pub struct Blocks<'a> {
+    solver: Solver<'a>,
+    effects: Vec<Effect>,
+    after: Vec<State>,
+}
+
+/// The liveness of `rows` by block. With `within`, per block of
+/// [`Rows::starts`] the keys whose facts go on before its start, the
+/// others' stopping there: a key's sets at a row stay the same where the
+/// key is within at every block start a path from the row reaches (a key
+/// written on some path to the row, say: it stays written onward).
+pub fn blocks<'a>(rows: &'a Rows, within: Option<&[Bits]>) -> Blocks<'a> {
+    let solver = Solver::new(rows);
+    let (effects, after) = solver.fixpoint(within);
+    Blocks {
+        solver,
+        effects,
+        after,
+    }
+}
+
+impl Blocks<'_> {
+    /// The words of a set: every key the rows name is below 64 × width.
+    pub fn width(&self) -> usize {
+        self.solver.width
+    }
+
+    /// The facts the blocks hold after them, as nonzero words of their
+    /// (context, lane) slots: what the walk's memory and work follow.
+    pub fn facts(&self) -> usize {
+        (self.after.iter())
+            .map(|st| st.words.iter().filter(|&&w| w != 0).count())
+            .sum()
+    }
+
+    /// The blocks' rows, ascending: every row in one.
+    pub fn ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        self.effects.iter().map(|e| e.rows.clone())
+    }
+
+    /// Walks block j's rows from its last: `live` becomes the keys live
+    /// after the block, as `width` words; then per row k, `row(k, live,
+    /// changed)` with `live` the keys live after k and `changed` the words
+    /// that differ before it, with their values there; then `live`
+    /// becomes the keys live before k. At the end `live` holds the keys
+    /// live before the block's first row.
+    pub fn walk(
+        &self,
+        j: usize,
+        live: &mut Vec<u64>,
+        mut row: impl FnMut(usize, &[u64], &[(usize, u64)]),
+    ) {
+        let s = &self.solver;
+        let r = s.rows;
+        let mut lanes = s.merged(&self.after[j]);
+        live.clear();
+        live.extend_from_slice(&lanes.flat_words());
+        let (mut words, mut changed) = (Vec::new(), Vec::new());
+        for k in self.effects[j].rows.clone().rev() {
+            // A row's step changes the merged set only at its own keys: a
+            // class's move keeps every key.
+            words.clear();
+            let keys =
+                (r.reads[k].iter().chain(&r.every[k]).chain(&r.kills[k])).chain(&r.lane_kills[k]);
+            words.extend(keys.map(|&key| key / 64));
+            words.sort_unstable();
+            words.dedup();
+            s.step(k, &mut lanes);
+            changed.clear();
+            for &w in &words {
+                let now = lanes.iter().fold(0, |a, (_, keys)| a | keys[w]);
+                if now != live[w] {
+                    changed.push((w, now));
+                }
+            }
+            row(k, live, &changed);
+            changed.iter().for_each(|&(w, v)| live[w] = v);
+        }
+    }
 }

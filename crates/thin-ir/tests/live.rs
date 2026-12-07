@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use thin_ir::control::{Context, Flow};
-use thin_ir::live::{solve, Exec, Lane, Rows};
+use thin_ir::live::{blocks, solve, Exec, Lane, Rows};
 use thin_ir::sets::Bits;
 
 /// A small xorshift generator.
@@ -237,6 +237,39 @@ fn the_solver_reaches_the_reference_fixpoint() {
 }
 
 #[test]
+fn the_block_walk_gives_the_solvers_sets() {
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    for case in 0..400 {
+        let r = generate(&mut rng);
+        let live = solve(&r);
+        let by = blocks(&r, None);
+        let n = r.succ.len();
+        let (mut live_in, mut live_out) = (vec![Bits::new(); n], vec![Bits::new(); n]);
+        let mut words = Vec::new();
+        for (j, rows) in by.ranges().enumerate() {
+            by.walk(j, &mut words, |k, after, changed| {
+                live_out[k] = Bits::from_words(after.to_vec());
+                let mut before = after.to_vec();
+                changed.iter().for_each(|&(w, v)| before[w] = v);
+                live_in[k] = Bits::from_words(before);
+            });
+            assert_eq!(
+                Bits::from_words(words.clone()),
+                live_in[rows.start],
+                "case {case}"
+            );
+        }
+        assert_eq!(live.live_in, live_in, "case {case}: live-in of {r:?}");
+        let got: Vec<&Bits> = (0..n).map(|k| live.live_out(k)).collect();
+        assert_eq!(
+            got,
+            live_out.iter().collect::<Vec<_>>(),
+            "case {case}: live-out of {r:?}"
+        );
+    }
+}
+
+#[test]
 fn a_return_brings_back_only_its_own_calls_keys() {
     // 0 calls 4; 1 (continuation) reads k0; 2 calls 4; 3 ends;
     // 4 returns to 1 or 3. k0 is live into 4 from the first call only.
@@ -261,4 +294,67 @@ fn a_return_brings_back_only_its_own_calls_keys() {
 fn no_rows_have_no_liveness() {
     let live = solve(&Rows::new(Vec::new(), Vec::new()));
     assert!(live.live_in.is_empty());
+}
+
+/// Rows of n stages: each writes a key of its own whole, reads the
+/// entry's key 0 under a lane region of its own, writes a second key of
+/// its own only in part (under the region), and loops back once over
+/// reads of both. Key 0 is read at the end.
+fn stages(n: usize) -> Rows {
+    let rows = 5 * n + 1;
+    let mut succ: Vec<Vec<usize>> = (0..rows).map(|k| vec![k + 1]).collect();
+    succ[rows - 1].clear();
+    let mut r = Rows::new(succ, Vec::new());
+    for i in 0..n {
+        let (k, a, b) = (5 * i, 1 + 2 * i, 2 + 2 * i);
+        r.exec_in[k..k + 5].fill(Exec::Mask(u64::MAX));
+        r.kills[k] = vec![a];
+        r.exec_in[k + 1] = Exec::Region(i as i128);
+        r.reads[k + 1] = vec![0];
+        r.read_lanes[k + 1] = Lane::Region(i as i128);
+        r.lane_kills[k + 1] = vec![b];
+        r.reads[k + 2] = vec![a];
+        r.reads[k + 3] = vec![b];
+        r.succ[k + 4] = vec![k + 2, k + 5];
+    }
+    r.every[rows - 1] = vec![0];
+    r
+}
+
+/// Per block of `stages(n)`, the keys written on some path to its start.
+fn written(r: &Rows) -> Vec<Bits> {
+    (r.starts().into_iter())
+        .map(|a| {
+            let mut b = Bits::new();
+            b.set(0);
+            (0..a)
+                .filter(|k| k % 5 < 2)
+                .for_each(|k| b.set(1 + 2 * (k / 5) + k % 5));
+            b
+        })
+        .collect()
+}
+
+#[test]
+fn the_blocks_facts_grow_with_the_program() {
+    // A region's lane class goes as every lane once no row before cuts
+    // it: else each block would carry a class per region after it.
+    let facts = |n: usize, within: bool| {
+        let r = stages(n);
+        let w = written(&r);
+        let by = blocks(&r, within.then_some(&w[..]));
+        by.facts()
+    };
+    let (one, two) = (facts(200, true), facts(400, true));
+    assert!(
+        10 * two <= 23 * one,
+        "{one} words of facts on 200 stages, {two} on 400"
+    );
+    // Without `within`, the keys written only in part are live back to
+    // the entry: the facts grow with the program's square.
+    let (one, two) = (facts(200, false), facts(400, false));
+    assert!(
+        10 * two >= 27 * one,
+        "{one} words of facts on 200 stages, {two} on 400"
+    );
 }
