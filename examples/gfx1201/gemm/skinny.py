@@ -129,7 +129,7 @@ def build_skinny(
     tables = wf.igrid and half == "f16" and wf.name not in IQ1
     lay = _layout(wf, k, g, mt, wr, sl, lb, ldb, tables)
     lay.stripes = lay.dtype in STRIPED  # W's codes in 16-row stripes (layout.stripe)
-    assert not (lay.ragged and stagger), "a ragged K walks unstaggered (the rotation is by whole rounds)"
+    assert not (lay.ragged and stagger), "a ragged K walks unstaggered (rotations: whole rounds)"
     assert not lay.stripes or STRIPED[lay.dtype] == lay.w_lane
     epilogue = Epilogue(*epilogue)  # (a build parameter is plain data; this its working form)
     output = Output(half, out, oquant)
@@ -195,11 +195,12 @@ def _layout(wf, k, g, mt, wr, sl, lb, ldb, tables=False) -> SimpleNamespace:
     """The kernel's sizes, derived once from the build parameters (names as in the body)."""
     dtype = wf.plumb
     block_k = kb(dtype)
-    # K's units (block_k lb a unit) go round the waves; a ragged K (not whole rounds) leaves the last
-    # round's later waves one unit short (K 2880 at 8 waves: 45 units, waves 0 - 4 take 6, 5 - 7 take 5)
+    # K's units (block_k lb a unit) go round the waves; a ragged K (not whole rounds) leaves the
+    # last round's later waves one unit short (K 2880, 8 waves: 45 units, waves 0 - 4 take 6, 5 - 7
+    # take 5)
     assert k % (block_k * lb) == 0 and k // (block_k * lb) >= sl
     ragged = k % (block_k * sl * lb) != 0
-    assert not ragged or sl & (sl - 1) == 0, "a ragged K: a power-of-2 wave count (the trips' shift)"
+    assert not ragged or sl & (sl - 1) == 0, "a ragged K: 2^p waves (the trips' shift)"
     assert not wf.grouped or k % g == 0
     if wf.record:  # a record form: K in whole records
         assert k % wf.record[4] == 0
@@ -216,7 +217,7 @@ def _layout(wf, k, g, mt, wr, sl, lb, ldb, tables=False) -> SimpleNamespace:
         waves=sl,
         unit_blocks=lb,
         block_k=block_k,
-        units_per_wave=-(-k // (block_k * sl * lb)),  # a wave's units of a row group (ragged: the most)
+        units_per_wave=-(-k // (block_k * sl * lb)),  # a wave's units of a row group (most)
         units_row=k // (block_k * lb),  # a row group's units
         ragged=ragged,
         unit_step=block_k * lb * sl,  # k from one of a wave's units to its next
@@ -409,8 +410,10 @@ class _Skinny:
         self._group_bases(self.fetch_unit, declare)
 
     def _trips(self):
-        """The wave's units of a row group: its share of the rounds (a ragged K: one fewer past the
-        last round's end)."""
+        """The wave's units of a row group: its share of the rounds.
+
+        A ragged K: one fewer past the last round's end.
+        """
         lay, s = self.lay, self.b.s
         if not lay.ragged:
             return s.u32(lay.units_per_wave, name="trips")
