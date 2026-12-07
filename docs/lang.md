@@ -2207,10 +2207,16 @@ vector add and of GEMMs equal the emulator's per-class counts of the same
 launch, and every traced wave issues the instructions of an emulated wave.
 
 **The power state.** Most counters count only with the clock and power
-gating off that the driver's `profile_standard` level turns off. For the
-call's duration thin holds the GPU in the standard stable power state
-through a DRM context on its render node (`AMDGPU_CTX_OP_SET_STABLE_PSTATE`,
-as Mesa does for its counters), and never writes sysfs. The driver gives the
+gating off, which the driver's stable power states turn off. For the call's
+duration thin holds the GPU in the peak stable power state through a DRM
+context on its render node (`AMDGPU_CTX_OP_SET_STABLE_PSTATE`, as Mesa does
+for its counters), and never writes sysfs. Peak rather than standard:
+standard pins the shader clock low, below the board's power limit, while at
+peak the power limit still sets the clock. No stable state runs as a manual
+or automatic level does, though: with the gating off and the memory clock
+held at its top, a power-bound GEMM measured 1.25 x its time at a manual
+level and a memory-bound one 0.75 x. Read a profile's counts and its trace's
+order as exact and its clocks as relative; time a change outside it. The driver gives the
 state to one context at a time: while another process holds it, `profile`
 raises `LaunchError` saying so. A write to the power level in sysfs during
 the call is not blocked by the driver; thin reads the state back after the

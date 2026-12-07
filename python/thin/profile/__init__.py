@@ -3,7 +3,7 @@
 ``bound.profile(counters=..., trace=True)`` runs the Bound once on the GPU through the
 ROCm runtime, on a queue of thin's own, with PM4 command buffers before and after its
 dispatch that program and read the counters and the thread trace; the GPU is held in the
-standard stable power state meanwhile (thin.profile.drm). It is the same execution path
+peak stable power state meanwhile (thin.profile.drm). It is the same execution path
 as ``Bound.emulate`` (``joint_run``, here with an HsaDevice): the caller's arrays get the
 outputs.
 
@@ -191,7 +191,7 @@ def guard(counters: dict, waves: int) -> None:
     if waves and insts and not any(counters[n] for n in insts):
         raise LaunchError(
             f"profile: {waves} waves and every SQ_INSTS_* counter read zero: the SQ counters are "
-            "gated (the GPU was not in its standard stable power state while it ran)"
+            "gated (the GPU was not in its peak stable power state while it ran)"
         )
 
 
@@ -199,7 +199,7 @@ def profile(bound, counters=None, trace=False) -> Profile:
     """Bound.profile: see the module's docstring."""
     from thin import formats
     from thin.profile.device import HsaDevice
-    from thin.profile.drm import StablePstate, render_node
+    from thin.profile.drm import PEAK, StablePstate, render_node
     from thin.runtime import hsa
     from thin.runtime.bound import HeldTable, joint_run
     from thin.target import target as target_of
@@ -227,9 +227,9 @@ def profile(bound, counters=None, trace=False) -> Profile:
         finally:
             if not device.closed:
                 device.close()
-        if pstate.state() != 1:
+        if pstate.state() != PEAK:
             raise LaunchError(
-                f"{k.name}: profile: the GPU left the standard stable power state during the "
+                f"{k.name}: profile: the GPU left the peak stable power state during the "
                 "launch (another writer of its power level): the counts are not valid"
             )
     launch = device.launches[-1]

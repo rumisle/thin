@@ -1,9 +1,13 @@
 """The GPU's DRM render node: its stable power state, held for one profile, and its L2 channels.
 
 Most of the SQ and GL2C counters count only with the clock and power gating that the
-driver's ``profile_standard`` level turns off. thin takes it the way Mesa does for its own
-counters and thread traces: a DRM context on the GPU's render node asks for
-``AMDGPU_CTX_STABLE_PSTATE_STANDARD`` (``AMDGPU_CTX_OP_SET_STABLE_PSTATE``, amdgpu_drm.h).
+driver's stable power states turn off. thin takes one the way Mesa does for its own counters
+and thread traces: a DRM context on the GPU's render node asks for
+``AMDGPU_CTX_STABLE_PSTATE_PEAK`` (``AMDGPU_CTX_OP_SET_STABLE_PSTATE``, amdgpu_drm.h). Peak,
+not standard: standard pins the shader clock low, under the board's power limit (a power-bound
+GEMM 2.7 x its time at a manual level), while at peak the power limit still sets the clock (1.25
+x; the gating off and the memory clock held at its top move the balance: compute somewhat slower,
+memory-bound work faster).
 The driver gives it to one context at a time (another gets EBUSY) and takes it back when
 the context closes, also when the process dies.
 
@@ -27,8 +31,8 @@ DRM_IOCTL_AMDGPU_CTX = (3 << 30) | (16 << 16) | (ord("d") << 8) | (0x40 + 0x02)
 """DRM_IOWR(DRM_COMMAND_BASE + DRM_AMDGPU_CTX, union drm_amdgpu_ctx) (16 bytes)."""
 OP_ALLOC, OP_FREE, OP_GET, OP_SET = 1, 2, 5, 6
 """AMDGPU_CTX_OP_ALLOC_CTX, _FREE_CTX, _GET_STABLE_PSTATE, _SET_STABLE_PSTATE."""
-STANDARD = 1
-"""AMDGPU_CTX_STABLE_PSTATE_STANDARD."""
+PEAK = 4
+"""AMDGPU_CTX_STABLE_PSTATE_PEAK."""
 DRM_IOCTL_AMDGPU_INFO = (1 << 30) | (32 << 16) | (ord("d") << 8) | (0x40 + 0x05)
 """DRM_IOW(DRM_COMMAND_BASE + DRM_AMDGPU_INFO, struct drm_amdgpu_info) (32 bytes)."""
 INFO_DEV_INFO, DEV_INFO_BYTES = 0x16, 440
@@ -70,7 +74,7 @@ def l2_channels(path: str) -> list[int]:
 
 
 class StablePstate:
-    """A context manager: the GPU in the standard stable power state while inside."""
+    """A context manager: the GPU in the peak stable power state while inside."""
 
     def __init__(self, path: str):
         self.path = path
@@ -100,7 +104,7 @@ class StablePstate:
             err, self.ctx = self._ioctl(OP_ALLOC)
             if err:
                 raise LaunchError(f"profile: a DRM context on {self.path}: {os.strerror(err)}")
-            err, _ = self._ioctl(OP_SET, STANDARD)
+            err, _ = self._ioctl(OP_SET, PEAK)
             if err == errno.EBUSY:
                 raise LaunchError(
                     f"profile: the GPU's stable power state is held by another process "
@@ -109,7 +113,7 @@ class StablePstate:
                 )
             if err:
                 raise LaunchError(
-                    f"profile: setting the standard stable power state on {self.path}: "
+                    f"profile: setting the peak stable power state on {self.path}: "
                     f"{os.strerror(err)}"
                 )
         except BaseException:
