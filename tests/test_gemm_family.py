@@ -2317,3 +2317,30 @@ def test_linear(case, m):
     want = _epilogue_ref(want, layout.values(bias, half), "silu", None)
     tol = 1e-2 if half == "f16" else 3e-2
     _check(layout.values(got, half).reshape(m, n), want, tol)
+
+
+@pytest.mark.parametrize(("dtype", "m", "lb", "n", "k"), [("f16", 1, 5, 32, 2880), ("w4", 1, 1, 129 * 16, 576)])
+def test_skinny_ragged_k(dtype, m, lb, n, k):
+    """K not whole rounds of units at 8 waves (2880: gpt-oss's hidden size; 576: 9 units): the last
+    round's later waves take one unit fewer, and each row group's walk starts again at the wave's
+    place (n 129 x 16: workgroup 0 walks two row groups)."""
+    import thin
+    from examples.gfx1201.gemm import skinny
+
+    g = 32
+    rng = np.random.default_rng(11)
+    prm = _skp(dtype, n, 3072, m) | {"k": k, "sl": 8, "lb": lb, "stagger": False}
+    if dtype == "f16":
+        w = layout.codes(rng.standard_normal((n, k)) * 0.1, "f16")
+        ins, want_w = {"B": layout.stripe(w, n)}, layout.values(w, "f16")
+    else:
+        ins = layout.wn_inputs(rng, n, k, g, "f16", 4)
+        want_w = layout.dequantize(ins["B"], ins["SZ"], n, k, g, "f16", 4)
+        prm["g"] = g
+    assert k % (skinny.kb(prm["dtype"]) * 8 * lb) != 0  # (ragged)
+    kern = thin.compile(skinny.build_skinny, **prm)
+    a = layout.codes(rng.standard_normal((m, k)) / 4, "f16")
+    d = np.full((m, n), 0x7E00, np.uint16)
+    out = _run(kern, scheds=SCHEDS[:1], A=a.reshape(-1), D=d, m=m, n=n, **ins)
+    want = layout.values(a, "f16").reshape(m, k) @ want_w.T
+    _check(layout.values(out["D"], "f16").reshape(m, n), want, 1e-2)
