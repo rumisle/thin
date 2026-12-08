@@ -63,26 +63,25 @@ class Norm(mk.Stage):
     """dst = rmsnorm(x) gamma over H, every workgroup the whole of each of the batch's rows.
 
     With add: x = f16(src + add) (f32), written to xout. zero: (f32 buffer, n) pairs, workgroup w
-    zeroing its share of each (atomics' sums, next written after waits that order it). Row r of
-    the batch (batch: 1, 2, 4 or 8) takes waves 8 r / batch .. (each lane 8-element chunks).
+    zeroing its share of each (atomics' sums, next written after waits that order it). Lane t
+    takes chunks t and t + 256 (8 elements each) of every row: gamma's loaded once for all rows.
     """
 
     def __init__(self, name, src, gamma, dst, add=None, xout=None, zero=None, batch=1):
         self.name, self.src, self.gamma, self.dst = name, src, gamma, dst
         self.add, self.xout, self.zero, self.batch = add, xout, zero, batch
-        assert batch in (1, 2, 4, 8), batch
         self.reads = {src: Whole()} | ({add: Whole()} if add else {})
         self.writes = {dst: All()} | ({xout: All()} if xout else {})
 
     def declare(self, lds):
-        """The waves' sums of squares."""
-        self.red = lds.region("red", (W // 32,), "b32")
+        """The waves' sums of squares, a row's each."""
+        self.red = lds.region("red", (W // 32 * self.batch,), "b32")
 
     def main(self, b, kern):
-        """Lane t of row r's lanes: chunks t, t + L, .. (L: W / batch lanes a row)."""
+        """The batch's rows at once: every load issued, then one wait."""
         v, s = b.v, b.s
         src, gamma, dst = kern.load(self.src, self.gamma, self.dst)
-        tid, lane = kern.tid, kern.lane
+        tid, lane, nb, nw = kern.tid, kern.lane, self.batch, W // 32
         for zname, zn in self.zero or ():
             (zb,) = kern.load(zname)
             per = -(-zn // WGS)
@@ -90,28 +89,41 @@ class Norm(mk.Stage):
                 e = v.u32(kern.wgid * per + tid + W * r, name="nze")
                 with b.lanes(tid + W * r < per, e < zn):
                     b.emit(O.global_store(v.u32(e * 4, name="nzo"), v.u32(0, name="nzv"), zb))
-        nl = W // self.batch  # (lanes a row)
-        row = v.u32(tid >> (nl.bit_length() - 1), name="nrow")
-        t = v.u32(tid & (nl - 1), name="nt")
-        xs, gs = [], []
-        for r in range(-(-CHUNKS // nl)):
-            c = v.u32(t + nl * r, name="nc")
-            x, g = v.u32(n=4, name="nx"), v.f32(n=8, name="ng")
-            for e in range(4):
-                x[e] = 0
+        cs, gs = [], []
+        for r in range(2):  # (chunks t and t + 256)
+            c = v.u32(tid + 256 * r, name="nc")
+            g = v.f32(n=8, name="ng")
             for e in range(8):
                 g[e] = 0.0
             with b.lanes(c < CHUNKS):
-                xo = v.u32(row * (H * 2) + c * 16, name="nxo")
-                b.emit(O.global_load(x, xo, src))
                 b.emit(O.global_load(g[0:4], v.u32(c * 32, name="ng0"), gamma))
                 b.emit(O.global_load(g[4:8], v.u32(c * 32 + 16, name="ng1"), gamma))
-                if self.add:
-                    (ab,) = kern.load(self.add)
-                    a = v.f32(n=8, name="na")
-                    ao = v.u32(row * (H * 4) + c * 32, name="na0")
-                    b.emit(O.global_load(a[0:4], ao, ab))
-                    b.emit(O.global_load(a[4:8], v.u32(ao + 16, name="na1"), ab))
+            cs.append(c)
+            gs.append(g)
+        xs = {}  # (chunk, row) -> (x, its offset)
+        group = 4 if self.add else nb  # (rows whose loads are in flight at once: the VGPRs)
+        xo_b = kern.load(self.xout)[0] if self.xout else None
+        for r0 in range(0, nb, group):
+            pend = []
+            for r, c in enumerate(cs):
+                for row in range(r0, min(nb, r0 + group)):
+                    x = v.u32(n=4, name="nx")
+                    for e in range(4):
+                        x[e] = 0
+                    xo = v.u32(row * (H * 2) + c * 16, name="nxo")
+                    a = None
+                    with b.lanes(c < CHUNKS):
+                        b.emit(O.global_load(x, xo, src))
+                        if self.add:
+                            (ab,) = kern.load(self.add)
+                            a = v.f32(n=8, name="na")
+                            ao = v.u32(row * (H * 4) + c * 32, name="na0")
+                            b.emit(O.global_load(a[0:4], ao, ab))
+                            b.emit(O.global_load(a[4:8], v.u32(ao + 16, name="na1"), ab))
+                    xs[r, row] = (x, xo)
+                    pend.append((c, x, xo, a))
+            for c, x, xo, a in pend if self.add else ():
+                with b.lanes(c < CHUNKS):
                     b.wait(x, a)
                     sums = [
                         v.f32(unpack(x[e // 2], "f16", at=e % 2) + a[e], name="nxa")
@@ -120,42 +132,46 @@ class Norm(mk.Stage):
                     hx = to_half(b, sums, "f16")
                     for e in range(4):
                         x[e] = hx[e]
-                    if self.xout:
-                        (xo_b,) = kern.load(self.xout)
+                    if xo_b is not None:
                         b.emit(O.global_store(xo, x, xo_b))
-            xs.append((c, x, xo))
-            gs.append(g)
-        for _, x, _ in xs:
-            b.wait(x)
-        ss = v.f32(0.0, name="ss")
-        for _, x, _ in xs:
-            for e in range(8):
-                xe = v.f32(unpack(x[e // 2], "f16", at=e % 2), name="nxe")
-                ss += xe * xe
-        ws = v.f32(across(ss, "add", 32), name="nws")
+        chunks = [
+            (c, g, [xs[r, row] for row in range(nb)])
+            for r, (c, g) in enumerate(zip(cs, gs, strict=True))
+        ]
         wave = s.u32(kern.wave, name="nwave")
-        with b.lanes(lane == 0):
-            b.emit(O.ds_write(self.red.at(wave), ws))
+        for row in range(nb):
+            ss = v.f32(0.0, name="ss")
+            for _, _, rows in chunks:
+                x = rows[row][0]
+                if not self.add:
+                    b.wait(x)
+                for e in range(8):
+                    xe = v.f32(unpack(x[e // 2], "f16", at=e % 2), name="nxe")
+                    ss += xe * xe
+            ws = v.f32(across(ss, "add", 32), name="nws")
+            with b.lanes(lane == 0):
+                b.emit(O.ds_write(self.red.at(v.u32(row * nw + wave, name="nri")), ws))
         b.wait(self.red)
         b.barrier(f"{self.name}: the waves' sums")
-        wpr = nl // 32  # (waves a row: the row's first wave_ & -wpr)
-        w0 = s.u32(wave & (-wpr & 0xFFFFFFFF), name="nw0")
-        parts = [v.f32(name="nt") for _ in range(wpr)]
-        for i, pt in enumerate(parts):
-            b.emit(O.ds_read(pt, self.red.at(v.u32((w0 + i) & (W // 32 - 1), name="nri"))))
-        b.wait(*parts)
-        tot = v.f32(0.0, name="ntot")
-        for pt in parts:
-            tot += pt
-        inv = v.f32(rsq(tot * (1.0 / H) + EPS), name="ninv")
-        for (c, x, xo), g in zip(xs, gs, strict=True):
+        invs = []
+        for row in range(nb):
+            parts = [v.f32(name="nt") for _ in range(nw)]
+            for i, pt in enumerate(parts):
+                b.emit(O.ds_read(pt, self.red.at(row * nw + i)))
+            b.wait(*parts)
+            tot = v.f32(0.0, name="ntot")
+            for pt in parts:
+                tot += pt
+            invs.append(v.f32(rsq(tot * (1.0 / H) + EPS), name="ninv"))
+        for c, g, rows in chunks:
             b.wait(g)
             with b.lanes(c < CHUNKS):
-                ys = [
-                    v.f32(unpack(x[e // 2], "f16", at=e % 2) * inv * g[e], name="ny")
-                    for e in range(8)
-                ]
-                b.emit(O.global_store(xo, to_half(b, ys, "f16"), dst))
+                for (x, xo), inv in zip(rows, invs, strict=True):
+                    ys = [
+                        v.f32(unpack(x[e // 2], "f16", at=e % 2) * inv * g[e], name="ny")
+                        for e in range(8)
+                    ]
+                    b.emit(O.global_store(xo, to_half(b, ys, "f16"), dst))
         b.barrier(f"{self.name}: the reads of red done")
 
 
