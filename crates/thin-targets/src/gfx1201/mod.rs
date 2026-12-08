@@ -601,6 +601,18 @@ impl Hooks for Gfx1201 {
         })
     }
 
+    /// S_PREFETCH_INST_PC_REL (1 - 32 lines of 128 bytes from the next instruction + offset), a
+    /// no-op unless MODE.SCALAR_PREFETCH_EN (MODE[24]) is set (RDNA 4 ISA 8.5).
+    fn inst_prefetch(&self) -> Option<thin_target::InstPrefetch> {
+        Some(thin_target::InstPrefetch {
+            enable: "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 24, 1), 1",
+            prefetch: "s_prefetch_inst_pc_rel",
+            line: 128,
+            max_lines: 32,
+            size: 8,
+        })
+    }
+
     /// RDNA 4's perf counters and thread trace (measured on this target).
     fn profile_tables(&self) -> Option<&'static str> {
         Some("gfx12")

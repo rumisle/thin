@@ -2061,7 +2061,11 @@ pass and renders the `.s` and its manifest, and `emit_kernel` writes it:
 options for the kernels made in its block: `audit`, `keep_dead`,
 `safe_barrier` (wait for every counter before each barrier),
 `safe_waits` (every count 0), `waits_unique`, `regions`, `pressure`,
-`peak_report`, `peak_list`, `lds_wave_order`.
+`peak_report`, `peak_list`, `lds_wave_order`, and `inst_prefetch=n` (RDNA 4:
+an `s_prefetch_inst_pc_rel` every n bytes of code, reading ahead of the waves,
+with MODE.SCALAR_PREFETCH_EN turned on at the entry; for straight-line code
+run once, which otherwise waits on the instruction cache every few hundred
+bytes; `codegen.prefetched`).
 
 ## 11.2 Binding and running
 

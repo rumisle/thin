@@ -735,6 +735,10 @@
       "False"
      ],
      [
+      "inst_prefetch",
+      "0"
+     ],
+     [
       "keep_dead",
       "False"
      ],
@@ -761,7 +765,7 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/3b5533cb649a20f5b6bc6c01e749ba7f350f72a1ac00bf02ff98b5a47499f839"
+    "address": "render/9aa4fe25544ad3af1016c421a7e8916b463c0df2126f50f9ebaafb99834a023d"
    },
    {
     "what": "using(audit=True): another address",
@@ -791,6 +795,10 @@
       "True"
      ],
      [
+      "inst_prefetch",
+      "0"
+     ],
+     [
       "keep_dead",
       "False"
      ],
@@ -817,7 +825,7 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/7a44562cd1ab9a33fe4b7f0d469ef3c32763354c08b4f2b0532b48ee6efbc65d"
+    "address": "render/a0b3eb9b509c6a656598cf3b1ae1bd8ef189aabec2b171da875e926667956ac2"
    },
    {
     "what": "using(keep_dead=True): another address",
@@ -847,6 +855,10 @@
       "False"
      ],
      [
+      "inst_prefetch",
+      "0"
+     ],
+     [
       "keep_dead",
       "True"
      ],
@@ -873,7 +885,7 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/f438b575e401d4e500553731a558bc6836cc565c72c0abddb8b308df46f8ee47"
+    "address": "render/cddeb7a0bc4bde7bbbc553eec394e677712bc9d975cc065fe7b365dd8868e240"
    },
    {
     "what": "using(safe_barrier=True): another address",
@@ -903,6 +915,10 @@
       "False"
      ],
      [
+      "inst_prefetch",
+      "0"
+     ],
+     [
       "keep_dead",
       "False"
      ],
@@ -929,7 +945,7 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/a1796e47def30a051cf3e2e2a13f92cb8f5e3d15e22adf7c37d912e77502cb79"
+    "address": "render/1e233c9be14a61fe3cc951ff26dd76f46a39a9ac975a67ef94035d2fe0768fa1"
    },
    {
     "what": "using(waits_unique=True): another address",
@@ -959,6 +975,10 @@
       "False"
      ],
      [
+      "inst_prefetch",
+      "0"
+     ],
+     [
       "keep_dead",
       "False"
      ],
@@ -985,7 +1005,7 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/581a34a3a1d2cd2e5f81487dce9762966b02e7cb2860cfd0663bd729df83c442"
+    "address": "render/8111e928e4402e8ec102b4419847e2d414a47a4d623e4e178e3090b2aef04ae7"
    },
    {
     "what": "using(safe_waits=True): another address",
@@ -1015,6 +1035,10 @@
       "False"
      ],
      [
+      "inst_prefetch",
+      "0"
+     ],
+     [
       "keep_dead",
       "False"
      ],
@@ -1041,7 +1065,7 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/96bc6ca370b20a047bccefef0b300360da778d47df83ac09614529030ca8f796"
+    "address": "render/4d301712e4f79ad6e76044b8109b7509052a5d0874b9b396a53b8790f2f73144"
    },
    {
     "what": "using(regions=False): another address",
@@ -1071,6 +1095,10 @@
       "False"
      ],
      [
+      "inst_prefetch",
+      "0"
+     ],
+     [
       "keep_dead",
       "False"
      ],
@@ -1097,7 +1125,7 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/3fc9208b8ea553fc52305137b58fbbcd5cbd4312782b9d53acff1765bc8f972e"
+    "address": "render/86378a03550fef8307b65ec8745704b8aaa9f9d62a47be721b032cf250797800"
    },
    {
     "what": "using(lds_wave_order=False): another address",
@@ -1127,6 +1155,10 @@
       "False"
      ],
      [
+      "inst_prefetch",
+      "0"
+     ],
+     [
       "keep_dead",
       "False"
      ],
@@ -1153,7 +1185,7 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/8830362b922cf66fc6183db1ad39c1932006b12620cd02e910c812641ce091ce"
+    "address": "render/8975c153e927af405fae9bbae34221fbe801aeee29445962b6978e8a92e130e2"
    },
    {
     "what": "using(peak_report=True): the defaults' address (it changes no output)",
@@ -1183,6 +1215,10 @@
       "False"
      ],
      [
+      "inst_prefetch",
+      "0"
+     ],
+     [
       "keep_dead",
       "False"
      ],
@@ -1209,7 +1245,7 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/3b5533cb649a20f5b6bc6c01e749ba7f350f72a1ac00bf02ff98b5a47499f839"
+    "address": "render/9aa4fe25544ad3af1016c421a7e8916b463c0df2126f50f9ebaafb99834a023d"
    },
    {
     "what": "using(pressure=True, peak_list=3): the defaults' address",
@@ -1240,6 +1276,10 @@
       "False"
      ],
      [
+      "inst_prefetch",
+      "0"
+     ],
+     [
       "keep_dead",
       "False"
      ],
@@ -1266,7 +1306,7 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/3b5533cb649a20f5b6bc6c01e749ba7f350f72a1ac00bf02ff98b5a47499f839"
+    "address": "render/9aa4fe25544ad3af1016c421a7e8916b463c0df2126f50f9ebaafb99834a023d"
    },
    {
     "what": "using(pressure=True, safe_waits=True): safe_waits' address",
@@ -1297,6 +1337,10 @@
       "False"
      ],
      [
+      "inst_prefetch",
+      "0"
+     ],
+     [
       "keep_dead",
       "False"
      ],
@@ -1323,7 +1367,7 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/96bc6ca370b20a047bccefef0b300360da778d47df83ac09614529030ca8f796"
+    "address": "render/4d301712e4f79ad6e76044b8109b7509052a5d0874b9b396a53b8790f2f73144"
    },
    {
     "what": "a closure capturing lanes = 32",
@@ -1356,6 +1400,10 @@
       "False"
      ],
      [
+      "inst_prefetch",
+      "0"
+     ],
+     [
       "keep_dead",
       "False"
      ],
@@ -1382,7 +1430,7 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/e69aaaa6bd01b78fc0df0a80eafe3716b383bdebed1818132be3db1c02aaf8fd"
+    "address": "render/d8efae4a3c4b28cb13f2cd14bbeb2a1b21490bbc89a6a2186e29c78004450365"
    },
    {
     "what": "the same factory's closure capturing lanes = 96: another address",
@@ -1415,6 +1463,10 @@
       "False"
      ],
      [
+      "inst_prefetch",
+      "0"
+     ],
+     [
       "keep_dead",
       "False"
      ],
@@ -1441,7 +1493,7 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/463d76649db49690456ffb702ac2d9e77cb48ab20fc061db14880b1ad94e50ed"
+    "address": "render/80a31673c77213a491e93975ab819a8ec1f4e655c30a034497d51d5bc28b67f9"
    },
    {
     "what": "two captures in name order, a list held as a tuple",
@@ -1478,6 +1530,10 @@
       "False"
      ],
      [
+      "inst_prefetch",
+      "0"
+     ],
+     [
       "keep_dead",
       "False"
      ],
@@ -1504,7 +1560,7 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/3dfe9887579c9dac8f759bef37917c092547c480fcc2aa04faf04f3fba04f86f"
+    "address": "render/8a36e466afceb947727c52bd7334af267ed50a8f80738f6983dc2489294f556b"
    },
    {
     "what": "the same qualified name defined at line 53: another address",
@@ -1532,6 +1588,10 @@
       "False"
      ],
      [
+      "inst_prefetch",
+      "0"
+     ],
+     [
       "keep_dead",
       "False"
      ],
@@ -1558,7 +1618,7 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/0ae4a63957cfe3d0c2897482b8d843d9ec3f2a655b1aa1840be04eb11e51b60e"
+    "address": "render/574c7f50404e0e80e94cd83b4de02010976362a5b95bf365b2d6c66fb87b7acf"
    },
    {
     "what": "another held parameter value: another address",
@@ -1586,6 +1646,10 @@
       "False"
      ],
      [
+      "inst_prefetch",
+      "0"
+     ],
+     [
       "keep_dead",
       "False"
      ],
@@ -1612,7 +1676,7 @@
     ],
     "target": "gfx1201",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/77eeb682bf2f1b903242372bc133601c2e870e1cea374d747de413f5bd85c6ef"
+    "address": "render/555ad619238a5678ec149b335440842cbd61c0f8e247df78db84355a8142e519"
    },
    {
     "what": "another target name: another address",
@@ -1638,6 +1702,10 @@
      [
       "audit",
       "False"
+     ],
+     [
+      "inst_prefetch",
+      "0"
      ],
      [
       "keep_dead",
@@ -1666,7 +1734,7 @@
     ],
     "target": "gfx1100",
     "packages_digest": "163dfeb8a5c3125d94c90d4c68d55781f9ecd091c8f15e1bad3ce53b3177c5a7",
-    "address": "render/6bb73f8f14b40b6b7c8071869990f9d34c0a9725073795b22362b6517d530574"
+    "address": "render/93034e4fa22580e34b690e8a680913d8cebeec12030f5d298aa016a112304e0f"
    },
    {
     "what": "another packages digest: another address",
@@ -1692,6 +1760,10 @@
      [
       "audit",
       "False"
+     ],
+     [
+      "inst_prefetch",
+      "0"
      ],
      [
       "keep_dead",
@@ -1720,7 +1792,7 @@
     ],
     "target": "gfx1201",
     "packages_digest": "00668cd2fac3641e59d889b730c2f8e6193770a76eb3153703026059b273749c",
-    "address": "render/8735372a12302c58bf4c6f8caa0bd8acc13602da5494a9a12685982412b7cd73"
+    "address": "render/de8d627e3b63c61d51d707a6f56254ee9f84e5191f9f7e4f82c4de7f4c54c360"
    }
   ]
  },

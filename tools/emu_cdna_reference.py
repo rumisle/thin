@@ -615,7 +615,8 @@ def _scalar_cases():
     _case(
         "s_setreg MODE DX10_CLAMP refused",
         "s_setreg_imm32_b32 hwreg(HW_REG_MODE, 8, 1), 1",
-        error="only the MODE register's FP_ROUND, FP_DENORM and FP16_OVFL fields are modelled",
+        error="only the MODE register's FP_ROUND, FP_DENORM, FP16_OVFL and SCALAR_PREFETCH_EN "
+        "fields are modelled",
     )
     _case(
         "src_shared_base and limit",

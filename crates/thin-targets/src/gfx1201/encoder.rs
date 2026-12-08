@@ -676,8 +676,17 @@ fn smem(word: &mut Word<'_>, op: &Op, mnemonic: &str, line: &Line) -> Refusal {
         word.put("soffset", 0)?;
         return Ok(());
     }
-    if matches!(mnemonic, "s_prefetch_data" | "s_buffer_prefetch_data") {
+    if matches!(
+        mnemonic,
+        "s_prefetch_data" | "s_buffer_prefetch_data" | "s_prefetch_inst"
+    ) {
         return prefetch(word, op, mnemonic, line);
+    }
+    if matches!(
+        mnemonic,
+        "s_prefetch_inst_pc_rel" | "s_prefetch_data_pc_rel"
+    ) {
+        return prefetch_pc_rel(word, mnemonic, line);
     }
     let (Some(data), Some(base)) = (op.operand("sdata"), op.operand("sbase")) else {
         return Err("not a scalar load".into());
@@ -707,9 +716,10 @@ fn smem(word: &mut Word<'_>, op: &Op, mnemonic: &str, line: &Line) -> Refusal {
     cache(word, mnemonic, line, Some(false))
 }
 
-/// A data prefetch, `s_prefetch_data s[b:b+1], ioffset, soffset, chunks`: soffset an SGPR of the
-/// length or 0 (NULL, no length but the immediate's); chunks the immediate, 0 - 31 (one less than
-/// the 128 B chunks, as llvm-mc writes it).
+/// A prefetch, `s_prefetch_data s[b:b+1], ioffset, soffset, chunks` (`s_prefetch_inst` the same,
+/// into the instruction cache): soffset an SGPR of the length or 0 (NULL, no length but the
+/// immediate's); chunks the immediate, 0 - 31 (one less than the 128 B chunks, as llvm-mc writes
+/// it).
 fn prefetch(word: &mut Word<'_>, op: &Op, mnemonic: &str, line: &Line) -> Refusal {
     let Some(base) = op.operand("sbase") else {
         return Err("a prefetch without sbase".into());
@@ -735,6 +745,31 @@ fn prefetch(word: &mut Word<'_>, op: &Op, mnemonic: &str, line: &Line) -> Refusa
             word.put("sdata", v as u64)?;
         }
         _ => return Err(format!("`{}`: chunks 0 - 31", ops[3].text)),
+    }
+    cache(word, mnemonic, line, Some(false))
+}
+
+/// A prefetch at the program counter, `s_prefetch_inst_pc_rel ioffset, soffset, chunks`: the
+/// bytes from the instruction's own address + ioffset, the operands otherwise as `prefetch`'s
+/// (sbase 0, as llvm-mc writes it).
+fn prefetch_pc_rel(word: &mut Word<'_>, mnemonic: &str, line: &Line) -> Refusal {
+    count(line, 3)?;
+    let ops = &line.operands;
+    word.put("sbase", 0)?;
+    match &ops[0] {
+        o if o.kind == OperandKind::Int => word.put("ioffset", offset24(o.int().unwrap_or(0))?)?,
+        o => return Err(format!("`{}`: not an offset", o.text)),
+    }
+    match &ops[1] {
+        o if o.kind == OperandKind::S && o.count == 1 => word.put("soffset", u64::from(o.n))?,
+        o if o.kind == OperandKind::Int && o.int() == Some(0) => word.put("soffset", 124)?,
+        o => return Err(format!("`{}`: the length is an SGPR or 0", o.text)),
+    }
+    match ops[2].int() {
+        Some(v) if ops[2].kind == OperandKind::Int && (0..32).contains(&v) => {
+            word.put("sdata", v as u64)?;
+        }
+        _ => return Err(format!("`{}`: chunks 0 - 31", ops[2].text)),
     }
     cache(word, mnemonic, line, Some(false))
 }

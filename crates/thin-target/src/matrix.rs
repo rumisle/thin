@@ -337,6 +337,23 @@ pub struct IcacheInvalidate {
     pub per_cu: u32,
 }
 
+/// Instruction prefetch: the instruction that enables it (at the entry) and the prefetch at the
+/// program counter, `<prefetch> offset, 0, lines - 1`, of `line`-byte lines from `size` bytes past
+/// the prefetch's own address + offset.
+#[derive(Clone, Copy, Debug)]
+pub struct InstPrefetch {
+    /// The instruction that turns prefetching on (without it a prefetch is a no-op).
+    pub enable: &'static str,
+    /// The prefetch's mnemonic.
+    pub prefetch: &'static str,
+    /// The bytes of a line.
+    pub line: u32,
+    /// The most lines one prefetch reads.
+    pub max_lines: u32,
+    /// The prefetch's own bytes (its offset counts from its next instruction).
+    pub size: u32,
+}
+
 /// A memory access's coherence scope, narrowest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Scope {

@@ -39,6 +39,11 @@ class Options:
     peak_report: bool = _opt(False, False, "Report the values at the peak.")
     pressure: bool = _opt(False, False, "Report live dwords along the program.")
     lds_wave_order: bool = _opt(True, True, "One wave's program order may separate LDS regions.")
+    inst_prefetch: int = _opt(
+        0,
+        True,
+        "Bytes of code between instruction prefetches (gfx12; 0: none). See codegen.prefetched.",
+    )
 
 
 _DEFAULTS = Options()

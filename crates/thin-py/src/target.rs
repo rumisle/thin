@@ -87,6 +87,16 @@ fn target_icache_inv(
     Ok(hook.map(|i| (i.instruction, i.nop, i.nops, i.per_cu)))
 }
 
+/// Instruction prefetch as Python takes it: (enable, prefetch, line, max_lines, size).
+type InstPrefetchTuple = (&'static str, &'static str, u32, u32, u32);
+
+/// Instruction prefetch: (enable, prefetch, line, max_lines, size), or None.
+#[pyfunction]
+fn target_inst_prefetch(py: Python<'_>, name: &str) -> PyResult<Option<InstPrefetchTuple>> {
+    let hook = get(py, name)?.hooks().inst_prefetch();
+    Ok(hook.map(|i| (i.enable, i.prefetch, i.line, i.max_lines, i.size)))
+}
+
 /// The family of thin.profile's tables for the target, or None.
 #[pyfunction]
 fn target_profile(py: Python<'_>, name: &str) -> PyResult<Option<&'static str>> {
@@ -335,6 +345,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(target_info, m)?,
         wrap_pyfunction!(target_lib_hooks, m)?,
         wrap_pyfunction!(target_icache_inv, m)?,
+        wrap_pyfunction!(target_inst_prefetch, m)?,
         wrap_pyfunction!(target_profile, m)?,
         wrap_pyfunction!(target_forms, m)?,
         wrap_pyfunction!(form_id, m)?,

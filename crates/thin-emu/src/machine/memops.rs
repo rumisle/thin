@@ -2451,6 +2451,9 @@ pub fn smem(e: &mut Exec<'_>, w: &mut Wave, ins: &Ins, canon: &str) -> Result<bo
         // scalar stores below write memory at once (write-through), so
         // nothing is left to do.
         ["s", "dcache", "wb"] | ["s", "dcache", "wb", "vol"] => {}
+        // S_PREFETCH_INST(_PC_REL), S_(BUFFER_)PREFETCH_DATA(_PC_REL): a cache fill, no counter and
+        // no destination (RDNA 4 ISA 8.5): nothing to model.
+        ["s", "prefetch", ..] | ["s", "buffer", "prefetch", ..] => {}
         // S_STORE (GFX9): SDATA's dwords to the address, at once.
         ["s", "store", last] => {
             let Some((n, _)) = width(last) else {

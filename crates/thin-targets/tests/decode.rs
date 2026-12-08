@@ -926,3 +926,27 @@ fn data_prefetches_round_trip() {
         assert!(hooks.encode(refused).is_err(), "{refused}");
     }
 }
+
+/// An instruction prefetch, by a base or at the program counter (no base: the bytes from the
+/// instruction's own address + the offset), as llvm-mc encodes
+/// `s_prefetch_inst_pc_rel 0x0, null, 31` and the rest.
+#[test]
+fn instruction_prefetches_round_trip() {
+    agree_with_llvm_mc(&[
+        ("s_prefetch_inst s[2:3], 0, 0, 31", "c18704f4000000f8"),
+        ("s_prefetch_inst s[2:3], 128, s5, 3", "c18004f48000000a"),
+        ("s_prefetch_inst_pc_rel 0, 0, 31", "c0a704f4000000f8"),
+        ("s_prefetch_inst_pc_rel 4096, 0, 7", "c0a104f4001000f8"),
+        ("s_prefetch_inst_pc_rel -16, s4, 0", "00a004f4f0ffff08"),
+        ("s_prefetch_data_pc_rel 0, 0, 31", "c00705f4000000f8"),
+    ]);
+    let hooks = get(T).unwrap().hooks();
+    for refused in [
+        "s_prefetch_inst_pc_rel 0, 0, 32",
+        "s_prefetch_inst_pc_rel 0, 5, 1",
+        "s_prefetch_inst_pc_rel 8388608, 0, 1",
+        "s_prefetch_inst_pc_rel s[2:3], 0, 0, 1",
+    ] {
+        assert!(hooks.encode(refused).is_err(), "{refused}");
+    }
+}

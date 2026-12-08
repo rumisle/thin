@@ -173,6 +173,10 @@ pub trait Hooks: Syntax + Send + Sync {
     fn icache_invalidate(&self) -> Option<crate::IcacheInvalidate> {
         None
     }
+    /// Instruction prefetch (thin.codegen.prefetched), or none.
+    fn inst_prefetch(&self) -> Option<crate::InstPrefetch> {
+        None
+    }
     /// The family of thin.profile's tables for the target's perf counters and
     /// thread trace (thin/profile/<family>.py), or none: not profiled.
     fn profile_tables(&self) -> Option<&'static str> {

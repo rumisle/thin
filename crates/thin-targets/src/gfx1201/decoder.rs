@@ -978,6 +978,30 @@ impl Cx<'_, '_> {
             }
             return Ok(());
         }
+        if matches!(
+            self.info.mnemonic,
+            "s_prefetch_inst_pc_rel" | "s_prefetch_data_pc_rel"
+        ) {
+            // The encoder's form: ioffset, the length's SGPR or 0 (NULL), the chunks; sbase 0.
+            if self.take(SBASE) != 0 {
+                return Err(self.err(Why::Field, Some("sbase"), "thin writes 0".into()));
+            }
+            let offset = sext(self.take(IOFFSET), 24);
+            let soffset = self.take(SOFFSET);
+            let chunks = self.take(SDATA);
+            if chunks > 31 {
+                return Err(self.err(Why::Field, Some("sdata"), "chunks 0 - 31".into()));
+            }
+            self.push(Opd::Int(offset));
+            if soffset == NULL {
+                self.push(Opd::Int(0));
+            } else {
+                let s = scalar(soffset, 1).ok_or_else(|| self.unnamed(SOFFSET, soffset, 1))?;
+                self.push(s);
+            }
+            self.push(Opd::Int(i64::from(chunks)));
+            return self.cache(Some(false));
+        }
         let (Some(_), Some(base)) = (self.info.opd[SDATA], self.info.opd[SBASE]) else {
             return Err(self.err(
                 Why::Form,
@@ -987,7 +1011,7 @@ impl Cx<'_, '_> {
         };
         if matches!(
             self.info.mnemonic,
-            "s_prefetch_data" | "s_buffer_prefetch_data"
+            "s_prefetch_data" | "s_buffer_prefetch_data" | "s_prefetch_inst"
         ) {
             // The encoder's form: base, ioffset, the length's SGPR or 0 (NULL), the chunks.
             let b = self.take(SBASE) * 2;
@@ -995,6 +1019,9 @@ impl Cx<'_, '_> {
             let offset = sext(self.take(IOFFSET), 24);
             let soffset = self.take(SOFFSET);
             let chunks = self.take(SDATA);
+            if chunks > 31 {
+                return Err(self.err(Why::Field, Some("sdata"), "chunks 0 - 31".into()));
+            }
             self.push(base);
             self.push(Opd::Int(offset));
             if soffset == NULL {

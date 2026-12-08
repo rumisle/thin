@@ -26,7 +26,8 @@ pub use asm::{assemble, assemble_with_layout, Assembly};
 pub use code_object::{descriptor, interface_descriptor, Block, Footer, Resources, COMMON};
 pub use form::{base, mem_bytes, reads_dst, Field, Form, Pseudo, Slot, WaitText};
 pub use matrix::{
-    ClockRead, Elem, IcacheInvalidate, LibHooks, MatrixForm, Scope, ScopeRule, Summation,
+    ClockRead, Elem, IcacheInvalidate, InstPrefetch, LibHooks, MatrixForm, Scope, ScopeRule,
+    Summation,
 };
 pub use own::OWN_OPS;
 pub use read_s::{read_s, CodeItem, SFile};

@@ -362,9 +362,13 @@ pub fn salu(wv: &mut Wave, ins: &Ins, canon: &str) -> Result<bool, EmuError> {
             // clamp by it, and an op writing an f16 result while it is set
             // is refused (that clamp is not modelled).
             const FP16_OVFL: u32 = 1 << 23;
-            if id != MODE || field & !(0xFF | FP16_OVFL) != 0 {
+            // SCALAR_PREFETCH_EN (MODE[24]): whether prefetches fill caches; no result depends on
+            // it.
+            const SCALAR_PREFETCH_EN: u32 = 1 << 24;
+            if id != MODE || field & !(0xFF | FP16_OVFL | SCALAR_PREFETCH_EN) != 0 {
                 return Err(limit(format!(
-                    "{}: only the MODE register's FP_ROUND, FP_DENORM and FP16_OVFL fields are modelled",
+                    "{}: only the MODE register's FP_ROUND, FP_DENORM, FP16_OVFL and \
+                     SCALAR_PREFETCH_EN fields are modelled",
                     ins.text
                 )));
             }

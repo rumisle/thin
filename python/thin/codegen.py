@@ -238,7 +238,72 @@ def compile_kernel(kernel, symbol, *, wgsize, args=None, lds=0, build=None, grid
         list(max_grid or ()),
     )
     text, record, summary = _native.pipeline_compile(kernel._n, call, _options(kernel.options))
+    if kernel.options.inst_prefetch:
+        text = prefetched(text, symbol, kernel.options.inst_prefetch)
     return Artifact(text, Manifest.of(record), summary)
+
+
+def prefetched(text: str, symbol: str, every: int) -> str:
+    """a.s with instruction prefetches: the code read ahead of the waves.
+
+    A wave fetches instructions into its instruction cache as it reaches them; straight-line code
+    run once (a megakernel's stages) misses at every line, waiting hundreds of clocks each 256
+    bytes or so. On a target with instruction prefetch (Target.inst_prefetch: RDNA 4's
+    S_PREFETCH_INST_PC_REL, a no-op until MODE.SCALAR_PREFETCH_EN is set) this places the enable
+    first, then a prefetch at the first instruction past each ``every`` bytes of code, reading the
+    lines from ``every`` bytes past it (at most the target's lines at once, none of them within 256
+    bytes of the code's end). Prefetches use no counter and write nothing: the waits and hazards
+    placed before stay right, at larger distances. A text with an ``s_clause`` (which a prefetch
+    could split; thin's pipeline writes none) is refused.
+    """
+    from thin.target import target
+
+    t = target()
+    if t.inst_prefetch is None:
+        raise ValueError(f"inst_prefetch: {t.name} has no instruction prefetch")
+    enable, prefetch, line, max_lines, size = t.inst_prefetch
+    if every < 256:
+        raise ValueError(f"inst_prefetch={every}: at least 256 bytes between prefetches")
+    spec = _native.emu_load(code_object(text), symbol, None)
+    starts = list(spec.starts())
+    lines = text.splitlines()
+    ins, meta = [], False
+    for k, ln in enumerate(lines):
+        s = ln.strip()
+        if s in (".amdgpu_metadata", ".end_amdgpu_metadata"):
+            meta = s == ".amdgpu_metadata"
+        elif not meta and _instruction(ln):
+            ins.append(k)
+    if len(ins) != len(starts):
+        raise AssertionError(
+            f"prefetched: {len(ins)} instruction lines, {len(starts)} decoded instructions"
+        )
+    if any(lines[k].split()[0] == "s_clause" for k in ins):
+        raise ValueError(f"inst_prefetch: {symbol} has an s_clause (a prefetch could split it)")
+    end = starts[-1] + 8
+    added = {ins[0]: "\t" + enable}
+    due = starts[0] + every
+    for j, k in enumerate(ins):
+        if starts[j] >= due:
+            at = starts[j] + size + every  # (PC-relative: from the prefetch's next instruction)
+            n = (end - 256 - at) // line  # (whole lines: the start rounds down to one)
+            if n >= 1:
+                added[k] = f"\t{prefetch} {every}, 0, {min(max_lines, n) - 1}"
+            due = starts[j] + every
+    out = []
+    for k, ln in enumerate(lines):
+        if k in added:
+            out.append(added[k])
+        out.append(ln)
+    return "\n".join(out) + "\n"
+
+
+def _instruction(line: str) -> bool:
+    """Whether a line of a.s, outside its metadata, is an instruction (tab-indented)."""
+    s = line.strip()
+    return (
+        line[:1] == "\t" and bool(s) and not s.startswith((".", ";", "//")) and not s.endswith(":")
+    )
 
 
 def emit_kernel(out, symbol, kernel, **kwargs):
