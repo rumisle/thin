@@ -68,13 +68,24 @@ pub fn encode(file: &SFile) -> AsmResult<Vec<u8>> {
     assemble(&file.code, t.hooks()).map_err(asm)
 }
 
-/// The kernel descriptor.
+/// The kernel descriptor (its launch prefetch from the code's bytes).
 pub fn descriptor(file: &SFile) -> AsmResult<[u8; 64]> {
+    let code = encode(file)?;
+    descriptor_of(file, code.len())
+}
+
+/// The kernel descriptor of a `.s` whose code is `code` bytes: the block's words, and the target's
+/// launch prefetch of that code in COMPUTE_PGM_RSRC3.
+fn descriptor_of(file: &SFile, code: usize) -> AsmResult<[u8; 64]> {
     if !file.once.contains_key(".amdhsa_kernel") {
         return Err("no .amdhsa_kernel".into());
     }
     let t = target(file)?;
-    thin_target::descriptor(file, t).map_err(asm)
+    let mut d = thin_target::descriptor(file, t).map_err(asm)?;
+    let rsrc3 = u32::from_le_bytes(d[44..48].try_into().expect("4 bytes"));
+    let rsrc3 = rsrc3 | t.hooks().launch_prefetch(code);
+    d[44..48].copy_from_slice(&rsrc3.to_le_bytes());
+    Ok(d)
 }
 
 /// The metadata document.
@@ -91,7 +102,7 @@ pub fn code_object(text: &str) -> AsmResult<Vec<u8>> {
     let sym = symbol(&file)?;
     let t = target(&file)?;
     let code = encode(&file)?;
-    let desc = descriptor(&file)?;
+    let desc = descriptor_of(&file, code.len())?;
     let meta = metadata(&file)?;
     thin_formats::write(
         &sym,

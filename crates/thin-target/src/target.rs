@@ -173,6 +173,11 @@ pub trait Hooks: Syntax + Send + Sync {
     fn icache_invalidate(&self) -> Option<crate::IcacheInvalidate> {
         None
     }
+    /// COMPUTE_PGM_RSRC3's launch prefetch for `code` bytes of code: the bits that make a wave read
+    /// the code's first lines at its launch (all of them, up to the field's most); none by default.
+    fn launch_prefetch(&self, _code: usize) -> u32 {
+        0
+    }
     /// Instruction prefetch (thin.codegen.prefetched), or none.
     fn inst_prefetch(&self) -> Option<crate::InstPrefetch> {
         None

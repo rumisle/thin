@@ -601,6 +601,13 @@ impl Hooks for Gfx1201 {
         })
     }
 
+    /// INST_PREF_SIZE (COMPUTE_PGM_RSRC3 bits 4 - 11): the code's 128-byte lines, at most 255, as
+    /// LLVM sets it for gfx11+ (a line past the code's last byte stays in its page: a 128-byte
+    /// line does not cross one).
+    fn launch_prefetch(&self, code: usize) -> u32 {
+        (code.div_ceil(128).min(255) as u32) << 4
+    }
+
     /// S_PREFETCH_INST_PC_REL (1 - 32 lines of 128 bytes from the next instruction + offset), a
     /// no-op unless MODE.SCALAR_PREFETCH_EN (MODE[24]) is set (RDNA 4 ISA 8.5).
     fn inst_prefetch(&self) -> Option<thin_target::InstPrefetch> {

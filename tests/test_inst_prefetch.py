@@ -17,7 +17,7 @@ from thin.dsl import Args, O, ptr
 STEPS = 400
 
 
-def build_chain(BLOCK: int = 64) -> KernelDef:  # noqa: N803 - a build parameter
+def build_chain(BLOCK: int = 64, STEPS: int = STEPS) -> KernelDef:  # noqa: N803 - build parameters
     """z = x + STEPS * y, one add at a time: straight-line code of STEPS instructions."""
 
     def body(b, k):
@@ -107,3 +107,32 @@ def test_a_target_without_prefetch_refuses_it():
         pytest.raises(ValueError, match="no instruction prefetch"),
     ):
         thin.compile(build_chain, BLOCK=64)
+
+
+def _rsrc3(co):
+    from thin import formats
+
+    obj = formats.read(co)
+    return int.from_bytes(bytes(obj.descriptor)[44:48], "little"), len(obj.text)
+
+
+def test_the_launch_prefetch_covers_the_code():
+    """INST_PREF_SIZE (COMPUTE_PGM_RSRC3 bits 4 - 11): the code's 128-byte lines, as LLVM sets it
+    for gfx11+; the code object's resource words are codegen.descriptor's."""
+    import thin
+    from thin import codegen
+
+    k = thin.compile(build_chain)
+    rsrc3, code = _rsrc3(k.co)
+    assert rsrc3 == -(-code // 128) << 4 and 0 < rsrc3 >> 4 < 255
+    words = bytes(thin.formats.read(k.co).descriptor)[44:64]  # (rsrc3, rsrc1, rsrc2, properties)
+    assert bytes(codegen.descriptor(k.asm))[44:64] == words
+
+
+def test_the_launch_prefetch_stops_at_its_field():
+    """Past 255 lines (32 KB of code) the field's most."""
+    import thin
+
+    k = thin.compile(build_chain, STEPS=9000)
+    rsrc3, code = _rsrc3(k.co)
+    assert code > 255 * 128 and rsrc3 == 255 << 4
