@@ -59,6 +59,8 @@ from examples.gfx1201.gemm.launch import WGP_LDS, host_of
 from thin import KernelDef
 from thin.dsl import Args, O, first_lane, mul_wide, ptr, u32
 from thin.dsl import min as vmin
+from thin.dsl._maker import Counter
+from thin.lib import _hooks
 
 PLAIN = ("f16",)  # W already 16-bit (f16 or bf16, as `half`): no decode
 WGS = 128  # the most workgroups along x: 4 a WGP
@@ -293,7 +295,8 @@ class Body:
     # run()       the first unit's A, the walk over the row groups, each one's store()
     #
     # Hooks (a subclass's): map_unit(u) - the row group of W that unit u reads (a virtual matrix:
-    # an MoE's chosen experts); store(n0) - row group n0's output (fragments() gives its parts).
+    # an MoE's chosen experts); store(n0) - row group n0's output (fragments() gives its parts);
+    # claims() - a counter to claim units from (a claimed walk), or None (the static walk).
 
     def setup(self, grid=None):
         """Registers, offsets, the LDS's regions; no loads.
@@ -307,6 +310,7 @@ class Body:
             self.stride[...] = vmin(self.units, grid)
         self._allocate()
         self._setup_walk()
+        self.claimed = self.claims()
         self.acc = [
             [b.v.f32(n=8, name=f"acc{j}{i}") for i in range(lay.a_blocks)]
             for j in range(lay.w_blocks)
@@ -315,6 +319,8 @@ class Body:
         if self.p.wf.decoded:
             self.w.decoder(lds=lds if self.p.tables else None, sign8=lay.a_blocks == 1)
         self._setup_finish(lds)
+        if self.claimed is not None:
+            self._claim_setup(lds)
 
     def prefetch(self):
         """The first unit's W: its loads wait on nothing a stage before writes.
@@ -334,6 +340,75 @@ class Body:
     def map_unit(self, u):
         """The row group of W unit u reads (a hook: the identity)."""
         return u
+
+    def claims(self):
+        """The claimed walk's counter (a hook: None, the static walk).
+
+        A subclass's (pointer, byte offset) of a u32 that is 0 before any workgroup's setup: a
+        workgroup's first unit is still its id, the rest are claimed - stride + the count's old
+        value, wave 0 adding 1 two row groups ahead - so faster workgroups take more units (the
+        co-resident workgroups of a WGP do not run at one rate). setup then waits on two claims.
+        """
+        return None
+
+    def _claim_issue(self, into=None):
+        """Wave 0 lane 0: the next claim into self.pending (or into) (not waited for).
+
+        A device-scope atomic waits for the wave's stores first (thin's rule): issued before a row
+        group's store, only the last one's (long done) are in flight.
+        """
+        b, v = self.b, self.b.v
+        base, off = self.claimed
+        b.wait(Counter("store"), comment="the stores before a device-scope atomic")
+        with b.lanes(self.lane == 0):
+            b.emit(
+                O.op(
+                    _hooks.hook("returning_atomic_add"),
+                    self.pending if into is None else into,
+                    v.u32(off, name="clo"),
+                    v.u32(1, name="cl1"),
+                    base,
+                    **_hooks.returning(),
+                    **_hooks.coherent(),
+                    comment="the walk's unit claimed",
+                )
+            )
+
+    def _claim_put(self, j, got=None):
+        """Wave 0: the landed claim (self.pending, or got): a unit, into ring entry j (mod 4)."""
+        b, v = self.b, self.b.v
+        got = self.pending if got is None else got
+        b.wait(got, comment="the claim's return")
+        with b.lanes(self.lane == 0):
+            at = v.u32(j & 3, name="clr")
+            b.emit(O.ds_write(self.ring.at(at), v.u32(got + self.stride, name="clu")))
+
+    def _claim_get(self, j):
+        """Ring entry j's unit (mod 4), an SGPR (every lane read one LDS word)."""
+        b, v, s = self.b, self.b.v, self.b.s
+        x = v.u32(name="clx")
+        b.emit(O.ds_read(x, self.ring.at(v.u32(j & 3, name="clg"))))
+        b.wait(x)
+        u = s.u32(first_lane(x), name="clu")
+        b.uniform(u, why="every lane read one LDS word after its write's barrier")
+        return s.u32(vmin(u, self.units), name="clun")  # (past the units: the walk's end)
+
+    def _claim_setup(self, lds):
+        """The ring of claimed units (row group g's in entry g mod 4), its first two claims in."""
+        b, s = self.b, self.b.s
+        self.ring = lds.region("claims", (4,), "b32")
+        self.fetch_group = s.u32(0, name="fg")  # (the wave's fetch's row group: its count)
+        self.group = s.u32(0, name="cg")  # (the computed row group's count)
+        self.pending = b.v.u32(0, name="claim")
+        first = b.v.u32(0, name="claim1")
+        with b.waves([0]):  # (both in flight at once, then row group 3's)
+            self._claim_issue(into=first)
+            self._claim_issue()
+            self._claim_put(s.u32(1, name="clj1"), got=first)
+            self._claim_put(s.u32(2, name="clj2"))
+            self._claim_issue()  # (row group 3's: put at row group 0's end)
+        b.wait(self.ring)
+        b.barrier("the walk's first claims in the LDS")
 
     def a_row0(self, u):
         """A's first row for unit u (a hook: None, A's rows the same for every unit).
@@ -365,9 +440,18 @@ class Body:
                     self._multiply(*unit)
                 self._fetch()
             self._write_partials()
+            if self.claimed is not None:  # (row group g + 3's claim in; g + 4's issued)
+                with b.waves([0]):
+                    self._claim_put(s.u32(self.group + 3, name="clp"))
+                    self._claim_issue()
+                b.wait(self.ring)
             self.store(s.u32(self.compute_unit * lay.rows, name="n0"))
             b.barrier("the partial sums read")
-            self.compute_unit[...] = self.compute_unit + self.stride
+            if self.claimed is not None:
+                self.group[...] = self.group + 1
+                self.compute_unit[...] = self._claim_get(self.group)
+            else:
+                self.compute_unit[...] = self.compute_unit + self.stride
 
     # ---- setup: indices and a lane's addresses -----------------------------------------------
 
@@ -575,16 +659,23 @@ class Body:
         with b.when(next_group):
             if self.counted:
                 self.units_left[...] = lay.units_per_wave
-                gf[...] = vmin(gf + self.stride, self.units - 1)
+                gf[...] = self._next_group(gf)
                 kn[...] = self._first_k(gf)
             else:  # (a ragged K: the wave's place again, not what is past K)
                 kn[...] = self._first_k(0) if lay.ragged else kn - lay.k
-                gf[...] = vmin(gf + self.stride, self.units - 1)
+                gf[...] = self._next_group(gf)
 
             def assign(name, expression):
                 self.group_base[name][...] = expression
 
             self._group_bases(gf, assign)
+
+    def _next_group(self, gf):
+        """The fetch's next row group (past the last: the last's again, unused)."""
+        if self.claimed is None:
+            return vmin(gf + self.stride, self.units - 1)
+        self.fetch_group[...] = self.fetch_group + 1
+        return vmin(self._claim_get(self.fetch_group), self.units - 1)
 
     # ---- compute -------------------------------------------------------------------------------
 

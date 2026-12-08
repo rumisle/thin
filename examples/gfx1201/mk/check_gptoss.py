@@ -126,7 +126,16 @@ def main(argv=None):
     buf |= {n: np.zeros(g.NE * nb * g.FF, np.float16) for n in ("act", "actdummy")}
     acc = np.full(nb * g.H, 9.0, np.float32)  # (the layer zeroes it before its atomics)
     err = np.zeros(4, np.uint32)
-    args = {"hin": hin, "accin": accin, "acc": acc, "cs": np.stack(css), "kc": kc, "vc": vc}
+    claims = np.full(g.CLAIMS, 7, np.uint32)  # (the layer zeroes them before its claims)
+    args = {
+        "hin": hin,
+        "accin": accin,
+        "acc": acc,
+        "claims": claims,
+        "cs": np.stack(css),
+        "kc": kc,
+        "vc": vc,
+    }
     args |= {"m": 1, "pos": 0, "poss": poss, "err": err, **buf, **tf}
     args |= mk.sizes(10, g.NE * nb) | {f"m_{n}": nb for n in ("q", "k", "v", "o", "gu", "down")}
     for n, p in pw.items():

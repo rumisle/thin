@@ -102,6 +102,7 @@ def main(argv=None):
     caches = [(zeros(row), zeros(row)) for _ in range(g.NLAYER)]
     cs, poss = zeros(nb * 64, "float32"), zeros(nb, "int32")
     err, logits = zeros(4, "int32"), zeros(nb * g.VOCAB, "float32")
+    scratch["claims"] = zeros(g.CLAIMS, "int32")
     gf = dev(ck.f32("output_norm.weight"))
     ms = {f"m_{n}": nb for n in ("q", "k", "v", "o", "gu", "down", "lm")} if nb > 1 else {}
 

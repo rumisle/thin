@@ -659,7 +659,7 @@ class ExpertGU(mk.Gemv):
     split = _GUSplit
 
     def __init__(self, bp, routing, batch=1):
-        super().__init__("gu", bp, "hn", "actdummy", NE * 2 * FF, m=batch)
+        super().__init__("gu", bp, "hn", "actdummy", NE * 2 * FF, m=batch, claim=0)
         self.routing, self.batch = routing, batch
         self.per = 2 * FF // self.parts.lay.rows
         self.reads = {"hn": Whole(), "logits": Whole()}
@@ -697,6 +697,13 @@ class ExpertDown(mk.Gemv):
         return super().fields() | {"dnb": ptr}
 
 
+CLAIMS = 1
+"""The claimed walks' counters, zeroed by norm1: gu's. The co-resident workgroups of a WGP run at
+different rates (the oldest's waves first): at batch 8, gu's last workgroup ended 41 us after its
+first with the static split, 4 - 7 us claimed; the step 12689 -> 12557 us (most of the spread was
+the WGP's own time, its younger workgroups running alone at the end). down's units are fewer (3 a
+workgroup at batch 1): claimed two row groups ahead, its tail grew (batch 1: 4606 -> 4738 us)."""
+
 BUFFERS = (
     "hin",
     "accin",
@@ -711,6 +718,7 @@ BUFFERS = (
     "act",
     "actdummy",
     "acc",
+    "claims",
     "g1",
     "g2",
     "cs",
@@ -732,7 +740,16 @@ def stages(bps, window, batch=1):
     nb = batch
     routing = Routing(nb)
     return [
-        Norm("norm1", "hin", "g1", "xn", add="accin", xout="x", zero=[("acc", nb * H)], batch=nb),
+        Norm(
+            "norm1",
+            "hin",
+            "g1",
+            "xn",
+            add="accin",
+            xout="x",
+            zero=[("acc", nb * H), ("claims", CLAIMS)],
+            batch=nb,
+        ),
         mk.Gemv("q", bps["q"], "xn", "q", HEADS * HD, m=nb),
         mk.Gemv("k", bps["k"], "xn", "k", KV * HD, first=32, m=nb),
         mk.Gemv("v", bps["v"], "xn", "v", KV * HD, first=64, m=nb),

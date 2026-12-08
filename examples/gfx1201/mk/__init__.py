@@ -205,19 +205,29 @@ class _Split(skinny.Body):
     def main(self):
         self.run()
 
+    def claims(self):
+        """The stage's counter in `claims`, or None."""
+        if self.stage.claim is None:
+            return None
+        (base,) = self.kern.load("claims")
+        return base, 4 * self.stage.claim
+
 
 class Gemv(Stage):
     """d = a W^T (+ r) by the skinny body of build parameters bp.
 
     N rows in units of the layout's row groups, on workgroups first .. first + units (all WGS if
     units >= WGS); a workgroup past its units still fetches the nearest's first W (so the prologue
-    needs no branch) and waits it out. m > 1: A's rows (an argument m_<name>).
+    needs no branch) and waits it out. m > 1: A's rows (an argument m_<name>). claim: the index of
+    its counter in the buffer `claims` (zeroed before it runs): a claimed walk (skinny.Body.claims),
+    each workgroup's units past its first claimed as it goes.
     """
 
     split = None  # (a _Split subclass: a custom walk or store)
 
-    def __init__(self, name, bp, a, d, n, r=None, first=0, m=1):
+    def __init__(self, name, bp, a, d, n, r=None, first=0, m=1, claim=None):
         self.name, self.bp, self.a, self.d, self.r, self.first, self.m = name, bp, a, d, r, first, m
+        self.claim = claim
         self.parts = skinny.body_parts(**dict(bp))
         lay = self.parts.lay
         assert lay.wgs >= min(WGS, n // lay.rows), (name, lay.wgs)
@@ -235,12 +245,16 @@ class Gemv(Stage):
         out[f"n_{self.name}"] = u32.within(rows, 1 << 22).multiple_of(rows)
         if self.m > 1:
             out[f"m_{self.name}"] = u32.within(self.m, self.m)
+        if self.claim is not None:
+            out["claims"] = ptr
         return out
 
     def declare(self, lds):
-        """The waves' partial sums."""
+        """The waves' partial sums (and a claimed walk's ring of units)."""
         lay = self.parts.lay
         lds.region("part", (lay.waves, lay.w_blocks * lay.a_blocks * 2, 32), "b128")
+        if self.claim is not None:
+            lds.region("claims", (4,), "b32")
 
     def begin(self, b, kern):
         """The body, on an entry that renames its arguments and clamps the workgroup index."""

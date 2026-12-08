@@ -167,11 +167,12 @@ def _gemv_bp(n, k):
     return tuple(sorted((bp | {"sl": 8}).items()))
 
 
-def _gen_gemv(bp=(), n=0, laps=False):
+def _gen_gemv(bp=(), n=0, laps=False, claim=None, k=512):
     from thin.dsl import ptr
 
-    st = [_Copy(512), mk.Gemv("g", bp, "a", "d", n)]
-    return mk.build(st, "mk_gemv", {x: ptr for x in ("src", "a", "d")}, laps=laps)
+    st = [_Copy(k), mk.Gemv("g", bp, "a", "d", n, claim=claim)]
+    bufs = {x: ptr for x in ("src", "a", "d")}
+    return mk.build(st, "mk_gemv" + ("_claimed" if claim is not None else ""), bufs, laps=laps)
 
 
 @pytest.mark.parametrize("laps", [False, True])
@@ -204,6 +205,29 @@ def test_gemv_stage(laps):
         rows, med, mx, _ = mk.lap_report(decl, bound.owned["laps"], st)
         assert [r[0] for r in rows] == ["copy", "g"]
         assert all(x >= 0 for r in rows for x in r[1:]) and 0 < med <= mx
+
+
+def test_claimed_gemv_stage():
+    """A claimed walk (skinny.Body.claims): 2 row groups a workgroup on average, the first its own,
+    the rest claimed from a zeroed counter - every row group computed once (d = a W^T), the count
+    at the claims made."""
+    import thin
+    from examples.gfx1201.gemm.formats import layout
+
+    n, k = 2 * 128 * 16, 256
+    rng = np.random.default_rng(4)
+    a = layout.codes(rng.standard_normal(k), "f16")
+    w = layout.codes(rng.standard_normal((n, k)) * 0.1, "f16")
+    bp = _gemv_bp(n, k)
+    kern = mk.check(thin.compile(_gen_gemv, bp=bp, n=n, claim=0, k=k))
+    d, err, claims = np.zeros(n, np.uint16), np.zeros(4, np.uint32), np.zeros(1, np.uint32)
+    args = {"src": a, "a": np.zeros(k, np.uint16), "d": d, "err": err, "m": 1, "pos": 0}
+    args |= {"B_g": layout.stripe(w, n), "n_g": n, "claims": claims, **mk.sizes(2)}
+    kern.bind(grid=mk.WGS, args=args).emulate()
+    want = layout.values(a, "f16") @ layout.values(w, "f16").T
+    got = layout.values(d, "f16")
+    assert np.abs(got - want).max() < 1e-2 * np.abs(want).max() and err[0] == 0
+    assert claims[0] == 3 * mk.WGS + n // 16  # (3 a workgroup at setup, 1 a row group's end)
 
 
 def _gguf_bytes(fields, tensors, align=32):
