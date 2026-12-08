@@ -17,7 +17,6 @@ from thin.profile import tables_gfx12 as tables
 from thin.profile.pm4 import (
     EVENT_INDEX_PARTIAL_FLUSH,
     WAIT_EQUAL,
-    WAIT_NOT_EQUAL,
     Stream,
     acquire_all_gcr,
 )
@@ -222,7 +221,10 @@ def sqtt_stop(c: Stream, topo: Topology, info: int) -> None:
     c.event("THREAD_TRACE_FINISH")
     for se in range(topo.se):
         _grbm(c, se=se, sa=0)
-        c.wait("SQ_THREAD_TRACE_STATUS", "finish_done", WAIT_NOT_EQUAL)
+        # (Mesa waits for finish_done != 0; on a gfx1201 it stays 0 - STATUS reads 0x82000000
+        # here, busy and no finish pending - and that wait never returned: wait for no finish
+        # pending instead, then for the engine to go idle once disabled)
+        c.wait("SQ_THREAD_TRACE_STATUS", "finish_pending", WAIT_EQUAL)
         _sqtt_ctrl(c, False)
         c.wait("SQ_THREAD_TRACE_STATUS", "busy", WAIT_EQUAL)
         for i, reg in enumerate(
