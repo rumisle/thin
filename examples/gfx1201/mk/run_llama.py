@@ -26,8 +26,6 @@ def main(argv=None):
     """Loads, generates, prints the text and the step's time."""
     import torch
 
-    import thin
-
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("gguf")
     ap.add_argument("--tokens", type=int, default=24)
@@ -41,10 +39,10 @@ def main(argv=None):
     for li in range(llama.NLAYER):
         pw, bps = ck.layer(li)
         if bps not in kernels:
-            kernels[bps] = mk.check(thin.compile(llama.gen_layer, bps=bps, laps=a.laps))
+            kernels[bps] = mk.compile(llama.gen_layer, bps=bps, laps=a.laps)
         layers.append(({n: weight.to(p, dev) for n, p in pw.items()}, bps))
     hp, hbp = ck.head()
-    tail, head = mk.check(thin.compile(llama.gen_tail, bp=hbp)), weight.to(hp, dev)
+    tail, head = mk.compile(llama.gen_tail, bp=hbp), weight.to(hp, dev)
     vgprs = [k.manifest.vgpr for k in kernels.values()]
     print(f"setup {time.time() - t0:.0f} s: {len(kernels)} layer kernels, VGPRs {vgprs}")
 

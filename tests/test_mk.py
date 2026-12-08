@@ -284,7 +284,6 @@ def test_gptoss_layer_kernel(window, batch):
     real shapes and holds the grid (its VGPRs and LDS let 128 workgroups be resident)."""
     import dataclasses
 
-    import thin
     from examples.gfx1201.gemm import plan
     from examples.gfx1201.mk import gptoss as g
 
@@ -295,8 +294,9 @@ def test_gptoss_layer_kernel(window, batch):
         rows, m = g.VIRT[n]
         bp = g.planned(dataclasses.replace(w, n=rows), m, plan.Options(g.ROLE[n]))
         bps.append((n, tuple(sorted(bp.items()))))
-    kern = mk.check(thin.compile(g.gen_layer, bps=tuple(bps), window=window, batch=batch))
+    kern = mk.compile(g.gen_layer, bps=tuple(bps), window=window, batch=batch)
     assert kern.manifest.vgpr <= mk.vgpr_budget()
+    assert kern.asm.count("s_prefetch_inst_pc_rel") > 10
     assert [k for k, _ in mk.plan(g.stages(tuple(bps), window, batch))] == [
         "local", "none", "none", "group", "full", "full", "local", "none", "full"
     ]  # fmt: skip
@@ -306,7 +306,6 @@ def test_llama_layer_kernel():
     """Llama's layer kernel builds from Q4_K_M's formats (Q4_K, Q6_K) and holds the grid."""
     import dataclasses
 
-    import thin
     from examples.gfx1201.gemm import convert, plan
     from examples.gfx1201.gemm.formats.records import TYPES
     from examples.gfx1201.mk import llama
@@ -322,5 +321,5 @@ def test_llama_layer_kernel():
         epi = plan.Options(llama.EPI[llama.ROLE[n]])
         bp = dict(plan.plan(w, 1, "f16", epi).build_params()) | ({"lb": 1} if n == "gu" else {})
         bps.append((n, tuple(sorted(bp.items()))))
-    kern = mk.check(thin.compile(llama.gen_layer, bps=tuple(bps)))
+    kern = mk.compile(llama.gen_layer, bps=tuple(bps))
     assert kern.manifest.vgpr <= mk.vgpr_budget()

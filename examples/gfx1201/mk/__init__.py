@@ -31,7 +31,8 @@ Gemv is the GEMM family's skinny body (gemm.skinny.Body) as a stage; a subclass 
 (Gemv.split) takes Body's hooks: map_unit (a virtual matrix's row groups) and store.
 
 Laps (build(laps=True)): each workgroup's wave 0 clocks every stage's work and its boundary's wait
-(thin.lib.laps); lap_report gives them per stage. The models: mk.llama (Llama 3.2 1B) and
+(thin.lib.laps); lap_report gives them per stage. compile() builds with instruction prefetches and
+checks. The models: mk.llama (Llama 3.2 1B) and
 mk.gptoss (gpt-oss-20b), from their GGUF files (mk.gguf).
 """
 
@@ -486,6 +487,20 @@ def lap_report(decl, data, stages, wgs=WGS):
         rows.append((st.name, *(float(f(x)) for x in (c, w) for f in (np.median, np.max))))
     span = us(at[f"c{len(stages) - 1}"], at["start"])
     return rows, float(np.median(span)), float(span.max()), mhz
+
+
+PREFETCH = 2048
+"""Bytes of code between instruction prefetches (thin.codegen.prefetched): the stages run their
+straight-line code once a launch, and without them each 256 bytes or so waits on a fetch (gpt-oss
+at batch 8: Norm 16.7 -> 6.9 us, the step 6567 -> 5426 us)."""
+
+
+def compile(gen, **params):
+    """thin.compile under codegen.using(inst_prefetch=PREFETCH), then check."""
+    import thin
+
+    with thin.codegen.using(inst_prefetch=PREFETCH):
+        return check(thin.compile(gen, **params))
 
 
 def check(kern):

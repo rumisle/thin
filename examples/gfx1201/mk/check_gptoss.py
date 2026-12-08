@@ -96,8 +96,6 @@ def reference(ck, tf, li, hin, accin, kc, vc, pos):
 
 def main(argv=None):
     """Runs the layer and prints each stage's error (every token's, the worst)."""
-    import thin
-
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("gguf")
     ap.add_argument("--pos", type=int, default=3)
@@ -136,7 +134,7 @@ def main(argv=None):
     rows = {"q": 4096, "k": 512, "v": 512, "o": g.H, "gu": g.NE * 2 * g.FF, "down": g.NE * g.H}
     args |= {f"n_{n}": r for n, r in rows.items()}
     t0 = time.time()
-    kern = mk.check(thin.compile(g.gen_layer, bps=bps, window=window, batch=nb))
+    kern = mk.compile(g.gen_layer, bps=bps, window=window, batch=nb)
     names = set(kern.definition.args.names())
     args = {k: v for k, v in args.items() if k in names}
     if a.emulate:  # (the checks: races, bounds, waits, hazards; minutes)

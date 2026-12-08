@@ -60,8 +60,6 @@ def main(argv=None):
     """Loads, generates, prints the text and the step's time."""
     import torch
 
-    import thin
-
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("gguf")
     ap.add_argument("--tokens", type=int, default=24)
@@ -83,12 +81,11 @@ def main(argv=None):
         pw, t, bps = load_layer(ck, li, a.cache)
         key = (bps, g.SWA if li % 2 == 0 else 0)
         if key not in kernels:
-            kern = thin.compile(g.gen_layer, bps=bps, window=key[1], laps=a.laps, batch=nb)
-            kernels[key] = mk.check(kern)
+            kernels[key] = mk.compile(g.gen_layer, bps=bps, window=key[1], laps=a.laps, batch=nb)
         dpw = {n: weight.to(p, dev) for n, p in pw.items()}
         layers.append((dpw, {k: dev(v) for k, v in t.items()}, key))
     hp, hbp = ck.head()
-    tail, head = mk.check(thin.compile(g.gen_tail, bp=hbp, batch=nb)), weight.to(hp, dev)
+    tail, head = mk.compile(g.gen_tail, bp=hbp, batch=nb), weight.to(hp, dev)
     vgprs = [k.manifest.vgpr for k in kernels.values()]
     gb = torch.cuda.memory_allocated() / 1e9
     print(

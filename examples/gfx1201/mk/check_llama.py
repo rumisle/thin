@@ -72,8 +72,6 @@ def reference(ck, x, kc, vc, pos):
 
 def main(argv=None):
     """Runs layer 0 and prints each stage's error."""
-    import thin
-
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("gguf")
     ap.add_argument("--pos", type=int, default=3)
@@ -96,7 +94,7 @@ def main(argv=None):
     for n, p in pw.items():
         args |= {f"{pl}_{n}": v for pl, v in p.planes.items()} | {f"n_{n}": p.n}
     t0 = time.time()
-    kern = mk.check(thin.compile(llama.gen_layer, bps=bps))
+    kern = mk.compile(llama.gen_layer, bps=bps)
     if a.emulate:  # (the checks: races, bounds, waits, hazards; a minute)
         kern.bind(grid=mk.WGS, args=args).emulate()
     else:
