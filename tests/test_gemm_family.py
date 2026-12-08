@@ -2382,19 +2382,32 @@ def _gen_phased(**p):
     return dataclasses.replace(d, symbol=d.symbol + "_phased", body=body)
 
 
-def test_skinny_body_phased():
+@pytest.mark.parametrize("dtype", ["f16", "q8_0"])
+def test_skinny_body_phased(dtype):
     """The body in phases with both hooks (a monokernel's stage, examples' mk): D's row group g is
-    W's group G - 1 - g, doubled, on a 64-workgroup walk (2 row groups each)."""
+    W's group G - 1 - g, doubled, on a 64-workgroup walk (2 row groups each). q8_0: W's scale
+    records fetched, 3 blocks a unit (the phased walk loads A after them)."""
     import thin
+    from examples.gfx1201.gemm import convert, plan
 
-    n, k, m = 128 * 16, 512, 1
+    n, k, m = 128 * 16, 768, 1
     rng = np.random.default_rng(13)
     a = layout.codes(rng.standard_normal((m, k)), "f16")
-    w = layout.codes(rng.standard_normal((n, k)) * 0.1, "f16")
-    kern = thin.compile(_gen_phased, **_skp("f16", n, k, m))
+    if dtype == "f16":
+        w = layout.codes(rng.standard_normal((n, k)) * 0.1, "f16")
+        ins, wv, prm = {"B": layout.stripe(w, n)}, layout.values(w, "f16"), _skp(dtype, n, k, m)
+    else:
+        raw = rng.integers(0, 256, (n, k // 32 * 34)).astype(np.uint8)
+        raw.reshape(n, -1, 34)[..., 1] = 0x20  # (d: small f16s)
+        pw = convert.to_records("q8_0", raw)
+        ins, wv = pw.planes, convert.decode_q8_0(raw)
+        prm = dict(plan.skinny_plan(pw, m, "f16", plan.Options()).build_params()) | {"lb": 3}
+        prm = {x: v for x, v in prm.items() if x not in ("epilogue", "out", "oquant")}
+    kern = thin.compile(_gen_phased, **prm)
     d = np.zeros(m * n, np.float32)
-    args = {"A": a, "B": layout.stripe(w, n), "D": d, "m": m, "n": n}
+    args = {"A": a.reshape(-1), "D": d, "m": m, "n": n, **ins}
     kern.bind(grid=(64, 1), args=args).emulate()  # (64 workgroups: the walk's step is grid's)
-    want = layout.values(a, "f16") @ layout.values(w, "f16").T
+    want = layout.values(a, "f16").reshape(m, k) @ wv.T
     groups = want.reshape(m, -1, 16)[:, ::-1].reshape(m, n)
-    assert _err(d.reshape(m, n), 2 * groups) < 1e-5  # (f32 sums of exact f16 products)
+    tol = 1e-5 if dtype == "f16" else 1e-2  # (f32 sums of f16 products; w4: W rounded to f16)
+    assert _err(d.reshape(m, n), 2 * groups) < tol

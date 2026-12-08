@@ -317,7 +317,12 @@ class Body:
         self._setup_finish(lds)
 
     def prefetch(self):
-        """The first unit's W: its loads wait on nothing a stage before writes."""
+        """The first unit's W: its loads wait on nothing a stage before writes.
+
+        The walk's fetches then load A after W's scales too (a loop's entry has its loads in
+        flight in the steady state's order).
+        """
+        self.a_last = True
         self._fetch_parts(w=True, a=False)
 
     def run(self):
@@ -523,13 +528,17 @@ class Body:
                     regs = self.unit_regs[u][3][j]
                     o = 8 * wf.hib * u * 16
                     b.emit(O.global_load(regs, adr, self.group_base["hb"], offset=o))
-        for u in range(lay.unit_blocks):
+        a_last = getattr(self, "a_last", False)  # (prefetch's order: A after W's scales)
+        for u in range(lay.unit_blocks * (1 + a_last)):
+            u, a_now = (u % lay.unit_blocks, u >= lay.unit_blocks) if a_last else (u, True)
             a_regs, _, side_regs, _ = self.unit_regs[u]
-            for i, x in enumerate(a_regs if a else []):
+            for i, x in enumerate(a_regs if a and a_now else []):
                 adr = v.u32(self.a_offset[i] + kn * lay.ab, name="adr")
                 for c in range(lay.a_lane // 16):
                     o = lay.block_k * lay.ab * u + 16 * c
                     b.emit(O.global_load(x[4 * c : 4 * c + 4], adr, self.a_base, offset=o))
+            if a_last and a_now:
+                continue
             if w and wf.decoded and u % self.side_share == 0:  # its group (one pair a row: none)
                 gi = None
                 if wf.grouped:
