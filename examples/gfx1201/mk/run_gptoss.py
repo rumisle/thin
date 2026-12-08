@@ -69,6 +69,9 @@ def main(argv=None):
     ap.add_argument("--batch", type=int, default=1, help="sequences decoded together (1 2 4 8)")
     ap.add_argument("--cache")
     ap.add_argument("--laps", action="store_true")
+    ap.add_argument(
+        "--stats", action="store_true", help="each layer's routed experts, the roofline"
+    )
     a = ap.parse_args(argv)
     prompts = [[int(x) for x in pr.split(",")] for pr in a.prompt.split(";")]
     nb = a.batch
@@ -151,14 +154,21 @@ def main(argv=None):
         return out
 
     toks = [list(pr) for pr in prompts]
+    slots = []  # (a generated step's routed experts, a layer's each)
     steps = max(len(pr) for pr in prompts) + a.tokens - 1
     t1 = time.time()
     for pos in range(steps):  # (sequence i's token at pos: its prompt's, else its last made)
         emb.copy_(dev(np.concatenate([ck.embedding(tk[pos]) for tk in toks])))
         cs.copy_(dev(np.concatenate([ck.rope_table(pos)] * nb)))
         poss.copy_(dev(np.full(nb, pos, np.int32)))
+        us_ = []
         for b in binds(pos):
             b.run()
+            if a.stats and pos >= max(len(pr) for pr in prompts) - 1:
+                torch.cuda.synchronize()
+                us_.append(int(err[2]))
+        if us_:
+            slots.append(us_[: g.NLAYER])
         torch.cuda.synchronize()
         best = logits.view(nb, g.VOCAB).argmax(1).tolist()
         for tk, nxt, pr in zip(toks, best, prompts, strict=True):
@@ -172,6 +182,23 @@ def main(argv=None):
     us = timed(lambda: [b.run() for b in step])
     rate = nb * 1e6 / us
     left = err[:2].tolist()
+    if slots:  # (the bytes a step reads: attention, router, the routed experts, the head)
+
+        def nbytes(p):
+            return sum(v.numel() * v.element_size() for v in p.planes.values())
+
+        attn = sum(nbytes(pw[n]) for pw, _, _ in layers for n in ("q", "k", "v", "o"))
+        expert = sum(nbytes(pw["gu"]) + nbytes(pw["down"]) for pw, _, _ in layers) / g.NLAYER / g.NE
+        fixed = attn + nbytes(head) + g.NLAYER * g.NE * g.H * 4
+        mean_u = float(np.mean(slots))
+        step_b = fixed + mean_u * g.NLAYER * expert
+        roof = step_b / 633e9 * 1e6
+        print(
+            f"routed experts a layer: mean {mean_u:.1f} (min {np.min(slots)}, max {np.max(slots)})"
+        )
+        pct = roof / us * 100
+        print(f"a step reads {step_b / 1e9:.2f} GB: roofline {roof:.0f} us")
+        print(f"  = {nb * 1e6 / roof:.0f} tokens/s; measured {pct:.0f}% of it")
     print(f"decode step (graph, batch {nb}): {us:.0f} us = {rate:.0f} tokens/s; waits left {left}")
     if a.laps:
         for b in step:

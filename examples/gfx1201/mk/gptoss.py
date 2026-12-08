@@ -464,6 +464,7 @@ class Routing:
         v, s = b.v, b.s
         lane, nb = kern.lane, self.batch
         self.lds = lds
+        (err,) = kern.load("err")  # (outside the wave block: the kernel loads it again after)
         with b.waves([0]):
             reads = [
                 (v.u32(lane * nb + tok + mail.base["router"], name="ridx"), 0, lane < NE)
@@ -501,8 +502,9 @@ class Routing:
             with b.lanes(lane == 0):
                 b.emit(O.ds_write(lds.at(0), v.u32(nu, name="rnuv")))
                 with b.when(arrived == 0, name="route_late"):
-                    (err,) = kern.load("err")
                     b.emit(O.global_store(v.u32(4, name="reo2"), v.u32(1, name="rev"), err))
+                with b.when(kern.wgid == 0, name="route_stat"):  # (err[2]: the slots, a statistic)
+                    b.emit(O.global_store(v.u32(8, name="reo3"), v.u32(nu, name="rnus"), err))
         b.wait(lds)
         b.barrier("routing: the slots in LDS")
         got = v.u32(name="rget")
