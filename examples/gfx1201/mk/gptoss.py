@@ -207,25 +207,36 @@ class Attention(mk.Stage):
         self.pv = lds.region("apv", (nw, HD), "b32")
 
     def main(self, b, kern):
-        """Each of the workgroup's tokens, head w % HEADS."""
+        """The workgroup's tokens at once, head w % HEADS: a group of waves a token.
+
+        G groups (the tokens, to a power of 2) of W / 32 / G waves; a group past the batch takes the
+        last token again and stores nothing.
+        """
         s = b.s
-        wg = kern.wgid
+        wg, nw, step = kern.wgid, W // 32, WGS // HEADS
         hh = s.u32(wg & (HEADS - 1), name="ahead")
         t0 = s.u32(wg >> (HEADS.bit_length() - 1), name="atok0")
-        for i in range(-(-self.batch // (WGS // HEADS))):
-            tok = s.u32(t0 + i * (WGS // HEADS), name="atok")
-            with b.when(tok < self.batch, name=f"attn_tok{i}"):
-                self._head(b, kern, hh, tok)
+        g = 1 << (-(-self.batch // step) - 1).bit_length()  # (groups: the tokens, a power of 2)
+        assert g <= nw, (self.batch, g)
+        nwg = nw // g
+        wave = s.u32(kern.wave, name="awave")
+        lw = s.u32(wave & (nwg - 1), name="alw")  # (the wave in its group)
+        tok = s.u32(t0 + (wave >> (nwg.bit_length() - 1)) * step, name="atok")
+        valid = s.u32(select(tok < self.batch, 1, 0), name="avalid")
+        tokc = s.u32(vmin(tok, self.batch - 1), name="atokc")
+        with b.when(t0 < self.batch, name="attn_tok"):  # (group 0's token: the workgroup's)
+            self._head(b, kern, hh, tokc, valid, wave, lw, nwg)
 
-    def _head(self, b, kern, hh, tok):
-        """Head hh of token tok."""
+    def _head(self, b, kern, hh, tok, valid, wave, lw, nwg):
+        """Head hh of token tok, by this wave's group (lw its place, nwg its waves)."""
         v, s = b.v, b.s
         qb, kb, vb, cs, kc, vc, attn, poss, sk = kern.load(
             "q", "k", "v", "cs", self.kc, self.vc, "attn", "poss", "sinks"
         )
         nw, group = W // 32, HEADS // KV
         lane = kern.lane
-        wave = s.u32(kern.wave, name="awave")
+        gfirst = s.u32(wave & (nw - nwg), name="agfirst")  # (the group's first wave)
+        span = 4 * nwg  # (positions a trip)
         pv = v.u32(name="apv")
         b.emit(O.global_load(pv, v.u32(tok * 4, name="apo"), poss))
         b.wait(pv)
@@ -263,14 +274,14 @@ class Attention(mk.Stage):
             else:
                 start = s.u32(0, name="astart")
             npos = s.u32(pos + 1 - start, name="anpos")
-            trips = s.u32((npos + 31) // 32, name="atrips")
+            trips = s.u32((npos + span - 1) >> (span.bit_length() - 1), name="atrips")
             row = KV * HD * 2
             cbase = s.u32(tok * (LMAX * KV * HD * 2), name="acb")
             kw, vw = v.u32(n=4, name="akw"), v.u32(n=4, name="avw")
             j = s.u32(0, name="aj")
 
             def issue():  # trip j's cache rows (this position's replaced from registers)
-                rel = v.u32(j * 32 + wave * 4 + pg, name="arel")
+                rel = v.u32(j * span + lw * 4 + pg, name="arel")
                 with b.lanes(rel < npos):
                     off = v.u32(cbase + (start + rel) * row + kvh * HD * 2 + dc * 16, name="aoff")
                     b.emit(O.global_load(kw, off, kc))
@@ -297,7 +308,8 @@ class Attention(mk.Stage):
 
             qw, kcur = rope(qraw, "aqw"), rope(kraw, "akcur")
             first = (hh & (group - 1)) == 0
-            with b.when(first, name="attn_append"), b.waves([0]), b.lanes(lane < 8):
+            appends = b.when(first & (valid != 0), name="attn_append")
+            with appends, b.when(lw == 0, name="attn_first"), b.lanes(lane < 8):
                 b.wait(vcur)
                 crow = v.u32(cbase + pos * row + slot, name="acrow")
                 b.emit(O.global_store(crow, kcur, kc))
@@ -306,7 +318,7 @@ class Attention(mk.Stage):
             den = v.f32(0.0, name="aden")
             acc = [v.f32(0.0, name=f"aacc{d}") for d in range(8)]
             for _ in b.loop(trips, name="apass"):
-                rel = v.u32(j * 32 + wave * 4 + pg, name="arel2")
+                rel = v.u32(j * span + lw * 4 + pg, name="arel2")
                 with b.lanes(rel < npos):
                     b.wait(kw)
                     now = (start + rel) == pos
@@ -350,26 +362,27 @@ class Attention(mk.Stage):
                     b.emit(O.ds_write(self.pv.at(wave, dc * 8 + k_), vals[1 + k_]))
             b.wait(self.red, self.pv)
             b.barrier("attn: the waves' partials")
-            with b.waves([0]):
+            with b.when(lw == 0, name="attn_reduce"):  # (each group's first wave: its partials)
                 ms, ds_ = (
-                    [v.f32(name="ami") for _ in range(nw)],
-                    [v.f32(name="adi") for _ in range(nw)],
+                    [v.f32(name="ami") for _ in range(nwg)],
+                    [v.f32(name="adi") for _ in range(nwg)],
                 )
-                for i in range(nw):
-                    b.emit(O.ds_read(ms[i], self.red.at(i)))
-                    b.emit(O.ds_read(ds_[i], self.red.at(nw + i)))
+                ws = [v.u32(gfirst + i, name="awi") for i in range(nwg)]
+                for i in range(nwg):
+                    b.emit(O.ds_read(ms[i], self.red.at(ws[i])))
+                    b.emit(O.ds_read(ds_[i], self.red.at(v.u32(ws[i] + nw, name="awd"))))
                 b.wait(*ms, *ds_, sink)
                 sk2 = v.f32(sink * LOG2E, name="aS")
                 wm = v.f32(sk2, name="aMx")  # (the sink in the max and the denominator: no value)
-                for i in range(nw):
+                for i in range(nwg):
                     wm[...] = vmax(wm, ms[i])
                 tot = v.f32(exp2(sk2 - wm), name="atot")
                 y0, y1 = v.f32(0.0, name="ay0"), v.f32(0.0, name="ay1")
-                for i in range(nw):  # lane l: dims 2 l, 2 l + 1
+                for i in range(nwg):  # lane l: dims 2 l, 2 l + 1
                     gw = v.f32(exp2(ms[i] - wm), name="ag")
                     a0, a1 = v.f32(name="aa0"), v.f32(name="aa1")
-                    b.emit(O.ds_read(a0, self.pv.at(i, 2 * lane)))
-                    b.emit(O.ds_read(a1, self.pv.at(i, 2 * lane + 1)))
+                    b.emit(O.ds_read(a0, self.pv.at(ws[i], 2 * lane)))
+                    b.emit(O.ds_read(a1, self.pv.at(ws[i], 2 * lane + 1)))
                     b.wait(a0, a1)
                     tot += ds_[i] * gw
                     y0 += a0 * gw
@@ -379,7 +392,8 @@ class Attention(mk.Stage):
                     b, [v.f32(y0 * inv, name="ao0"), v.f32(y1 * inv, name="ao1")], "f16"
                 )
                 ao = v.u32(((tok * HEADS + hh) * HD + 2 * lane) * 2, name="aoo")
-                b.emit(O.global_store(ao, out, attn))
+                with b.when(valid != 0, name="attn_store"):
+                    b.emit(O.global_store(ao, out, attn))
             b.barrier("attn: the reads done")
 
 
