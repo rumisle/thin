@@ -278,8 +278,8 @@ def _records(fmt, n, k):
     return convert.to_records(fmt, raw)
 
 
-@pytest.mark.parametrize("window", [0, 128])
-def test_gptoss_layer_kernel(window):
+@pytest.mark.parametrize(("window", "batch"), [(0, 1), (128, 1), (0, 8)])
+def test_gptoss_layer_kernel(window, batch):
     """gpt-oss's layer kernel builds from the file's formats (Q8_0 attention, MXFP4 experts) at its
     real shapes and holds the grid (its VGPRs and LDS let 128 workgroups be resident)."""
     import dataclasses
@@ -295,9 +295,9 @@ def test_gptoss_layer_kernel(window):
         rows, m = g.VIRT[n]
         bp = g.planned(dataclasses.replace(w, n=rows), m, plan.Options(g.ROLE[n]))
         bps.append((n, tuple(sorted(bp.items()))))
-    kern = mk.check(thin.compile(g.gen_layer, bps=tuple(bps), window=window))
+    kern = mk.check(thin.compile(g.gen_layer, bps=tuple(bps), window=window, batch=batch))
     assert kern.manifest.vgpr <= mk.vgpr_budget()
-    assert [k for k, _ in mk.plan(g.stages(tuple(bps), window))] == [
+    assert [k for k, _ in mk.plan(g.stages(tuple(bps), window, batch))] == [
         "local", "none", "none", "group", "full", "full", "local", "none", "full"
     ]  # fmt: skip
 

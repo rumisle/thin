@@ -1,9 +1,9 @@
-"""Llama layer 0 on the emulator at position P against numpy (the dequantized weights).
+"""Llama layer 0 against numpy (the dequantized weights), on the GPU or the emulator.
 
     python -m examples.gfx1201.mk.check_llama Llama-3.2-1B-Instruct-Q4_K_M.gguf [--pos P]
 
 The caches hold random rows before P; each stage's output is compared (the max error relative to
-the reference's max). About a minute.
+the reference's max). The emulator takes minutes.
 """
 
 import argparse
@@ -14,6 +14,7 @@ import numpy as np
 from examples.gfx1201 import mk
 from examples.gfx1201.gemm import convert
 from examples.gfx1201.mk import llama
+from examples.gfx1201.mk.rt import run_numpy
 
 
 def f32(a):
@@ -70,12 +71,13 @@ def reference(ck, x, kc, vc, pos):
 
 
 def main(argv=None):
-    """Emulates layer 0 and prints each stage's error."""
+    """Runs layer 0 and prints each stage's error."""
     import thin
 
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("gguf")
     ap.add_argument("--pos", type=int, default=3)
+    ap.add_argument("--emulate", action="store_true", help="on the emulator (its checks)")
     a = ap.parse_args(argv)
     ck = llama.Checkpoint(a.gguf)
     pw, bps = ck.layer(0)
@@ -94,8 +96,13 @@ def main(argv=None):
     for n, p in pw.items():
         args |= {f"{pl}_{n}": v for pl, v in p.planes.items()} | {f"n_{n}": p.n}
     t0 = time.time()
-    thin.compile(llama.gen_layer, bps=bps).bind(grid=mk.WGS, args=args).emulate()
-    print(f"emulated in {time.time() - t0:.0f} s; waits left {err[0]}")
+    kern = mk.check(thin.compile(llama.gen_layer, bps=bps))
+    if a.emulate:  # (the checks: races, bounds, waits, hazards; a minute)
+        kern.bind(grid=mk.WGS, args=args).emulate()
+    else:
+        run_numpy(kern, mk.WGS, args)
+    how = "emulated" if a.emulate else "ran on the GPU"
+    print(f"{how} in {time.time() - t0:.0f} s; waits left {err[0]}")
     print("k cache row", np.abs(f32(kc[a.pos]) - f32(kcr[a.pos])).max())
     print("v cache row", np.abs(f32(vc[a.pos]) - f32(vcr[a.pos])).max())
     for n, r in ref.items():

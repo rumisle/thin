@@ -7,12 +7,30 @@ import statistics
 
 import numpy as np
 
+SIGNED = {np.dtype(np.uint16): np.int16, np.dtype(np.uint32): np.int32}
+
 
 def dev(a):
-    """A numpy array on the GPU (a torch tensor)."""
+    """A numpy array on the GPU (a torch tensor; u16 / u32 as the signed type's bits)."""
     import torch
 
-    return torch.from_numpy(np.ascontiguousarray(a)).cuda()
+    a = np.ascontiguousarray(a)
+    return torch.from_numpy(a.view(SIGNED.get(a.dtype, a.dtype))).cuda()
+
+
+def run_numpy(kern, grid, args):
+    """A kernel run on the GPU with numpy arguments.
+
+    Each array is copied there and back (the outputs in place), the rest passed as given.
+    """
+    import torch
+
+    on = {k: dev(v) if isinstance(v, np.ndarray) else v for k, v in args.items()}
+    kern.bind(grid=grid, args=on).run()
+    torch.cuda.synchronize()
+    for k, v in args.items():
+        if isinstance(v, np.ndarray):
+            v[...] = on[k].cpu().numpy().view(v.dtype).reshape(v.shape)
 
 
 def zeros(n, dtype="float16"):

@@ -4,7 +4,8 @@
         [--cache DIR] [--laps]
 
 One mk megakernel a layer (24) and one for the tail; the prompt is fed one token a step through
-the decode path. --prompt: token ids, comma-separated (default "The capital of France is", no BOS).
+the decode path. --prompt: token ids, comma-separated, prompts ;-separated (default "The capital
+of France is", no BOS); --batch: sequences decoded together (the prompts repeated to fill them).
 --cache: the layers' packed weights kept there (the experts' conversion takes seconds a layer).
 --laps: the step's per-stage times of a few layers (mk.lap_report). Needs torch (ROCm).
 """
@@ -65,10 +66,13 @@ def main(argv=None):
     ap.add_argument("gguf")
     ap.add_argument("--tokens", type=int, default=24)
     ap.add_argument("--prompt", default=",".join(map(str, PROMPT)))
+    ap.add_argument("--batch", type=int, default=1, help="sequences decoded together (1 2 4 8)")
     ap.add_argument("--cache")
     ap.add_argument("--laps", action="store_true")
     a = ap.parse_args(argv)
-    prompt = [int(x) for x in a.prompt.split(",")]
+    prompts = [[int(x) for x in pr.split(",")] for pr in a.prompt.split(";")]
+    nb = a.batch
+    prompts = (prompts * nb)[:nb]  # (fewer prompts than sequences: repeated)
     t0 = time.time()
     ck = g.Checkpoint(a.gguf)
     kernels, layers = {}, []
@@ -76,26 +80,30 @@ def main(argv=None):
         pw, t, bps = load_layer(ck, li, a.cache)
         key = (bps, g.SWA if li % 2 == 0 else 0)
         if key not in kernels:
-            kern = thin.compile(g.gen_layer, bps=bps, window=key[1], laps=a.laps)
+            kern = thin.compile(g.gen_layer, bps=bps, window=key[1], laps=a.laps, batch=nb)
             kernels[key] = mk.check(kern)
         dpw = {n: weight.to(p, dev) for n, p in pw.items()}
         layers.append((dpw, {k: dev(v) for k, v in t.items()}, key))
     hp, hbp = ck.head()
-    tail, head = mk.check(thin.compile(g.gen_tail, bp=hbp)), weight.to(hp, dev)
+    tail, head = mk.check(thin.compile(g.gen_tail, bp=hbp, batch=nb)), weight.to(hp, dev)
     vgprs = [k.manifest.vgpr for k in kernels.values()]
     gb = torch.cuda.memory_allocated() / 1e9
     print(
         f"setup {time.time() - t0:.0f} s: {len(kernels)} layer kernels, VGPRs {vgprs}, {gb:.1f} GB"
     )
 
-    h1s = [zeros(g.H) for _ in range(g.NLAYER)]
-    accs = [zeros(g.H, "float32") for _ in range(g.NLAYER)]
-    emb, zero32 = zeros(g.H), zeros(g.H, "float32")
-    sizes = dict(x=g.H, xn=g.H, q=4096, k=512, v=512, attn=4096, hn=g.H, act=4 * g.H)
-    scratch = {n: zeros(sz) for n, sz in (sizes | {"actdummy": 4 * g.H}).items()}
-    caches = [(zeros(LMAX * g.KV * g.HD), zeros(LMAX * g.KV * g.HD)) for _ in range(g.NLAYER)]
-    cs, err, logits = zeros(64, "float32"), zeros(4, "int32"), zeros(g.VOCAB, "float32")
+    h1s = [zeros(nb * g.H) for _ in range(g.NLAYER)]
+    accs = [zeros(nb * g.H, "float32") for _ in range(g.NLAYER)]
+    emb, zero32 = zeros(nb * g.H), zeros(nb * g.H, "float32")
+    sizes = dict(x=g.H, xn=g.H, q=4096, k=512, v=512, attn=4096, hn=g.H)
+    scratch = {n: zeros(nb * sz) for n, sz in sizes.items()}
+    scratch |= {n: zeros(g.NE * nb * g.FF) for n in ("act", "actdummy")}
+    row = nb * g.LMAX * g.KV * g.HD
+    caches = [(zeros(row), zeros(row)) for _ in range(g.NLAYER)]
+    cs, poss = zeros(nb * 64, "float32"), zeros(nb, "int32")
+    err, logits = zeros(4, "int32"), zeros(nb * g.VOCAB, "float32")
     gf = dev(ck.f32("output_norm.weight"))
+    ms = {f"m_{n}": nb for n in ("q", "k", "v", "o", "gu", "down", "lm")} if nb > 1 else {}
 
     def binds(pos):
         out = []
@@ -108,16 +116,17 @@ def main(argv=None):
                 "cs": cs,
                 "err": err,
                 "m": 1,
-                "m_down": 4,
-                "pos": pos,
+                "pos": 0,
+                "poss": poss,
+                **ms,
                 "kc": caches[li][0],
                 "vc": caches[li][1],
                 **scratch,
                 **t,
-                **mk.sizes(10, g.NE),
+                **mk.sizes(10, g.NE * nb),
             }
             if a.laps:
-                args |= mk.lap_decl(g.stages(*key)).sizes(mk.WGS)
+                args |= mk.lap_decl(g.stages(*key, nb)).sizes(mk.WGS)
             for n, p in pw.items():
                 args |= {f"{pl}_{n}": v for pl, v in p.planes.items()} | {f"n_{n}": ROWS[n]}
             kern = kernels[key]
@@ -131,38 +140,45 @@ def main(argv=None):
             "logits": logits,
             "err": err,
             "m": 1,
-            "pos": pos,
+            "pos": 0,
             "n_lm": g.VOCAB,
+            **ms,
             **{f"{pl}_lm": v for pl, v in head.planes.items()},
             **mk.sizes(2),
         }
-        out.append(tail.bind(grid=mk.WGS, args=targs))
+        names = set(tail.definition.args.names())
+        out.append(tail.bind(grid=mk.WGS, args={k: v for k, v in targs.items() if k in names}))
         return out
 
-    toks = list(prompt)
+    toks = [list(pr) for pr in prompts]
+    steps = max(len(pr) for pr in prompts) + a.tokens - 1
     t1 = time.time()
-    for pos in range(len(prompt) + a.tokens - 1):
-        emb.copy_(dev(ck.embedding(toks[pos])))
-        cs.copy_(dev(ck.rope_table(pos)))
+    for pos in range(steps):  # (sequence i's token at pos: its prompt's, else its last made)
+        emb.copy_(dev(np.concatenate([ck.embedding(tk[pos]) for tk in toks])))
+        cs.copy_(dev(np.concatenate([ck.rope_table(pos)] * nb)))
+        poss.copy_(dev(np.full(nb, pos, np.int32)))
         for b in binds(pos):
             b.run()
         torch.cuda.synchronize()
-        if pos >= len(prompt) - 1:
-            toks.append(int(torch.argmax(logits).item()))
+        best = logits.view(nb, g.VOCAB).argmax(1).tolist()
+        for tk, nxt, pr in zip(toks, best, prompts, strict=True):
+            if pos >= len(pr) - 1 and len(tk) == pos + 1:
+                tk.append(int(nxt))
     print(f"generated in {time.time() - t1:.1f} s, waits left {err[:2].tolist()}")
-    print("text:", ck.detokenize(toks))
-    print("ids:", toks[len(prompt) :])
-    step = binds(len(toks) - 1)
+    for i, (tk, pr) in enumerate(zip(toks, prompts, strict=True)):
+        print(f"text {i}:", repr(ck.detokenize(tk)))
+        print(f"ids {i}:", tk[len(pr) :])
+    step = binds(steps - 1)
     us = timed(lambda: [b.run() for b in step])
-    print(
-        f"decode step (graph): {us:.0f} us = {1e6 / us:.0f} tokens/s; waits left {err[:2].tolist()}"
-    )
+    rate = nb * 1e6 / us
+    left = err[:2].tolist()
+    print(f"decode step (graph, batch {nb}): {us:.0f} us = {rate:.0f} tokens/s; waits left {left}")
     if a.laps:
         for b in step:
             b.run()
         torch.cuda.synchronize()
         for li in (0, 1, g.NLAYER - 1):
-            st = g.stages(*layers[li][2])
+            st = g.stages(*layers[li][2], nb)
             report = mk.lap_report(mk.lap_decl(st), step[li].owned["laps"], st)
             print_laps(f"layer {li}", *report)
 

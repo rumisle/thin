@@ -1,10 +1,14 @@
-"""A gpt-oss layer on the emulator at position P against numpy (llama.cpp's math).
+"""A gpt-oss layer's tokens against numpy (llama.cpp's math), on the GPU or the emulator.
 
     python -m examples.gfx1201.mk.check_gptoss gpt-oss-20b-MXFP4.gguf [--pos P] [--layer L]
+        [--batch B] [--emulate]
+
+The GPU checks the results in seconds; --emulate runs the emulator's checks too (races, bounds,
+waits, hazards: minutes). Token b of the batch: its own embedding, position P + 5 b and caches.
 
 The caches hold random rows before P and the input is a token's embedding plus a small random acc;
 each stage's output is compared (the max error relative to the reference's max), the routed
-experts' act rows and the MoE's sum included. About a minute.
+experts' act rows and the MoE's sum included. The emulator takes minutes.
 """
 
 import argparse
@@ -15,6 +19,7 @@ import numpy as np
 from examples.gfx1201 import mk
 from examples.gfx1201.gemm import convert
 from examples.gfx1201.mk import gptoss as g
+from examples.gfx1201.mk.rt import run_numpy
 
 
 def f32(a):
@@ -90,46 +95,68 @@ def reference(ck, tf, li, hin, accin, kc, vc, pos):
 
 
 def main(argv=None):
-    """Emulates the layer and prints each stage's error."""
+    """Runs the layer and prints each stage's error (every token's, the worst)."""
     import thin
 
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("gguf")
     ap.add_argument("--pos", type=int, default=3)
+    ap.add_argument("--emulate", action="store_true", help="on the emulator (its checks)")
     ap.add_argument("--layer", type=int, default=0)
+    ap.add_argument("--batch", type=int, default=1)
     a = ap.parse_args(argv)
+    nb = a.batch
     ck = g.Checkpoint(a.gguf)
     pw, tf, bps = ck.layer(a.layer)
     rng = np.random.default_rng(0)
-    hin = ck.embedding(1000)
-    accin = (rng.standard_normal(g.H) * 0.01).astype(np.float32)
-    kc = (rng.standard_normal((64, g.KV, g.HD)) * 0.5).astype(np.float16)
-    vc = (rng.standard_normal((64, g.KV, g.HD)) * 0.5).astype(np.float16)
+    hin = np.stack([ck.embedding(1000 + 77 * i) for i in range(nb)])
+    accin = (rng.standard_normal((nb, g.H)) * 0.01).astype(np.float32)
+    kc = (rng.standard_normal((nb, g.LMAX, g.KV, g.HD)) * 0.5).astype(np.float16)
+    vc = (rng.standard_normal((nb, g.LMAX, g.KV, g.HD)) * 0.5).astype(np.float16)
+    poss = np.array([a.pos + 5 * i for i in range(nb)], np.uint32)
     kcr, vcr = kc.copy(), vc.copy()
-    ref, cs, window, top, wts = reference(ck, tf, a.layer, hin, accin, kcr, vcr, a.pos)
-    print("experts", top, "weights", np.round(wts, 3))
-    sizes = dict(x=g.H, xn=g.H, q=4096, k=512, v=512, attn=4096, h1=g.H, hn=g.H, act=4 * g.H)
-    buf = {n: np.zeros(sz, np.float16) for n, sz in (sizes | {"actdummy": 4 * g.H}).items()}
-    acc = np.full(g.H, 9.0, np.float32)  # (the layer zeroes it before its atomics)
+    refs, css = [], []
+    for i in range(nb):
+        ref, cs, window, top, wts = reference(
+            ck, tf, a.layer, hin[i], accin[i], kcr[i], vcr[i], int(poss[i])
+        )
+        print(f"token {i}: pos {poss[i]}, experts {top}, weights {np.round(wts, 3)}")
+        refs.append(ref)
+        css.append(cs)
+    sizes = dict(x=g.H, xn=g.H, q=4096, k=512, v=512, attn=4096, h1=g.H, hn=g.H)
+    buf = {n: np.zeros(nb * sz, np.float16) for n, sz in sizes.items()}
+    buf |= {n: np.zeros(g.NE * nb * g.FF, np.float16) for n in ("act", "actdummy")}
+    acc = np.full(nb * g.H, 9.0, np.float32)  # (the layer zeroes it before its atomics)
     err = np.zeros(4, np.uint32)
-    args = {"hin": hin, "accin": accin, "acc": acc, "cs": cs, "kc": kc, "vc": vc, "m": 1}
-    args |= {"pos": a.pos, "err": err, "m_down": 4, **buf, **tf, **mk.sizes(10, g.NE)}
+    args = {"hin": hin, "accin": accin, "acc": acc, "cs": np.stack(css), "kc": kc, "vc": vc}
+    args |= {"m": 1, "pos": 0, "poss": poss, "err": err, **buf, **tf}
+    args |= mk.sizes(10, g.NE * nb) | {f"m_{n}": nb for n in ("q", "k", "v", "o", "gu", "down")}
     for n, p in pw.items():
         args |= {f"{pl}_{n}": v for pl, v in p.planes.items()}
-    rows = {"q": 4096, "k": 512, "v": 512, "o": g.H, "gu": 4 * 2 * g.FF, "down": 4 * g.H}
+    rows = {"q": 4096, "k": 512, "v": 512, "o": g.H, "gu": g.NE * 2 * g.FF, "down": g.NE * g.H}
     args |= {f"n_{n}": r for n, r in rows.items()}
     t0 = time.time()
-    kern = mk.check(thin.compile(g.gen_layer, bps=bps, window=window))
+    kern = mk.check(thin.compile(g.gen_layer, bps=bps, window=window, batch=nb))
     names = set(kern.definition.args.names())
-    kern.bind(grid=mk.WGS, args={k: v for k, v in args.items() if k in names}).emulate()
-    print(f"emulated in {time.time() - t0:.0f} s; waits left {err[:2]}")
-    got = {n: buf[n] for n in ("x", "xn", "q", "k", "attn", "h1", "hn")}
-    got |= {"act": buf["act"].reshape(4, g.H), "moe": acc}
-    got["kc"], ref["kc"] = kc[a.pos].reshape(-1), kcr[a.pos].reshape(-1)
-    got["vc"], ref["vc"] = vc[a.pos].reshape(-1), vcr[a.pos].reshape(-1)
-    for n, r in ref.items():
-        x, r = f32(got[n]), f32(r)
-        print(f"{n:5s} rel err {np.abs(x - r).max() / np.abs(r).max():.2e}")
+    args = {k: v for k, v in args.items() if k in names}
+    if a.emulate:  # (the checks: races, bounds, waits, hazards; minutes)
+        kern.bind(grid=mk.WGS, args=args).emulate()
+    else:
+        run_numpy(kern, mk.WGS, args)
+    how = "emulated" if a.emulate else "ran on the GPU"
+    print(f"{how} in {time.time() - t0:.0f} s; waits left {err[:2]}")
+    worst = {}
+    for i, ref in enumerate(refs):
+        got = {n: buf[n].reshape(nb, -1)[i] for n in ("x", "xn", "q", "k", "attn", "h1", "hn")}
+        got["moe"] = acc.reshape(nb, g.H)[i]
+        got["kc"], ref["kc"] = kc[i, poss[i]].reshape(-1), kcr[i, poss[i]].reshape(-1)
+        got["vc"], ref["vc"] = vc[i, poss[i]].reshape(-1), vcr[i, poss[i]].reshape(-1)
+        ref.pop("act")  # (act is by slot, the batch's experts: checked through moe)
+        for n, r in ref.items():
+            x, r = f32(got[n]), f32(r)
+            worst[n] = max(worst.get(n, 0.0), float(np.abs(x - r).max() / np.abs(r).max()))
+    for n, e in worst.items():
+        print(f"{n:5s} rel err {e:.2e}")
 
 
 if __name__ == "__main__":
