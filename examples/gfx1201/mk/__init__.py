@@ -11,7 +11,10 @@ boundary the weakest wait that orders the writes the next stage reads:
 
 A flag is a tagged slot (thin.lib.xwg) a workgroup publishes once its stores are acked; polls are
 bounded, and a workgroup that leaves one counts it into err[0]: nonzero means the grid was not
-resident, and the outputs are not to be trusted.
+resident, and the outputs are not to be trusted. The occupancy check (check()) holds the grid on an
+idle GPU; other work on it can take slots: with a display driven by the same GPU, about one
+batch-8 gpt-oss step in 3000 had its highest workgroups start ~4 s late (after the others' polls
+left), measured.
 
 A stage's prologue (its loads that wait on nothing: a GEMV's first weights) is issued at the
 boundary before it, ahead of the boundary's poll. The register budget is the grid's: build() gives
