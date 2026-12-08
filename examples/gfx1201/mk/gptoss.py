@@ -1,0 +1,758 @@
+"""gpt-oss-20b decode (GGUF: MXFP4 experts, Q8_0 attention) as mk megakernels, one a layer.
+
+A layer: norm1 (x = f16(h1 + acc) of the last layer; acc zeroed) | q k v (+ bias) | attention (YaRN
+NeoX rope, sinks, a 128-position window on even layers) | o (+ bias + x) | norm2 | router (32
+logits, put in mailboxes) | gu: the 4 chosen experts' gate and up rows as one matrix (a row group's
+expert from the routing, after its wait), bias and the clamped SwiGLU in the store | down: the 4
+experts' rows on the 4 act vectors (M 4), each row group's own slot weighted (routing weight) and
+added with its bias into acc (f32 atomics: 4 a row). The tail: the final norm and the LM head (f32
+logits). K 2880 is walked ragged by the GEMVs' 8 waves (gemm.skinny).
+
+Measured (RX 9070 XT): 4852 us a token (206 tokens/s; llama.cpp 144), the weights' roofline 4.06
+ms (2.57 GB a token). run_gptoss runs it, check_gptoss checks a layer on the emulator.
+"""
+
+import math
+
+import numpy as np
+
+from examples.gfx1201 import mk
+from examples.gfx1201.gemm import convert, plan
+from examples.gfx1201.gemm.epilogue import to_half
+from examples.gfx1201.mk import All, Mail, Rows, Span, Whole
+from examples.gfx1201.mk.gguf import Gguf, detokenize
+from thin.dsl import (
+    O,
+    across,
+    cvt_f32,
+    cvt_u32,
+    exp2,
+    first_lane,
+    ptr,
+    rcp,
+    rsq,
+    select,
+    shuffle,
+    u32,
+    unpack,
+)
+from thin.dsl import f32 as as_f32
+from thin.dsl import max as vmax
+from thin.dsl import min as vmin
+from thin.lib import _hooks
+
+H, HEADS, KV, HD, NE, TOPK, FF, NLAYER, VOCAB = 2880, 64, 8, 64, 32, 4, 2880, 24, 201088
+SWA = 128  # (the window of the even layers' attention)
+EPS, LOG2E = 1e-5, 1.4426950408889634
+W, WGS = mk.W, mk.WGS
+CHUNKS = H // 8  # (8 elements a lane chunk: 360)
+
+
+class Norm(mk.Stage):
+    """dst = rmsnorm(x) gamma over H, every workgroup the whole vector.
+
+    With add: x = f16(src + add) (f32), written to xout. zero: (f32 buffer, n) pairs, workgroup w
+    zeroing its share of each (atomics' sums, next written after waits that order it).
+    """
+
+    def __init__(self, name, src, gamma, dst, add=None, xout=None, zero=None):
+        self.name, self.src, self.gamma, self.dst, self.add, self.xout, self.zero = (
+            name,
+            src,
+            gamma,
+            dst,
+            add,
+            xout,
+            zero,
+        )
+        self.reads = {src: Whole()} | ({add: Whole()} if add else {})
+        self.writes = {dst: All()} | ({xout: All()} if xout else {})
+
+    def declare(self, lds):
+        """The waves' sums of squares."""
+        self.red = lds.region("red", (W // 32,), "b32")
+
+    def main(self, b, kern):
+        """Lane t: chunks t and t + 256 (8 elements a chunk)."""
+        v, s = b.v, b.s
+        src, gamma, dst = kern.load(self.src, self.gamma, self.dst)
+        tid, lane = kern.tid, kern.lane
+        for zname, zn in self.zero or ():
+            (zb,) = kern.load(zname)
+            per = -(-zn // WGS)
+            with b.lanes(lane < per):
+                e = v.u32(kern.wgid * per + lane, name="nze")
+                with b.lanes(e < zn):
+                    b.emit(O.global_store(v.u32(e * 4, name="nzo"), v.u32(0, name="nzv"), zb))
+        xs, gs = [], []
+        for r in range(2):  # (chunks t and t + 256)
+            c = v.u32(tid + 256 * r, name="nc")
+            x, g = v.u32(n=4, name="nx"), v.f32(n=8, name="ng")
+            for e in range(4):
+                x[e] = 0
+            for e in range(8):
+                g[e] = 0.0
+            with b.lanes(c < CHUNKS):
+                b.emit(O.global_load(x, v.u32(c * 16, name="nxo"), src))
+                b.emit(O.global_load(g[0:4], v.u32(c * 32, name="ng0"), gamma))
+                b.emit(O.global_load(g[4:8], v.u32(c * 32 + 16, name="ng1"), gamma))
+                if self.add:
+                    (ab,) = kern.load(self.add)
+                    a = v.f32(n=8, name="na")
+                    b.emit(O.global_load(a[0:4], v.u32(c * 32, name="na0"), ab))
+                    b.emit(O.global_load(a[4:8], v.u32(c * 32 + 16, name="na1"), ab))
+                    b.wait(x, a)
+                    sums = [
+                        v.f32(unpack(x[e // 2], "f16", at=e % 2) + a[e], name="nxa")
+                        for e in range(8)
+                    ]
+                    hx = to_half(b, sums, "f16")
+                    for e in range(4):
+                        x[e] = hx[e]
+                    if self.xout:
+                        (xo,) = kern.load(self.xout)
+                        b.emit(O.global_store(v.u32(c * 16, name="nxs"), x, xo))
+            xs.append((c, x))
+            gs.append(g)
+        for _, x in xs:
+            b.wait(x)
+        ss = v.f32(0.0, name="ss")
+        for _, x in xs:
+            for e in range(8):
+                xe = v.f32(unpack(x[e // 2], "f16", at=e % 2), name="nxe")
+                ss += xe * xe
+        ws = v.f32(across(ss, "add", 32), name="nws")
+        with b.lanes(lane == 0):
+            b.emit(O.ds_write(self.red.at(s.u32(kern.wave, name="nwave")), ws))
+        b.wait(self.red)
+        b.barrier(f"{self.name}: the waves' sums")
+        parts = [v.f32(name="nt") for _ in range(W // 32)]
+        for i, t in enumerate(parts):
+            b.emit(O.ds_read(t, self.red.at(i)))
+        b.wait(*parts)
+        tot = v.f32(0.0, name="ntot")
+        for t in parts:
+            tot += t
+        inv = v.f32(rsq(tot * (1.0 / H) + EPS), name="ninv")
+        for (c, x), g in zip(xs, gs, strict=True):
+            b.wait(g)
+            with b.lanes(c < CHUNKS):
+                ys = [
+                    v.f32(unpack(x[e // 2], "f16", at=e % 2) * inv * g[e], name="ny")
+                    for e in range(8)
+                ]
+                b.emit(O.global_store(v.u32(c * 16, name="nso"), to_half(b, ys, "f16"), dst))
+        b.barrier(f"{self.name}: the reads of red done")
+
+
+class Attention(mk.Stage):
+    """Workgroup h < HEADS: head h (kv head h / 8) over positions start .. pos.
+
+    start: pos - 127 with a window, else 0. NeoX rope (dim d with d +- 32: the lane ^ 4 partner's
+    slice) from a host table of YaRN cos and sin (32 each, mscale applied); this position's k and v
+    kept in registers and appended by the group's first head; the softmax's denominator takes the
+    head's sink. Lanes as llama's: a position group (lane / 8, 4 a wave) x an 8-dim slice.
+    """
+
+    name = "attn"
+
+    def __init__(self, window, kc="kc", vc="vc"):
+        self.window, self.kc, self.vc = window, kc, vc
+        sh = (HEADS // KV).bit_length() - 1
+        self.reads = {
+            "q": Span(HD, length=HD, count=HEADS),
+            "k": Span(HD, sh, length=HD, count=HEADS),
+            "v": Span(HD, sh, length=HD, count=HEADS),
+        }
+        self.writes = {"attn": Rows(HD, 0, HEADS)}
+
+    def declare(self, lds):
+        """The waves' maxima and denominators, and their partial outputs."""
+        nw = W // 32
+        self.red = lds.region("ared", (2 * nw,), "b32")
+        self.pv = lds.region("apv", (nw, HD), "b32")
+
+    def main(self, b, kern):
+        """Workgroups 0 .. HEADS - 1, a head each."""
+        v, s = b.v, b.s
+        qb, kb, vb, cs, kc, vc, attn, pos, sk = kern.load(
+            "q", "k", "v", "cs", self.kc, self.vc, "attn", "pos", "sinks"
+        )
+        nw, group = W // 32, HEADS // KV
+        wg, lane = kern.wgid, kern.lane
+        wave = s.u32(kern.wave, name="awave")
+        with b.when(wg < HEADS, name="attn_mine"):
+            kvh = s.u32(wg // group, name="kvh")
+            pg, dc = v.u32(lane >> 3, name="apg"), v.u32(lane & 7, name="adc")
+            qraw, kraw, vcur = (
+                v.u32(n=4, name="aqraw"),
+                v.u32(n=4, name="akraw"),
+                v.u32(n=4, name="avcur"),
+            )
+            cosv, sinv = v.f32(n=8, name="acos"), v.f32(n=8, name="asin")
+            sink = v.f32(name="asink")
+            slot = v.u32(kvh * HD * 2 + dc * 16, name="aslot")
+            ti = v.u32((dc & 3) * 32, name="ati")  # (the table's 8 entries of dims d mod 32)
+            b.emit(O.global_load(qraw, v.u32(wg * HD * 2 + dc * 16, name="aqo"), qb))
+            b.emit(O.global_load(kraw, slot, kb))
+            b.emit(O.global_load(vcur, slot, vb))
+            b.emit(O.global_load(cosv[0:4], ti, cs))
+            b.emit(O.global_load(cosv[4:8], v.u32(ti + 16, name="ati2"), cs))
+            b.emit(O.global_load(sinv[0:4], v.u32(ti + 128, name="ats"), cs))
+            b.emit(O.global_load(sinv[4:8], v.u32(ti + 144, name="ats2"), cs))
+            b.emit(O.global_load(sink, v.u32(wg * 4, name="asko"), sk))
+            if self.window:
+                start = s.u32(
+                    vmax(pos, self.window - 1) - (self.window - 1), name="astart"
+                )  # (max: the range proof)
+            else:
+                start = s.u32(0, name="astart")
+            npos = s.u32(pos + 1 - start, name="anpos")
+            trips = s.u32((npos + 31) // 32, name="atrips")
+            row = KV * HD * 2
+            kw, vw = v.u32(n=4, name="akw"), v.u32(n=4, name="avw")
+            j = s.u32(0, name="aj")
+
+            def issue():  # trip j's cache rows (this position's replaced from registers)
+                rel = v.u32(j * 32 + wave * 4 + pg, name="arel")
+                with b.lanes(rel < npos):
+                    off = v.u32((start + rel) * row + kvh * HD * 2 + dc * 16, name="aoff")
+                    b.emit(O.global_load(kw, off, kc))
+                    b.emit(O.global_load(vw, off, vc))
+
+            issue()
+            b.wait(qraw, kraw, cosv, sinv)
+            x4 = v.u32(lane ^ 4, name="ax4")
+
+            def rope(
+                raw, nm
+            ):  # y_d = x_d cos - x_(d+32) sin (d < 32), x_d cos + x_(d-32) sin (d >= 32)
+                out = v.u32(n=4, name=nm)
+                for e in range(4):
+                    pr = v.u32(shuffle(raw[e], x4), name="apr4")
+                    ys = []
+                    for h in range(2):
+                        i = 2 * e + h
+                        x0, xp = unpack(raw[e], "f16", at=h), unpack(pr, "f16", at=h)
+                        sp = v.f32(select(dc < 4, -1.0, 1.0) * sinv[i], name="asp")
+                        ys.append(v.f32(x0 * cosv[i] + xp * sp, name="ary"))
+                    (out[e],) = to_half(b, ys, "f16")
+                return out
+
+            qw, kcur = rope(qraw, "aqw"), rope(kraw, "akcur")
+            first = (wg & (group - 1)) == 0
+            with b.when(first, name="attn_append"), b.waves([0]), b.lanes(lane < 8):
+                b.wait(vcur)
+                crow = v.u32(pos * row + slot, name="acrow")
+                b.emit(O.global_store(crow, kcur, kc))
+                b.emit(O.global_store(crow, vcur, vc))
+            m = v.f32(-1e30, name="am")
+            den = v.f32(0.0, name="aden")
+            acc = [v.f32(0.0, name=f"aacc{d}") for d in range(8)]
+            for _ in b.loop(trips, name="apass"):
+                rel = v.u32(j * 32 + wave * 4 + pg, name="arel2")
+                with b.lanes(rel < npos):
+                    b.wait(kw)
+                    now = (start + rel) == pos
+                    for e in range(4):
+                        kw[e] = select(now, kcur[e], kw[e])
+                    part = v.f32(0.0, name="apart")
+                    for e in range(4):
+                        for h in range(2):
+                            part[...] = part + unpack(qw[e], "f16", at=h) * unpack(
+                                kw[e], "f16", at=h
+                            )
+                    sc = v.f32(across(part, "add", 8) * (0.125 * LOG2E), name="asc")
+                    mn = v.f32(vmax(m, sc), name="amn")
+                    sf, pr_ = v.f32(exp2(m - mn), name="asf"), v.f32(exp2(sc - mn), name="apr")
+                    m[...] = mn
+                    den[...] = den * sf + pr_
+                    b.wait(vw, vcur)
+                    for e in range(4):
+                        vw[e] = select(now, vcur[e], vw[e])
+                    for e in range(4):
+                        for h in range(2):
+                            acc[2 * e + h][...] = acc[2 * e + h] * sf + pr_ * unpack(
+                                vw[e], "f16", at=h
+                            )
+                j[...] = j + 1
+                issue()
+            b.wait(kw, vw)
+            x8, x16 = v.u32(lane ^ 8, name="ax8"), v.u32(lane ^ 16, name="ax16")
+            gm = v.f32(vmax(m, shuffle(m, x8)), name="aM")
+            gm[...] = vmax(gm, shuffle(gm, x16))
+            f = v.f32(exp2(m - gm), name="af")
+            vals = [v.f32(den * f, name="adf")] + [v.f32(a * f, name="aaf") for a in acc]
+            for x in (x8, x16):
+                for val in vals:
+                    val[...] = val + shuffle(val, x)
+            with b.lanes(lane < 8):
+                with b.lanes(lane == 0):
+                    b.emit(O.ds_write(self.red.at(wave), gm))
+                    b.emit(O.ds_write(self.red.at(nw + wave), vals[0]))
+                for k_ in range(8):
+                    b.emit(O.ds_write(self.pv.at(wave, dc * 8 + k_), vals[1 + k_]))
+            b.wait(self.red, self.pv)
+            b.barrier("attn: the waves' partials")
+            with b.waves([0]):
+                ms, ds_ = (
+                    [v.f32(name="ami") for _ in range(nw)],
+                    [v.f32(name="adi") for _ in range(nw)],
+                )
+                for i in range(nw):
+                    b.emit(O.ds_read(ms[i], self.red.at(i)))
+                    b.emit(O.ds_read(ds_[i], self.red.at(nw + i)))
+                b.wait(*ms, *ds_, sink)
+                sk2 = v.f32(sink * LOG2E, name="aS")
+                wm = v.f32(sk2, name="aMx")  # (the sink in the max and the denominator: no value)
+                for i in range(nw):
+                    wm[...] = vmax(wm, ms[i])
+                tot = v.f32(exp2(sk2 - wm), name="atot")
+                y0, y1 = v.f32(0.0, name="ay0"), v.f32(0.0, name="ay1")
+                for i in range(nw):  # lane l: dims 2 l, 2 l + 1
+                    gw = v.f32(exp2(ms[i] - wm), name="ag")
+                    a0, a1 = v.f32(name="aa0"), v.f32(name="aa1")
+                    b.emit(O.ds_read(a0, self.pv.at(i, 2 * lane)))
+                    b.emit(O.ds_read(a1, self.pv.at(i, 2 * lane + 1)))
+                    b.wait(a0, a1)
+                    tot += ds_[i] * gw
+                    y0 += a0 * gw
+                    y1 += a1 * gw
+                inv = v.f32(rcp(tot), name="ainv")
+                (out,) = to_half(
+                    b, [v.f32(y0 * inv, name="ao0"), v.f32(y1 * inv, name="ao1")], "f16"
+                )
+                b.emit(O.global_store(v.u32((wg * HD + 2 * lane) * 2, name="aoo"), out, attn))
+            b.barrier("attn: the reads done")
+
+
+class Router(mk.Stage):
+    """Workgroup e < NE: logit e = hn . Wr[e] + br[e] (f32 weights), put in mailbox e."""
+
+    name = "router"
+    mails = NE
+
+    def __init__(self):
+        self.reads, self.writes = {"hn": Whole()}, {"logits": Mail(NE)}
+
+    def declare(self, lds):
+        """The waves' partial dot products."""
+        self.red = lds.region("red", (W // 32,), "b32")
+
+    def main(self, b, kern):
+        """Workgroups 0 .. NE - 1, an expert's logit each."""
+        v, s = b.v, b.s
+        hn, wr, br = kern.load("hn", "wr", "br")
+        tid, lane, wg = kern.tid, kern.lane, kern.wgid
+        with b.when(wg < NE, name="router_mine"):
+            part = v.f32(0.0, name="rpart")
+            for r in range(2):
+                c = v.u32(tid + 256 * r, name="rc")
+                with b.lanes(c < CHUNKS):
+                    x, w8 = v.u32(n=4, name="rx"), v.f32(n=8, name="rw")
+                    b.emit(O.global_load(x, v.u32(c * 16, name="rxo"), hn))
+                    wo = v.u32((wg * H + c * 8) * 4, name="rwo")
+                    b.emit(O.global_load(w8[0:4], wo, wr))
+                    b.emit(O.global_load(w8[4:8], v.u32(wo + 16, name="rwo2"), wr))
+                    b.wait(x, w8)
+                    for e in range(8):
+                        part += unpack(x[e // 2], "f16", at=e % 2) * w8[e]
+            ws = v.f32(across(part, "add", 32), name="rws")
+            with b.lanes(lane == 0):
+                b.emit(O.ds_write(self.red.at(s.u32(kern.wave, name="rwave")), ws))
+            b.wait(self.red)
+            b.barrier("router: the waves' sums")
+            with b.waves([0]):
+                bias = v.f32(name="rbias")
+                b.emit(O.global_load(bias, v.u32(wg * 4, name="rbo"), br))
+                parts = [v.f32(name="rt") for _ in range(W // 32)]
+                for i, t in enumerate(parts):
+                    b.emit(O.ds_read(t, self.red.at(i)))
+                b.wait(bias, *parts)
+                logit = v.f32(bias, name="rlogit")
+                for t in parts:
+                    logit += t
+                self.mail.put("router", wg, [v.u32(u32(logit), name="rbits")], lanes=lane == 0)
+            b.barrier("router: the reads of red done")
+
+
+class Routing:
+    """The 4 chosen experts and their weights (softmax of their logits), in SGPRs of every wave.
+
+    Wave 0 polls the 32 mailboxes and picks (ties: the lower expert); LDS hands them to the waves.
+    """
+
+    def fetch(self, b, kern, mail, lds_route):
+        """The routing (self.e, self.w: the experts and weights), lds_route its LDS hand-off."""
+        v, s = b.v, b.s
+        lane = kern.lane
+        with b.waves([0]):
+            words, arrived = mail.get("router", v.u32(lane, name="ridx"), lanes=lane < NE)
+            x = v.f32(select(lane < NE, as_f32(words[0]), -3.0e38), name="rx")
+            es, ls = [], []
+            for _ in range(TOPK):
+                mx = v.f32(across(x, "max", 32), name="rmx")
+                cand = v.f32(select(x == mx, cvt_f32(lane), 64.0), name="rcand")  # (across: f32s)
+                e = v.u32(cvt_u32(across(cand, "min", 32)), name="re")
+                es.append(e)
+                ls.append(mx)
+                x[...] = select(lane == e, -3.0e38, x)
+            ws = [v.f32(exp2((lg - ls[0]) * LOG2E), name="rwe") for lg in ls]
+            tot = v.f32(ws[0] + ws[1] + ws[2] + ws[3], name="rtot")
+            inv = v.f32(rcp(tot), name="rinv")
+            with b.lanes(lane == 0):
+                for r in range(TOPK):
+                    b.emit(O.ds_write(lds_route.at(r), es[r]))
+                    b.emit(O.ds_write(lds_route.at(TOPK + r), v.f32(ws[r] * inv, name="rwn")))
+                with b.when(arrived == 0, name="route_late"):
+                    (err,) = kern.load("err")
+                    b.emit(O.global_store(v.u32(4, name="reo"), v.u32(1, name="rev"), err))
+        b.wait(lds_route)
+        b.barrier("routing: the experts in LDS")
+        got = [v.u32(name="rget") for _ in range(2 * TOPK)]
+        for i, g in enumerate(got):
+            b.emit(O.ds_read(g, lds_route.at(i)))
+        b.wait(*got)
+        self.e = [s.u32(first_lane(g), name=f"rE{i}") for i, g in enumerate(got[:TOPK])]
+        self.w = [s.u32(first_lane(g), name=f"rW{i}") for i, g in enumerate(got[TOPK:])]
+        b.uniform(*self.e, *self.w, why="every wave read wave 0's LDS words after a barrier")
+        b.barrier("routing: the LDS words read")
+
+
+def _slot(s, u, per):
+    """The routing slot of virtual row group u (per row groups an expert)."""
+    return s.u32(
+        select(u >= per, 1, 0) + select(u >= 2 * per, 1, 0) + select(u >= 3 * per, 1, 0),
+        name="slot",
+    )
+
+
+def _pick(s, vals, slot, name):
+    return s.u32(
+        select(slot == 1, vals[1], select(slot == 2, vals[2], select(slot == 3, vals[3], vals[0]))),
+        name=name,
+    )
+
+
+class _ExpertSplit(mk._Split):
+    """The 4 chosen experts' rows as one matrix: row group u -> expert E[u / per]'s group."""
+
+    def _phys(self, u):
+        s, st = self.b.s, self.stage
+        slot = _slot(s, u, st.per)
+        return s.u32(_pick(s, st.routing.e, slot, "eid") * st.per + u - slot * st.per, name="pgrp")
+
+    def map_unit(self, u):
+        """Unit u's expert's row group."""
+        return self._phys(u)
+
+    EXTRA = ()
+
+    def prologue(self):  # (the store's pointers, once: store runs in the walk's loop)
+        self.extra = dict(zip(self.EXTRA, self.kern.load(*self.EXTRA), strict=True))
+        super().prologue()
+
+
+class _GUSplit(_ExpertSplit):
+    """gu's store: gate and up (+ their expert's bias), the clamped SwiGLU, act[slot][3072]."""
+
+    EXTRA = ("gub", "act")
+
+    def store(self, n0):
+        b, lay, st = self.b, self.lay, self.stage
+        v, s = b.v, b.s
+        gb, act = self.extra["gub"], self.extra["act"]
+        unit = s.u32(n0 >> (lay.rows.bit_length() - 1), name="gunit")
+        slot = _slot(s, unit, st.per)
+        pbase = s.u32(self._phys(unit) * lay.rows, name="gprow")  # (the physical rows' first)
+        for j, c, row, col, gate, up in self.fragments(n0, glu=True):
+            pc = v.u32(col - n0 + pbase, name="gpc")
+            bg, bu = v.f32(n=4, name="gbg"), v.f32(n=4, name="gbu")
+            b.emit(O.global_load(bg, v.u32(pc * 4, name="gbo"), gb))
+            b.emit(O.global_load(bu, v.u32((pc + 16) * 4, name="gbo2"), gb))
+            b.wait(bg, bu)
+            ys = []
+            for e in range(4):
+                g = v.f32(vmin(gate[e] + bg[e], 7.0), name="gg")
+                uu = v.f32(vmax(vmin(up[e] + bu[e], 7.0), -7.0), name="gu")
+                sig = v.f32(rcp(1.0 + exp2(g * (-1.702 * LOG2E))), name="gsig")
+                ys.append(v.f32(g * sig * (uu + 1.0), name="gy"))
+            ocol = v.u32(
+                (n0 >> 1) + 16 * (j // 2) + self.h * 8 + 4 * c + slot * (H - FF), name="gocol"
+            )  # (act [4][H]: down's A rows)
+            with b.lanes(row < 1):
+                b.emit(O.global_store(v.u32(ocol * 2, name="goff"), to_half(b, ys, "f16"), act))
+
+
+class _DownSplit(_ExpertSplit):
+    """down's store: the row group's own slot's act row (A row = slot), weighted, into acc."""
+
+    EXTRA = ("dnb", "acc")
+
+    def store(self, n0):
+        b, lay, st = self.b, self.lay, self.stage
+        v, s = b.v, b.s
+        db, acc = self.extra["dnb"], self.extra["acc"]
+        unit = s.u32(n0 >> (lay.rows.bit_length() - 1), name="dunit")
+        slot = _slot(s, unit, st.per)
+        eid = _pick(s, st.routing.e, slot, "deid")
+        wgt = _pick(s, st.routing.w, slot, "dwgt")
+        for _, _, row, col, tot, _ in self.fragments(n0):
+            rr = v.u32(col - slot * H, name="drr")  # (the expert's output row)
+            bias = v.f32(n=4, name="dbias")
+            with b.lanes(row == slot):
+                b.emit(O.global_load(bias, v.u32((eid * H + rr) * 4, name="dbo"), db))
+                b.wait(bias)
+                for e in range(4):
+                    val = v.f32((tot[e] + bias[e]) * as_f32(wgt), name="dval")
+                    b.emit(
+                        O.op(
+                            "global_atomic_add_f32",
+                            v.u32((rr + e) * 4, name="dacc"),
+                            val,
+                            acc,
+                            **_hooks.coherent(),
+                            comment="the expert's weighted row into acc",
+                        )
+                    )
+
+
+class ExpertGU(mk.Gemv):
+    """The 4 chosen experts' gate and up (interleaved by 16 rows) on hn: act [4][H]."""
+
+    dynamic = True  # (its weights are the routing's experts: fetched after the wait)
+    split = _GUSplit
+
+    def __init__(self, bp, routing):
+        super().__init__("gu", bp, "hn", "actdummy", TOPK * 2 * FF)
+        self.routing, self.per = routing, 2 * FF // self.parts.lay.rows
+        self.reads = {"hn": Whole(), "logits": Whole()}
+        self.writes = {"act": Rows(self.parts.lay.rows // 2, 0, WGS)}
+
+    def fields(self):
+        """Its own and the experts' gate and up biases."""
+        return super().fields() | {"gub": ptr}
+
+    def declare(self, lds):
+        """Its own and the routing's hand-off."""
+        super().declare(lds)
+        self.lroute = lds.region("route", (2 * TOPK,), "b32")
+
+    def prologue(self):
+        """The routing, then the first unit's W (its expert's)."""
+        self.routing.fetch(self.b, self.kern, self.mail, self.lroute)
+        super().prologue()
+
+
+class ExpertDown(mk.Gemv):
+    """The 4 chosen experts' down on their act rows (M 4), weighted into acc."""
+
+    split = _DownSplit
+
+    def __init__(self, bp, routing):
+        super().__init__("down", bp, "act", "actdummy", TOPK * H, m=TOPK)
+        self.routing, self.per = routing, H // self.parts.lay.rows
+        self.reads = {"act": Whole()}
+        self.writes = {}  # (acc, by atomics; read by the next launch)
+
+    def fields(self):
+        """Its own and the experts' down biases."""
+        return super().fields() | {"dnb": ptr}
+
+
+BUFFERS = (
+    "hin",
+    "accin",
+    "x",
+    "xn",
+    "q",
+    "k",
+    "v",
+    "attn",
+    "h1",
+    "hn",
+    "act",
+    "actdummy",
+    "acc",
+    "g1",
+    "g2",
+    "cs",
+    "kc",
+    "vc",
+    "sinks",
+    "wr",
+    "br",
+)
+
+
+def stages(bps, window):
+    """A layer's stages (hin, accin in; h1, acc out); window: the attention's (0: all positions)."""
+    bps = dict(bps)
+    routing = Routing()
+    return [
+        Norm("norm1", "hin", "g1", "xn", add="accin", xout="x", zero=[("acc", H)]),
+        mk.Gemv("q", bps["q"], "xn", "q", HEADS * HD),
+        mk.Gemv("k", bps["k"], "xn", "k", KV * HD, first=32),
+        mk.Gemv("v", bps["v"], "xn", "v", KV * HD, first=64),
+        Attention(window),
+        mk.Gemv("o", bps["o"], "attn", "h1", H, r="x"),
+        Norm("norm2", "h1", "g2", "hn"),
+        Router(),
+        ExpertGU(bps["gu"], routing),
+        ExpertDown(bps["down"], routing),
+    ]
+
+
+def gen_layer(bps=(), window=0, laps=False):
+    """A layer's kernel (bps: Checkpoint.layer's build parameters)."""
+    name = f"gptoss_layer_w{window}" + ("_laps" if laps else "")
+    return mk.build(stages(bps, window), name, {n: ptr for n in BUFFERS}, laps=laps)
+
+
+def gen_tail(bp=()):
+    """The tail's kernel: the final norm (of h1 + acc) and the LM head (f32 logits)."""
+    st = [Norm("normf", "hin", "gf", "xn", add="accin"), mk.Gemv("lm", bp, "xn", "logits", VOCAB)]
+    return mk.build(st, "gptoss_tail", {n: ptr for n in ("hin", "accin", "xn", "gf", "logits")})
+
+
+# ---- the checkpoint ----------------------------------------------------------------------------
+
+
+def ragged(bp, k=H):
+    """Build parameters planned at a K of whole rounds, walked at k (gemm.skinny's ragged K).
+
+    Unstaggered, lb the largest up to the planned that divides k's blocks.
+    """
+    from examples.gfx1201.gemm.skinny import kb
+
+    units = k // kb(bp["dtype"])
+    lb = max(x for x in range(1, bp["lb"] + 1) if units % x == 0)
+    return bp | {"k": k, "stagger": False, "lb": lb}
+
+
+def planned(w, m, options=None):
+    """Skinny's build parameters for weight w at M m.
+
+    Planned at K of whole rounds (a multiple of 512), walked ragged at w's K.
+    """
+    import dataclasses
+
+    kr = -(-w.k // 512) * 512
+    opts = options or plan.Options()
+    bp = dict(plan.plan(dataclasses.replace(w, k=kr), m, "f16", opts).build_params())
+    return ragged(bp, w.k) if kr != w.k else bp
+
+
+def interleave(g, u):
+    """Gate and up [E][N][...] -> [E * 2N][...]: per expert 16-row blocks gate, up, gate, up, .."""
+    e, n = g.shape[:2]
+    return np.stack(
+        [g.reshape(e, n // 16, 16, *g.shape[2:]), u.reshape(e, n // 16, 16, *u.shape[2:])], 2
+    ).reshape(e * 2 * n, *g.shape[2:])
+
+
+ROLE = {
+    "q": (True, None, False, False),
+    "k": (True, None, False, False),
+    "v": (True, None, False, False),
+    "o": (True, None, True, False),
+    "gu": (False, None, False, False),
+    "down": (False, None, False, False),
+}
+
+
+# the virtual matrices' rows and M: the 4 chosen experts' rows as one
+VIRT = {
+    "q": (HEADS * HD, 1),
+    "k": (KV * HD, 1),
+    "v": (KV * HD, 1),
+    "o": (H, 1),
+    "gu": (TOPK * 2 * FF, 1),
+    "down": (TOPK * H, TOPK),
+}
+
+
+class Checkpoint:
+    """A gpt-oss GGUF file: the layers' weights and build parameters, head, embedding, rope."""
+
+    def __init__(self, path):
+        self.g = Gguf(path)
+
+    def f32(self, name):
+        """A tensor's values as f32."""
+        return np.ascontiguousarray(self.g.raw(name)[1].astype(np.float32))
+
+    def packed(self, name):
+        """A block-type tensor converted (gemm.convert's records: the file's bytes)."""
+        fmt, raw = self.g.raw(name)
+        return convert.to_records(fmt, np.asarray(raw).reshape(-1, raw.shape[-1]))
+
+    def layer(self, li):
+        """Layer li's packed weights {q k v o gu down}, its f32 / f16 tensors, build parameters."""
+        p = {n: self.packed(f"blk.{li}.attn_{n}.weight") for n in ("q", "k", "v")}
+        p["o"] = self.packed(f"blk.{li}.attn_output.weight")
+        fmt, gr = self.g.raw(f"blk.{li}.ffn_gate_exps.weight")
+        _, ur = self.g.raw(f"blk.{li}.ffn_up_exps.weight")
+        p["gu"] = convert.to_records(fmt, interleave(gr, ur))
+        _, dr = self.g.raw(f"blk.{li}.ffn_down_exps.weight")
+        p["down"] = convert.to_records(fmt, np.asarray(dr).reshape(-1, dr.shape[-1]))
+        exps = (self.f32(f"blk.{li}.ffn_{x}_exps.bias") for x in ("gate", "up"))
+        t = {
+            "g1": self.f32(f"blk.{li}.attn_norm.weight"),
+            "g2": self.f32(f"blk.{li}.post_attention_norm.weight"),
+            "sinks": self.f32(f"blk.{li}.attn_sinks.weight"),
+            "wr": self.f32(f"blk.{li}.ffn_gate_inp.weight"),
+            "br": self.f32(f"blk.{li}.ffn_gate_inp.bias"),
+            "gub": interleave(*exps).reshape(-1),
+            "dnb": self.f32(f"blk.{li}.ffn_down_exps.bias").reshape(-1),
+        }
+        for n, x in (("q", "attn_q"), ("k", "attn_k"), ("v", "attn_v"), ("o", "attn_output")):
+            bias = self.f32(f"blk.{li}.{x}.bias")
+            t[f"BIAS_{n}"] = bias.astype(np.float16)  # (the skinny epilogue reads f16)
+        bps = []
+        for n in ("q", "k", "v", "o", "gu", "down"):
+            import dataclasses
+
+            nv, m = VIRT[n]
+            w = dataclasses.replace(p[n], n=nv)
+            bps.append((n, tuple(sorted(planned(w, m, plan.Options(ROLE[n])).items()))))
+        return p, t, tuple(bps)
+
+    def head(self):
+        """The LM head (f32 logits: near-ties broken as llama.cpp's f32 logits break them)."""
+        p = self.packed("output.weight")
+        return p, tuple(sorted((planned(p, 1) | {"out": "f32"}).items()))
+
+    def embedding(self, tok):
+        """Token tok's embedding row (f16)."""
+        fmt, raw = self.g.raw("token_embd.weight")
+        row = np.asarray(raw[tok : tok + 1])
+        return getattr(convert, f"decode_{fmt}")(row)[0].astype(np.float16)
+
+    def detokenize(self, toks):
+        """The tokens' text."""
+        return detokenize(self.g.vocab(), toks)
+
+    def rope_table(self, pos):
+        """YaRN NeoX cos and sin for dims 0 .. 31 (ggml's rope_yarn, llama.cpp's constants)."""
+        f = self.g.field
+        base, factor = f("gpt-oss.rope.freq_base"), f("gpt-oss.rope.scaling.factor")
+        n_orig = f("gpt-oss.rope.scaling.original_context_length")
+        bf = f("gpt-oss.rope.scaling.yarn_beta_fast")
+        bs = f("gpt-oss.rope.scaling.yarn_beta_slow")
+        nd, fs = HD, 1.0 / factor
+
+        def corr_dim(nrot):
+            return nd * math.log(n_orig / (nrot * 2 * math.pi)) / (2 * math.log(base))
+
+        lo, hi = max(0.0, math.floor(corr_dim(bf))), min(nd - 1.0, math.ceil(corr_dim(bs)))
+        mscale = 1.0 + 0.1 * math.log(1.0 / fs)  # (llama.cpp's attn_factor 1, ggml's yarn factor)
+        cs, sn = [], []
+        for i in range(nd // 2):
+            i0 = 2 * i
+            te = pos * base ** (-i0 / nd)
+            ramp = 1 - min(1.0, max(0.0, (i0 / 2 - lo) / max(0.001, hi - lo)))
+            th = fs * te * (1 - ramp) + te * ramp
+            cs.append(math.cos(th) * mscale)
+            sn.append(math.sin(th) * mscale)
+        return np.array(cs + sn, np.float32)

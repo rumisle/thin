@@ -269,7 +269,7 @@ class Body:
     Lane geometry: lane r + 16 h serves row r of every 16-row block (of A and of W) and the h-th
     half of each block's k.
 
-    emit() is the whole kernel. Another kernel takes the body as a stage of its own (a monokernel:
+    emit() is the whole kernel. Another kernel takes the body as a stage of its own (a megakernel:
     body_parts gives the parts): setup(), prefetch() and run() in phases, a subclass's map_unit
     and store as the hooks.
     """
@@ -286,7 +286,7 @@ class Body:
         self._fetch()  # the first unit, before the loop
         self._walk()
 
-    # ---- the body in phases: another kernel's stage (a monokernel) ------------------------------
+    # ---- the body in phases: another kernel's stage (a megakernel) ------------------------------
     #
     # setup()     registers, offsets and the LDS's regions; no loads
     # prefetch()  the first unit's W (its codes, scales, high bits): loads that wait on no data

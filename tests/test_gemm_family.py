@@ -2384,7 +2384,7 @@ def _gen_phased(**p):
 
 @pytest.mark.parametrize("dtype", ["f16", "q8_0"])
 def test_skinny_body_phased(dtype):
-    """The body in phases with both hooks (a monokernel's stage, examples' mk): D's row group g is
+    """The body in phases with both hooks (a megakernel's stage, examples' mk): D's row group g is
     W's group G - 1 - g, doubled, on a 64-workgroup walk (2 row groups each). q8_0: W's scale
     records fetched, 3 blocks a unit (the phased walk loads A after them)."""
     import thin
