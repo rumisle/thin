@@ -103,10 +103,19 @@ pub fn code_object(text: &str) -> AsmResult<Vec<u8>> {
     let t = target(&file)?;
     let code = encode(&file)?;
     let desc = descriptor_of(&file, code.len())?;
+    let mut padding = Vec::new();
+    if let Some((word, line, lines)) = t.hooks().code_end() {
+        let line = line as usize;
+        let end = code.len().div_ceil(line) * line + lines as usize * line;
+        while code.len() + padding.len() < end {
+            padding.extend_from_slice(&word.to_le_bytes());
+        }
+    }
     let meta = metadata(&file)?;
-    thin_formats::write(
+    thin_formats::write_padded(
         &sym,
         &code,
+        &padding,
         &desc,
         &meta,
         t.hooks().e_flags(),

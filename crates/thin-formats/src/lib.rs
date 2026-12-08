@@ -20,7 +20,9 @@ mod parallel;
 
 use std::fmt;
 
-pub use code_object::{code, read, target_of, write, Code, CodeObject, Machine, Section};
+pub use code_object::{
+    code, read, target_of, write, write_padded, Code, CodeObject, Machine, Section,
+};
 pub use decode::{decode, decode_table};
 pub use dtype::{dtype, Dtype, Encoding, NanKind, DTYPES};
 pub use encode::{check_encode, encode, encode_table, EncodeOptions, TABLE_INDEX_BITS};

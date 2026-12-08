@@ -297,3 +297,23 @@ fn removed_trailing_waits_preserve_the_original_end_boundary() {
         code
     );
 }
+
+/// thin's code objects end their code as LLVM's do: s_code_end to the instruction-cache line,
+/// then three lines of it, outside the kernel symbol's size (the code these laws decode).
+#[test]
+fn the_padding_follows_the_kernel_symbol() {
+    for text in common::kernels() {
+        let file = thin_codegen::object::source(&text).unwrap();
+        let code = thin_codegen::object::encode(&file).unwrap();
+        let object = thin_codegen::object::code_object(&text).unwrap();
+        let parsed = thin_lift::object::read(&object).unwrap();
+        let range = parsed.kernels[0].code.clone();
+        assert_eq!(object[range.clone()], code[..]);
+        let pad_at = range.end;
+        let padded = code.len().div_ceil(128) * 128 + 3 * 128;
+        let pad = &object[pad_at..pad_at + padded - code.len()];
+        assert!(pad.chunks(4).all(|w| w == 0xBF9F_0000u32.to_le_bytes()));
+        let text_section = parsed.sections.iter().find(|s| s.name == ".text").unwrap();
+        assert_eq!(text_section.size as usize, padded);
+    }
+}

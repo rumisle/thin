@@ -515,8 +515,7 @@ fn check_write(
     kernel_map(metadata, symbol).map(|_| ())
 }
 
-/// The code object of one kernel, laid out as places it, with no
-/// linker; `machines` are the targets built in, which the e_flags must name.
+/// The code object of one kernel (`write_padded` without padding).
 pub fn write(
     symbol: &str,
     text: &[u8],
@@ -525,7 +524,31 @@ pub fn write(
     e_flags: u32,
     machines: &[Machine],
 ) -> Result<Vec<u8>> {
+    write_padded(symbol, text, &[], descriptor, metadata, e_flags, machines)
+}
+
+/// The code object of one kernel, laid out as places it, with no
+/// linker; `machines` are the targets built in, which the e_flags must name.
+/// `padding` follows the code in .text, outside the kernel symbol's size (as LLVM's s_code_end
+/// padding follows a function's end).
+pub fn write_padded(
+    symbol: &str,
+    text: &[u8],
+    padding: &[u8],
+    descriptor: &[u8],
+    metadata: &Value,
+    e_flags: u32,
+    machines: &[Machine],
+) -> Result<Vec<u8>> {
     check_write(symbol, text, descriptor, metadata, e_flags, machines)?;
+    if padding.len() % 4 != 0 {
+        return Err(refuse(format!(
+            "the padding is {} bytes, not whole dwords",
+            padding.len()
+        )));
+    }
+    let code = text;
+    let text = &[text, padding].concat()[..];
     let kd = format!("{symbol}.kd");
     let mut desc = msgpack_write(metadata)?;
     let descsz = desc.len() as u64;
@@ -582,7 +605,7 @@ pub fn write(
             (3, 1),
             (7, 2),
             (text_addr, 8),
-            (text.len() as u64, 8),
+            (code.len() as u64, 8), // (the kernel symbol: its code, not the padding)
         ]),
         le(&[
             (2 + symbol.len() as u64, 4),

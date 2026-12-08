@@ -39,8 +39,8 @@
     "symbol": "metron_differ"
    },
    "code_object": {
-    "sha256": "6efc4b18e6aac5bb16488d403c716e109820f9a929a6fe42a400654f42db7fa9",
-    "bytes": 3344
+    "sha256": "e0a484e63777c4d1d71354a0c728e83761f85922658b351a9d75403655d0b93a",
+    "bytes": 3760
    }
   },
   "icache_inv": {
@@ -63,8 +63,8 @@
     "symbol": "metron_icache_inv"
    },
    "code_object": {
-    "sha256": "8b2a610822debfb58eccaee5e341e3370830fe0f82032c721ab4004977fc1056",
-    "bytes": 2432
+    "sha256": "f466a40274520aba14fc87423d478f7173371111a384e2413a207942cd703198",
+    "bytes": 2872
    }
   },
   "empty": {
@@ -85,8 +85,8 @@
     "symbol": "metron_empty"
    },
    "code_object": {
-    "sha256": "c14498f2f6c45378cb1fba29d9c109809fa9f3e9b8e6924c78beb12c2b384acc",
-    "bytes": 2360
+    "sha256": "4d859eb61a560ea104a41046317f799ddde5aeff181cc8d81cb020952f826414",
+    "bytes": 2864
    }
   }
  },

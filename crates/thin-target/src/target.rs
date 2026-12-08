@@ -173,6 +173,12 @@ pub trait Hooks: Syntax + Send + Sync {
     fn icache_invalidate(&self) -> Option<crate::IcacheInvalidate> {
         None
     }
+    /// The padding after a kernel's code, (word, line bytes, lines): the code aligned to a line with
+    /// the word, then `lines` lines of it (instruction prefetch reading past the code finds it, not
+    /// what follows); none by default.
+    fn code_end(&self) -> Option<(u32, u32, u32)> {
+        None
+    }
     /// COMPUTE_PGM_RSRC3's launch prefetch for `code` bytes of code: the bits that make a wave read
     /// the code's first lines at its launch (all of them, up to the field's most); none by default.
     fn launch_prefetch(&self, _code: usize) -> u32 {

@@ -109,11 +109,11 @@ def test_a_target_without_prefetch_refuses_it():
         thin.compile(build_chain, BLOCK=64)
 
 
-def _rsrc3(co):
-    from thin import formats
+def _rsrc3(k):
+    from thin import codegen, formats
 
-    obj = formats.read(co)
-    return int.from_bytes(bytes(obj.descriptor)[44:48], "little"), len(obj.text)
+    obj = formats.read(k.co)
+    return int.from_bytes(bytes(obj.descriptor)[44:48], "little"), len(codegen.encode(k.asm))
 
 
 def test_the_launch_prefetch_covers_the_code():
@@ -123,7 +123,7 @@ def test_the_launch_prefetch_covers_the_code():
     from thin import codegen
 
     k = thin.compile(build_chain)
-    rsrc3, code = _rsrc3(k.co)
+    rsrc3, code = _rsrc3(k)
     assert rsrc3 == -(-code // 128) << 4 and 0 < rsrc3 >> 4 < 255
     words = bytes(thin.formats.read(k.co).descriptor)[44:64]  # (rsrc3, rsrc1, rsrc2, properties)
     assert bytes(codegen.descriptor(k.asm))[44:64] == words
@@ -134,5 +134,18 @@ def test_the_launch_prefetch_stops_at_its_field():
     import thin
 
     k = thin.compile(build_chain, STEPS=9000)
-    rsrc3, code = _rsrc3(k.co)
+    rsrc3, code = _rsrc3(k)
     assert code > 255 * 128 and rsrc3 == 255 << 4
+
+
+def test_the_code_ends_in_three_lines_of_s_code_end():
+    """LLVM's padding for gfx11+: the code aligned to a 128-byte line with s_code_end, then 384
+    bytes of it (instruction prefetch past the code finds it, not what follows)."""
+    import thin
+    from thin import codegen, formats
+
+    k = thin.compile(build_chain)
+    code, text = codegen.encode(k.asm), bytes(formats.read(k.co).text)
+    assert text[: len(code)] == code
+    assert len(text) == -(-len(code) // 128) * 128 + 384
+    assert text[len(code) :] == (0xBF9F0000).to_bytes(4, "little") * ((len(text) - len(code)) // 4)

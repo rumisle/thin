@@ -601,6 +601,12 @@ impl Hooks for Gfx1201 {
         })
     }
 
+    /// S_CODE_END to the 128-byte line, then 3 lines of it: LLVM's padding for gfx11+ ("prefetch
+    /// mode 3"); RDNA 4 ISA 2.4 asks for 256 bytes past a shader's end.
+    fn code_end(&self) -> Option<(u32, u32, u32)> {
+        Some((0xBF9F_0000, 128, 3))
+    }
+
     /// INST_PREF_SIZE (COMPUTE_PGM_RSRC3 bits 4 - 11): the code's 128-byte lines, at most 255, as
     /// LLVM sets it for gfx11+ (a line past the code's last byte stays in its page: a 128-byte
     /// line does not cross one).

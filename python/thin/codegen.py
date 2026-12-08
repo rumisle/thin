@@ -265,7 +265,7 @@ def prefetched(text: str, symbol: str, every: int) -> str:
     if every < 256:
         raise ValueError(f"inst_prefetch={every}: at least 256 bytes between prefetches")
     spec = _native.emu_load(code_object(text), symbol, None)
-    starts = list(spec.starts())
+    starts = [a for a, s in zip(spec.starts(), spec.texts(), strict=True) if s != "s_code_end"]
     lines = text.splitlines()
     ins, meta = [], False
     for k, ln in enumerate(lines):
@@ -324,7 +324,7 @@ def code_object(text: str) -> bytes:
 
 
 def encode(text: str) -> bytes:
-    """The.text bytes of a.s."""
+    """The instructions' bytes of a.s (the code object's .text adds the code-end padding)."""
     return _native.encode(text)
 
 
