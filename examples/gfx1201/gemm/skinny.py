@@ -335,6 +335,14 @@ class Body:
         """The row group of W unit u reads (a hook: the identity)."""
         return u
 
+    def a_row0(self, u):
+        """A's first row for unit u (a hook: None, A's rows the same for every unit).
+
+        A subclass's expression: unit u multiplies A's rows a_row0(u) .. + m - 1 (a grouped GEMV:
+        each unit's own rows of A, an MoE's routed tokens), from a base set with the W bases.
+        """
+        return None
+
     def store(self, n0):
         """Row group n0's output (a hook: D, through the epilogue, or quantized)."""
         if self.p.oquant:
@@ -496,6 +504,9 @@ class Body:
         """
         lay, wf, grp = self.lay, self.p.wf, self.map_unit(u)
         set_base("qb", self.w_base + mul_wide(grp, lay.rows * lay.w_row))
+        a0 = self.a_row0(u)
+        if a0 is not None:  # (A's rows of the unit: their base with the W bases)
+            set_base("ab", self.a_base + mul_wide(a0, lay.k * lay.ab))
         if not (wf.native8 or wf.plain):
             set_base("szb", self.side_base + mul_wide(grp, lay.rows * self.side_row))
         if wf.six:
@@ -536,7 +547,8 @@ class Body:
                 adr = v.u32(self.a_offset[i] + kn * lay.ab, name="adr")
                 for c in range(lay.a_lane // 16):
                     o = lay.block_k * lay.ab * u + 16 * c
-                    b.emit(O.global_load(x[4 * c : 4 * c + 4], adr, self.a_base, offset=o))
+                    a_base = self.group_base.get("ab", self.a_base)
+                    b.emit(O.global_load(x[4 * c : 4 * c + 4], adr, a_base, offset=o))
             if a_last and a_now:
                 continue
             if w and wf.decoded and u % self.side_share == 0:  # its group (one pair a row: none)

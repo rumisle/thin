@@ -2411,3 +2411,57 @@ def test_skinny_body_phased(dtype):
     groups = want.reshape(m, -1, 16)[:, ::-1].reshape(m, n)
     tol = 1e-5 if dtype == "f16" else 1e-2  # (f32 sums of f16 products; w4: W rounded to f16)
     assert _err(d.reshape(m, n), 2 * groups) < tol
+
+
+def _gen_grouped(**p):
+    """skinny's body with a_row0: unit u multiplies A's rows 2 (u & 1) .. + 1 (m 2), D [4][N]:
+    row 2 (u & 1) + r of D's row group u (the unit's own rows), the rest untouched."""
+    import dataclasses
+
+    from examples.gfx1201.gemm import skinny
+    from thin.dsl import O
+
+    d = skinny.build_skinny(**p)
+    parts = skinny.body_parts(**p)
+
+    class Grouped(skinny.Body):
+        def a_row0(self, u):
+            return self.b.s.u32((u & 1) * 2, name="ar0")
+
+        def store(self, n0):
+            v, s = self.b.v, self.b.s
+            r0 = s.u32(((n0 >> 4) & 1) * 2, name="sr0")
+            for _, _, row, col, tot, _ in self.fragments(n0):
+                with self.b.lanes(row < self.m_rows):
+                    off = v.u32(((row + r0) * self.n_cols + col) * 4, name="goff")
+                    self.b.emit(O.global_store(off, tot, self.d_base))
+
+    def body(b, kern):
+        x = Grouped(b, kern, parts)
+        x.setup(grid=64)
+        x.prefetch()
+        x.run()
+
+    return dataclasses.replace(d, symbol=d.symbol + "_grouped", body=body)
+
+
+def test_skinny_body_a_row0():
+    """a_row0 gives each unit its own rows of A (a grouped GEMV: an MoE's tokens of an expert)."""
+    import thin
+
+    n, k, m = 128 * 16, 512, 2
+    rng = np.random.default_rng(14)
+    a = layout.codes(rng.standard_normal((4, k)), "f16")
+    w = layout.codes(rng.standard_normal((n, k)) * 0.1, "f16")
+    p = _skp("f16", n, k, m)
+    assert p["wr"] == 1  # (16-row groups: unit u's columns 16 u ..)
+    kern = thin.compile(_gen_grouped, **p)
+    d = np.zeros((4, n), np.float32)
+    args = {"A": a, "B": layout.stripe(w, n), "D": d, "m": m, "n": n}
+    kern.bind(grid=(64, 1), args=args).emulate()
+    full = layout.values(a, "f16") @ layout.values(w, "f16").T  # [4][N]
+    want = np.zeros((4, n))
+    for u in range(n // 16):
+        rows = slice(2 * (u & 1), 2 * (u & 1) + 2)
+        want[rows, 16 * u : 16 * u + 16] = full[rows, 16 * u : 16 * u + 16]
+    assert _err(d, want) < 1e-5
