@@ -438,9 +438,11 @@ def returning(make, **params):
 
 
 # The VALU forms of a 16-bit destination (Form.dst_half) thin cannot write:
-# v_mov_b16 and v_swap_b16 only in LLVM's true16 spelling; v_fmaak_f16 and
+# v_mov_b16_e64 and v_swap_b16 only in LLVM's true16 spelling; v_fmaak_f16 and
 # v_fmamk_f16 take a literal of their own class, which the encoder refuses.
-UNSPELLED = ("v_mov_b16", "v_mov_b16_e64", "v_swap_b16", "v_fmaak_f16", "v_fmamk_f16")
+# (v_mov_b16 is written since thin's 16-bit halves: `v_mov_b16_e32 v4, v1`, the
+# bytes llvm-mc gives `v_mov_b16_e32 v4.l, v1.l`.)
+UNSPELLED = ("v_mov_b16_e64", "v_swap_b16", "v_fmaak_f16", "v_fmamk_f16")
 
 
 def half_forms():
