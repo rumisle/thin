@@ -2346,3 +2346,55 @@ def test_skinny_ragged_k(dtype, m, lb, n, k):
     out = _run(kern, scheds=SCHEDS[:1], A=a.reshape(-1), D=d, m=m, n=n, **ins)
     want = layout.values(a, "f16").reshape(m, k) @ want_w.T
     _check(layout.values(out["D"], "f16").reshape(m, n), want, 1e-2)
+
+
+def _gen_phased(**p):
+    """skinny's body as another kernel's stage: setup(grid 64), prefetch, run; map_unit takes the
+    row groups in reverse, store writes 2 x each part as f32 through fragments()."""
+    import dataclasses
+
+    from examples.gfx1201.gemm import skinny
+    from thin.dsl import O
+
+    d = skinny.build_skinny(**p)
+    parts = skinny.body_parts(**p)
+
+    class Reversed(skinny.Body):
+        def map_unit(self, u):
+            return self.b.s.u32(self.units - 1 - u, name="ru")
+
+        def store(self, n0):
+            v = self.b.v
+            for _, _, row, col, tot, _ in self.fragments(n0):
+                out = v.f32(n=4, name="o2")
+                for e in range(4):
+                    out[e] = tot[e] * 2.0
+                with self.b.lanes(row < self.m_rows):
+                    off = v.u32((row * self.n_cols + col) * 4, name="o2off")
+                    self.b.emit(O.global_store(off, out, self.d_base))
+
+    def body(b, kern):
+        x = Reversed(b, kern, parts)
+        x.setup(grid=64)
+        x.prefetch()
+        x.run()
+
+    return dataclasses.replace(d, symbol=d.symbol + "_phased", body=body)
+
+
+def test_skinny_body_phased():
+    """The body in phases with both hooks (a monokernel's stage, examples' mk): D's row group g is
+    W's group G - 1 - g, doubled, on a 64-workgroup walk (2 row groups each)."""
+    import thin
+
+    n, k, m = 128 * 16, 512, 1
+    rng = np.random.default_rng(13)
+    a = layout.codes(rng.standard_normal((m, k)), "f16")
+    w = layout.codes(rng.standard_normal((n, k)) * 0.1, "f16")
+    kern = thin.compile(_gen_phased, **_skp("f16", n, k, m))
+    d = np.zeros(m * n, np.float32)
+    args = {"A": a, "B": layout.stripe(w, n), "D": d, "m": m, "n": n}
+    kern.bind(grid=(64, 1), args=args).emulate()  # (64 workgroups: the walk's step is grid's)
+    want = layout.values(a, "f16") @ layout.values(w, "f16").T
+    groups = want.reshape(m, -1, 16)[:, ::-1].reshape(m, n)
+    assert _err(d.reshape(m, n), 2 * groups) < 1e-5  # (f32 sums of exact f16 products)

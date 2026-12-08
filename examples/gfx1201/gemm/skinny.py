@@ -155,7 +155,10 @@ def build_skinny(
     )  # fmt: skip
 
     def body(b, kern):
-        _Skinny(b, kern, parts).emit()
+        Body(b, kern, parts).emit()
+
+    body.parts = parts  # (body_parts: another kernel's stage)
+    parts.names = [x for x in args.names() if x not in ("m", "n")]
 
     name = wf.tag() + output.name() + ("_st" if stagger else "")
     name += f"_ldb{ldb}" if ldb else ""
@@ -171,6 +174,15 @@ def build_skinny(
         host=host,
         meta={"grid": lay.contract},
     )
+
+
+def body_parts(**params) -> SimpleNamespace:
+    """The parts a Body takes for build_skinny(**params).
+
+    Layout, format, epilogue, output; names: its arguments but m and n (another kernel's stage
+    renames them).
+    """
+    return build_skinny(**params).body.parts
 
 
 def grid_x(name: str, mt: int, wr: int, sl: int, tables: bool) -> int:
@@ -251,11 +263,15 @@ def _arguments(lay, wf, scales, output, epilogue, m, n):
 # ================================================================================================
 
 
-class _Skinny:
-    """One kernel's body, phase by phase. Register-factory shorthands: v (per lane), s (scalar).
+class Body:
+    """The kernel's body, phase by phase. Register-factory shorthands: v (per lane), s (scalar).
 
     Lane geometry: lane r + 16 h serves row r of every 16-row block (of A and of W) and the h-th
     half of each block's k.
+
+    emit() is the whole kernel. Another kernel takes the body as a stage of its own (a monokernel:
+    body_parts gives the parts): setup(), prefetch() and run() in phases, a subclass's map_unit
+    and store as the hooks.
     """
 
     def __init__(self, b, kern, parts):
@@ -265,8 +281,30 @@ class _Skinny:
     # ---- the whole kernel --------------------------------------------------------------------
 
     def emit(self):
+        """The kernel: setup, the first unit's loads, the walk (what prefetch and run do apart)."""
+        self.setup()
+        self._fetch()  # the first unit, before the loop
+        self._walk()
+
+    # ---- the body in phases: another kernel's stage (a monokernel) ------------------------------
+    #
+    # setup()     registers, offsets and the LDS's regions; no loads
+    # prefetch()  the first unit's W (its codes, scales, high bits): loads that wait on no data
+    # run()       the first unit's A, the walk over the row groups, each one's store()
+    #
+    # Hooks (a subclass's): map_unit(u) - the row group of W that unit u reads (a virtual matrix:
+    # an MoE's chosen experts); store(n0) - row group n0's output (fragments() gives its parts).
+
+    def setup(self, grid=None):
+        """Registers, offsets, the LDS's regions; no loads.
+
+        grid: the workgroups walking (default: the plan's), row groups x, x + grid, ... for
+        workgroup x.
+        """
         b, lay = self.b, self.lay
         self._setup()
+        if grid is not None:
+            self.stride[...] = vmin(self.units, grid)
         self._allocate()
         self._setup_walk()
         self.acc = [
@@ -277,7 +315,31 @@ class _Skinny:
         if self.p.wf.decoded:
             self.w.decoder(lds=lds if self.p.tables else None, sign8=lay.a_blocks == 1)
         self._setup_finish(lds)
-        self._fetch()  # the first unit, before the loop
+
+    def prefetch(self):
+        """The first unit's W: its loads wait on nothing a stage before writes."""
+        self._fetch_parts(w=True, a=False)
+
+    def run(self):
+        """The first unit's A, then the walk."""
+        self._fetch_parts(w=False, a=True)
+        self._step()
+        self._walk()
+
+    def map_unit(self, u):
+        """The row group of W unit u reads (a hook: the identity)."""
+        return u
+
+    def store(self, n0):
+        """Row group n0's output (a hook: D, through the epilogue, or quantized)."""
+        if self.p.oquant:
+            self._store_quantized(n0)
+        else:
+            self._store(n0)
+
+    def _walk(self):
+        """The row groups: multiply each unit while the next loads, then the store."""
+        b, lay = self.b, self.lay
         if self.p.tables:  # (the tables are filled while the first unit loads)
             self.w.gd.fill(self.lane, lay.waves)
             b.wait(self.w.gd.lsign, self.w.gd.lgrid)
@@ -290,11 +352,7 @@ class _Skinny:
                     self._multiply(*unit)
                 self._fetch()
             self._write_partials()
-            n0 = s.u32(self.compute_unit * lay.rows, name="n0")
-            if self.p.oquant:
-                self._store_quantized(n0)
-            else:
-                self._store(n0)
+            self.store(s.u32(self.compute_unit * lay.rows, name="n0"))
             b.barrier("the partial sums read")
             self.compute_unit[...] = self.compute_unit + self.stride
 
@@ -431,7 +489,7 @@ class _Skinny:
 
         set_base(name, expression) declares or assigns each, in that order.
         """
-        lay, wf, grp = self.lay, self.p.wf, u
+        lay, wf, grp = self.lay, self.p.wf, self.map_unit(u)
         set_base("qb", self.w_base + mul_wide(grp, lay.rows * lay.w_row))
         if not (wf.native8 or wf.plain):
             set_base("szb", self.side_base + mul_wide(grp, lay.rows * self.side_row))
@@ -444,9 +502,14 @@ class _Skinny:
         Past its row group's end the next unit is the first of the next row group (past the last
         row group, the last's again, unused).
         """
+        self._fetch_parts(w=True, a=True)
+        self._step()
+
+    def _fetch_parts(self, w, a):
+        """_fetch's loads without its step: W's (codes, high bits, scales) and/or A's."""
         b, lay, wf = self.b, self.lay, self.p.wf
         v, kn = b.v, self.fetch_k
-        for j in range(lay.w_blocks):  # a row's unit_blocks blocks back to back
+        for j in range(lay.w_blocks if w else 0):  # a row's unit_blocks blocks back to back
             kbyte = kn >> lay.qshift if lay.qshift else kn * 2 if wf.plain else kn
             st = 16 if lay.stripes else 1  # (stripes: a row's byte c at 16 c, its 16 rows between)
             adr = v.u32(self.w_offset[j] + (kbyte << 4 if lay.stripes else kbyte), name="adr")
@@ -462,19 +525,18 @@ class _Skinny:
                     b.emit(O.global_load(regs, adr, self.group_base["hb"], offset=o))
         for u in range(lay.unit_blocks):
             a_regs, _, side_regs, _ = self.unit_regs[u]
-            for i, x in enumerate(a_regs):
+            for i, x in enumerate(a_regs if a else []):
                 adr = v.u32(self.a_offset[i] + kn * lay.ab, name="adr")
                 for c in range(lay.a_lane // 16):
                     o = lay.block_k * lay.ab * u + 16 * c
                     b.emit(O.global_load(x[4 * c : 4 * c + 4], adr, self.a_base, offset=o))
-            if wf.decoded and u % self.side_share == 0:  # its group (one pair a row: none)
+            if w and wf.decoded and u % self.side_share == 0:  # its group (one pair a row: none)
                 gi = None
                 if wf.grouped:
                     gi = v.u32(
                         (self.h_k + kn + lay.block_k * u) >> (lay.g.bit_length() - 1), name="gi"
                     )
                 self.w.fetch_side(side_regs, self.side_offset, self.group_base.get("szb"), gi)
-        self._step()
 
     def _step(self):
         """Advance the fetch position to the wave's next unit."""
@@ -604,10 +666,18 @@ class _Skinny:
             return tot
         return to_half(self.b, [tot[e] for e in range(4)], self.p.half)
 
-    def _store(self, n0):
-        """The plain finish: add up a part, scale, epilogue (glu: gate and up), store D."""
-        b, kern, lay, p = self.b, self.kern, self.lay, self.p
-        v, ob, glu = b.v, p.output.bytes, p.epilogue.glu
+    def fragments(self, n0, glu=None):
+        """Row group n0's output, part by part, inside the region of the wave that finishes it.
+
+        Each part's sums are added up over the waves (8-bit W: scaled).
+
+        Yields (j, c, row, col, tot, up): W block j, half c; the lane's row of D and its first of
+        4 columns (W's, the row group's 16 j + 8 h + 4 c on from n0); tot 4 f32 sums; up the glu
+        up block's (16 columns on), None without glu (default: the epilogue's).
+        """
+        b, lay, p = self.b, self.lay, self.p
+        v = b.v
+        glu = p.epilogue.glu if glu is None else glu
         outs = [q for q in range(self.parts) if not glu or (q // (lay.a_blocks * 2)) % 2 == 0]
         for q, part in enumerate(outs):
             with b.when(self.wave == q % lay.waves):
@@ -628,20 +698,27 @@ class _Skinny:
                 if p.wf.native8:
                     b.wait(sa, sb, *([sbu] if glu else []))
                     p.scales.scale(sa, [(tot, sb), *([(up, sbu)] if glu else [])])
-                if glu:  # D's columns: n0 / 2 + 16 (j / 2) + 8 h + 4 c ..
-                    ocol = v.u32((n0 >> 1) + 16 * (j // 2) + self.h * 8 + 4 * c, name="ocol")
-                    if not (p.epilogue.bias or p.wf.native8):
-                        b.discard(col, "glu without a bias: W's column unread")
-                    p.epilogue.apply_glu(
-                        b, kern, tot, up, 4, row, col, ocol, self.m_rows, self.n_cols, p.half
-                    )
-                    off = v.u32((row * (self.n_cols >> 1) + ocol) * ob, name="doff")
-                else:
-                    p.epilogue.apply(b, kern, tot, 4, row, col, self.m_rows, self.n_cols, p.half)
-                    off = v.u32((row * self.n_cols + col) * ob, name="doff")
-                value = self._store_value(tot)
-                with b.lanes(row < self.m_rows):
-                    b.emit(O.global_store(off, value, self.d_base))
+                yield j, c, row, col, tot, up
+
+    def _store(self, n0):
+        """The plain finish: add up a part, scale, epilogue (glu: gate and up), store D."""
+        b, kern, p = self.b, self.kern, self.p
+        v, ob, glu = b.v, p.output.bytes, p.epilogue.glu
+        for j, c, row, col, tot, up in self.fragments(n0):
+            if glu:  # D's columns: n0 / 2 + 16 (j / 2) + 8 h + 4 c ..
+                ocol = v.u32((n0 >> 1) + 16 * (j // 2) + self.h * 8 + 4 * c, name="ocol")
+                if not (p.epilogue.bias or p.wf.native8):
+                    b.discard(col, "glu without a bias: W's column unread")
+                p.epilogue.apply_glu(
+                    b, kern, tot, up, 4, row, col, ocol, self.m_rows, self.n_cols, p.half
+                )
+                off = v.u32((row * (self.n_cols >> 1) + ocol) * ob, name="doff")
+            else:
+                p.epilogue.apply(b, kern, tot, 4, row, col, self.m_rows, self.n_cols, p.half)
+                off = v.u32((row * self.n_cols + col) * ob, name="doff")
+            value = self._store_value(tot)
+            with b.lanes(row < self.m_rows):
+                b.emit(O.global_store(off, value, self.d_base))
 
     def _store_quantized(self, n0):
         """Output quantization: each row block's parts to one wave, quantized by groups.
