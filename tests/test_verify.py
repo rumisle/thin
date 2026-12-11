@@ -204,8 +204,13 @@ def test_an_op_refuses_a_kernel_writing_its_in_tensor():
 
 
 def test_without_a_prover_the_verdict_is_unavailable(monkeypatch):
-    monkeypatch.delenv("THIN_PROVER", raising=False)
-    v = thin.compile(rowsum).verify()
+    from thin.verify import use_prover
+
+    before = use_prover(None)
+    try:
+        v = thin.compile(rowsum).verify()
+    finally:
+        use_prover(before)
     assert (v.status, v.certified) == ("unavailable", False)
 
 

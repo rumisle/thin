@@ -4,23 +4,21 @@ thin is one producer of hints for a machine-code prover. ``Kernel.hints`` is
 the kernel's ``amdgpu-hints`` document,
 recovered from its code object by thin-lift: every location in it is a byte
 offset of the code the prover decodes. ``kernel.verify()`` hands the code
-object and the hints to the prover ``THIN_PROVER`` names and reports what it
+object and the hints to the prover (``prover=``, or ``use_prover``) and reports what it
 proved. thin neither imports nor depends on the prover, and the prover trusts
 nothing thin says: a hint it cannot check is a failed or refused proof, never
 a wrong one.
 
-The prover protocol: ``$THIN_PROVER CO SYMBOL HINTS OUT --tier TIER`` (the
-variable is a command line), printing one JSON object last on stdout, the
-verdict.
+The prover protocol: ``PROVER CO SYMBOL HINTS OUT --tier TIER`` (PROVER is a
+command line), printing one JSON object last on stdout, the verdict.
 
-``python -m thin.verify module:generator [name=value ...] [--tier compiled]``
+``python -m thin.verify --prover CMD module:generator [name=value ...] [--tier compiled]``
 compiles a generator and prints the verdict.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import shlex
 import subprocess
 import sys
@@ -28,10 +26,10 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-__all__ = ["PROVER", "HintsRefused", "Verdict", "main", "verify"]
+__all__ = ["HintsRefused", "Verdict", "main", "use_prover", "verify"]
 
-PROVER = "THIN_PROVER"
-"""The environment variable naming the prover's command line."""
+_PROVER: list = [None]
+"""The prover's command line when ``prover=`` is not given (``use_prover``)."""
 
 STATUSES = ("certified", "conditional", "checked", "failed", "refused", "unavailable")
 """Certified under the stated contract, a theorem with extra conditions, the
@@ -234,9 +232,21 @@ def hints_of(co: bytes, manifest) -> dict:
         raise HintsRefused(f"{record.get('symbol')}: {e}") from None
 
 
+def use_prover(prover):
+    """Sets the prover verify calls when given none; returns the previous one.
+
+    A command line: a string or a list, or None (no prover).
+    """
+    before = _PROVER[0]
+    _PROVER[0] = prover
+    return before
+
+
 def prover_command(prover=None) -> list[str] | None:
-    """The prover's command line: ``prover`` (a string or a list) or ``$THIN_PROVER``."""
-    given = prover if prover is not None else os.environ.get(PROVER, "")
+    """The prover's command line: ``prover`` (a string or a list) or the one ``use_prover`` set."""
+    given = prover if prover is not None else _PROVER[0]
+    if given is None:
+        return None
     if isinstance(given, str):
         return shlex.split(given) or None
     return list(given) or None
@@ -254,7 +264,7 @@ def verify(kernel, *, prover=None, tier="kernel", timeout=None, keep=None, hints
         raise ValueError(f"tier {tier!r}: 'kernel' or 'compiled'")
     cmd = prover_command(prover)
     if cmd is None:
-        return Verdict("unavailable", "prover", f"no prover: set {PROVER} to its command line")
+        return Verdict("unavailable", "prover", "no prover: pass prover= or call use_prover")
     try:
         hints = kernel.hints if hints is None else hints
     except HintsRefused as e:
@@ -287,7 +297,7 @@ def _param(text: str):
 
 
 def main(argv=None) -> int:
-    """``python -m thin.verify module:generator [name=value ...] [--tier compiled]``."""
+    """``python -m thin.verify --prover CMD module:gen [name=value ...] [--tier compiled]``."""
     import importlib
 
     import thin
@@ -298,6 +308,11 @@ def main(argv=None) -> int:
         k = args.index("--tier")
         tier = args[k + 1]
         del args[k : k + 2]
+    prover = None
+    if "--prover" in args:
+        k = args.index("--prover")
+        prover = args[k + 1]
+        del args[k : k + 2]
     if not args or ":" not in args[0]:
         print(main.__doc__, file=sys.stderr)
         return 2
@@ -305,7 +320,7 @@ def main(argv=None) -> int:
     generator = getattr(importlib.import_module(mod), name)
     params = dict(a.split("=", 1) for a in args[1:])
     kernel = thin.compile(generator, **{k: _param(v) for k, v in params.items()})
-    v = kernel.verify(tier=tier)
+    v = kernel.verify(prover=prover, tier=tier)
     print(v)
     return 0 if v.status in ("certified", "checked") else 1
 

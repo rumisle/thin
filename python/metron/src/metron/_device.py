@@ -361,7 +361,7 @@ class HostBackend:
 
     def describe(self) -> dict:
         """The device a record names: the host, its fields of null."""
-        keys = ("pci", "amdgpu", "vbios", "firmware", "exclusive")
+        keys = ("pci", "amdgpu", "vbios", "firmware")
         return {"name": "host", "arch": self.arch, "cus": self.cus, **dict.fromkeys(keys)}
 
 

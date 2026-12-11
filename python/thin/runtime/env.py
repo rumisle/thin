@@ -4,10 +4,7 @@ from __future__ import annotations
 
 import os
 
-__all__ = ["HASH_SEED", "HOLD", "child", "gpu_hold"]
-
-HOLD = "NM_GPU_EXCLUSIVE"
-"""The GPU service's hold variable."""
+__all__ = ["HASH_SEED", "child"]
 
 _PASSED = (
     "PATH",
@@ -19,7 +16,6 @@ _PASSED = (
     "HIP_VISIBLE_DEVICES",
     "ROCR_VISIBLE_DEVICES",
     "CUDA_VISIBLE_DEVICES",
-    HOLD,
 )
 
 HASH_SEED = {"PYTHONHASHSEED": "12345"}
@@ -36,8 +32,3 @@ def child(*named) -> dict[str, str]:
             raise ValueError("child: only the named constants")
         env.update(n)
     return env
-
-
-def gpu_hold() -> str:
-    """``exclusive``, ``shared`` or ``unknown``, from the hold variable."""
-    return {"1": "exclusive", "0": "shared"}.get(os.environ.get(HOLD, ""), "unknown")

@@ -730,18 +730,13 @@ def test_buffer_and_made_by_buffer():
 # --- The child environment and HIP's discovery -----------------------------------
 
 
-def test_env_child_and_hold(monkeypatch):
+def test_env_child(monkeypatch):
     from thin.runtime import env
 
-    monkeypatch.setenv("NM_GPU_EXCLUSIVE", "1")
+    monkeypatch.setenv("ROCM_PATH", "/r")
     monkeypatch.setenv("SECRET_THING", "x")
     c = env.child(env.HASH_SEED)
-    assert (
-        c["NM_GPU_EXCLUSIVE"] == "1" and c["PYTHONHASHSEED"] == "12345" and "SECRET_THING" not in c
-    )
-    assert env.gpu_hold() == "exclusive"
-    monkeypatch.setenv("NM_GPU_EXCLUSIVE", "0")
-    assert env.gpu_hold() == "shared"
+    assert c["ROCM_PATH"] == "/r" and c["PYTHONHASHSEED"] == "12345" and "SECRET_THING" not in c
     with pytest.raises(ValueError, match="only the named constants"):
         env.child({"PYTHONHASHSEED": "12345"})
 

@@ -551,7 +551,6 @@ def record_data():
         amdgpu="D",
         arch="gfx1201",
         cus=32,
-        exclusive="1",
         firmware=dict(mec_fw_version="0x1"),
         name="AMD Radeon RX 9070 XT",
         pci="0000:03:00.0",

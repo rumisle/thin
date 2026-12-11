@@ -2492,8 +2492,9 @@ print([a.get("extent") for a in call.hints["interface"]["args"]])
 
 `kern.verify(prover=None, tier="kernel", timeout=None, keep=None)` hands
 the code object and the hints to the prover and returns its `Verdict`.
-The prover is a command line, `prover=` or the environment variable
-`THIN_PROVER`, called as `PROVER CO SYMBOL HINTS OUT --tier TIER`. It prints
+The prover is a command line, `prover=` or the one
+`thin.verify.use_prover(cmd)` set, called as
+`PROVER CO SYMBOL HINTS OUT --tier TIER`. It prints
 its verdict as a JSON object, last on stdout. thin neither imports nor depends
 on it: without one the verdict is `unavailable`.
 
