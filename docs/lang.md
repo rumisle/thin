@@ -2126,9 +2126,18 @@ LaunchError: vadd: argument n = -1: outside its range 0 .. 4294967295
 `thin.use_store(root)` sets the directory compile reads and writes (None:
 no store) and returns the previous one; by default it is `THIN_STORE` or
 `~/.cache/thin-store` (`THIN_STORE=off`: none). An entry is addressed by
-the generator's source file and captured values, its parameters, the
-output options, the target and the installed thin; it holds the `.s` and
-the code object, and is checked on reading.
+the generator's source file and captured values, the module globals its
+code reaches (plain values: numbers, strings and containers of them), its
+parameters, the output options, the target and the installed thin; it holds
+the `.s` and the code object, and is checked on reading. The environment
+variables a render reads are recorded in its entry: a compile where one of
+them now differs renders again, at another address.
+
+Anything else the generator reads (a file it opens, an object's state) no
+address holds, so an entry can be stale. `use_store(root, verify=True)` or
+`THIN_STORE_VERIFY=1` renders every hit again and raises `StaleEntry` when
+the `.s` differs: a check for CI, not for every run. Pass such an input as
+a parameter instead.
 
 ## 11.4 Emulating
 

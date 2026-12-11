@@ -13,6 +13,7 @@ _LAZY = {
     "declare": "thin.runtime",
     "overriding": "thin.runtime",
     "use_store": "thin.runtime",
+    "StaleEntry": "thin.runtime",
     "cdiv": "thin.runtime",
     "KernelDef": "thin.runtime",
     "Kernel": "thin.runtime",

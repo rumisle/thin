@@ -11,8 +11,8 @@ from thin.runtime.params import bind_params, declare, held_pairs
 __all__ = ["FORMAT", "Kernel", "KernelDef", "cdiv", "compile", "render_address", "use_store"]
 
 # Cache-identity encoding version, independent of the package version.
-FORMAT = 3
-"""The format of a stored render: members ``s``, ``co`` and ``hints``."""
+FORMAT = 4
+"""The format of a stored render: members ``s``, ``co``, ``hints`` and ``inputs``."""
 
 _WAIT = 1800
 """How long a compile waits for another process's render (seconds)."""
@@ -173,6 +173,12 @@ def cdiv(a, b):
 _UNSET = object()
 _STORE: list = [_UNSET]
 """The store's root, None, or not yet read (THIN_STORE is read when first needed)."""
+_VERIFY: list = [_UNSET]
+"""Whether a store hit is rendered again and compared (THIN_STORE_VERIFY), or not yet read."""
+
+
+class StaleEntry(RuntimeError):  # noqa: N818 (as Collision, Refused)
+    """A store entry whose .s the generator no longer renders: it read an input no address holds."""
 
 
 def _default_store():
@@ -193,10 +199,22 @@ def _store():
     return _STORE[0]
 
 
-def use_store(root):
-    """Sets the store compile reads and writes; returns the previous one."""
+def _verify() -> bool:
+    if _VERIFY[0] is _UNSET:
+        _VERIFY[0] = os.environ.get("THIN_STORE_VERIFY", "") not in ("", "0")
+    return _VERIFY[0]
+
+
+def use_store(root, *, verify=None):
+    """Sets the store compile reads and writes; returns the previous one.
+
+    ``verify``: True renders every store hit again and raises StaleEntry when its .s differs
+    (None: unchanged; by default THIN_STORE_VERIFY).
+    """
     before = _store()
     _STORE[0] = None if root is None else os.path.expanduser(root)
+    if verify is not None:
+        _VERIFY[0] = bool(verify)
     return before
 
 
@@ -260,6 +278,10 @@ def _sources(generator) -> tuple[tuple, str, dict]:
 
 
 _KERNELS: dict[str, Kernel] = {}
+_ENVS: dict[str, dict] = {}
+"""Address -> the environment variables its render read, for this process's Kernels."""
+_NAMES = ("s", "co", "hints", "inputs")
+_HOPS = 8
 
 
 def compile(generator, **params) -> Kernel:
@@ -270,28 +292,77 @@ def compile(generator, **params) -> Kernel:
     pairs = held_pairs(bound)
     identity, digest, sources = _sources(generator)
     from thin._options import output_pairs
+    from thin.runtime import inputs
 
-    addr = render_address(identity, pairs, output_pairs(), target().name, digest)
-    found = _KERNELS.get(addr)
-    if found is not None:
-        return found
+    held = inputs.global_values(generator)
+    addr = render_address((identity, held) if held else identity, pairs, output_pairs(),
+                          target().name, digest)  # fmt: skip
+    a = addr
+    for _ in range(_HOPS):  # (a Kernel per environment its render read)
+        found = _KERNELS.get(a)
+        if found is None:
+            break
+        moved = inputs.env_differs(_ENVS[a])
+        if not moved:
+            return found
+        a = _env_address(a, _ENVS[a])
     d = declare(generator, **params)
+    rendered = []
 
     def render():
         from thin import codegen
 
-        text = d.compile(build=dict(pairs)).text
+        with inputs.recording_env() as reads:
+            text = d.compile(build=dict(pairs)).text
         co = codegen.code_object(text)
-        return {"s": text.encode(), "co": co, "hints": _hints_member(co, text)}
+        rendered.append(text)
+        env = json.dumps({"env": reads}, sort_keys=True).encode()
+        return {"s": text.encode(), "co": co, "hints": _hints_member(co, text), "inputs": env}
 
     root = _store()
     if root is None:
-        members = render()
-    else:
-        from thin.runtime import store
+        return _keep(generator, bound, a, d, render())
+    from thin.runtime import store
 
-        members = store.get(root, addr, render, ("s", "co", "hints"), wait=_WAIT, sources=sources)
-    return _keep(generator, bound, addr, d, members)
+    a = addr
+    for _ in range(_HOPS):
+        members = store.get(root, a, render, _NAMES, wait=_WAIT, sources=sources)
+        reads = json.loads(members["inputs"])["env"]
+        if not inputs.env_differs(reads):
+            break
+        a = _env_address(a, reads)
+    else:
+        raise RuntimeError(f"{generator.__qualname__}: {_HOPS} renders and the environment "
+                           "they read still differs")  # fmt: skip
+    if not rendered and _verify():
+        render()
+        if rendered[0].encode() != members["s"]:
+            raise StaleEntry(_stale(generator, a, members["s"].decode(), rendered[0]))
+    return _keep(generator, bound, a, d, members)
+
+
+def _env_address(addr: str, reads: dict) -> str:
+    """The address for this environment: addr's, on the current values of what its render read."""
+    from thin.runtime.store import address
+
+    now = []
+    for n in sorted(reads):
+        v = os.environ.get(n)
+        if n != "*":
+            now.append((n,) if v is None else (n, v))  # (unset: the name alone)
+    return address("render_env", FORMAT, addr, tuple(now))
+
+
+def _stale(generator, addr: str, kept: str, now: str) -> str:
+    a, b = kept.splitlines(), now.splitlines()
+    line = next(
+        (i for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), min(len(a), len(b))
+    )
+    return (
+        f"{generator.__qualname__}: store entry {addr} is stale: the generator now renders "
+        f"different code (first difference at .s line {line + 1}); it reads an input its "
+        "address does not hold (a file it opens, an object's state, ...): make it a parameter"
+    )
 
 
 def _hints_member(co: bytes, text: str) -> bytes:
@@ -318,9 +389,11 @@ def _keep(generator, bound, addr, d, members) -> Kernel:
     hints = members.get("hints", b"").decode()
     k = Kernel(manifest.symbol, asm, manifest, members["co"], bound, addr, d, hints)
     _KERNELS[addr] = k
+    _ENVS[addr] = json.loads(members["inputs"])["env"] if "inputs" in members else {}
     return k
 
 
 def forget() -> None:
     """Forgets this process's Kernels (a test's second process in this one)."""
     _KERNELS.clear()
+    _ENVS.clear()
