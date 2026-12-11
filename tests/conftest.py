@@ -89,9 +89,10 @@ def pytest_configure(config):
     THIN_PROVER."""
     import os
 
-    from thin.verify import use_prover
+    if os.environ.get("THIN_PROVER"):  # (metron's own job runs this file without thin)
+        from thin.verify import use_prover
 
-    use_prover(os.environ.get("THIN_PROVER") or None)
+        use_prover(os.environ["THIN_PROVER"])
     config.addinivalue_line(
         "markers", "slow(section): an opt-in heavy test, held to that section of budgets.toml"
     )
