@@ -2133,40 +2133,22 @@ the `.s` and the code object, and is checked on reading. The environment
 variables a render reads are recorded in its entry: a compile where one of
 them now differs renders again, at another address.
 
-**What the store cannot see.** The address is made *before* the generator
-runs (that is what makes a hit cheap), so it holds only what can be found
-without running it. A generator is ordinary Python and can read anything,
-and some of what it reads is invisible from outside:
+The store cannot see what the generator reads any other way (an object's
+state, a file, a name given by a string), and then serves code rendered
+under the old value without an error:
 
 ```
-SPIN = 1 << 22                       # held: a plain module global it names
-cfg = Config(spin=1 << 22)           # not held: an object's state (cfg.spin)
+cfg = Config(spin=1 << 22)
 
 def build(BLOCK=64):
     def body(b, k):
-        n = SPIN                                  # held
-        n = int(os.environ.get("SPIN", "0"))      # held: recorded while it runs
         n = cfg.spin                              # not held
-        n = getattr(consts, "SPIN")               # not held: named by a string
-        n = json.load(open("tune.json"))["spin"]  # not held: a file
+        n = json.load(open("tune.json"))["spin"]  # not held
 ```
 
-A generator that reads an input the store cannot see gets, at the next
-compile, the code rendered under the old value, with no error. The rule:
-**whatever changes the code is a build parameter** (or a plain module
-global); read files and objects outside the generator and pass what they
-say as parameters. `use_store(root, verify=True)` or `THIN_STORE_VERIFY=1`
-checks the rule: it renders every hit again and raises `StaleEntry` when
-the `.s` differs. It costs a render a compile, so it is for CI, not for
-every run.
-
-No design gets this for free. Triton holds every input because a `@jit`
-body is not executed Python: it cannot open a file or call `getattr`, and
-all computing of what the code should be happens outside, in arguments.
-CuTe DSL runs the generator at every compile and keys the IR it made: it
-sees everything, and pays a full trace each time. thin runs ordinary Python
-and keys before running it, so it holds what it can find and leaves the
-rest to the rule and to `verify`.
+Pass such inputs as build parameters. `THIN_STORE_VERIFY=1` (or
+`use_store(root, verify=True)`) renders every hit again and raises
+`StaleEntry` when the `.s` differs; it is for CI.
 
 ## 11.4 Emulating
 
