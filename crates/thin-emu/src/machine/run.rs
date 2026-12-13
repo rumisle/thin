@@ -108,6 +108,10 @@ pub struct Machine {
     /// Report buffer accesses past num_records inside their allocation
     /// (`buffer_range_short`, not fatal).
     pub buffer_range_report: bool,
+    /// `v_cvt_pk_{fp8,bf8}_f32` under an f32 denormal flush giving an fp8 /
+    /// bf8 subnormal: assumed kept (counted in `Reports::assumed`) instead of
+    /// refused; whether the flush reaches them is not measured (fmode::pk8_check).
+    pub fp8_subnormal_keep: bool,
     /// With `keep_going`: poison what a finding leaves undefined (the
     /// default); off, a missing wait's load lands and a raced LDS access
     /// goes ahead as if the program were right there ("assume"), so that the
@@ -256,6 +260,7 @@ impl Machine {
             same_address_report: false,
             keep_going: false,
             buffer_range_report: false,
+            fp8_subnormal_keep: false,
             keep_going_poison: true,
             atomic_hook: None,
             cu_mode: false,
@@ -483,6 +488,7 @@ impl Machine {
                 clock: &mut self.clock,
                 same_address: self.same_address_report,
                 buffer_range: self.buffer_range_report,
+                fp8_subnormal_keep: self.fp8_subnormal_keep,
                 atomic_hook: self.atomic_hook.as_deref_mut(),
                 cur_access: None,
             },
@@ -1341,6 +1347,15 @@ fn semantics(
         return semantics_of(e, w, ins, labels, pc_layout);
     }
     let canon = ins.canon.trim_end_matches(".e64").trim_end_matches(".e32");
+    if let Some(bf8) = super::fmode::pk8_flush(w, canon) {
+        let r = semantics_of(e, w, ins, labels, pc_layout)?;
+        let n = super::fmode::pk8_check(w, ins, bf8, e.fp8_subnormal_keep)?;
+        if n > 0 {
+            let key = ("fp8_subnormal_kept".to_string(), e.pc);
+            *e.reports.assumed.entry(key).or_default() += n;
+        }
+        return Ok(r);
+    }
     let plan = super::fmode::prepare(w, ins, canon)?;
     let r = semantics_of(e, w, ins, labels, pc_layout);
     w.read_flush = None;

@@ -44,6 +44,13 @@ fn machine(
     Ok(EmuMachine { inner, serial: 0 })
 }
 
+/// The assumptions a run rested on: "name@instruction" → lanes.
+fn assumed(r: &Reports) -> BTreeMap<String, u64> {
+    (r.assumed.iter())
+        .map(|((k, pc), n)| (format!("{k}@{pc}"), *n))
+        .collect()
+}
+
 /// A machine's reports as a dict: stats, banks, vmw, ldsu.
 pub(super) fn reports<'py>(py: Python<'py>, r: &Reports) -> PyResult<Bound<'py, PyDict>> {
     let s = &r.stats;
@@ -63,8 +70,7 @@ pub(super) fn reports<'py>(py: Python<'py>, r: &Reports) -> PyResult<Bound<'py, 
     d.set_item("stats", stats.into_iter().collect::<BTreeMap<_, _>>())?;
     d.set_item("banks", r.banks.clone())?;
     d.set_item("vmw", r.vmw.clone())?;
-    let ldsu: BTreeMap<usize, [u64; 2]> = r.ldsu.clone();
-    d.set_item("ldsu", ldsu)?;
+    d.set_item("ldsu", r.ldsu.clone())?;
     let findings = (r.findings.iter())
         .map(|f| super::finding_object(py, f))
         .collect::<PyResult<Vec<_>>>()?;
@@ -77,6 +83,7 @@ pub(super) fn reports<'py>(py: Python<'py>, r: &Reports) -> PyResult<Bound<'py, 
         .map(|((k, pc), n)| (format!("{}@{pc}", k.name()), *n))
         .collect();
     d.set_item("continued_counts", counts)?;
+    d.set_item("assumed", assumed(r))?;
     d.set_item("tainted", r.tainted)?;
     d.set_item("pcs", r.pcs.clone())?;
     let sequences: Vec<(Vec<u32>, u64, (usize, usize))> = (r.sequences.iter())
@@ -232,6 +239,7 @@ pub(super) struct HostOptions {
     keep_going: bool,
     keep_going_poison: bool,
     buffer_range_report: bool,
+    fp8_subnormal_keep: bool,
     global_races: bool,
     global_races_hb: bool,
     plain_data: bool,
@@ -278,6 +286,7 @@ pub(super) fn options(py: Python<'_>, o: HostOptions) -> PyResult<Options> {
         keep_going: o.keep_going,
         keep_going_poison: o.keep_going_poison,
         buffer_range_report: o.buffer_range_report,
+        fp8_subnormal_keep: o.fp8_subnormal_keep,
         global_races: o.global_races,
         global_races_hb: o.global_races_hb,
         plain_data: o.plain_data,

@@ -719,6 +719,28 @@ pub fn run(
     options: super::cluster::Options,
     firmware: bool,
 ) -> Result<(super::run::Machine, Prepared), EmuError> {
+    run_partial(
+        spec, facts, mem, tables, origin, explicit, g, options, firmware,
+    )
+    .map_err(|(e, _)| e)
+}
+
+/// As [`run`]; on an error, with it the machine as the run left it when
+/// the launch got as far as running: its reports hold the findings
+/// recorded before the error (a limit or deadlock stops the run, and what
+/// it found until then is still the kernel's).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn run_partial(
+    spec: &LaunchSpec,
+    facts: super::facts::Facts,
+    mem: &mut Memory,
+    tables: &mut crate::tags::Tables,
+    origin: u64,
+    explicit: &[u8],
+    g: &Geometry,
+    options: super::cluster::Options,
+    firmware: bool,
+) -> Result<(super::run::Machine, Prepared), (EmuError, Option<Box<super::run::Machine>>)> {
     // The launch's runtime buffers (queue, packet, kernarg segment, heap)
     // are freed when it ends, failed or not.
     let first = mem.bufs.len();
@@ -731,7 +753,7 @@ pub fn run(
     r
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn run_held(
     spec: &LaunchSpec,
     facts: super::facts::Facts,
@@ -742,9 +764,10 @@ fn run_held(
     g: &Geometry,
     options: super::cluster::Options,
     firmware: bool,
-) -> Result<(super::run::Machine, Prepared), EmuError> {
-    let prepared = prepare(spec, &facts, mem, origin, explicit, g, 1)?;
-    let m = super::run::Machine::from_spec(spec, facts, origin, g.dynamic_lds, firmware)?;
+) -> Result<(super::run::Machine, Prepared), (EmuError, Option<Box<super::run::Machine>>)> {
+    let prepared = prepare(spec, &facts, mem, origin, explicit, g, 1).map_err(|e| (e, None))?;
+    let m = super::run::Machine::from_spec(spec, facts, origin, g.dynamic_lds, firmware)
+        .map_err(|e| (e, None))?;
     let waves = (prepared.dispatch.items() as usize)
         .div_ceil(m.facts.w)
         .max(1);
@@ -758,9 +781,12 @@ fn run_held(
     );
     c.grid[2] = g.grid[2];
     c.dispatches = vec![vec![prepared.dispatch.clone()]];
-    c.run(mem, tables)?;
+    let r = c.run(mem, tables);
     let m = c.machines.pop().expect("one machine");
-    Ok((m, prepared))
+    match r {
+        Ok(()) => Ok((m, prepared)),
+        Err(e) => Err((e, Some(Box::new(m)))),
+    }
 }
 
 /// A cluster of `launches.len()` ranks running one spec, rank r's queued

@@ -42,6 +42,20 @@ pub(crate) fn emu_error(py: Python<'_>, error: thin_emu::EmuError) -> PyErr {
     }
 }
 
+/// A launch's error carrying the reports of the run so far (`partial`), when it ran.
+pub(crate) fn partial_error(
+    py: Python<'_>,
+    e: thin_emu::EmuError,
+    m: Option<&thin_emu::machine::run::Machine>,
+) -> PyResult<PyErr> {
+    let err = emu_error(py, e);
+    if let Some(m) = m {
+        err.value(py)
+            .setattr("partial", launch::launch_reports(py, m)?)?;
+    }
+    Ok(err)
+}
+
 /// A finding as `thin.emu.Finding`.
 pub(crate) fn finding_object<'py>(
     py: Python<'py>,

@@ -345,7 +345,7 @@ impl EmuLaunchSpec {
         o.hazard_watch = watch;
         o.hazard_hw = hw;
         let facts = thin_emu::api::facts(t);
-        let r = launch::run(
+        let r = launch::run_partial(
             &self.inner,
             facts,
             &mut mem.inner,
@@ -356,14 +356,16 @@ impl EmuLaunchSpec {
             o,
             firmware,
         );
-        let (m, prepared) = r.map_err(|e| emu_error(py, e))?;
-        Ok((launch_reports(py, &m)?, prepared.notes))
+        match r {
+            Ok((m, prepared)) => Ok((launch_reports(py, &m)?, prepared.notes)),
+            Err((e, m)) => Err(super::partial_error(py, e, m.as_deref())?),
+        }
     }
 }
 
 /// A launch's reports: the machine's, the dynamic hazard check's windows
 /// (instruction indices) and the field shadow's counters when it ran.
-fn launch_reports<'py>(
+pub(super) fn launch_reports<'py>(
     py: Python<'py>,
     m: &thin_emu::machine::run::Machine,
 ) -> PyResult<Bound<'py, PyDict>> {

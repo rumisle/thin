@@ -100,6 +100,9 @@ pub struct Options {
     pub keep_going: bool,
     /// Report buffer accesses past num_records inside their allocation.
     pub buffer_range_report: bool,
+    /// Run `v_cvt_pk_{fp8,bf8}_f32` under an f32 denormal flush that gives an
+    /// fp8 / bf8 subnormal, assuming it kept (`Machine::fp8_subnormal_keep`).
+    pub fp8_subnormal_keep: bool,
     /// With `keep_going`: poison what a finding leaves undefined
     /// (`Machine::keep_going_poison`).
     pub keep_going_poison: bool,
@@ -148,6 +151,7 @@ impl Default for Options {
             wave_sequences: false,
             keep_going: false,
             buffer_range_report: false,
+            fp8_subnormal_keep: false,
             keep_going_poison: true,
             global_races: false,
             global_races_hb: false,
@@ -273,6 +277,7 @@ impl Cluster {
             m.wave_sequences = options.wave_sequences;
             m.keep_going = options.keep_going;
             m.buffer_range_report = options.buffer_range_report;
+            m.fp8_subnormal_keep = options.fp8_subnormal_keep;
             m.keep_going_poison = options.keep_going_poison;
             m.hazard_watch = options.hazard_watch.as_ref().map(|w| {
                 let mut on = vec![false; m.program.ins.len()];

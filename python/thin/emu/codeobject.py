@@ -157,6 +157,7 @@ _CHECKS = {
     "plain_accesses": ("ambiguous", "data"),
     "fatal": ("stop", "continue", "assume"),
     "buffer_range": ("off", "report"),
+    "fp8_subnormal": ("refuse", "keep"),
 }
 
 
@@ -374,6 +375,19 @@ class LaunchSpec:
         by reading past an exact logical size inside a larger allocation also gets
         it, hence a warning.
 
+        ``{"fp8_subnormal": "keep"}``: ``v_cvt_pk_{fp8,bf8}_f32`` under an f32
+        denormal flush (MODE[5:4] not 3, rounding to nearest even) runs as without
+        it: an f32 denormal input gives the same byte flushed or not. Whether the
+        flush also flushes an fp8 / bf8 subnormal result is not measured: by default
+        (``"refuse"``) an active lane producing one stops the run (``EmuLimit``);
+        ``"keep"`` assumes it kept and counts the bytes in
+        ``Run.reports["assumed"]`` (``"fp8_subnormal_kept@<instruction>"``), so a
+        result resting on the assumption shows it.
+
+        An error that stops a running launch (a limit, a deadlock, a fault) carries
+        the run so far as ``partial``, a ``Run`` with the findings recorded before
+        it (no dynamic hazard check), when the launch got as far as running.
+
         Fresh buffers: a buffer passed by its size, and the buffer arguments named
         in ``unwritten`` (argument names or explicit-argument indices: their
         contents, a poisoned array say, count as never written), are tracked; the
@@ -456,6 +470,7 @@ class LaunchSpec:
             keep_going=checks["fatal"] != "stop",
             keep_going_poison=checks["fatal"] == "continue",
             buffer_range_report=checks["buffer_range"] == "report",
+            fp8_subnormal_keep=checks["fp8_subnormal"] == "keep",
             global_races=checks["global_races"] != "off",
             global_races_hb=checks["global_races"] == "hb",
             plain_data=checks["plain_accesses"] == "data",
@@ -504,9 +519,21 @@ class LaunchSpec:
                 bool(preload_firmware),
                 options,
             )
-        except BaseException:
+        except BaseException as ex:
             for back in backs:
                 back.release()
+            part = getattr(ex, "partial", None)
+            if isinstance(part, dict):
+                # what the run found before it stopped (no dynamic hazard check)
+                ex.partial = Run(
+                    notes=[],
+                    stats=part["stats"],
+                    reports=part,
+                    findings=self.findings + list(part["findings"]),
+                    continued=list(part["continued"]),
+                    tainted=part["tainted"],
+                    field={},
+                )
             raise
         windows = reports.pop("windows")
         reports["hazards_checked"] = 0

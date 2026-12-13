@@ -1156,6 +1156,62 @@ pub(super) fn finish(plan: Plan, wv: &mut Wave, ins: &Ins) -> Result<(), EmuErro
     Ok(())
 }
 
+/// `V_CVT_PK_{FP8,BF8}_F32` under an f32 denormal flush (MODE[5:4] not 3)
+/// with f32 rounding to nearest even: `Some(bf8)` when the machine's own
+/// semantics stand for the result, its outputs checked after by
+/// [`pk8_check`]; `None` for any other op or MODE (`prepare` decides).
+///
+/// The inputs: an f32 denormal is below 2^-126, under half the smallest
+/// fp8 / bf8 subnormal (2^-10 / 2^-17 FNUZ, 2^-9 / 2^-16 OCP), so rounding
+/// to nearest even it converts to a zero of its sign whether read as zero
+/// or not (and to 0x00 either way in FNUZ, which has no negative zero): the
+/// same byte. The op reads no f16 / f64 field and has no f16 result.
+pub(super) fn pk8_flush(wv: &Wave, canon: &str) -> Option<bool> {
+    let bf8 = match canon {
+        "v.cvt.pk.fp8.f32" => false,
+        "v.cvt.pk.bf8.f32" => true,
+        _ => return None,
+    };
+    let m32 = f32_fields(wv.mode);
+    (m32.rm == Round::Rne && (m32.flush_in || m32.flush_out)).then_some(bf8)
+}
+
+/// The outputs of a [`pk8_flush`] op: whether MODE's f32 output flush also
+/// flushes an fp8 / bf8 subnormal result is not measured, so each active
+/// lane's byte that is one (exponent field 0, mantissa not 0) is refused,
+/// unless `keep` assumes the subnormal kept: then the run goes on and
+/// `assumed` counts the bytes. Returns the count.
+pub(super) fn pk8_check(wv: &Wave, ins: &Ins, bf8: bool, keep: bool) -> Result<u64, EmuError> {
+    let word = super::cvt::hw_opsel(ins) >> 3 & 1;
+    let dst =
+        (ins.operands.first()).ok_or_else(|| limit(format!("{}: no destination", ins.text)))?;
+    let v = wv.vread(dst, 0)?.v;
+    let mbits = if bf8 { 2 } else { 3 };
+    let mut n = 0u64;
+    for (l, d) in v.iter().enumerate().take(wv.w) {
+        if wv.exec >> l & 1 == 0 {
+            continue;
+        }
+        let d = d >> (16 * word);
+        for b in [d & 0x7F, d >> 8 & 0x7F] {
+            if b != 0 && b >> mbits == 0 {
+                n += 1;
+            }
+        }
+    }
+    if n > 0 && !keep {
+        return Err(limit(format!(
+            "{}: {n} {} subnormal result byte(s) under MODE {:#x} (an f32 denormal flush): \
+             whether the flush reaches them is not measured (checks \
+             {{\"fp8_subnormal\": \"keep\"}} assumes them kept)",
+            ins.text,
+            if bf8 { "bf8" } else { "fp8" },
+            wv.mode & 0x80_00FF
+        )));
+    }
+    Ok(n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -85,6 +85,9 @@ pub struct Reports {
     pub spoll: BTreeMap<(usize, u64), (u64, Pollers)>,
     /// The non-fatal findings, in the order found.
     pub findings: Vec<crate::Finding>,
+    /// (assumption, instruction) → the lanes whose result rests on it, the
+    /// run going on where the default refuses (`fp8_subnormal_kept`).
+    pub assumed: BTreeMap<(String, usize), u64>,
     /// The fatal findings a continuing launch went past (`keep_going`), one
     /// per (kind, instruction), in the order found.
     pub continued: Vec<crate::Finding>,
@@ -210,6 +213,8 @@ pub struct Exec<'a> {
     /// Report buffer accesses past num_records inside their allocation
     /// (`buffer_range_short`).
     pub buffer_range: bool,
+    /// `Machine::fp8_subnormal_keep`.
+    pub fp8_subnormal_keep: bool,
     /// The float atomics' hook, if any.
     pub atomic_hook: Option<&'a mut (dyn AtomicHook + 'static)>,
     /// This instruction's access in the race shadow, once made.
