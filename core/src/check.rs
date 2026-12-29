@@ -3,6 +3,7 @@
 //! is written or written and never read.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use crate::diag::{Diag, Kind};
 use crate::flow::{visit, Bits, Cfg, Flow, Way};
@@ -24,6 +25,7 @@ pub fn check(f: &Func, graphs: &[Cfg]) -> Vec<Diag> {
             unwritten(f, g, &effects, &mut found);
         }
     }
+    saved(f, &mut found);
     if !f.launch.ablated {
         // On one graph of every wave: what one class loses another may read.
         match Cfg::new(f, None) {
@@ -150,6 +152,39 @@ fn masks(f: &Func, g: &Cfg, found: &mut Found) {
             found.entry((k, EXEC)).or_insert(diag);
         }
     });
+}
+
+/// A lane region keeps the mask from before it until it closes.
+fn saved(f: &Func, found: &mut Found) {
+    let mut open: Vec<Option<(usize, Range<Cell>)>> = Vec::new();
+    let mut last = None;
+    for (k, item) in f.items.iter().enumerate() {
+        match &item.what {
+            What::Enter => open.push(last.take()),
+            What::Leave => _ = open.pop(),
+            What::Inst(i) => {
+                let kept = open.iter().flatten().find(|(_, mask)| {
+                    f.defs(i)
+                        .any(|t| t.cells.start < mask.end && mask.start < t.cells.end)
+                });
+                if let Some((by, mask)) = kept {
+                    let name = part(f, *by, &[mask.start]);
+                    let message = format!(
+                        "`{}` writes `{name}` in the region that keeps its mask there",
+                        i.op.name
+                    );
+                    let diag = Diag::new(Kind::Schedule, "saved-mask", i.loc, message)
+                        .here("the lanes that were on before are lost")
+                        .label(f.items[*by].loc, "kept here for the region's end")
+                        .help("write another register, or let the region keep its own: save=True");
+                    found.entry((k, mask.start)).or_insert(diag);
+                }
+                let mask = f.defs(i).find(|t| t.cells.start >= VIRTUAL);
+                last = mask.map(|t| (k, t.cells));
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The values read where some path has not written them.

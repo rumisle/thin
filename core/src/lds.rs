@@ -177,7 +177,7 @@ struct Op<'a> {
     waves: u64,
     /// Its bytes, wave by wave, where they are known.
     bytes: Option<&'a Vec<Vec<Span>>>,
-    /// The region's.
+    /// From the first to the last that any wave may touch.
     whole: [Span; 1],
 }
 
@@ -198,10 +198,10 @@ impl Op<'_> {
     /// The bytes that one wave's run of this and one of `other` may both touch.
     fn meets<'s>(&'s self, other: &'s Op) -> impl Iterator<Item = (u32, u32, Span)> + 's {
         let waves = |on: u64| (0..64).filter(move |w| on >> w & 1 == 1);
-        let near = self.region.meets(other.region);
-        let pairs = waves(self.waves).flat_map(move |x| waves(other.waves).map(move |y| (x, y)));
-        pairs
-            .filter(move |_| near)
+        let all = waves(self.waves).flat_map(move |x| waves(other.waves).map(move |y| (x, y)));
+        let near = shared(&self.whole, &other.whole).map(|_| all);
+        near.into_iter()
+            .flatten()
             .filter_map(|(x, y)| Some((x, y, shared(self.bytes(x), other.bytes(y))?)))
     }
 
@@ -211,9 +211,8 @@ impl Op<'_> {
         let commute = self.i.op.is(Flag::Commutes) && self.i.op.name == other.i.op.name;
         let ordered = [self, other].iter().any(|op| !op.access.ordered.is_empty());
         let counts = (self.writes() || other.writes()) && !commute && !ordered;
-        self.meets(other)
-            .filter(|_| counts)
-            .find(|(x, y, _)| x != y)
+        let mut both = counts.then(|| self.meets(other)).into_iter().flatten();
+        both.find(|(x, y, _)| x != y)
     }
 }
 
@@ -234,8 +233,11 @@ impl<'a> Lds<'a> {
         for (k, i) in f.insts() {
             let Some(access) = &i.access else { continue };
             let region = &f.launch.regions[access.region];
-            let whole = [(region.base.into(), (region.base + region.size).into())];
-            let (waves, bytes) = (0, proof.bytes.get(&k));
+            let bytes = proof.bytes.get(&k);
+            let known = bytes.into_iter().flatten().flatten().copied();
+            let whole = known.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+            let whole = [whole.unwrap_or((region.base.into(), (region.base + region.size).into()))];
+            let waves = 0;
             of[k] = Some(ops.len());
             ops.push(Op {
                 k,
@@ -288,7 +290,7 @@ impl<'a> Lds<'a> {
                 let verb = if op.writes() { "writes" } else { "reads" };
                 format!("wave {wave} {verb} `{}`", op.access.what)
             };
-            let (name, base) = (&a.region.name, a.whole[0].0);
+            let (name, base) = (&a.region.name, i64::from(a.region.base));
             let message = format!(
                 "waves {x} and {y} may touch the same bytes of `{name}` with no barrier between"
             );
