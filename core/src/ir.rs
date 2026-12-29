@@ -178,7 +178,7 @@ pub struct Inst {
     pub waves: Option<u64>,
 }
 
-/// What a wait names; with empty lists, everything on `counters`.
+/// What a wait lands: every op that any of its lists names.
 #[derive(Clone, Debug, Default)]
 pub struct Wait {
     /// The loads that write these.
@@ -187,9 +187,9 @@ pub struct Wait {
     pub regions: Vec<usize>,
     /// The ops with these tags.
     pub tags: Vec<String>,
-    /// The counters it is about, by index; empty: those of the ops it names.
+    /// The ops on these counters, by index.
     pub counters: Vec<usize>,
-    /// All but this many of its counters' ops.
+    /// All but this many of the ops on `counters`.
     pub left: Option<u32>,
 }
 

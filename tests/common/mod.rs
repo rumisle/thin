@@ -175,16 +175,22 @@ fn item(f: &mut Func, line: &str, loc: u32) -> (What, String) {
         }
         "enter" => What::Enter,
         "leave" => What::Leave,
-        "wait" => match f.launch.regions.iter().position(|r| r.name == rest) {
-            Some(region) => What::Wait(Wait {
-                regions: vec![region],
-                ..Wait::default()
-            }),
-            None => What::Wait(Wait {
-                regs: regs(f),
-                ..Wait::default()
-            }),
-        },
+        "wait" => {
+            let mut wait = Wait::default();
+            for word in rest.split_whitespace() {
+                let region = f.launch.regions.iter().position(|r| r.name == word);
+                let counter = f.target.counters.iter().position(|c| c.name == word);
+                match (region, counter) {
+                    (Some(region), _) => wait.regions.push(region),
+                    (_, Some(counter)) => wait.counters.push(counter),
+                    _ => wait.regs.extend(match operand(f, word).arg {
+                        Arg::Reg(r) => Some(r),
+                        _ => panic!("{word}: no register"),
+                    }),
+                }
+            }
+            What::Wait(wait)
+        }
         "undefined" => What::Claim(Claim::Undefined, regs(f)),
         "uniform" => What::Claim(Claim::Uniform, regs(f)),
         "discard" => What::Claim(Claim::Discard, regs(f)),

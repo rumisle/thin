@@ -14,6 +14,7 @@ fn check(name: &str, listing: &str) {
     assert_eq!(common::report(&diags), "");
     let got: Vec<String> = f.items.iter().map(|i| common::show(&f, i)).collect();
     let plain = |l: &&str| {
+        let l = l.split(" @").next().unwrap_or(l);
         l.trim_start_matches(['+', ' '])
             .trim_start_matches("auto ")
             .to_owned()
@@ -21,7 +22,7 @@ fn check(name: &str, listing: &str) {
     let want: Vec<String> = want
         .iter()
         .map(plain)
-        .filter(|l| !l.starts_with("wait"))
+        .filter(|l| !l.starts_with("wait") && !l.starts_with("region"))
         .collect();
     assert_eq!(got, want);
 }
@@ -246,5 +247,24 @@ fn a_ticket_waits_for_the_sums_it_counts() {
         3: another workgroup may read them from here on
         1: `global_atomic_add_f32` may be in flight
         help: wait before it: b.wait(\"store\")",
+    );
+}
+
+#[test]
+fn a_wait_lands_all_that_any_of_its_names_does() {
+    check(
+        "gfx1201",
+        "
+        region R 0 256
+        ds_store_b32 v0, v1 @R
+        global_store_b32 v0, v1, s[2:3]
+        global_load_b32 v2, v0, s[2:3]
+        global_load_b32 v3, v0, s[2:3]
+        wait R store v2
+        +s_wait_loadcnt 1
+        +s_wait_storecnt 0
+        +s_wait_dscnt 0
+        v_mov_b32 v2, v2
+        s_endpgm",
     );
 }
