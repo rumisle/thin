@@ -12,17 +12,17 @@ from __future__ import annotations
 import json
 import re
 import sys
-from itertools import chain, pairwise
+from itertools import chain, pairwise, product
 from pathlib import Path
 
 RDNA, CDNA = "gfx12", "gfx9"
 
-# Ops left out: they reach registers or code by a number the compiler cannot see, or LDS and memory
-# at once, on two counters, or only graphics, traps and the like use them.
-LEFT_OUT = re.compile(
-    "tbuffer|flat_|image|export|v_interp|v_dual|ds_(direct|param|gws|bvh|append|consume|ordered)|s_atomic|s_scratch"
-    "|s_buffer_atomic|s_(setpc|swappc|call|rfe|set_gpr|setvskip|alloc_vgpr|cbranch_(cdbg|i_|g_|join))"
-    "|s_atc_probe|s_clause|v_nop_dpp|v_pipeflush|v_clrexcp|s_code_end|.*(movrel|swaprel|addtid|_fork|_sdwa)"
+# Ops only code from elsewhere has. They reach registers or code by a number the compiler cannot
+# see, or LDS and memory at once, on two counters, or only graphics, traps and the like use them.
+FOREIGN = (
+    "flat_|tbuffer_|v_dual_|ds_(gws|bvh|append|consume|ordered)|s_atomic|s_scratch|s_buffer_atomic"
+    "|s_(setpc|swappc|call|rfe|set_gpr|setvskip|alloc_vgpr|cbranch_(cdbg|i_|g_|join)|atc_probe)"
+    "|s_clause|s_code_end|v_(nop_dpp|pipeflush|clrexcp)|.*(movrel|swaprel|addtid|_sdwa)"
 )
 # In AMD's list, but spelled otherwise by RDNA 4 assemblers.
 RENAMED = re.compile("v_mov_b16|v_swap_b16|s_waitcnt|s_barrier_(init|join)|s_get_barrier")
@@ -36,23 +36,25 @@ UNITS = [
     ("Vmem", ""),
 ]
 PERMUTE = "ds_(b?permute|swizzle)"
+NO_LDS = "b?permute|swizzle|nop|gws"  # ds_ ops that touch none
 FLAGS = {
-    "Branch": "s_c?branch",
-    "Always": "s_(branch|endpgm)",
+    "Foreign": FOREIGN,
+    "Branch": "s_(c?branch|call)",
+    "Always": "s_(branch|endpgm|setpc)",
     "End": "s_endpgm",
     "Barrier": "s_barrier(_wait)?$",
     "Wait": r"s_wait(cnt|_\w+cnt)",
     "Nop": "[sv]_nop$",
-    "Load": "(ds|global|flat|scratch|buffer|s|s_buffer)_(load|read(?!lane))",
-    "Store": "(ds|global|flat|scratch|buffer|s|s_buffer)_(store(?!xchg)|write)",
-    "Atomic": "(global|flat|buffer)_atomic|ds_(?!load|store(?!x)|read|write|b?permute|swizzle|nop)",
+    "Load": "(ds|global|flat|scratch|t?buffer|s|s_buffer)_(load|read(?!lane))",
+    "Store": "(ds|global|flat|scratch|t?buffer|s|s_buffer)_(store(?!xchg)|write)",
+    "Atomic": f"(global|flat|buffer)_atomic|ds_(?!load|store(?!x)|read|write|{NO_LDS})",
     "FloatAtomic": r"(global|flat|buffer)_atomic_\w*_(num_)?(b?f16|f32|f64)$",
-    "Lds": r"ds_(?!b?permute|swizzle|nop)|.*_load_lds_|.*\+lds",
+    "Lds": rf"ds_(?!{NO_LDS})|.*_load_lds_|.*\+lds",
     "Stride64": r"ds_\w+(st64|stride64)_",
     "Flat": "global_|flat_|scratch_",
     "Unordered": "s_(buffer_)?load|s_memtime|s_memrealtime|s_sendmsg_rtn",
     "CrossLane": f"v_(mfma|smfmac|wmma|swmmac|permlane|readlane)|.*_dpp$|{PERMUTE}",
-    "Partial": "v_writelane|v_permlanex?16_(?!swap)|.*(_d16|mixlo|mixhi)|.*_dpp$",
+    "Partial": "v_writelane|v_permlanex?16_(?!swap)|.*(_d16|mixlo|mixhi)|.*(_dpp|_sdwa)$",
     "WritesExec": "v_cmpx|s_.*(saveexec|wrexec)",
     "Trans": r"v_(exp|log|rcp|rsq|sqrt|sin|cos|rcp_iflag|(exp|log)_legacy)_f\d+$",
     "SccCompare": "s_cmpk?_|s_bitcmp",
@@ -146,6 +148,10 @@ FIELDS = [
     ("", "VOP[12]_DPP16", "", 'bits("row_mask", Hex, 60, 4)', 'bits("bank_mask", Hex, 56, 4)',
         'bits("bound_ctrl", On, 51, 1)'),
     (RDNA, "VOP[12]_DPP16", "", 'bits("fi", On, 50, 1)'),
+    ("", ".*_SDWA.*", "", 'bits("src0_sel", SEL, 48, 3)', "sext 51 59"),
+    ("", "VOP[2C]_SDWA.*", "", 'bits("src1_sel", SEL, 56, 3)'),
+    ("", "VOP[12]_SDWA", "", 'bits("dst_sel", SEL, 40, 3)', 'bits("dst_unused", UNUSED, 43, 2)',
+        'bits("clamp", Flag, 45, 1)', 'bits("omod", OMOD, 46, 2)'),
     # MFMA: a broadcast block of A, which one, a permutation of B; f64 forms negate instead.
     ("", "VOP3P_MFMA", "", 'bits("cbsz", Unsigned, 8, 3)'),
     ("", "VOP3P_MFMA", "(?!.*f8f6f4)", 'bits("abid", Unsigned, 11, 4)'),
@@ -191,6 +197,10 @@ SETS = [
     ("", "SOPP", r"s_wait_alu\(\)", "simm16", 0xFF9F),  # counts at their most: waits for nothing
     ("", "SOPP", r"s_waitcnt\(\)", "simm16", 0xCF7F),
     ("", ".*_DPP16", "", "src0", 250),
+    ("", ".*_SDWA.*", "", "src0", 249),
+    ("", "VOP[12]_SDWA", "", "dst_sel", 6),
+    ("", ".*_SDWA.*", "", "src0_sel", 6),
+    ("", "VOP[2C]_SDWA.*", "", "src1_sel", 6),
     ("", ".*_DPP16", "", "row_mask", 15),
     ("", ".*_DPP16", "", "bank_mask", 15),
     (RDNA, "VOP3_SDST", "v_cmpx", "vdst", 126),  # EXEC
@@ -309,6 +319,10 @@ class Table:
         self.isa = {o["mnemonic"]: o for o in isa["ops"]}
         self.rows = json.loads((data / target / "operand_table.json").read_text())
         self.classes: dict[str, str] = {}
+        for half, lit in product("xy", ["", "_LIT"] if self.family == RDNA else []):
+            w, cls = self.fields["VOPD" + lit], f"VOPD_{half.upper()}{lit}"
+            own = {re.sub("[xy]", "", f): w[f] for f in w if re.search(f"{half}|^[^xy]+$", f)}
+            self.fields[cls], self.bytes[cls] = own, self.bytes["VOPD" + lit]
 
     def matching(self, rules: list[tuple], cls: str, op: str) -> list:
         """What the rules for an op say."""
@@ -316,10 +330,17 @@ class Table:
             if family in ("", self.family) and re.fullmatch(classes, cls) and re.match(ops, op):
                 yield says
 
-    def modifiers(self, cls: str, op: str, sources: int) -> list[str]:
+    def modifiers(self, cls: str, op: str, places: list[str], slots: list[tuple]) -> list[str]:
         """The fields an op takes beside its operands."""
-        out = []
-        for field in chain(*self.matching(FIELDS, cls, op)):
+        out, sources = [], sum("src" in f for f in places)
+        fields = [*chain(*self.matching(FIELDS, cls, op))]
+        halves = {f: slot[2] == 16 for f, slot in zip(places, slots, strict=True)}
+        opsel = self.fields[cls].keys() >= {"opsel"} and not cls.startswith("VOP3P")
+        if self.family == RDNA and opsel and any(halves.values()):
+            bits = [("src0", "11"), ("src1", "12"), ("src2", "13"), ("vdst", ">14")]
+            bits = [at if halves[f] else ">_"[f != "vdst" :] for f, at in bits if f in halves]
+            fields += [f"op_sel {' '.join(bits)}"] * ("op_sel" not in str(fields))
+        for field in fields:
             name, *at = field.split()
             if "(" not in field:
                 at = [b for b in at if b[0] != ">"][:sources] + [b[1:] for b in at if b[0] == ">"]
@@ -328,7 +349,17 @@ class Table:
             out.append(field)
         return out
 
-    def cls(self, cls: str, op: str, operands: list[str], modifiers: list[str], sets: dict) -> str:
+    def free(self, cls: str, places: list[str]) -> int:
+        """The bits that say nothing of the op: the other of a pair's, or sources it lacks."""
+        w = self.fields[cls]
+        if cls.startswith("VOPD"):
+            both = self.fields["VOPD" + cls[6:]]
+            unread = [f for f in both.values() if f not in w.values()]
+        else:
+            unread = [w[f] for f in ("src1", "src2") if "VOP3" in cls and f in w.keys() - {*places}]
+        return sum((2 << f["hi"]) - (1 << f["lo"]) for f in unread)
+
+    def cls(self, cls: str, op: str, free: int, operands: list, modifiers: list, sets: dict) -> str:
         """The name of the class with these fields."""
         w = self.fields[cls]
         sets = sets | {f: v for f, v in self.matching(SETS, cls, op) if f in w}
@@ -342,26 +373,34 @@ class Table:
         # A 16-bit operand's top bit is its half in the short forms.
         half = self.family == RDNA and re.match("VOP[12C](?!P)", cls)
         text += ".half()" if half else ""
+        text += f".dual(Dual::{cls[5]})" if cls.startswith("VOPD") else ""
+        text += f".free({free:#x})" if free else ""
         if text not in self.classes:
             same = sum(n.startswith(f"{cls}_{len(operands)}") for n in self.classes.values())
             self.classes[text] = f"{cls}_{len(operands)}" + (chr(64 + same) if same else "")
         return self.classes[text]
 
-    def register(self, cls: str, field: str) -> str:
-        """A register's field, and the bits a register or its modifiers set."""
+    def register(self, cls: str, field: str, takes: str) -> str:
+        """The field of a register that ``takes`` this, and the bits it or its modifiers set."""
         w = self.fields[cls]
         f = w[field]
         kind = {"vgpr": "Vector", "src": "Source"}.get(f["kind"], "Scalar")
         out = f"at({kind}, {f['lo']}, {f['hi'] - f['lo'] + 1})"
+        if cls.startswith("VOPD_Y") and field == "vdst":  # one is even, the other odd
+            out = 'pieces("", Vector, &[(NOT | 56, 1), (49, 7)])'
         out += {"sbase": ".unit(2)", "srsrc": ".unit(4)"}.get(f["kind"], "")
         n = re.fullmatch(r"v?src([012])", field)
-        if n and "acc_cd" not in w:
+        if n:
             for part, names in ("Neg", ["neg"]), ("Abs", ["abs", "neg_hi"]):
+                if part[0].lower().replace("a", "m") not in takes:
+                    continue
                 lo = [w[b]["lo"] + int(n[1]) for b in names if b in w]
                 lo += [w[b]["lo"] for b in [f"src{n[1]}_{part.lower()}"] if b in w]
                 out += f".mark({part}, {lo[0]})" if lo else ""
+            out += f".mark(Sgpr, {w['s' + n[1]]['lo']})" if "s" + n[1] in w else ""
+        out += f".mark(Given, {w['sd']['lo']})" if "sd" in w and field == "sdst" else ""
         bank = "acc_cd" if field in ("vdst", "src2") and "acc_cd" in w else "acc"
-        if bank in w and re.fullmatch(r"vdst|v?data[01]?|src[012]", field):
+        if bank in w and {*"va"} <= {*takes} and re.fullmatch(r"vdst|v?data[01]?|src[012]", field):
             out += f".mark(Agpr, {w[bank]['lo'] + (field == 'src1')})"
         if "SCRATCH" in cls and field in ("addr", "vaddr"):
             out += f".mark(Given, {w['sve']['lo']})"
@@ -369,7 +408,7 @@ class Table:
 
     def immediate(self, cls: str, field: str, kind: str) -> str:
         """The field of an operand that is no register."""
-        f = self.fields[cls].get(field, {"lo": 32, "hi": 63})
+        f = self.fields[cls]["literal" if field == "SIMM32" else field]
         width = {"SIMM5": 5, "SIMM8": 7}.get(kind, f["hi"] - f["lo"] + 1)
         either = "SOPK" in cls or kind == "SIMM32" or (cls == "SOPP" and self.family == CDNA)
         signed = kind in ("SIMM24", "LABEL")
@@ -396,6 +435,8 @@ class Table:
         takes = TAKES.get(kind, "i")
         if cls.endswith("DPP16") and "v" in takes:
             takes = "v"
+        if "SDWA" in cls and "v" in takes:
+            takes = "vs" if "src" in field else "v"
         num = next(n for f, n in NUMS if re.fullmatch(f, fmt) or not f)
         # What AMD's list says for some targets only.
         if re.match("v_pk_", op) or (op.startswith("v_dot") and field[-1] in "01"):
@@ -433,12 +474,18 @@ class Table:
         """The (bytes, class, opcode, slots) a row is encoded as."""
         encoding, kinds = row["encoding"], [s[0][4:] for s in row["slots"]]
         long = encoding in ("ENC_VOP3", "VOP3_SDST_ENC")
-        base = name.removesuffix("_dpp")
-        isa = self.isa.get(base + ("_e64" if long else "_e32")) or self.isa.get(base)
-        if isa is None or (name != base and isa["class"] not in ("VOP1", "VOP2")):
+        short, form = re.fullmatch("(.*?)(_dpp|_sdwa|)", name).groups()
+        isa = self.isa.get(short + ("_e64" if long else "_e32")) or self.isa.get(short)
+        if isa is None or (form == "_dpp" and isa["class"] not in ("VOP1", "VOP2")):
             return []
-        cls = isa["class"] + "_DPP16" * (name != base)
+        cls, code = isa["class"] + {"_dpp": "_DPP16", "_sdwa": "_SDWA", "": ""}[form], isa["opcode"]
         formats = {o["field"]: o["format"].removeprefix("FMT_NUM_") for o in isa["operands"]}
+        classes = [cls]
+        if encoding.endswith("SDWA_SDST_ENC"):
+            classes, formats["sdst"] = [cls + "_SDST"], "B64"
+        if cls.startswith("VOPD"):  # the first of a pair has fewer to choose from
+            formats = {re.sub("[xy]", "", f): v for f, v in formats.items()}
+            classes = [cls.replace("VOPD", f"VOPD_{half}") for half in ("XY" if code < 16 else "Y")]
         returns = bool(kinds) and "w" in row["roles"][0]
         lds = encoding.endswith(" lds")
         here = formats.keys() - {None if returns else "vdst", "vdata" if lds else None}
@@ -449,29 +496,36 @@ class Table:
             fields = [f for f in ("sbase", "ioffset", "soffset", "sdata") if f in formats]
         rest = iter(fields)
         places = [k if k in ("VCC", "SIMM32") else next(rest) for k in kinds]
-        op = name + "()" * (not kinds) + "+lds" * lds
+        plain = name.replace("_dual", "")
+        op = plain + "()" * (not kinds) + "+lds" * lds
         op += "+rtn" * ("atomic" in name and (row["mnemonic"].endswith("+rtn") or returns))
         op += ">" + formats.get("vdst", "")
+        last = len(kinds) - 1
         slots = [
-            self.slot(name, cls, row, i, f, formats.get(f, formats.get("src0", "")), len(kinds) - 1)
+            self.slot(plain, cls, row, i, f, formats.get(f, formats.get("src0", "")), last)
             for i, f in enumerate(places)
         ]
-        operands = []
-        for kind, f in zip(kinds, places, strict=True):
-            if f == "VCC":
-                operands.append("VCC")
-            elif set(TAKES.get(kind, "i")) <= set("ilkh"):
-                operands.append(self.immediate(cls, f, kind))
-            else:
-                operands.append(self.register(cls, "vsrc0" if name != base and f == "src0" else f))
-        more = self.modifiers(cls, op, sum("src" in f for f in places))
-        ways = [(operands, more, {})]
-        if "SMEM_OFFSET" in kinds:
-            ways = [
-                ([*operands[:-1], at], more + given, sets) for at, given, sets in self.offsets()
-            ]
-        size, code = self.bytes[cls], isa["opcode"]
-        return [(size, self.cls(cls, op, *way), code, slots) for way in ways]
+        out = []
+        for cls in classes:
+            operands = []
+            for kind, f, slot in zip(kinds, places, slots, strict=True):
+                if f == "VCC":
+                    operands.append("VCC")
+                elif set(TAKES.get(kind, "i")) <= set("ilkh"):
+                    operands.append(self.immediate(cls, f, kind))
+                else:
+                    operands.append(
+                        self.register(cls, "vsrc0" if form and f == "src0" else f, slot[3])
+                    )
+            free = self.free(cls, places)
+            more = self.modifiers(cls, op, places, slots)
+            ways = [(operands, more, {})]
+            if "SMEM_OFFSET" in kinds:
+                ways = [
+                    ([*operands[:-1], at], more + given, sets) for at, given, sets in self.offsets()
+                ]
+            out += [(self.bytes[cls], self.cls(cls, op, free, *way), code, slots) for way in ways]
+        return out
 
     def op(self, name: str, rows: list[dict]) -> list[str]:
         """An op's lines: itself, and with a short and a long form each by its own name."""
@@ -487,7 +541,9 @@ class Table:
             text.append(f'{role}({num}, {size}, "{takes}"){f".by({by})" * bool(by)}')
         lds, rtn = rows[0]["encoding"].endswith(" lds"), rows[0]["mnemonic"].endswith("+rtn")
         unit = next(u for u, p in UNITS if re.match(p, name))
-        flags = [f for f, p in FLAGS.items() if re.match(p, name + "+lds" * lds)]
+        plain = re.sub("_dual|_dpp$|_sdwa$", "", name)
+        named = {name + "+lds" * lds, plain + "+lds" * lds}
+        flags = [f for f, p in FLAGS.items() if any(re.match(p, n) for n in named)]
         first = slots[0][0] if slots else ("", "", 0, "")
         if unit == "Valu" and "w" in first[0] and first[2] < 32 and "v" in first[3]:
             flags += ["Partial"] * ("Partial" not in flags)
@@ -495,6 +551,7 @@ class Table:
         counter = self.counter(name, unit, flags, rtn or "w" in first[0])
         if counter:
             facts += f".moves({moved(name) if unit != 'Salu' else 0}, {counter})"
+            facts += f".also({'DS' if self.family == RDNA else 'LGKM'})" * name.startswith("flat")
         facts += f".passes({passes(name)})" if passes(name) else ""
         facts += calc(name)
         for key, names in (("reads", rows[0]["uses"]), ("writes", rows[0]["defs"])):
@@ -504,7 +561,8 @@ class Table:
         def line(suffix: str, forms: list[tuple]) -> str:
             encodings = ", ".join(f"(&{cls}, {opcode})" for _, cls, opcode, _ in forms)
             head = f'op("{name}{suffix}", "{canon(name)}", {unit}, &[{", ".join(flags)}]'
-            return f"    {head}, &[{', '.join(text)}], &[{encodings}]){facts},"
+            of = f'.of("{plain}")' * (name + suffix != plain)
+            return f"    {head}, &[{', '.join(text)}], &[{encodings}]){of}{facts},"
 
         both = unit == "Valu" and len(forms) > 1
         pair = [line("_e32", forms[:1]), line("_e64", forms[1:])]
@@ -524,7 +582,7 @@ class Table:
         for row in self.rows:
             m, _, rtn = row["mnemonic"].partition("+")
             bare = re.match("s_wait(?!cnt$|_alu$)", m) and not row["count"]
-            if LEFT_OUT.match(m) or bare or (self.family == RDNA and RENAMED.match(m)):
+            if bare or (self.family == RDNA and RENAMED.match(m)):
                 continue
             key = re.sub("_e(32|64)$", "", m), row["count"], rtn, "lds" in row["encoding"]
             groups.setdefault(key, []).append(row)

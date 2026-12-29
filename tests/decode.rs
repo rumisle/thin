@@ -1,0 +1,128 @@
+//! Every instruction decodes, and encodes back to the bytes it was read from.
+//!
+//! `DIS=file` takes the instructions of other code objects: a target, bytes in hex and LLVM's
+//! text a line, as `tests/disassembly.py` writes them.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::io::Read;
+
+use _core::decode::decode;
+use _core::encode;
+use _core::ir::{Func, Inst};
+use _core::table::{self, Dual, Holds, Op, Target};
+
+/// The word of `i`, or of the half of a pair it is, and the bits a label has there.
+fn encoded(f: &Func, i: &Inst, half: Option<Dual>) -> Result<(u128, Option<u32>), String> {
+    let encodings = i.op.encodings.iter();
+    let encodings = encodings.filter(|e| e.0.dual == half);
+    let op = Op {
+        encodings: Vec::leak(encodings.copied().collect()),
+        ..*i.op
+    };
+    let i = Inst {
+        op: Box::leak(Box::new(op)),
+        ..i.clone()
+    };
+    let w = encode::word(f, &i).map_err(|e| format!("{e:?}"))?;
+    let class = i.op.encodings[0].0;
+    Ok((
+        w.bits | u128::from(w.literal.unwrap_or(0)) << (8 * class.bytes % 128),
+        w.literal,
+    ))
+}
+
+/// What is wrong with how the bytes `hex` decode, if LLVM calls them `text`.
+fn check(t: &'static Target, hex: &str, text: &str) -> Result<(), String> {
+    let digits: Vec<u8> = hex.bytes().filter(u8::is_ascii_hexdigit).collect();
+    let bytes = |s: &[u8]| u8::from_str_radix(std::str::from_utf8(s).unwrap(), 16).unwrap();
+    let code: Vec<u8> = digits.chunks(2).map(bytes).collect();
+    // Far enough in for the branches back.
+    let at = 4 << 16;
+    let mut all = vec![0; at + 32];
+    all[at..at + code.len()].copy_from_slice(&code);
+    let d = decode(t, &all, at).ok_or("not decoded")?;
+    let names: Vec<&str> = d.insts.iter().map(|i| i.op.name).collect();
+    let theirs = text.split(" :: ").filter_map(|half| half.split(' ').next());
+    let same = |(ours, theirs): (&&str, &str)| {
+        *ours == theirs
+            || [format!("{theirs}_e32"), format!("{theirs}_e64")].contains(&(*ours).into())
+    };
+    if !names.iter().zip(theirs).all(same) {
+        return Err(format!("read as {names:?}"));
+    }
+    let f = common::read(t, "");
+    let halves = match d.insts.len() {
+        1 => vec![None],
+        _ => vec![Some(Dual::X), Some(Dual::Y)],
+    };
+    let (mut word, mut label) = (0, 0);
+    for (i, half) in d.insts.iter().zip(halves) {
+        let one = encoded(&f, i, half).map_err(|e| format!("{:?} {:?}: {e}", i.args, i.fields))?;
+        word |= one.0;
+        label |=
+            i.op.encodings
+                .iter()
+                .find(|e| e.0.dual == half)
+                .map_or(0, |e| e.0.free);
+        for field in i.op.encodings[0]
+            .0
+            .operands
+            .iter()
+            .filter(|_| d.to.is_some())
+        {
+            if field.holds == Holds::Signed {
+                field.put(&mut label, u64::MAX);
+            }
+        }
+    }
+    let mut all = [0; 16];
+    let n = code.len().min(16);
+    all[..n].copy_from_slice(&code[..n]);
+    let was = u128::from_le_bytes(all);
+    if d.size != code.len() {
+        return Err(format!("{} bytes long", d.size));
+    }
+    // A literal may stand where a short code says the same.
+    if (word ^ was) & !label != 0 && !text.contains("lit(") {
+        return Err(format!(
+            "back to other bytes: {word:x}, not {was:x}: {:?} {:?}",
+            d.insts[0].args, d.insts[0].fields
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn an_instruction_encodes_back_to_its_bytes() {
+    let mut text = String::new();
+    match std::env::var("DIS") {
+        Ok(path) => text = std::fs::read_to_string(path).expect("the instructions"),
+        Err(_) => {
+            let file = std::fs::File::open("tests/data/decode.tsv.gz").expect("the instructions");
+            let mut lines = flate2::read::GzDecoder::new(file);
+            lines.read_to_string(&mut text).expect("text");
+        }
+    }
+    let mut bad: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let (mut n, mut wrong) = (0, 0);
+    for row in text.lines() {
+        let cols: Vec<&str> = row.split('\t').collect();
+        let t = table::target(cols[0]).expect("a target");
+        n += 1;
+        if let Err(why) = check(t, cols[1], cols[2]) {
+            wrong += 1;
+            let op = cols[2].split(' ').next().unwrap();
+            let which = format!("{} {op}: {}", cols[0], why.split(':').next().unwrap());
+            bad.entry(which)
+                .or_default()
+                .push(format!("{} {}: {why}", cols[1], cols[2]));
+        }
+    }
+    println!("{wrong} of {n}");
+    for (which, all) in &bad {
+        println!("{:6} {which}\n       {}", all.len(), all[0]);
+    }
+    assert!(bad.is_empty());
+}
