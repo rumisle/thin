@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 
 from thin import _core
-from thin.errors import raised
+from thin.errors import Sites, raised
 
 __all__ = ["Artifact", "Options", "build", "compile_kernel", "using"]
 
@@ -41,6 +41,9 @@ class Artifact:
     co: bytes
     manifest: dict
     summary: str
+    listing: object = field(repr=False, compare=False)
+    """What stands where in the code, for the emulator, ``sites`` its author's lines."""
+    sites: Sites = field(repr=False, compare=False)
 
 
 def compile_kernel(
@@ -59,9 +62,9 @@ def compile_kernel(
         out = _core.compile(b.target.name, symbol, b.values, b.items, launch)
     except _core.Refused as e:
         raise raised(e.args[0], b.sites) from None
-    asm, co, facts, summary = out
+    asm, co, facts, summary, listing = out
     kept = {k: launch[k] for k in ("args", "build", "grid", "max_grid", "needs")}
-    return Artifact(asm, co, {"symbol": symbol, **facts, **kept}, summary)
+    return Artifact(asm, co, {"symbol": symbol, **facts, **kept}, summary, listing, b.sites)
 
 
 def build(

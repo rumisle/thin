@@ -20,8 +20,9 @@ use std::sync::atomic::AtomicU32;
 use _core::decode::{self, Decoded};
 use _core::diag::Diag;
 use _core::emu::{
-    self,
-    launch::{Array, Call},
+    entry::Given,
+    launch::{Array, Call, Ran},
+    memory::place,
     program::{Do, Program},
     run::{Nth, Outcome},
     wave::{Run, Size, Wave, Work},
@@ -32,6 +33,7 @@ use _core::ir::{
     Access, Arg, Claim, Field, File, Func, Inst, Item, Launch, Operand, Reg, Region, Value, Wait,
     What, VIRTUAL,
 };
+use _core::listing::Listing;
 use _core::object::{self, Placed};
 use _core::table::{self, Target};
 
@@ -91,7 +93,9 @@ pub fn read(target: &'static Target, text: &str) -> Func {
 /// The kernel `text` writes, of hardware registers, and an `s_endpgm`, from its bytes.
 pub fn program(target: &'static Target, text: &str) -> BTreeMap<usize, Decoded> {
     let f = read(target, &format!("{text}\ns_endpgm"));
-    let code = encode(&f).unwrap_or_else(|found| panic!("{}", report(&found)));
+    let code = encode(&f)
+        .unwrap_or_else(|found| panic!("{}", report(&found)))
+        .bytes;
     decode::program(target, &code, std::iter::once(0..code.len()))
 }
 
@@ -115,7 +119,7 @@ pub fn object(target: &'static Target, text: &str, lanes: u32, arrays: usize) ->
         });
     }
     let code = encode(&f).unwrap_or_else(|found| panic!("{}", report(&found)));
-    object::elf(&Placed::new(&f), &code)
+    object::elf(&Placed::new(&f), &code.bytes).0
 }
 
 /// Runs the kernel `text` writes on arrays of dwords, whose addresses are its arguments, `groups`
@@ -135,10 +139,22 @@ pub fn emulate_on(
     target: &'static Target,
     text: &str,
     arrays: &[&[AtomicU32]],
-    [groups, lanes]: [u32; 2],
+    shape: [u32; 2],
     nth: Nth,
     threads: usize,
 ) -> Outcome {
+    ran(target, text, arrays, shape, nth, threads).outcome
+}
+
+/// The same, and what is said of it.
+pub fn ran(
+    target: &'static Target,
+    text: &str,
+    arrays: &[&[AtomicU32]],
+    [groups, lanes]: [u32; 2],
+    nth: Nth,
+    threads: usize,
+) -> Ran {
     let mut file = object(target, text, lanes, arrays.len());
     // (Our own kernels have no scratch.)
     let image = Image::read(&file, None).expect("an image");
@@ -148,21 +164,28 @@ pub fn emulate_on(
     let at = file.windows(key.len()).position(|x| x == key);
     file[at.expect("its metadata") + key.len() + 4] = 64;
     let image = Image::read(&file, None).expect("an image");
-    let arrays: Vec<Array> = arrays
-        .iter()
-        .map(|words| Array {
+    let mut end = 0;
+    let mut laid: Vec<Array> = Vec::new();
+    for words in arrays {
+        let len = 4 * words.len() as u64;
+        let at = place(end, len);
+        end = at + len;
+        laid.push(Array {
             name: "x",
+            at,
             words,
             skew: 0,
-            len: 4 * words.len() as u64,
-        })
-        .collect();
-    let places = (0..arrays.len()).map(|k| (8 * k, k)).collect();
+            len,
+        });
+    }
+    let block: Vec<u8> = laid.iter().flat_map(|a| a.at.to_le_bytes()).collect();
+    let kernel = image.kernel(None).expect("a kernel");
     let call = Call {
         image: &image,
-        kernel: None,
-        arrays: &arrays,
-        args: vec![emu::launch::Value::Bytes(vec![0; 8 * arrays.len()], places)],
+        kernel: &kernel,
+        listing: &Listing::of(target, &image.program(&kernel)),
+        arrays: &laid,
+        args: &[Given::Bytes(&block)],
         groups: [groups, 1, 1],
         lanes: [lanes, 1, 1],
         threads,

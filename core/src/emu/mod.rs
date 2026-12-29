@@ -15,6 +15,8 @@ pub mod launch;
 pub mod memory;
 pub mod order;
 pub mod program;
+pub(crate) mod py;
+pub mod report;
 pub mod run;
 pub mod semantics;
 
@@ -62,4 +64,15 @@ pub enum Fault {
     Stuck(Vec<Waiting>),
     /// The instruction, or something in it, is not modelled.
     Unknown(String),
+}
+
+impl Fault {
+    /// The lane it is about.
+    fn lane(&self) -> u32 {
+        match self {
+            Fault::Unmapped { lane, .. } => *lane,
+            Fault::Race(race) => race.lane,
+            _ => 0,
+        }
+    }
 }

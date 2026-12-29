@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 import thin
+from tests import old
 from thin import codegen
 from thin.dsl import Args, Builder, O, ptr, u32
 from thin.errors import Diag
@@ -83,14 +84,15 @@ def test_arguments_in_registers_come_with_firmware_and_without(name):
         art = codegen.build("k", Args(n=u32, m=u32, x=ptr, z=ptr), add, 64, preload=5)
     from thin.emu.codeobject import CodeObject
 
-    co = CodeObject.read(art.co)
-    data = np.arange(64, dtype=np.uint32)
-    for firmware in (True, False):
-        x, z = (co.memory.alloc(f"{v} {firmware}", 256) for v in "xz")
-        x.write(0, data)
-        args = struct.pack("<IIQQ", 7, 0, x.base, z.base)
-        co.kernel("k").launch(grid=1, block=64, args=[args], preload_firmware=firmware)
-        assert np.array_equal(np.frombuffer(z.read(0, 256), np.uint32), data + 7)
+    with old.emulator():
+        co = CodeObject.read(art.co)
+        data = np.arange(64, dtype=np.uint32)
+        for firmware in (True, False):
+            x, z = (co.memory.alloc(f"{v} {firmware}", 256) for v in "xz")
+            x.write(0, data)
+            args = struct.pack("<IIQQ", 7, 0, x.base, z.base)
+            co.kernel("k").launch(grid=1, block=64, args=[args], preload_firmware=firmware)
+            assert np.array_equal(np.frombuffer(z.read(0, 256), np.uint32), data + 7)
 
 
 def test_the_listing_says_what_is_encoded():

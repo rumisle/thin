@@ -15,6 +15,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 
+use crate::ir::Cell;
 use crate::table::{Counter, Reach, Scopes, COUNTERS};
 
 /// An access; 0 is none.
@@ -96,6 +97,16 @@ fn join(into: &mut Known, from: &Known, which: impl Fn(u32) -> bool) {
 
 /// Registers, a bit each: scalars, VGPRs and AGPRs by their cells.
 pub type Registers = [u64; 12];
+
+/// The cells in it.
+pub fn cells(all: &Registers) -> impl Iterator<Item = Cell> + '_ {
+    let bits = all.iter().map(|x| x.to_le_bytes()).enumerate();
+    let on = |(n, bytes): (usize, [u8; 8])| {
+        let on = move |k: &usize| bytes[k / 8] >> (k % 8) & 1 == 1;
+        (0..64).filter(on).map(move |k| (64 * n + k) as Cell)
+    };
+    bits.flat_map(on)
+}
 
 fn meet(a: &Registers, b: &Registers) -> bool {
     a.iter().zip(b).fold(0, |all, (a, b)| all | a & b) != 0

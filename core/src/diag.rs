@@ -19,6 +19,8 @@ pub enum Kind {
     Mem,
     /// A code object, or a launch of it.
     Launch,
+    /// What a run did.
+    Run,
 }
 
 /// A source line and what happens there.

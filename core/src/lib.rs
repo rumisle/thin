@@ -20,6 +20,7 @@ pub mod hazards;
 pub mod image;
 pub mod ir;
 pub mod lds;
+pub mod listing;
 pub mod live;
 pub mod object;
 pub mod prefetch;
