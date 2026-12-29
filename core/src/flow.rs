@@ -209,7 +209,8 @@ pub fn solve<F: Flow>(g: &Cfg, flow: &F) -> Vec<Option<F::State>> {
             dirty[b] = true;
         }
     }
-    while dirty.contains(&true) {
+    // A block no path reaches is never walked.
+    while order.iter().any(|&b| dirty[b]) {
         for &b in &order {
             if !std::mem::take(&mut dirty[b]) {
                 continue;

@@ -180,3 +180,15 @@ fn a_region_that_replaces_exec_starts_with_every_lane_on() {
         help: keep the mask from before: b.lanes(..., save=True)",
     );
 }
+
+#[test]
+fn code_no_path_reaches_is_passed_over() {
+    accept(
+        "
+        let x: v
+        s_branch .Lend
+        v_mov_b32 x, 1
+        .Lend:
+        s_endpgm",
+    );
+}

@@ -13,6 +13,8 @@ use crate::ir::{Arg, Cell, File, Func, Inst, Operand, What, M0, NULL, VCC, VIRTU
 use crate::table::{BitField, By, Class, Holds, Num, Role, Slot};
 use crate::verify;
 
+/// `s_nop 0`, on every target.
+const S_NOP: [u8; 4] = [0, 0, 0x80, 0xBF];
 /// The code of a literal in a source field.
 const LITERAL: u32 = 255;
 /// The floats with inline codes, from 240 up: 1/(2π) is the last.
@@ -426,6 +428,7 @@ pub fn encode(f: &Func) -> Result<(Vec<u8>, Vec<usize>), Vec<Diag>> {
             What::Label { name, .. } => {
                 labels.insert(name, at);
             }
+            What::Align => at = usize::next_multiple_of(at, 256),
             What::Inst(i) => match word(f, i) {
                 Ok(w) => {
                     at += w.size();
@@ -438,6 +441,9 @@ pub fn encode(f: &Func) -> Result<(Vec<u8>, Vec<usize>), Vec<Diag>> {
     }
     let mut code = Vec::with_capacity(at);
     for (k, i, mut w) in words {
+        while code.len() < places[k] {
+            code.extend(S_NOP); // nothing runs it
+        }
         let fields = i.op.encodings[0].0.operands;
         let label = i
             .args

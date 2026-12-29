@@ -24,6 +24,7 @@ fn line(f: &Func, item: &Item, out: &mut String) {
         What::Inst(i) if i.comment.is_empty() => writeln!(out, "\t{}", inst(f, i)),
         What::Inst(i) => writeln!(out, "\t{:<COMMENT$} // {}", inst(f, i), i.comment),
         What::Label { name, .. } => writeln!(out, "{name}:"),
+        What::Align => writeln!(out, "\t.p2align 8"),
         What::Comment(c) => c.lines().try_for_each(|c| writeln!(out, "; {c}")),
         // The emulator reads the claims.
         What::Claim(claim, regs) => {
