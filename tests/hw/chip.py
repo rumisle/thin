@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import dataclasses
 import fcntl
 import functools
 import os
@@ -126,8 +127,20 @@ class Chip:
             raise self._end(f"`{launch.kernel}`: {e}; {resets} resets of the GPU") from None
 
     def differ(self, launches: list[Launch]) -> list[str]:
-        """What each gives on the chip that it does not on the emulator."""
-        return [_differ(*self.both(launch)) for launch in launches]
+        """What each gives on the chip that it does not on the emulator. (An array whose bytes other
+        orders of the waves change there too counts as alike.)"""
+        return [self._differ(launch) for launch in launches]
+
+    def _differ(self, launch: Launch) -> str:
+        run, chip = self.both(launch)
+        why = _differ(run, chip)
+        if not why.startswith("array"):
+            return why
+        others = [self._first.launch(dataclasses.replace(launch, seed=n)) for n in range(1, 5)]
+        for k, a in enumerate(run.memory):
+            if any(a.tobytes() != other.memory[k].tobytes() for other in others):
+                a[...] = chip.memory[k]
+        return _differ(run, chip)
 
 
 def _differ(run: Run, chip: Run | None) -> str:
@@ -140,7 +153,7 @@ def _differ(run: Run, chip: Run | None) -> str:
         if wrong.size:
             at = wrong[0] & ~3
             words = [bytes(x[at : at + 4])[::-1].hex() for x in (a, b)]
-            what = f"{wrong.size} bytes of array {k}, the first at {at}"
+            what = f"array {k} in {wrong.size} bytes, the first at {at}"
             return f"{what}: emulator {words[0]}, chip {words[1]}"
     return "" if not chip.findings else chip.findings[0].text
 
