@@ -3,19 +3,35 @@
 from __future__ import annotations
 
 import contextlib
+import functools
+import itertools
+import operator
 import re
 from dataclasses import dataclass
 
+from thin.dsl.address import ADDRESSES, place, plus
 from thin.dsl.expr import Expr, Named, Tree, file_of, first_lane, text, type_of
-from thin.dsl.lds import Layout, Pointer, Region, plus
+from thin.dsl.lds import Layout, Pointer, Region
 from thin.dsl.lower import EXEC, VCC, Lowering
-from thin.dsl.ops import Counter, Ins, O
+from thin.dsl.ops import Ins, O
 from thin.dsl.types import Args, f32, i32, mask, mask32, ptr, u32, u64
 from thin.dsl.values import RegFile, TypedValue
 from thin.errors import ExprError, FlowError, FormError, MemError, ScheduleError, Sites, fail
 from thin.target import target
 
 COUNTERS = {"load", "store", "ds", "km", "vm", "lgkm", "smem"}
+
+
+def _statement(method):
+    """A call of the author's that is on every path: it ends the arms before it."""
+
+    @functools.wraps(method)
+    def call(self, *args, **kw):
+        self._at()
+        self._settle()
+        return method(self, *args, **kw)
+
+    return call
 
 
 class Builder(Lowering):
@@ -44,7 +60,8 @@ class Builder(Lowering):
         self._loc = 0
         self._note: str | None = None
         self._open_classes: list[tuple] = []
-        self._raw = self._labels = self._blocks = 0
+        self._raw = self._labels = 0
+        self._numbers = itertools.count(1)
         self._path: list[int] = []
         """The blocks being recorded that some wave may not run."""
         self._regions: list[_Lanes] = []
@@ -75,11 +92,10 @@ class Builder(Lowering):
         self._at()
         if (x.abl or abl) and self.ablated((*x.abl, *abl)):
             return
-        args, fields, note, extra = x.args, x.fields, x.comment, x.extra
-        if x.late:
-            args, fields, note, more = x.late(self, x)
-            extra = {**(extra or {}), **more} if more else extra
-        self._note = note
+        args, fields, self._note, extra = x.args, x.fields, x.comment, x.extra
+        if not ADDRESSES.isdisjoint(map(type, args)):
+            args, fields, note, extra = place(self, x)
+            self._note = note
         self.ins(x.op, tuple(args), fields, extra)
 
     def temp(self, file: str, dwords: int = 1) -> tuple:
@@ -100,32 +116,19 @@ class Builder(Lowering):
         if isinstance(x, TypedValue) and x.reg == to.reg:
             return
         self._at()
-        t, name = type_of(x), to.name
-        if to.n != 1:
-            fail(
-                ExprError,
-                "many-elements",
-                f"a statement writes one element, and `{name}` is {to.n}",
-                help=[f"for e in {name}: e[...] = .."],
-            )
-        if to.type.sort == "lanes":
-            if t is None or t.sort != "lanes":
-                fail(ExprError, "mixed-types", f"`{name}` is a mask, and `{text(x)}` no condition")
-        elif t is not None and t is not to.type and not t.sort == to.type.sort == "wide":
-            how = "select(c, 1, 0)" if t.sort == "lanes" else f"{to.type}(..) reads its bits as one"
-            fail(
-                ExprError,
-                "mixed-types",
-                f"`{text(x)}` is {t}, and `{name}` is {to.type}",
-                help=[how],
-            )
-        elif to.file == "s" and file_of(x) == "v":
-            fail(
-                ExprError,
-                "lanes-into-scalar",
-                f"`{text(x)}` has a value in every lane, and `{name}` is one scalar",
-                help=["say which lane's: first_lane(x) or lane_read(x, k), of a VGPR value"],
-            )
+        name, ours, t = to.name, type_of(to), type_of(x)
+        if t is None:
+            fits = ours.sort != "lanes"
+        else:
+            fits = t is ours or t.sort == ours.sort in ("wide", "lanes")
+        if not fits:
+            how = "select(c, 1, 0)" if t and t.sort == "lanes" else f"{ours}(..) reads its bits"
+            what = f"`{text(x)}` is {t or 'a constant'}, and `{name}` is {ours}"
+            fail(ExprError, "mixed-types", what, help=[] if ours.sort == "lanes" else [how])
+        if to.file == "s" and file_of(x) == "v" and ours.sort != "lanes":
+            what = f"`{text(x)}` has a value in every lane, and `{name}` is one scalar"
+            how = ["say which lane's: first_lane(x) or lane_read(x, k), of a VGPR value"]
+            fail(ExprError, "lanes-into-scalar", what, help=how)
         self._note = f"{name} = {text(x)}"
         self.lower(x, to.reg, to.type)
         self._note = None
@@ -147,12 +150,9 @@ class Builder(Lowering):
     def new_label(self, stem: str) -> str:
         """A label's name no other label has."""
         if self._open_classes and self.ablated():
-            fail(
-                FlowError,
-                "ablated-flow",
-                "control flow is not left out of a build",
-                help=["mark the instructions inside it, not the block around it"],
-            )
+            what = "control flow is not left out of a build"
+            how = ["mark the instructions inside it, not the block around it"]
+            fail(FlowError, "ablated-flow", what, help=how)
         self._labels += 1
         return f".L{stem}_{self._labels}"
 
@@ -181,11 +181,10 @@ class Builder(Lowering):
         """Whether an instruction of these classes would be left out here."""
         return not self.ablate.isdisjoint((*abl, *(c for cs in self._open_classes for c in cs)))
 
+    @_statement
     def _claim(self, kind: str, regs, why: str, lo=0, hi=0) -> None:
         if not why:
             fail(ScheduleError, "no-reason", f"{kind}(..) claims what no check can see: say why")
-        self._at()
-        self._settle()
         self.items.append(("claim", kind, [x.reg[:3] for x in regs], lo, hi, self._loc, why))
 
     def uniform(self, *regs, why: str) -> None:
@@ -215,14 +214,11 @@ class Builder(Lowering):
 
     # --- Waits
 
+    @_statement
     def wait(self, *what, left: int | None = None, tags=(), comment: str = "", abl=()) -> None:
         """Waits until what it names has landed."""
-        self._at()
-        self._settle()
         things = list(_flat(what))
-        if things and type(things[-1]) is str and things[-1] not in COUNTERS:
-            if comment:
-                fail(ScheduleError, "bad-wait", "the wait has two comments")
+        if not comment and things and type(things[-1]) is str and things[-1] not in COUNTERS:
             comment = things.pop()
         regs, regions, counters = [], [], []
         for x in things:
@@ -230,23 +226,17 @@ class Builder(Lowering):
                 regs.append(x.reg[:3])
             elif isinstance(x, Region):
                 regions.append(x.number)
-            elif isinstance(x, Counter) or x in COUNTERS:
+            elif isinstance(x, str) and x in COUNTERS:
                 counters.append(str(x))
             else:
-                fail(
-                    ScheduleError,
-                    "bad-wait",
-                    f"nothing lands in {x!r}",
-                    notes=["a wait names values, LDS regions, counters or tags="],
-                )
-        if not (things or tags) or (left is not None and len(counters) != 1):
-            fail(
-                ScheduleError,
-                "bad-wait",
-                "the wait names nothing" if left is None else "left= is of one counter",
-            )
+                how = ["a wait names values, LDS regions, counters or tags="]
+                fail(ScheduleError, "bad-wait", f"nothing lands in {x!r}", notes=how)
+        if left is not None and len(counters) != 1:
+            fail(ScheduleError, "bad-wait", "left= is of one counter")
+        if not (things or tags):
+            fail(ScheduleError, "bad-wait", "the wait names nothing")
         if not self.ablated(abl):
-            tags = tuple(repr(t) for t in tags)
+            tags = [repr(t) for t in tags]
             self._wait(regs, regions, tags, counters, left, comment)
 
     def _wait(self, regs, regions, tags, counters, left, comment) -> None:
@@ -258,13 +248,11 @@ class Builder(Lowering):
         """Ends an open chain of arms: what comes next is on every path."""
         if self._left:
             left, self._left = self._left, None
+            what = f"the loop {left._name} was left by a Python break or return"
+            why = ["its body is recorded once, and its end was never reached"]
+            how = ["it.break_when(c) leaves it when the kernel runs"]
             fail(
-                FlowError,
-                "loop-left",
-                f"the loop {left._name} was left by a Python break or return",
-                place=self.sites.place(left.loc),
-                notes=["its body is recorded once, and its end was never reached"],
-                help=["it.break_when(c) leaves it when the kernel runs"],
+                FlowError, "loop-left", what, place=self.sites.place(left.loc), notes=why, help=how
             )
         chain, self._chain = self._chain, None
         if chain:
@@ -299,79 +287,68 @@ class Builder(Lowering):
         self.ins("s.cbranch.scc1" if taken else "s.cbranch.scc0", ((to, 0),))
 
     @contextlib.contextmanager
-    def _block(self):
-        """A block that some path goes around."""
-        self._blocks += 1
-        self._path.append(self._blocks)
+    def _block(self, stack: list, what):
+        """A block of the author's, on a stack while it runs; what ends it is at its opening."""
+        loc = self._loc
+        stack.append(what)
         try:
             yield
         finally:
-            self._path.pop()
+            stack.pop()
+        self._settle()
+        self._loc = loc
+
+    def _around(self):
+        """A block that some path goes around."""
+        return self._block(self._path, next(self._numbers))
 
     @contextlib.contextmanager
-    def _arm(self, chain: _Chain, c, holds: bool, comment):
+    def _arm(self, chain: _Chain, c, holds: bool = True, comment: str | None = None):
         if c is not None:
             chain.skip = self.new_label(chain.name)
             self._branch(c, not holds, chain.skip, comment)
-        with self._block():
+        with self._around():
             yield
-        self._at()
-        self._settle()
         self._chain = chain
         if c is None:
             self._settle()
 
-    @contextlib.contextmanager
+    @_statement
     def when(self, c, name: str = "if", comment: str | None = None, end: str | None = None):
         """Runs the block in the waves where the condition holds."""
-        self._at()
-        self._settle()
-        with self._arm(_Chain(name, end), c, True, comment):
-            yield
+        return self._arm(_Chain(name, end), c, True, comment)
 
-    @contextlib.contextmanager
+    @_statement
     def unless(self, c, name: str = "if", comment: str | None = None, end: str | None = None):
         """Runs the block in the waves where the condition does not hold."""
-        self._at()
-        self._settle()
-        with self._arm(_Chain(name, end), c, False, comment):
-            yield
-
-    @contextlib.contextmanager
-    def _another(self, c, comment=None):
-        self._at()
-        chain, self._chain = self._chain, None
-        if chain is None:
-            fail(
-                FlowError,
-                "no-arm-before",
-                "no when or elif_ block ends right before this one",
-                notes=["an instruction, a label or a comment between them ends the chain"],
-            )
-        if chain.end is None:
-            chain.end = self.new_label(f"{chain.name}_end")
-        self.ins("s.branch", ((chain.end, 0),))
-        self._label(chain.skip)
-        chain.skip, chain.used = None, True
-        with self._arm(chain, c, True, comment):
-            yield
+        return self._arm(_Chain(name, end), c, False, comment)
 
     def elif_(self, c, comment: str | None = None):
         """Runs the block where no arm before it ran and the condition holds."""
-        return self._another(c, comment)
+        self._at()
+        chain, self._chain = self._chain, None
+        if chain is None:
+            what = "no when or elif_ block ends right before this one"
+            why = ["an instruction, a label or a comment between them ends the chain"]
+            fail(FlowError, "no-arm-before", what, notes=why)
+        chain.end = chain.end or self.new_label(f"{chain.name}_end")
+        self.ins("s.branch", ((chain.end, 0),))
+        self._label(chain.skip)
+        chain.skip, chain.used = None, True
+        return self._arm(chain, c, comment=comment)
 
     def otherwise(self):
         """Runs the block where no arm before it ran."""
-        return self._another(None)
+        return self.elif_(None)
 
+    @_statement
     def exit_when(self, c, to: str = "L_end", comment: str | None = None) -> None:
         """Goes to the label ``to`` when the condition holds."""
-        self._at()
-        self._settle()
         self._branch(c, True, to, comment)
 
     # --- Loops
 
+    @_statement
     def loop(
         self,
         n=None,
@@ -388,8 +365,6 @@ class Builder(Lowering):
 
         ``peel`` trips are written out before it.
         """
-        self._at()
-        self._settle()
         name = name or ("loop" if n is not None else "until" if until is not None else "repeat")
         if n is not None and until is not None:
             fail(FlowError, "bad-loop", f"loop {name} has a count and a condition: one of them")
@@ -422,14 +397,12 @@ class Builder(Lowering):
             self._label(it.end())
 
     def _trip(self, it: _Loop):
-        with self._block():
+        with self._around():
             try:
                 yield it
             except GeneratorExit:
                 self._left = it
                 raise
-        self._at()
-        self._settle()
         if it.i is not None:
             self.salu("s.add.u32", it.i.reg, [it.i.reg, 1])
 
@@ -449,12 +422,8 @@ class Builder(Lowering):
         if type(c) is int:
             return c - (c >> (self.target.wave - 1) << self.target.wave)
         if not isinstance(c, Expr) or type_of(c).sort != "lanes":
-            fail(
-                ScheduleError,
-                "not-a-condition",
-                f"{c!r} is no lane condition",
-                help=["a compare, a mask, or a constant with a bit a lane"],
-            )
+            how = ["a compare, a mask, or a constant with a bit a lane"]
+            fail(ScheduleError, "not-a-condition", f"{c!r} is no lane condition", help=how)
         self._note = text(c)
         return self.lane_mask(c, VCC if last else None)
 
@@ -473,49 +442,39 @@ class Builder(Lowering):
             self.mov(EXEC, masks[0])
         self.items.append(("enter", self._loc))
 
+    @_statement
     @contextlib.contextmanager
     def lanes(self, *conds, save=None, skip: bool = False, comment: str = ""):
         """Runs the block in the lanes where every condition holds."""
-        self._at()
-        self._settle()
         full = (1 << self.target.wave) - 1
         conds = [c for c in conds if c is not None and not (type(c) is int and c & full == full)]
         if not conds:
             yield
             return
-        if save is None or save is False:
-            save = bool(self._regions)
-        save = self._mask_temp() if save is True else save.reg if save else None
+        if save is None or type(save) is bool:
+            save = self._mask_temp() if save or self._regions else None
+        else:
+            save = save.reg
         self._narrow(conds, save, comment)
-        self._blocks += 1
-        region = _Lanes(self._blocks, len(self._path))
-        self._regions.append(region)
+        region = _Lanes(next(self._numbers), len(self._path))
         over = self.new_label("no_lane") if skip else None
         if skip:
             self.ins("s.cbranch.execz", ((over, 0),))
-        try:
+        with self._block(self._regions, region):
             yield
-        finally:
-            self._regions.pop()
-        self._at()
-        self._settle()
         if skip:
             self._label(over)
         self.items += [("leave", self._loc)] * region.depth
         self.ins(f"s.mov.b{self.target.wave}", (EXEC, save or -1), None, {"droppable": True})
 
+    @_statement
     def narrow(self, c, comment: str = "") -> None:
         """Turns off, to the region's end, the lanes where the condition does not hold."""
-        self._at()
-        self._settle()
         if not self._regions or self._regions[-1].path != len(self._path):
-            fail(
-                FlowError,
-                "narrow-place",
-                "narrow(..) stands in no region's own block",
-                notes=["the lanes left on must not depend on the path"],
-                help=["with b.lanes(c): opens a region of its own"],
-            )
+            what = "narrow(..) stands in no region's own block"
+            why = ["the lanes left on must not depend on the path"]
+            how = ["with b.lanes(c): opens a region of its own"]
+            fail(FlowError, "narrow-place", what, notes=why, help=how)
         self._narrow([EXEC_LANES, c], None, comment)
         self._regions[-1].depth += 1
 
@@ -540,36 +499,26 @@ class Builder(Lowering):
         """Says which SGPR holds the wave's number of ``nwaves`` in its workgroup."""
         self.wave_reg, self.nwaves, self.by_wave = reg, nwaves, by_wave
 
+    @_statement
     @contextlib.contextmanager
     def waves(self, waves):
         """Runs the block in these waves of the workgroup, one after another in number."""
-        self._at()
-        self._settle()
         waves, n = list(waves), self.nwaves
-        if (
-            not waves
-            or waves != list(range(waves[0], waves[0] + len(waves)))
-            or not (waves[0] >= 0 and waves[-1] < n)
-        ):
-            fail(
-                FlowError,
-                "bad-waves",
-                f"waves {waves} of {n}",
-                notes=["waves of one range, of the number b.wave_index(..) said"],
-            )
+        if not waves or waves != list(range(max(waves[0], 0), min(waves[-1] + 1, n))):
+            why = ["waves of one range, of the number b.wave_index(..) said"]
+            fail(FlowError, "bad-waves", f"waves {waves} of {n}", notes=why)
         first, last = waves[0], waves[-1]
-        skips = [("lt", first, range(first)), ("gt", last, range(last + 1, n))]
-        if first == last:
-            skips = [("lg", first, [w for w in range(n) if w != first])]
+        others = (
+            [("ne", "lg", first)] if first == last else [("lt", "lt", first), ("gt", "gt", last)]
+        )
         over = self.new_label("waves")
-        for how, w, out in skips:
-            if len(out):
-                self.salu(f"s.cmp.{how}.u32", None, [self.wave_reg.reg, w])
-                taken = {"waves": sum(1 << w for w in out)}
-                self.ins("s.cbranch.scc1", ((over, 0),), None, taken)
-        with self._block():
+        for how, name, w in others:
+            gone = sum(1 << k for k in range(n) if getattr(operator, how)(k, w))
+            if gone:
+                self.salu(f"s.cmp.{name}.u32", None, [self.wave_reg.reg, w])
+                self.ins("s.cbranch.scc1", ((over, 0),), None, {"waves": gone})
+        with self._around():
             yield
-        self._at()
         self._label(over)
 
     # --- Entry, LDS, matrix accumulators
@@ -579,9 +528,10 @@ class Builder(Lowering):
     ) -> Entry:
         """The kernel's entry: its arguments and the registers the hardware fills."""
         self._at()
-        if self.entered or wg not in (1, 2):
-            what = "has its entry already" if self.entered else f"reads {wg} workgroup ids"
-            fail(ScheduleError, "bad-entry", f"the kernel {what}")
+        if self.entered:
+            fail(ScheduleError, "bad-entry", "the kernel has its entry already")
+        if wg not in (1, 2):
+            fail(ScheduleError, "bad-entry", f"wg={wg}: a kernel reads 1 or 2 workgroup ids")
         self.entered = Entry(self, args or Args(), wg, preload, wgsize)
         return self.entered
 
@@ -718,35 +668,34 @@ class Entry:
     def __init__(self, b: Builder, args: Args, wg: int, preload: int, wgsize: int | None):
         self._b, self.args, self.wg, self.wgsize = b, args, wg, wgsize
         self._made: dict = {}
+        """What was made once, by name, and the path it was made on."""
         self.karg = b.s.make(ptr, 1, "karg", at=0)
-        self.preload = 0
+        self.preload, room = 0, min(preload, b.target.preload)
         for a in sorted(args.records(), key=lambda a: a["offset"]):
-            dwords = a["bytes"] // 4
-            if a["offset"] != 4 * self.preload:
+            end = self.preload + a["bytes"] // 4
+            if a["offset"] != 4 * self.preload or end > room:
                 break
-            if self.preload + dwords > min(preload, b.target.preload):
-                break
-            held = b.s.make(u32, dwords, a["name"], at=2 + self.preload)
-            self._made[a["name"]] = self._argument(held, a, 0), ()
-            self.preload += dwords
+            self._hold([a], at=2 + self.preload)
+            self.preload = end
         ids = []
         for k, name in enumerate(("wgid", "wgid_y")[:wg]):
-            if b.target.wgids:
-                v = b.s.make(u32, 1, name)
-                b.ins("s.mov.b32", (v.reg, (b.target.wgids[k], 0)), None, {"droppable": True})
-            else:
-                v = b.s.make(u32, 1, name, at=2 + self.preload + k)
+            in_ttmp = b.target.wgids
+            v = b.s.make(u32, 1, name, at=None if in_ttmp else 2 + self.preload + k)
+            if in_ttmp:
+                b.ins("s.mov.b32", (v.reg, (in_ttmp[k], 0)), None, {"droppable": True})
             ids.append(v)
         self.wgid, self.wgid_y = (*ids, None)[:2]
         self.tid = b.v.make(u32, 1, "tid", at=0)
 
-    def _once(self, key: str, make):
-        """What ``make`` gave where every path to here ran it, or gives now."""
-        value, where = self._made.get(key, (None, None))
-        if value is None or self._b._path[: len(where)] != list(where):
-            value = make()
-            self._made[key] = value, tuple(self._b._path)
-        return value
+    def _have(self, name: str) -> bool:
+        """Whether every path to here made it."""
+        path = self._made.get(name, (None, None))[1]
+        return path is not None and self._b._path[: len(path)] == path
+
+    def _once(self, name: str, make):
+        if not self._have(name):
+            self._made[name] = make(), list(self._b._path)
+        return self._made[name][0]
 
     @property
     def lane(self) -> TypedValue:
@@ -754,9 +703,11 @@ class Entry:
         b, wave = self._b, self._b.target.wave
         if self.wgsize == wave:
             return self.tid
-        if b._regions:
+
+        def make():
             return b.v.u32(self.tid & (wave - 1), name="lane")
-        return self._once("the lane", lambda: b.v.u32(self.tid & (wave - 1), name="lane"))
+
+        return make() if b._regions else self._once("the lane", make)
 
     @property
     def wave(self):
@@ -773,74 +724,65 @@ class Entry:
 
         return self._once("the wave", make)
 
+    def _record(self, name: str):
+        if name not in self.args:
+            have = [f"its arguments: {', '.join(self.args) or 'none'}"]
+            what = f"the kernel has no argument {name!r}"
+            fail(ScheduleError, "no-argument", what, notes=have)
+        return self.args[name]
+
     def load(self, *names: str, comment: str = "") -> list:
         """The named arguments, or all of them, loaded into SGPRs."""
-        b, wanted = self._b, names or self.args.names()
-        for n in wanted:
-            if n not in self.args:
-                have = ", ".join(self.args) or "none"
-                fail(
-                    ScheduleError,
-                    "no-argument",
-                    f"the kernel has no argument {n!r}",
-                    notes=[f"its arguments: {have}"],
-                )
-        b._at()
-        path = b._path
-        missing = [
-            self.args[n]
-            for n in dict.fromkeys(wanted)
-            if n not in self._made or path[: len(self._made[n][1])] != list(self._made[n][1])
-        ]
+        wanted = [self._record(n) for n in dict.fromkeys(names or self.args)]
+        missing = [a for a in wanted if not self._have(a["name"])]
         missing.sort(key=lambda a: a["offset"])
         while missing:
-            together = _together(missing)
-            del missing[: len(together)]
-            self._fetch(together, comment or ", ".join(a["name"] for a in together))
+            args = _together(missing)
+            del missing[: len(args)]
+            held, said = self._hold(args), comment or ", ".join(a["name"] for a in args)
+            at = 0
+            while at < held.n:
+                n = 1 << min((held.n - at).bit_length() - 1, 4)
+                self._load(held[at : at + n], args[0]["offset"] + 4 * at, said)
+                at += n
         return [self._made[n][0] for n in names or self.args.own()]
-
-    def _fetch(self, args: list, comment: str) -> None:
-        b, start = self._b, args[0]["offset"]
-        size = args[-1]["offset"] + args[-1]["bytes"] - start
-        held = b.s.make(u32, size // 4, args[0]["name"] if len(args) == 1 else "args")
-        at = 0
-        while at < size:
-            piece = 1 << min((size - at).bit_length() - 1, 6)
-            reg = (held.reg[0], at // 4, piece // 4, 0)
-            b._note = comment
-            args_ = reg, self.karg.reg, start + at
-            b.ins(f"s.load.b{8 * piece}", args_, None, {"auto": True})
-            at += piece
-        b._loads = True
-        for a in args:
-            view = self._argument(held, a, (a["offset"] - start) // 4)
-            self._made[a["name"]] = view, tuple(b._path)
-
-    def _argument(self, held: TypedValue, a: dict, at: int):
-        """The argument's view of the registers that hold it."""
-
-        def view(ty, at, name, divisor=False):
-            reg = (held.reg[0], at, ty.dwords, 0)
-            return TypedValue(self._b, "s", ty, 1, name, reg, divisor)
-
-        name, ty = a["name"], ARGUMENTS[a["kind"]]
-        if a["ranks"]:
-            ranks = Ranked(view(ty, at + 2 * q, f"{name}[{q}]") for q in range(a["ranks"]))
-            ranks.own = view(ty, at + 2 * a["ranks"], f"{name}.own")
-            return ranks
-        return view(ty, at, name, a["divisor"])
 
     def load_rank(self, name: str, d, comment: str = "") -> TypedValue:
         """Rank ``d``'s pointer of an argument that has one for each."""
-        b = self._b
-        if not (name in self.args and self.args[name]["ranks"]):
+        a = self._record(name)
+        if not a["ranks"]:
             fail(ScheduleError, "no-argument", f"{name!r} is no mapped or peers argument")
-        p = b.s.ptr(name=f"{name}_d")
-        load = O.s_load(p, self.karg, plus(self.args[name]["offset"], d * 8), comment=comment)
-        load.extra = {"auto": True}
-        b.emit(load)
-        b._loads = True
+        p = self._b.s.ptr(name=f"{name}_d")
+        self._load(p, plus(a["offset"], d * 8), comment)
         return p
+
+    def _load(self, to: TypedValue, offset, comment: str) -> None:
+        load = O.s_load(to, self.karg, offset, comment=comment)
+        load.extra = {"auto": True}
+        self._b.emit(load)
+        self._b._loads = True
+
+    def _hold(self, args: list, at: int | None = None) -> TypedValue:
+        """Registers for arguments next to one another, each argument a view of them."""
+        b, start = self._b, args[0]["offset"]
+        n = (args[-1]["offset"] + args[-1]["bytes"] - start) // 4
+        held = b.s.make(u32, n, args[0]["name"] if len(args) == 1 else "args", at)
+        for a in args:
+            self._made[a["name"]] = self._view(held, a, start), list(b._path)
+        return held
+
+    def _view(self, held: TypedValue, a: dict, start: int):
+        name, ty, first = a["name"], ARGUMENTS[a["kind"]], (a["offset"] - start) // 4
+
+        def view(k, name):
+            reg = (held.reg[0], first + k * ty.dwords, ty.dwords, 0)
+            return TypedValue(self._b, "s", ty, 1, name, reg, a["divisor"])
+
+        if not a["ranks"]:
+            return view(0, name)
+        ranks = Ranked(view(q, f"{name}[{q}]") for q in range(a["ranks"]))
+        ranks.own = view(a["ranks"], f"{name}.own")
+        return ranks
 
 
 ARGUMENTS = {t.name: t for t in (u32, i32, f32, u64, ptr)}

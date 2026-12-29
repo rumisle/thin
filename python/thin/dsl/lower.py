@@ -10,18 +10,7 @@ from __future__ import annotations
 
 import math
 
-from thin.dsl.expr import (
-    M32,
-    MIRROR,
-    Expr,
-    Tree,
-    binary,
-    by_lane,
-    magic,
-    mulhi,
-    text,
-    type_of,
-)
+from thin.dsl.expr import M32, MIRROR, Expr, Tree, binary, by_lane, magic, mulhi, text, type_of
 from thin.dsl.types import f32, f32x2, i32, u32, u64
 from thin.errors import ExprError, fail
 

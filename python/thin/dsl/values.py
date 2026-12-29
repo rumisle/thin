@@ -116,6 +116,18 @@ TypedValue.__ifloordiv__ = _update_divided("div")
 TypedValue.__imod__ = _update_divided("mod")
 
 
+def _maker(ty, doc: str):
+    def make(self, init=None, *, n=1, name=None, at=None, same_as=None) -> TypedValue:
+        value = self.make(ty, n, name, at, same_as)
+        if init is not None:
+            for e in value if n > 1 else (value,):
+                self.b.assign(e, init)
+        return value
+
+    make.__name__, make.__doc__ = ty.name, doc
+    return make
+
+
 class RegFile:
     """A register file: makes values, which the compiler places."""
 
@@ -154,41 +166,20 @@ class RegFile:
             self.b.undefined(value, why="the lanes written are the lanes read")
         return value
 
-    def _written(self, ty, init, n, name, at, same_as) -> TypedValue:
-        value = self.make(ty, n, name, at, same_as)
-        if init is not None:
-            for e in value if n > 1 else (value,):
-                self.b.assign(e, init)
-        return value
-
-    def u32(self, init=None, *, n=1, name=None, at=None, same_as=None) -> TypedValue:
-        """A u32 value."""
-        return self._written(u32, init, n, name, at, same_as)
-
-    def i32(self, init=None, *, n=1, name=None, at=None, same_as=None) -> TypedValue:
-        """An i32 value."""
-        return self._written(i32, init, n, name, at, same_as)
-
-    def f32(self, init=None, *, n=1, name=None, at=None, same_as=None) -> TypedValue:
-        """An f32 value."""
-        return self._written(f32, init, n, name, at, same_as)
-
-    def u64(self, init=None, *, n=1, name=None, at=None, same_as=None) -> TypedValue:
-        """A u64 value."""
-        return self._written(u64, init, n, name, at, same_as)
-
-    def ptr(self, init=None, *, n=1, name=None, at=None, same_as=None) -> TypedValue:
-        """An address."""
-        return self._written(ptr, init, n, name, at, same_as)
-
-    def f32x2(self, init=None, *, n=1, name=None, at=None, same_as=None) -> TypedValue:
-        """A pair of f32."""
-        return self._written(f32x2, init, n, name, at, same_as)
+    u32 = _maker(u32, "A u32 value.")
+    i32 = _maker(i32, "An i32 value.")
+    f32 = _maker(f32, "An f32 value.")
+    u64 = _maker(u64, "A u64 value.")
+    ptr = _maker(ptr, "An address.")
+    f32x2 = _maker(f32x2, "A pair of f32.")
 
     def mask(self, init=None, *, name=None, at=None, same_as=None) -> TypedValue:
         """A lane mask."""
         ty = self.b.mask_type if self.letter == "s" else mask
-        return self._written(ty, init, 1, name, at, same_as)
+        value = self.make(ty, 1, name, at, same_as)
+        if init is not None:
+            self.b.assign(value, init)
+        return value
 
     def lanes_covered(self, *names: str) -> None:
         """Values made with these names from here on are read only in the lanes that wrote them."""
