@@ -2,6 +2,7 @@
 //!
 //! `docs/emu.md` is its design.
 
+pub mod entry;
 #[macro_use]
 pub mod wave;
 pub mod semantics;

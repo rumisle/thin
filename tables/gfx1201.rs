@@ -41,6 +41,7 @@ static SOPK_2B: Class = class(4, 0xb0000000, 23, 0, &[at(Either, 0, 16), at(Scal
 static SOPK_LIT_2: Class = class(8, 0xb0000000, 23, 0, &[at(Either, 0, 16), at(Either, 32, 32)], &[]);
 static SOPP_0: Class = class(4, 0xbf800000, 16, 0, &[], &[]);
 static SOPP_0A: Class = class(4, 0xbf80ff9f, 16, 0, &[], &[bits("depctr_sa_sdst", Count, 0, 1), bits("depctr_va_vcc", Count, 1, 1), bits("depctr_vm_vsrc", Count, 2, 3), bits("depctr_hold_cnt", Count, 7, 1), bits("depctr_va_ssrc", Count, 8, 1), bits("depctr_va_sdst", Count, 9, 3), bits("depctr_va_vdst", Count, 12, 4)]);
+static SOPP_0B: Class = class(4, 0xbf80fff7, 16, 0, &[], &[bits("expcnt", Count, 0, 3), bits("lgkmcnt", Count, 4, 6), bits("vmcnt", Count, 10, 6)]);
 static SOPP_1: Class = class(4, 0xbf800000, 16, 0, &[at(Unsigned, 0, 16)], &[]);
 static SOPP_1A: Class = class(4, 0xbf800000, 16, 0, &[at(Signed, 0, 16)], &[]);
 static VBUFFER_4: Class = class(12, 0x800000c400007c, 14, 0, &[at(Vector, 32, 8), at(Vector, 64, 8), at(Scalar, 41, 9), at(Scalar, 0, 7)], &[bits("offen", Flag, 62, 1), bits("idxen", Flag, 63, 1), bits("offset", Unsigned, 72, 23), bits("th", TH_ATOMIC, 52, 3), bits("scope", SCOPE, 50, 2)]);
@@ -85,39 +86,42 @@ static VOP3P_4E: Class = class(8, 0x18000000cc004000, 16, 2, &[at(Vector, 0, 8),
 static VOP3P_4F: Class = class(8, 0x18000000cc004000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9), at(Source, 41, 9), at(Source, 50, 9)], &[pieces("neg_lo", List, &[(61, 1), (62, 1), (ZERO, 1)]), bits("clamp", Flag, 15, 1)]).literal();
 static VOP3P_4G: Class = class(8, 0x18000000cc004000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9), at(Source, 41, 9), at(Source, 50, 9)], &[pieces("neg_lo", List, &[(61, 1), (62, 1), (63, 1)]), pieces("neg_hi", List, &[(8, 1), (9, 1), (10, 1)])]).literal();
 static VOP3SD_4: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Scalar, 8, 7), at(Source, 32, 9), at(Source, 41, 9)], &[bits("clamp", Flag, 15, 1)]).literal().free(0x7fc000000000000);
-static VOP3SD_5: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Scalar, 8, 7), at(Source, 32, 9), at(Source, 41, 9), at(Source, 50, 9)], &[]).literal();
-static VOP3SD_5A: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Scalar, 8, 7), at(Source, 32, 9).mark(Neg, 61), at(Source, 41, 9).mark(Neg, 62), at(Source, 50, 9).mark(Neg, 63)], &[bits("clamp", Flag, 15, 1)]).literal();
-static VOP3SD_5B: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Scalar, 8, 7), at(Source, 32, 9), at(Source, 41, 9), at(Source, 50, 9)], &[bits("clamp", Flag, 15, 1)]).literal();
+static VOP3SD_5: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Scalar, 8, 7), at(Source, 32, 9), at(Source, 41, 9), at(Source, 50, 9)], &[bits("clamp", Flag, 15, 1)]).literal();
+static VOP3SD_5A: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Scalar, 8, 7), at(Source, 32, 9).mark(Neg, 61), at(Source, 41, 9).mark(Neg, 62), at(Source, 50, 9).mark(Neg, 63)], &[bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2)]).literal();
 static VOP3_0: Class = class(8, 0xd4000000, 16, 2, &[], &[]).literal().free(0x7fffe0000000000);
 static VOP3_2: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9)], &[]).literal().free(0x7fffe0000000000);
-static VOP3_2A: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8)], &[bits("clamp", Flag, 15, 1), pieces("op_sel", List, &[(11, 1), (14, 1)])]).literal().free(0x7fffe0000000000);
-static VOP3_2B: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8)], &[bits("clamp", Flag, 15, 1)]).literal().free(0x7fffe0000000000);
-static VOP3_2C: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8)], &[bits("clamp", Flag, 15, 1), pieces("op_sel", List, &[(ZERO, 1), (14, 1)])]).literal().free(0x7fffe0000000000);
-static VOP3_2D: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9)], &[bits("clamp", Flag, 15, 1), pieces("op_sel", List, &[(11, 1), (14, 1)])]).literal().free(0x7fffe0000000000);
+static VOP3_2A: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8)], &[bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2), pieces("op_sel", List, &[(11, 1), (14, 1)])]).literal().free(0x7fffe0000000000);
+static VOP3_2B: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8)], &[bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2)]).literal().free(0x7fffe0000000000);
+static VOP3_2C: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8)], &[bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2), pieces("op_sel", List, &[(ZERO, 1), (14, 1)])]).literal().free(0x7fffe0000000000);
+static VOP3_2D: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9)], &[bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2), pieces("op_sel", List, &[(11, 1), (14, 1)])]).literal().free(0x7fffe0000000000);
 static VOP3_2E: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9)], &[pieces("byte_sel", Unsigned, &[(12, 1), (11, 1)])]).literal().free(0x7fffe0000000000);
-static VOP3_2F: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8)], &[bits("clamp", Flag, 15, 1), pieces("op_sel", List, &[(11, 1), (ZERO, 1)])]).literal().free(0x7fffe0000000000);
-static VOP3_2G: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9)], &[bits("clamp", Flag, 15, 1)]).literal().free(0x7fffe0000000000);
-static VOP3_2H: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9)], &[pieces("op_sel", List, &[(11, 1), (ZERO, 1)])]).literal().free(0x7fffe0000000000);
-static VOP3_2I: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8)], &[]).literal().free(0x7fffe0000000000);
-static VOP3_2J: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9)], &[pieces("op_sel", List, &[(11, 1), (14, 1)])]).literal().free(0x7fffe0000000000);
-static VOP3_2K: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9)], &[pieces("op_sel", List, &[(ZERO, 1), (14, 1)])]).literal().free(0x7fffe0000000000);
-static VOP3_3: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9)], &[bits("clamp", Flag, 15, 1), pieces("op_sel", List, &[(11, 1), (12, 1), (14, 1)])]).literal().free(0x7fc000000000000);
-static VOP3_3A: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9)], &[bits("clamp", Flag, 15, 1)]).literal().free(0x7fc000000000000);
+static VOP3_2F: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8)], &[bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2), pieces("op_sel", List, &[(11, 1), (ZERO, 1)])]).literal().free(0x7fffe0000000000);
+static VOP3_2G: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9)], &[bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2)]).literal().free(0x7fffe0000000000);
+static VOP3_2H: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8)], &[bits("clamp", Flag, 15, 1)]).literal().free(0x7fffe0000000000);
+static VOP3_2I: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8)], &[bits("clamp", Flag, 15, 1), pieces("op_sel", List, &[(11, 1), (14, 1)])]).literal().free(0x7fffe0000000000);
+static VOP3_2J: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9)], &[pieces("op_sel", List, &[(11, 1), (ZERO, 1)])]).literal().free(0x7fffe0000000000);
+static VOP3_2K: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8)], &[pieces("op_sel", List, &[(11, 1), (14, 1)])]).literal().free(0x7fffe0000000000);
+static VOP3_2L: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8)], &[]).literal().free(0x7fffe0000000000);
+static VOP3_2M: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9)], &[pieces("op_sel", List, &[(11, 1), (14, 1)])]).literal().free(0x7fffe0000000000);
+static VOP3_2N: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9)], &[pieces("op_sel", List, &[(ZERO, 1), (14, 1)])]).literal().free(0x7fffe0000000000);
+static VOP3_3: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9)], &[bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2), pieces("op_sel", List, &[(11, 1), (12, 1), (14, 1)])]).literal().free(0x7fc000000000000);
+static VOP3_3A: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9)], &[bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2)]).literal().free(0x7fc000000000000);
 static VOP3_3B: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9), at(Source, 41, 9)], &[bits("clamp", Flag, 15, 1), pieces("op_sel", List, &[(11, 1), (12, 1), (14, 1)])]).literal().free(0x7fc000000000000);
 static VOP3_3C: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9), at(Source, 41, 9)], &[bits("clamp", Flag, 15, 1)]).literal().free(0x7fc000000000000);
 static VOP3_3D: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9), at(Source, 41, 9)], &[pieces("op_sel", List, &[(11, 1), (12, 1), (14, 1)])]).literal().free(0x7fc000000000000);
 static VOP3_3E: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9), at(Source, 41, 9)], &[]).literal().free(0x7fc000000000000);
 static VOP3_3F: Class = class(8, 0xd4000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9), at(Source, 41, 9)], &[]).literal().free(0x7fc000000000000);
 static VOP3_3G: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9), at(Source, 41, 9)], &[pieces("op_sel", List, &[(ZERO, 1), (ZERO, 1), (14, 1)])]).literal().free(0x7fc000000000000);
-static VOP3_3H: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9)], &[bits("clamp", Flag, 15, 1), pieces("op_sel", List, &[(11, 1), (12, 1), (ZERO, 1)])]).literal().free(0x7fc000000000000);
-static VOP3_3I: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9)], &[bits("clamp", Flag, 15, 1)]).literal().free(0x7fc000000000000);
+static VOP3_3H: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9)], &[bits("clamp", Flag, 15, 1)]).literal().free(0x7fc000000000000);
+static VOP3_3I: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9)], &[bits("clamp", Flag, 15, 1), pieces("op_sel", List, &[(11, 1), (12, 1), (ZERO, 1)])]).literal().free(0x7fc000000000000);
+static VOP3_3J: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9)], &[bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2)]).literal().free(0x7fc000000000000);
 static VOP3_4: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9), at(Source, 41, 9), at(Source, 50, 9)], &[]).literal();
 static VOP3_4A: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9), at(Source, 41, 9), at(Source, 50, 9)], &[bits("clamp", Flag, 15, 1), pieces("op_sel", List, &[(ZERO, 1), (ZERO, 1), (13, 1), (ZERO, 1)])]).literal();
 static VOP3_4B: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9), at(Source, 50, 9)], &[pieces("op_sel", List, &[(11, 1), (12, 1), (ZERO, 1), (14, 1)])]).literal();
 static VOP3_4C: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9), at(Source, 50, 9)], &[]).literal();
-static VOP3_4D: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9), at(Source, 50, 9).mark(Neg, 63).mark(Abs, 10)], &[bits("clamp", Flag, 15, 1)]).literal();
+static VOP3_4D: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9), at(Source, 50, 9).mark(Neg, 63).mark(Abs, 10)], &[bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2)]).literal();
 static VOP3_4E: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9), at(Source, 50, 9)], &[bits("clamp", Flag, 15, 1)]).literal();
-static VOP3_4F: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9), at(Source, 50, 9).mark(Neg, 63).mark(Abs, 10)], &[bits("clamp", Flag, 15, 1), pieces("op_sel", List, &[(11, 1), (12, 1), (13, 1), (14, 1)])]).literal();
+static VOP3_4F: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9), at(Source, 50, 9).mark(Neg, 63).mark(Abs, 10)], &[bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2), pieces("op_sel", List, &[(11, 1), (12, 1), (13, 1), (14, 1)])]).literal();
 static VOP3_4G: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61), at(Source, 41, 9).mark(Neg, 62), at(Source, 50, 9).mark(Neg, 63)], &[pieces("op_sel", List, &[(ZERO, 1), (ZERO, 1), (13, 1), (14, 1)])]).literal();
 static VOP3_4H: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9), at(Source, 41, 9), at(Source, 50, 9)], &[bits("clamp", Flag, 15, 1), pieces("op_sel", List, &[(11, 1), (12, 1), (13, 1), (14, 1)])]).literal();
 static VOP3_4I: Class = class(8, 0xd4000000, 16, 2, &[at(Vector, 0, 8), at(Source, 32, 9), at(Source, 41, 9), at(Source, 50, 9)], &[bits("clamp", Flag, 15, 1), pieces("op_sel", List, &[(11, 1), (12, 1), (ZERO, 1), (ZERO, 1)])]).literal();
@@ -129,8 +133,8 @@ static VOP3_SDST_2B: Class = class(8, 0xd400007e, 16, 2, &[at(Source, 32, 9).mar
 static VOP3_SDST_2C: Class = class(8, 0xd400007e, 16, 2, &[at(Source, 32, 9), at(Source, 41, 9)], &[pieces("op_sel", List, &[(11, 1), (12, 1)])]).literal().free(0x7fc000000000000);
 static VOP3_SDST_2D: Class = class(8, 0xd400007e, 16, 2, &[at(Source, 32, 9), at(Source, 41, 9)], &[]).literal().free(0x7fc000000000000);
 static VOP3_SDST_2E: Class = class(8, 0xd4000000, 16, 2, &[at(Scalar, 0, 8), at(Source, 32, 9)], &[]).literal().free(0x7fffe0000000000);
-static VOP3_SDST_2F: Class = class(8, 0xd4000000, 16, 2, &[at(Scalar, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8)], &[pieces("op_sel", List, &[(11, 1), (ZERO, 1)])]).literal().free(0x7fffe0000000000);
-static VOP3_SDST_2G: Class = class(8, 0xd4000000, 16, 2, &[at(Scalar, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8)], &[]).literal().free(0x7fffe0000000000);
+static VOP3_SDST_2F: Class = class(8, 0xd4000000, 16, 2, &[at(Scalar, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8)], &[bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2), pieces("op_sel", List, &[(11, 1), (ZERO, 1)])]).literal().free(0x7fffe0000000000);
+static VOP3_SDST_2G: Class = class(8, 0xd4000000, 16, 2, &[at(Scalar, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8)], &[bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2)]).literal().free(0x7fffe0000000000);
 static VOP3_SDST_3: Class = class(8, 0xd4000000, 16, 2, &[at(Scalar, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9)], &[pieces("op_sel", List, &[(11, 1), (12, 1), (ZERO, 1)])]).literal().free(0x7fc000000000000);
 static VOP3_SDST_3A: Class = class(8, 0xd4000000, 16, 2, &[at(Scalar, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9)], &[]).literal().free(0x7fc000000000000);
 static VOP3_SDST_3B: Class = class(8, 0xd4000000, 16, 2, &[at(Scalar, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9)], &[]).literal().free(0x7fc000000000000);
@@ -839,6 +843,7 @@ pub static OPS: &[Op] = &[
     op("s_wait_samplecnt", "s.wait.samplecnt", Salu, &[Wait], &[r(Int, 16, "i")], &[(&SOPP_1, 66)]),
     op("s_wait_storecnt", "s.wait.storecnt", Salu, &[Wait], &[r(Int, 16, "i")], &[(&SOPP_1, 65)]),
     op("s_wait_storecnt_dscnt", "s.wait.storecnt.dscnt", Salu, &[Wait], &[r(Int, 16, "i")], &[(&SOPP_1, 73)]),
+    op("s_waitcnt", "s.waitcnt", Salu, &[Foreign], &[], &[(&SOPP_0B, 9)]),
     op("s_wakeup", "s.wakeup", Salu, &[], &[], &[(&SOPP_0, 52)]),
     op("s_wqm_b32", "s.wqm.b32", Salu, &[], &[w(Int, 32, "s"), r(Int, 32, "sck")], &[(&SOP1_2, 28)]).writes(&[SCC]),
     op("s_wqm_b64", "s.wqm.b64", Salu, &[], &[w(Int, 64, "s"), r(Int, 64, "sck")], &[(&SOP1_2, 29)]).writes(&[SCC]),
@@ -1524,79 +1529,79 @@ pub static OPS: &[Op] = &[
     op("v_cvt_f64_u32", "v.cvt.f64.u32", Valu, &[], &[w(Float, 64, "v"), r(Int, 32, "vsck")], &[(&VOP1_2, 22), (&VOP3_2G, 406)]).reads(&[EXEC]),
     op("v_cvt_f64_u32_e32", "v.cvt.f64.u32", Valu, &[], &[w(Float, 64, "v"), r(Int, 32, "vsck")], &[(&VOP1_2, 22)]).of("v_cvt_f64_u32").reads(&[EXEC]),
     op("v_cvt_f64_u32_e64", "v.cvt.f64.u32", Valu, &[], &[w(Float, 64, "v"), r(Int, 32, "vsck")], &[(&VOP3_2G, 406)]).of("v_cvt_f64_u32").reads(&[EXEC]),
-    op("v_cvt_floor_i32_f32", "v.cvt.floor.i32.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm")], &[(&VOP1_2, 13), (&VOP3_2B, 397)]).reads(&[EXEC]),
+    op("v_cvt_floor_i32_f32", "v.cvt.floor.i32.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm")], &[(&VOP1_2, 13), (&VOP3_2H, 397)]).reads(&[EXEC]),
     op("v_cvt_floor_i32_f32_dpp", "v.cvt.floor.i32.f32.dpp", Valu, &[CrossLane, Partial, Dpp], &[w(Int, 32, "v"), r(Float, 32, "vnm")], &[(&VOP1_DPP16_2A, 13)]).of("v_cvt_floor_i32_f32").reads(&[EXEC]),
     op("v_cvt_floor_i32_f32_e32", "v.cvt.floor.i32.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm")], &[(&VOP1_2, 13)]).of("v_cvt_floor_i32_f32").reads(&[EXEC]),
-    op("v_cvt_floor_i32_f32_e64", "v.cvt.floor.i32.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm")], &[(&VOP3_2B, 397)]).of("v_cvt_floor_i32_f32").reads(&[EXEC]),
-    op("v_cvt_i16_f16", "v.cvt.i16.f16", Valu, &[Partial], &[w(Int, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP1_2, 83), (&VOP3_2A, 467)]).reads(&[EXEC]),
+    op("v_cvt_floor_i32_f32_e64", "v.cvt.floor.i32.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm")], &[(&VOP3_2H, 397)]).of("v_cvt_floor_i32_f32").reads(&[EXEC]),
+    op("v_cvt_i16_f16", "v.cvt.i16.f16", Valu, &[Partial], &[w(Int, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP1_2, 83), (&VOP3_2I, 467)]).reads(&[EXEC]),
     op("v_cvt_i16_f16_dpp", "v.cvt.i16.f16.dpp", Valu, &[CrossLane, Partial, Dpp], &[w(Int, 16, "v"), r(Float, 16, "vnm")], &[(&VOP1_DPP16_2A, 83)]).of("v_cvt_i16_f16").reads(&[EXEC]),
     op("v_cvt_i16_f16_e32", "v.cvt.i16.f16", Valu, &[Partial], &[w(Int, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP1_2, 83)]).of("v_cvt_i16_f16").reads(&[EXEC]),
-    op("v_cvt_i16_f16_e64", "v.cvt.i16.f16", Valu, &[Partial], &[w(Int, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP3_2A, 467)]).of("v_cvt_i16_f16").reads(&[EXEC]),
-    op("v_cvt_i32_f32", "v.cvt.i32.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm")], &[(&VOP1_2, 8), (&VOP3_2B, 392)]).reads(&[EXEC]),
+    op("v_cvt_i16_f16_e64", "v.cvt.i16.f16", Valu, &[Partial], &[w(Int, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP3_2I, 467)]).of("v_cvt_i16_f16").reads(&[EXEC]),
+    op("v_cvt_i32_f32", "v.cvt.i32.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm")], &[(&VOP1_2, 8), (&VOP3_2H, 392)]).reads(&[EXEC]),
     op("v_cvt_i32_f32_dpp", "v.cvt.i32.f32.dpp", Valu, &[CrossLane, Partial, Dpp], &[w(Int, 32, "v"), r(Float, 32, "vnm")], &[(&VOP1_DPP16_2A, 8)]).of("v_cvt_i32_f32").reads(&[EXEC]),
     op("v_cvt_i32_f32_e32", "v.cvt.i32.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm")], &[(&VOP1_2, 8)]).of("v_cvt_i32_f32").reads(&[EXEC]),
-    op("v_cvt_i32_f32_e64", "v.cvt.i32.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm")], &[(&VOP3_2B, 392)]).of("v_cvt_i32_f32").reads(&[EXEC]),
-    op("v_cvt_i32_f64", "v.cvt.i32.f64", Valu, &[], &[w(Int, 32, "v"), r(Float, 64, "vscknm")], &[(&VOP1_2, 3), (&VOP3_2B, 387)]).reads(&[EXEC]),
+    op("v_cvt_i32_f32_e64", "v.cvt.i32.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm")], &[(&VOP3_2H, 392)]).of("v_cvt_i32_f32").reads(&[EXEC]),
+    op("v_cvt_i32_f64", "v.cvt.i32.f64", Valu, &[], &[w(Int, 32, "v"), r(Float, 64, "vscknm")], &[(&VOP1_2, 3), (&VOP3_2H, 387)]).reads(&[EXEC]),
     op("v_cvt_i32_f64_e32", "v.cvt.i32.f64", Valu, &[], &[w(Int, 32, "v"), r(Float, 64, "vscknm")], &[(&VOP1_2, 3)]).of("v_cvt_i32_f64").reads(&[EXEC]),
-    op("v_cvt_i32_f64_e64", "v.cvt.i32.f64", Valu, &[], &[w(Int, 32, "v"), r(Float, 64, "vscknm")], &[(&VOP3_2B, 387)]).of("v_cvt_i32_f64").reads(&[EXEC]),
-    op("v_cvt_i32_i16", "v.cvt.i32.i16", Valu, &[], &[w(Int, 32, "v"), r(Int, 16, "vsck")], &[(&VOP1_2, 106), (&VOP3_2H, 490)]).reads(&[EXEC]),
+    op("v_cvt_i32_f64_e64", "v.cvt.i32.f64", Valu, &[], &[w(Int, 32, "v"), r(Float, 64, "vscknm")], &[(&VOP3_2H, 387)]).of("v_cvt_i32_f64").reads(&[EXEC]),
+    op("v_cvt_i32_i16", "v.cvt.i32.i16", Valu, &[], &[w(Int, 32, "v"), r(Int, 16, "vsck")], &[(&VOP1_2, 106), (&VOP3_2J, 490)]).reads(&[EXEC]),
     op("v_cvt_i32_i16_dpp", "v.cvt.i32.i16.dpp", Valu, &[CrossLane, Partial, Dpp], &[w(Int, 32, "v"), r(Int, 16, "v")], &[(&VOP1_DPP16_2, 106)]).of("v_cvt_i32_i16").reads(&[EXEC]),
     op("v_cvt_i32_i16_e32", "v.cvt.i32.i16", Valu, &[], &[w(Int, 32, "v"), r(Int, 16, "vsck")], &[(&VOP1_2, 106)]).of("v_cvt_i32_i16").reads(&[EXEC]),
-    op("v_cvt_i32_i16_e64", "v.cvt.i32.i16", Valu, &[], &[w(Int, 32, "v"), r(Int, 16, "vsck")], &[(&VOP3_2H, 490)]).of("v_cvt_i32_i16").reads(&[EXEC]),
-    op("v_cvt_nearest_i32_f32", "v.cvt.nearest.i32.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm")], &[(&VOP1_2, 12), (&VOP3_2B, 396)]).reads(&[EXEC]),
+    op("v_cvt_i32_i16_e64", "v.cvt.i32.i16", Valu, &[], &[w(Int, 32, "v"), r(Int, 16, "vsck")], &[(&VOP3_2J, 490)]).of("v_cvt_i32_i16").reads(&[EXEC]),
+    op("v_cvt_nearest_i32_f32", "v.cvt.nearest.i32.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm")], &[(&VOP1_2, 12), (&VOP3_2H, 396)]).reads(&[EXEC]),
     op("v_cvt_nearest_i32_f32_dpp", "v.cvt.nearest.i32.f32.dpp", Valu, &[CrossLane, Partial, Dpp], &[w(Int, 32, "v"), r(Float, 32, "vnm")], &[(&VOP1_DPP16_2A, 12)]).of("v_cvt_nearest_i32_f32").reads(&[EXEC]),
     op("v_cvt_nearest_i32_f32_e32", "v.cvt.nearest.i32.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm")], &[(&VOP1_2, 12)]).of("v_cvt_nearest_i32_f32").reads(&[EXEC]),
-    op("v_cvt_nearest_i32_f32_e64", "v.cvt.nearest.i32.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm")], &[(&VOP3_2B, 396)]).of("v_cvt_nearest_i32_f32").reads(&[EXEC]),
-    op("v_cvt_norm_i16_f16", "v.cvt.norm.i16.f16", Valu, &[Partial], &[w(Int, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP1_2, 99), (&VOP3_2A, 483)]).reads(&[EXEC]),
+    op("v_cvt_nearest_i32_f32_e64", "v.cvt.nearest.i32.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm")], &[(&VOP3_2H, 396)]).of("v_cvt_nearest_i32_f32").reads(&[EXEC]),
+    op("v_cvt_norm_i16_f16", "v.cvt.norm.i16.f16", Valu, &[Partial], &[w(Int, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP1_2, 99), (&VOP3_2I, 483)]).reads(&[EXEC]),
     op("v_cvt_norm_i16_f16_dpp", "v.cvt.norm.i16.f16.dpp", Valu, &[CrossLane, Partial, Dpp], &[w(Int, 16, "v"), r(Float, 16, "vnm")], &[(&VOP1_DPP16_2A, 99)]).of("v_cvt_norm_i16_f16").reads(&[EXEC]),
     op("v_cvt_norm_i16_f16_e32", "v.cvt.norm.i16.f16", Valu, &[Partial], &[w(Int, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP1_2, 99)]).of("v_cvt_norm_i16_f16").reads(&[EXEC]),
-    op("v_cvt_norm_i16_f16_e64", "v.cvt.norm.i16.f16", Valu, &[Partial], &[w(Int, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP3_2A, 483)]).of("v_cvt_norm_i16_f16").reads(&[EXEC]),
-    op("v_cvt_norm_u16_f16", "v.cvt.norm.u16.f16", Valu, &[Partial], &[w(Int, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP1_2, 100), (&VOP3_2A, 484)]).reads(&[EXEC]),
+    op("v_cvt_norm_i16_f16_e64", "v.cvt.norm.i16.f16", Valu, &[Partial], &[w(Int, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP3_2I, 483)]).of("v_cvt_norm_i16_f16").reads(&[EXEC]),
+    op("v_cvt_norm_u16_f16", "v.cvt.norm.u16.f16", Valu, &[Partial], &[w(Int, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP1_2, 100), (&VOP3_2I, 484)]).reads(&[EXEC]),
     op("v_cvt_norm_u16_f16_dpp", "v.cvt.norm.u16.f16.dpp", Valu, &[CrossLane, Partial, Dpp], &[w(Int, 16, "v"), r(Float, 16, "vnm")], &[(&VOP1_DPP16_2A, 100)]).of("v_cvt_norm_u16_f16").reads(&[EXEC]),
     op("v_cvt_norm_u16_f16_e32", "v.cvt.norm.u16.f16", Valu, &[Partial], &[w(Int, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP1_2, 100)]).of("v_cvt_norm_u16_f16").reads(&[EXEC]),
-    op("v_cvt_norm_u16_f16_e64", "v.cvt.norm.u16.f16", Valu, &[Partial], &[w(Int, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP3_2A, 484)]).of("v_cvt_norm_u16_f16").reads(&[EXEC]),
+    op("v_cvt_norm_u16_f16_e64", "v.cvt.norm.u16.f16", Valu, &[Partial], &[w(Int, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP3_2I, 484)]).of("v_cvt_norm_u16_f16").reads(&[EXEC]),
     op("v_cvt_off_f32_i4", "v.cvt.off.f32.i4", Valu, &[], &[w(Float, 32, "v"), r(Int, 32, "vsck")], &[(&VOP1_2, 14), (&VOP3_2G, 398)]).reads(&[EXEC]),
     op("v_cvt_off_f32_i4_dpp", "v.cvt.off.f32.i4.dpp", Valu, &[CrossLane, Partial, Dpp], &[w(Float, 32, "v"), r(Int, 32, "v")], &[(&VOP1_DPP16_2, 14)]).of("v_cvt_off_f32_i4").reads(&[EXEC]),
     op("v_cvt_off_f32_i4_e32", "v.cvt.off.f32.i4", Valu, &[], &[w(Float, 32, "v"), r(Int, 32, "vsck")], &[(&VOP1_2, 14)]).of("v_cvt_off_f32_i4").reads(&[EXEC]),
     op("v_cvt_off_f32_i4_e64", "v.cvt.off.f32.i4", Valu, &[], &[w(Float, 32, "v"), r(Int, 32, "vsck")], &[(&VOP3_2G, 398)]).of("v_cvt_off_f32_i4").reads(&[EXEC]),
     op("v_cvt_pk_bf8_f32", "v.cvt.pk.bf8.f32", Valu, &[Partial], &[w(Packed, 16, "v"), r(Float, 32, "vsck"), r(Float, 32, "vsck")], &[(&VOP3_3G, 874)]).reads(&[EXEC]),
-    op("v_cvt_pk_f32_bf8", "v.cvt.pk.f32.bf8", Valu, &[], &[w(Packed, 64, "v"), r(Packed, 16, "vsck")], &[(&VOP1_2, 111), (&VOP3_2H, 495)]).reads(&[EXEC]),
+    op("v_cvt_pk_f32_bf8", "v.cvt.pk.f32.bf8", Valu, &[], &[w(Packed, 64, "v"), r(Packed, 16, "vsck")], &[(&VOP1_2, 111), (&VOP3_2J, 495)]).reads(&[EXEC]),
     op("v_cvt_pk_f32_bf8_e32", "v.cvt.pk.f32.bf8", Valu, &[], &[w(Packed, 64, "v"), r(Packed, 16, "vsck")], &[(&VOP1_2, 111)]).of("v_cvt_pk_f32_bf8").reads(&[EXEC]),
-    op("v_cvt_pk_f32_bf8_e64", "v.cvt.pk.f32.bf8", Valu, &[], &[w(Packed, 64, "v"), r(Packed, 16, "vsck")], &[(&VOP3_2H, 495)]).of("v_cvt_pk_f32_bf8").reads(&[EXEC]),
-    op("v_cvt_pk_f32_fp8", "v.cvt.pk.f32.fp8", Valu, &[], &[w(Packed, 64, "v"), r(Packed, 16, "vsck")], &[(&VOP1_2, 110), (&VOP3_2H, 494)]).reads(&[EXEC]),
+    op("v_cvt_pk_f32_bf8_e64", "v.cvt.pk.f32.bf8", Valu, &[], &[w(Packed, 64, "v"), r(Packed, 16, "vsck")], &[(&VOP3_2J, 495)]).of("v_cvt_pk_f32_bf8").reads(&[EXEC]),
+    op("v_cvt_pk_f32_fp8", "v.cvt.pk.f32.fp8", Valu, &[], &[w(Packed, 64, "v"), r(Packed, 16, "vsck")], &[(&VOP1_2, 110), (&VOP3_2J, 494)]).reads(&[EXEC]),
     op("v_cvt_pk_f32_fp8_e32", "v.cvt.pk.f32.fp8", Valu, &[], &[w(Packed, 64, "v"), r(Packed, 16, "vsck")], &[(&VOP1_2, 110)]).of("v_cvt_pk_f32_fp8").reads(&[EXEC]),
-    op("v_cvt_pk_f32_fp8_e64", "v.cvt.pk.f32.fp8", Valu, &[], &[w(Packed, 64, "v"), r(Packed, 16, "vsck")], &[(&VOP3_2H, 494)]).of("v_cvt_pk_f32_fp8").reads(&[EXEC]),
+    op("v_cvt_pk_f32_fp8_e64", "v.cvt.pk.f32.fp8", Valu, &[], &[w(Packed, 64, "v"), r(Packed, 16, "vsck")], &[(&VOP3_2J, 494)]).of("v_cvt_pk_f32_fp8").reads(&[EXEC]),
     op("v_cvt_pk_fp8_f32", "v.cvt.pk.fp8.f32", Valu, &[Partial], &[w(Packed, 16, "v"), r(Float, 32, "vsck"), r(Float, 32, "vsck")], &[(&VOP3_3G, 873)]).reads(&[EXEC]),
-    op("v_cvt_pk_i16_f32", "v.cvt.pk.i16.f32", Valu, &[], &[w(Packed, 32, "v"), r(Float, 32, "vscknm"), r(Float, 32, "vscknm")], &[(&VOP3_3A, 774)]).reads(&[EXEC]),
+    op("v_cvt_pk_i16_f32", "v.cvt.pk.i16.f32", Valu, &[], &[w(Packed, 32, "v"), r(Float, 32, "vscknm"), r(Float, 32, "vscknm")], &[(&VOP3_3H, 774)]).reads(&[EXEC]),
     op("v_cvt_pk_i16_i32", "v.cvt.pk.i16.i32", Valu, &[], &[w(Packed, 32, "v"), r(Int, 32, "vsck"), r(Int, 32, "vsck")], &[(&VOP3_3E, 804)]).reads(&[EXEC]),
-    op("v_cvt_pk_norm_i16_f16", "v.cvt.pk.norm.i16.f16", Valu, &[], &[w(Packed, 32, "v"), r(Float, 16, "vscknm"), r(Float, 16, "vscknm")], &[(&VOP3_3H, 786)]).reads(&[EXEC]),
-    op("v_cvt_pk_norm_i16_f32", "v.cvt.pk.norm.i16.f32", Valu, &[], &[w(Packed, 32, "v"), r(Float, 32, "vscknm"), r(Float, 32, "vscknm")], &[(&VOP3_3A, 801)]).reads(&[EXEC]),
-    op("v_cvt_pk_norm_u16_f16", "v.cvt.pk.norm.u16.f16", Valu, &[], &[w(Packed, 32, "v"), r(Float, 16, "vscknm"), r(Float, 16, "vscknm")], &[(&VOP3_3H, 787)]).reads(&[EXEC]),
-    op("v_cvt_pk_norm_u16_f32", "v.cvt.pk.norm.u16.f32", Valu, &[], &[w(Packed, 32, "v"), r(Float, 32, "vscknm"), r(Float, 32, "vscknm")], &[(&VOP3_3A, 802)]).reads(&[EXEC]),
-    op("v_cvt_pk_rtz_f16_f32", "v.cvt.pk.rtz.f16.f32", Valu, &[], &[w(Packed, 32, "v"), r(Float, 32, "vscknm"), r(Float, 32, "vscknm")], &[(&VOP2_3, 47), (&VOP3_3A, 303)]).reads(&[EXEC]),
+    op("v_cvt_pk_norm_i16_f16", "v.cvt.pk.norm.i16.f16", Valu, &[], &[w(Packed, 32, "v"), r(Float, 16, "vscknm"), r(Float, 16, "vscknm")], &[(&VOP3_3I, 786)]).reads(&[EXEC]),
+    op("v_cvt_pk_norm_i16_f32", "v.cvt.pk.norm.i16.f32", Valu, &[], &[w(Packed, 32, "v"), r(Float, 32, "vscknm"), r(Float, 32, "vscknm")], &[(&VOP3_3H, 801)]).reads(&[EXEC]),
+    op("v_cvt_pk_norm_u16_f16", "v.cvt.pk.norm.u16.f16", Valu, &[], &[w(Packed, 32, "v"), r(Float, 16, "vscknm"), r(Float, 16, "vscknm")], &[(&VOP3_3I, 787)]).reads(&[EXEC]),
+    op("v_cvt_pk_norm_u16_f32", "v.cvt.pk.norm.u16.f32", Valu, &[], &[w(Packed, 32, "v"), r(Float, 32, "vscknm"), r(Float, 32, "vscknm")], &[(&VOP3_3H, 802)]).reads(&[EXEC]),
+    op("v_cvt_pk_rtz_f16_f32", "v.cvt.pk.rtz.f16.f32", Valu, &[], &[w(Packed, 32, "v"), r(Float, 32, "vscknm"), r(Float, 32, "vscknm")], &[(&VOP2_3, 47), (&VOP3_3H, 303)]).reads(&[EXEC]),
     op("v_cvt_pk_rtz_f16_f32_dpp", "v.cvt.pk.rtz.f16.f32.dpp", Valu, &[CrossLane, Partial, Dpp], &[w(Packed, 32, "v"), r(Float, 32, "vnm"), r(Float, 32, "vnm")], &[(&VOP2_DPP16_3, 47)]).of("v_cvt_pk_rtz_f16_f32").reads(&[EXEC]),
     op("v_cvt_pk_rtz_f16_f32_e32", "v.cvt.pk.rtz.f16.f32", Valu, &[], &[w(Packed, 32, "v"), r(Float, 32, "vscknm"), r(Float, 32, "vscknm")], &[(&VOP2_3, 47)]).of("v_cvt_pk_rtz_f16_f32").reads(&[EXEC]),
-    op("v_cvt_pk_rtz_f16_f32_e64", "v.cvt.pk.rtz.f16.f32", Valu, &[], &[w(Packed, 32, "v"), r(Float, 32, "vscknm"), r(Float, 32, "vscknm")], &[(&VOP3_3A, 303)]).of("v_cvt_pk_rtz_f16_f32").reads(&[EXEC]),
-    op("v_cvt_pk_u16_f32", "v.cvt.pk.u16.f32", Valu, &[], &[w(Packed, 32, "v"), r(Float, 32, "vscknm"), r(Float, 32, "vscknm")], &[(&VOP3_3A, 775)]).reads(&[EXEC]),
+    op("v_cvt_pk_rtz_f16_f32_e64", "v.cvt.pk.rtz.f16.f32", Valu, &[], &[w(Packed, 32, "v"), r(Float, 32, "vscknm"), r(Float, 32, "vscknm")], &[(&VOP3_3H, 303)]).of("v_cvt_pk_rtz_f16_f32").reads(&[EXEC]),
+    op("v_cvt_pk_u16_f32", "v.cvt.pk.u16.f32", Valu, &[], &[w(Packed, 32, "v"), r(Float, 32, "vscknm"), r(Float, 32, "vscknm")], &[(&VOP3_3H, 775)]).reads(&[EXEC]),
     op("v_cvt_pk_u16_u32", "v.cvt.pk.u16.u32", Valu, &[], &[w(Packed, 32, "v"), r(Int, 32, "vsck"), r(Int, 32, "vsck")], &[(&VOP3_3E, 803)]).reads(&[EXEC]),
     op("v_cvt_pk_u8_f32", "v.cvt.pk.u8.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm"), r(Int, 32, "vsck"), r(Int, 32, "vsck")], &[(&VOP3_4E, 550)]).reads(&[EXEC]),
     op("v_cvt_sr_bf8_f32", "v.cvt.sr.bf8.f32", Valu, &[Partial], &[w(Packed, 8, "v"), r(Float, 32, "vsck"), r(Int, 32, "vsck")], &[(&VOP3_3E, 876)]).reads(&[EXEC]),
     op("v_cvt_sr_fp8_f32", "v.cvt.sr.fp8.f32", Valu, &[Partial], &[w(Packed, 8, "v"), r(Float, 32, "vsck"), r(Int, 32, "vsck")], &[(&VOP3_3E, 875)]).reads(&[EXEC]),
-    op("v_cvt_u16_f16", "v.cvt.u16.f16", Valu, &[Partial], &[w(Int, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP1_2, 82), (&VOP3_2A, 466)]).reads(&[EXEC]),
+    op("v_cvt_u16_f16", "v.cvt.u16.f16", Valu, &[Partial], &[w(Int, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP1_2, 82), (&VOP3_2I, 466)]).reads(&[EXEC]),
     op("v_cvt_u16_f16_dpp", "v.cvt.u16.f16.dpp", Valu, &[CrossLane, Partial, Dpp], &[w(Int, 16, "v"), r(Float, 16, "vnm")], &[(&VOP1_DPP16_2A, 82)]).of("v_cvt_u16_f16").reads(&[EXEC]),
     op("v_cvt_u16_f16_e32", "v.cvt.u16.f16", Valu, &[Partial], &[w(Int, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP1_2, 82)]).of("v_cvt_u16_f16").reads(&[EXEC]),
-    op("v_cvt_u16_f16_e64", "v.cvt.u16.f16", Valu, &[Partial], &[w(Int, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP3_2A, 466)]).of("v_cvt_u16_f16").reads(&[EXEC]),
-    op("v_cvt_u32_f32", "v.cvt.u32.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm")], &[(&VOP1_2, 7), (&VOP3_2B, 391)]).reads(&[EXEC]),
+    op("v_cvt_u16_f16_e64", "v.cvt.u16.f16", Valu, &[Partial], &[w(Int, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP3_2I, 466)]).of("v_cvt_u16_f16").reads(&[EXEC]),
+    op("v_cvt_u32_f32", "v.cvt.u32.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm")], &[(&VOP1_2, 7), (&VOP3_2H, 391)]).reads(&[EXEC]),
     op("v_cvt_u32_f32_dpp", "v.cvt.u32.f32.dpp", Valu, &[CrossLane, Partial, Dpp], &[w(Int, 32, "v"), r(Float, 32, "vnm")], &[(&VOP1_DPP16_2A, 7)]).of("v_cvt_u32_f32").reads(&[EXEC]),
     op("v_cvt_u32_f32_e32", "v.cvt.u32.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm")], &[(&VOP1_2, 7)]).of("v_cvt_u32_f32").reads(&[EXEC]),
-    op("v_cvt_u32_f32_e64", "v.cvt.u32.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm")], &[(&VOP3_2B, 391)]).of("v_cvt_u32_f32").reads(&[EXEC]),
-    op("v_cvt_u32_f64", "v.cvt.u32.f64", Valu, &[], &[w(Int, 32, "v"), r(Float, 64, "vscknm")], &[(&VOP1_2, 21), (&VOP3_2B, 405)]).reads(&[EXEC]),
+    op("v_cvt_u32_f32_e64", "v.cvt.u32.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm")], &[(&VOP3_2H, 391)]).of("v_cvt_u32_f32").reads(&[EXEC]),
+    op("v_cvt_u32_f64", "v.cvt.u32.f64", Valu, &[], &[w(Int, 32, "v"), r(Float, 64, "vscknm")], &[(&VOP1_2, 21), (&VOP3_2H, 405)]).reads(&[EXEC]),
     op("v_cvt_u32_f64_e32", "v.cvt.u32.f64", Valu, &[], &[w(Int, 32, "v"), r(Float, 64, "vscknm")], &[(&VOP1_2, 21)]).of("v_cvt_u32_f64").reads(&[EXEC]),
-    op("v_cvt_u32_f64_e64", "v.cvt.u32.f64", Valu, &[], &[w(Int, 32, "v"), r(Float, 64, "vscknm")], &[(&VOP3_2B, 405)]).of("v_cvt_u32_f64").reads(&[EXEC]),
-    op("v_cvt_u32_u16", "v.cvt.u32.u16", Valu, &[], &[w(Int, 32, "v"), r(Int, 16, "vsck")], &[(&VOP1_2, 107), (&VOP3_2H, 491)]).reads(&[EXEC]),
+    op("v_cvt_u32_f64_e64", "v.cvt.u32.f64", Valu, &[], &[w(Int, 32, "v"), r(Float, 64, "vscknm")], &[(&VOP3_2H, 405)]).of("v_cvt_u32_f64").reads(&[EXEC]),
+    op("v_cvt_u32_u16", "v.cvt.u32.u16", Valu, &[], &[w(Int, 32, "v"), r(Int, 16, "vsck")], &[(&VOP1_2, 107), (&VOP3_2J, 491)]).reads(&[EXEC]),
     op("v_cvt_u32_u16_dpp", "v.cvt.u32.u16.dpp", Valu, &[CrossLane, Partial, Dpp], &[w(Int, 32, "v"), r(Int, 16, "v")], &[(&VOP1_DPP16_2, 107)]).of("v_cvt_u32_u16").reads(&[EXEC]),
     op("v_cvt_u32_u16_e32", "v.cvt.u32.u16", Valu, &[], &[w(Int, 32, "v"), r(Int, 16, "vsck")], &[(&VOP1_2, 107)]).of("v_cvt_u32_u16").reads(&[EXEC]),
-    op("v_cvt_u32_u16_e64", "v.cvt.u32.u16", Valu, &[], &[w(Int, 32, "v"), r(Int, 16, "vsck")], &[(&VOP3_2H, 491)]).of("v_cvt_u32_u16").reads(&[EXEC]),
+    op("v_cvt_u32_u16_e64", "v.cvt.u32.u16", Valu, &[], &[w(Int, 32, "v"), r(Int, 16, "vsck")], &[(&VOP3_2J, 491)]).of("v_cvt_u32_u16").reads(&[EXEC]),
     op("v_div_fixup_f16", "v.div.fixup.f16", Valu, &[Partial], &[w(Float, 16, "v"), r(Float, 16, "vscknm"), r(Float, 16, "vscknm"), r(Float, 16, "vscknm")], &[(&VOP3_4F, 596)]).reads(&[EXEC]),
     op("v_div_fixup_f32", "v.div.fixup.f32", Valu, &[], &[w(Float, 32, "v"), r(Float, 32, "vscknm"), r(Float, 32, "vscknm"), r(Float, 32, "vscknm")], &[(&VOP3_4D, 551)]).reads(&[EXEC]),
     op("v_div_fixup_f64", "v.div.fixup.f64", Valu, &[], &[w(Float, 64, "v"), r(Float, 64, "vscknm"), r(Float, 64, "vscknm"), r(Float, 64, "vscknm")], &[(&VOP3_4D, 552)]).reads(&[EXEC]),
@@ -1710,17 +1715,17 @@ pub static OPS: &[Op] = &[
     op("v_fract_f64", "v.fract.f64", Valu, &[], &[w(Float, 64, "v"), r(Float, 64, "vscknm")], &[(&VOP1_2, 62), (&VOP3_2B, 446)]).reads(&[EXEC]),
     op("v_fract_f64_e32", "v.fract.f64", Valu, &[], &[w(Float, 64, "v"), r(Float, 64, "vscknm")], &[(&VOP1_2, 62)]).of("v_fract_f64").reads(&[EXEC]),
     op("v_fract_f64_e64", "v.fract.f64", Valu, &[], &[w(Float, 64, "v"), r(Float, 64, "vscknm")], &[(&VOP3_2B, 446)]).of("v_fract_f64").reads(&[EXEC]),
-    op("v_frexp_exp_i16_f16", "v.frexp.exp.i16.f16", Valu, &[Partial], &[w(Int, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP1_2, 90), (&VOP3_2A, 474)]).reads(&[EXEC]),
+    op("v_frexp_exp_i16_f16", "v.frexp.exp.i16.f16", Valu, &[Partial], &[w(Int, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP1_2, 90), (&VOP3_2I, 474)]).reads(&[EXEC]),
     op("v_frexp_exp_i16_f16_dpp", "v.frexp.exp.i16.f16.dpp", Valu, &[CrossLane, Partial, Dpp], &[w(Int, 16, "v"), r(Float, 16, "vnm")], &[(&VOP1_DPP16_2A, 90)]).of("v_frexp_exp_i16_f16").reads(&[EXEC]),
     op("v_frexp_exp_i16_f16_e32", "v.frexp.exp.i16.f16", Valu, &[Partial], &[w(Int, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP1_2, 90)]).of("v_frexp_exp_i16_f16").reads(&[EXEC]),
-    op("v_frexp_exp_i16_f16_e64", "v.frexp.exp.i16.f16", Valu, &[Partial], &[w(Int, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP3_2A, 474)]).of("v_frexp_exp_i16_f16").reads(&[EXEC]),
-    op("v_frexp_exp_i32_f32", "v.frexp.exp.i32.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm")], &[(&VOP1_2, 63), (&VOP3_2B, 447)]).reads(&[EXEC]),
+    op("v_frexp_exp_i16_f16_e64", "v.frexp.exp.i16.f16", Valu, &[Partial], &[w(Int, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP3_2I, 474)]).of("v_frexp_exp_i16_f16").reads(&[EXEC]),
+    op("v_frexp_exp_i32_f32", "v.frexp.exp.i32.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm")], &[(&VOP1_2, 63), (&VOP3_2H, 447)]).reads(&[EXEC]),
     op("v_frexp_exp_i32_f32_dpp", "v.frexp.exp.i32.f32.dpp", Valu, &[CrossLane, Partial, Dpp], &[w(Int, 32, "v"), r(Float, 32, "vnm")], &[(&VOP1_DPP16_2A, 63)]).of("v_frexp_exp_i32_f32").reads(&[EXEC]),
     op("v_frexp_exp_i32_f32_e32", "v.frexp.exp.i32.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm")], &[(&VOP1_2, 63)]).of("v_frexp_exp_i32_f32").reads(&[EXEC]),
-    op("v_frexp_exp_i32_f32_e64", "v.frexp.exp.i32.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm")], &[(&VOP3_2B, 447)]).of("v_frexp_exp_i32_f32").reads(&[EXEC]),
-    op("v_frexp_exp_i32_f64", "v.frexp.exp.i32.f64", Valu, &[], &[w(Int, 32, "v"), r(Float, 64, "vscknm")], &[(&VOP1_2, 60), (&VOP3_2B, 444)]).reads(&[EXEC]),
+    op("v_frexp_exp_i32_f32_e64", "v.frexp.exp.i32.f32", Valu, &[], &[w(Int, 32, "v"), r(Float, 32, "vscknm")], &[(&VOP3_2H, 447)]).of("v_frexp_exp_i32_f32").reads(&[EXEC]),
+    op("v_frexp_exp_i32_f64", "v.frexp.exp.i32.f64", Valu, &[], &[w(Int, 32, "v"), r(Float, 64, "vscknm")], &[(&VOP1_2, 60), (&VOP3_2H, 444)]).reads(&[EXEC]),
     op("v_frexp_exp_i32_f64_e32", "v.frexp.exp.i32.f64", Valu, &[], &[w(Int, 32, "v"), r(Float, 64, "vscknm")], &[(&VOP1_2, 60)]).of("v_frexp_exp_i32_f64").reads(&[EXEC]),
-    op("v_frexp_exp_i32_f64_e64", "v.frexp.exp.i32.f64", Valu, &[], &[w(Int, 32, "v"), r(Float, 64, "vscknm")], &[(&VOP3_2B, 444)]).of("v_frexp_exp_i32_f64").reads(&[EXEC]),
+    op("v_frexp_exp_i32_f64_e64", "v.frexp.exp.i32.f64", Valu, &[], &[w(Int, 32, "v"), r(Float, 64, "vscknm")], &[(&VOP3_2H, 444)]).of("v_frexp_exp_i32_f64").reads(&[EXEC]),
     op("v_frexp_mant_f16", "v.frexp.mant.f16", Valu, &[Partial], &[w(Float, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP1_2, 89), (&VOP3_2A, 473)]).reads(&[EXEC]),
     op("v_frexp_mant_f16_dpp", "v.frexp.mant.f16.dpp", Valu, &[CrossLane, Partial, Dpp], &[w(Float, 16, "v"), r(Float, 16, "vnm")], &[(&VOP1_DPP16_2A, 89)]).of("v_frexp_mant_f16").reads(&[EXEC]),
     op("v_frexp_mant_f16_e32", "v.frexp.mant.f16", Valu, &[Partial], &[w(Float, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP1_2, 89)]).of("v_frexp_mant_f16").reads(&[EXEC]),
@@ -1736,8 +1741,8 @@ pub static OPS: &[Op] = &[
     op("v_ldexp_f16_dpp", "v.ldexp.f16.dpp", Valu, &[CrossLane, Partial, Dpp], &[w(Float, 16, "v"), r(Float, 16, "vnm"), r(Int, 16, "v")], &[(&VOP2_DPP16_3B, 59)]).of("v_ldexp_f16").reads(&[EXEC]),
     op("v_ldexp_f16_e32", "v.ldexp.f16", Valu, &[Partial], &[w(Float, 16, "v"), r(Float, 16, "vscknm"), r(Int, 16, "vscknm")], &[(&VOP2_3, 59)]).of("v_ldexp_f16").reads(&[EXEC]),
     op("v_ldexp_f16_e64", "v.ldexp.f16", Valu, &[Partial], &[w(Float, 16, "v"), r(Float, 16, "vscknm"), r(Int, 16, "vscknm")], &[(&VOP3_3, 315)]).of("v_ldexp_f16").reads(&[EXEC]),
-    op("v_ldexp_f32", "v.ldexp.f32", Valu, &[], &[w(Float, 32, "v"), r(Float, 32, "vscknm"), r(Int, 32, "vsck")], &[(&VOP3_3I, 796)]).reads(&[EXEC]),
-    op("v_ldexp_f64", "v.ldexp.f64", Valu, &[], &[w(Float, 64, "v"), r(Float, 64, "vscknm"), r(Int, 32, "vsck")], &[(&VOP3_3I, 811)]).reads(&[EXEC]),
+    op("v_ldexp_f32", "v.ldexp.f32", Valu, &[], &[w(Float, 32, "v"), r(Float, 32, "vscknm"), r(Int, 32, "vsck")], &[(&VOP3_3J, 796)]).reads(&[EXEC]),
+    op("v_ldexp_f64", "v.ldexp.f64", Valu, &[], &[w(Float, 64, "v"), r(Float, 64, "vscknm"), r(Int, 32, "vsck")], &[(&VOP3_3J, 811)]).reads(&[EXEC]),
     op("v_lerp_u8", "v.lerp.u8", Valu, &[], &[w(Int, 32, "v"), r(Int, 32, "vsck"), r(Int, 32, "vsck"), r(Int, 32, "vsck")], &[(&VOP3_4, 533)]).reads(&[EXEC]),
     op("v_log_f16", "v.log.f16", Valu, &[Trans, Partial], &[w(Float, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP1_2, 87), (&VOP3_2A, 471)]).reads(&[EXEC]),
     op("v_log_f16_dpp", "v.log.f16.dpp", Valu, &[CrossLane, Partial, Trans, Dpp], &[w(Float, 16, "v"), r(Float, 16, "vnm")], &[(&VOP1_DPP16_2A, 87)]).of("v_log_f16").reads(&[EXEC]),
@@ -1763,8 +1768,8 @@ pub static OPS: &[Op] = &[
     op("v_lshrrev_b32_e32", "v.lshrrev.b32", Valu, &[], &[w(Int, 32, "v"), r(Int, 32, "vsck"), r(Int, 32, "vsck")], &[(&VOP2_3, 25)]).of("v_lshrrev_b32").calc(Shr, [At(2), At(1), Just(0)]).reads(&[EXEC]),
     op("v_lshrrev_b32_e64", "v.lshrrev.b32", Valu, &[], &[w(Int, 32, "v"), r(Int, 32, "vsck"), r(Int, 32, "vsck")], &[(&VOP3_3E, 281)]).of("v_lshrrev_b32").calc(Shr, [At(2), At(1), Just(0)]).reads(&[EXEC]),
     op("v_lshrrev_b64", "v.lshrrev.b64", Valu, &[], &[w(Int, 64, "v"), r(Int, 32, "vsck"), r(Int, 64, "vsck")], &[(&VOP3_3F, 829)]).reads(&[EXEC]),
-    op("v_mad_co_i64_i32", "v.mad.co.i64.i32", Valu, &[], &[w(SignExtended, 64, "v"), w(Int, 32, "s"), r(Int, 32, "vsck"), r(Int, 32, "vsck"), r(SignExtended, 64, "vsck")], &[(&VOP3SD_5B, 767)]).reads(&[EXEC]),
-    op("v_mad_co_u64_u32", "v.mad.co.u64.u32", Valu, &[], &[w(Int, 64, "v"), w(Int, 32, "s"), r(Int, 32, "vsck"), r(Int, 32, "vsck"), r(Int, 64, "vsck")], &[(&VOP3SD_5B, 766)]).reads(&[EXEC]),
+    op("v_mad_co_i64_i32", "v.mad.co.i64.i32", Valu, &[], &[w(SignExtended, 64, "v"), w(Int, 32, "s"), r(Int, 32, "vsck"), r(Int, 32, "vsck"), r(SignExtended, 64, "vsck")], &[(&VOP3SD_5, 767)]).reads(&[EXEC]),
+    op("v_mad_co_u64_u32", "v.mad.co.u64.u32", Valu, &[], &[w(Int, 64, "v"), w(Int, 32, "s"), r(Int, 32, "vsck"), r(Int, 32, "vsck"), r(Int, 64, "vsck")], &[(&VOP3SD_5, 766)]).reads(&[EXEC]),
     op("v_mad_i16", "v.mad.i16", Valu, &[Partial], &[w(Int, 16, "v"), r(Int, 16, "vsck"), r(Int, 16, "vsck"), r(Int, 16, "vsck")], &[(&VOP3_4H, 595)]).reads(&[EXEC]),
     op("v_mad_i32_i16", "v.mad.i32.i16", Valu, &[], &[w(Int, 32, "v"), r(Int, 16, "vsck"), r(Int, 16, "vsck"), r(Int, 32, "vsck")], &[(&VOP3_4I, 602)]).reads(&[EXEC]),
     op("v_mad_i32_i24", "v.mad.i32.i24", Valu, &[], &[w(Int, 32, "v"), r(Int, 24, "vsck"), r(Int, 24, "vsck"), r(Int, 32, "vsck")], &[(&VOP3_4J, 522)]).reads(&[EXEC]),
@@ -1855,10 +1860,14 @@ pub static OPS: &[Op] = &[
     op("v_minmax_num_f16", "v.minmax.f16", Valu, &[Partial], &[w(Float, 16, "v"), r(Float, 16, "vscknm"), r(Float, 16, "vscknm"), r(Float, 16, "vscknm")], &[(&VOP3_4F, 618)]).reads(&[EXEC]),
     op("v_minmax_num_f32", "v.minmax.f32", Valu, &[], &[w(Float, 32, "v"), r(Float, 32, "vscknm"), r(Float, 32, "vscknm"), r(Float, 32, "vscknm")], &[(&VOP3_4D, 616)]).reads(&[EXEC]),
     op("v_minmax_u32", "v.minmax.u32", Valu, &[], &[w(Int, 32, "v"), r(Int, 32, "vsck"), r(Int, 32, "vsck"), r(Int, 32, "vsck")], &[(&VOP3_4, 611)]).reads(&[EXEC]),
-    op("v_mov_b32", "v.mov.b32", Valu, &[], &[w(Int, 32, "v"), r(Int, 32, "vscknm")], &[(&VOP1_2, 1), (&VOP3_2I, 385)]).calc(Copy, [At(1), Just(0), Just(0)]).reads(&[EXEC]),
+    op("v_mov_b16", "v.mov.b16", Valu, &[Foreign, Partial], &[w(Int, 16, "v"), r(Int, 16, "vscknm")], &[(&VOP1_2, 28), (&VOP3_2K, 412)]).reads(&[EXEC]),
+    op("v_mov_b16_dpp", "v.mov.b16.dpp", Valu, &[Foreign, CrossLane, Partial, Dpp], &[w(Int, 16, "v"), r(Int, 16, "v")], &[(&VOP1_DPP16_2, 28)]).of("v_mov_b16").reads(&[EXEC]),
+    op("v_mov_b16_e32", "v.mov.b16", Valu, &[Foreign, Partial], &[w(Int, 16, "v"), r(Int, 16, "vscknm")], &[(&VOP1_2, 28)]).of("v_mov_b16").reads(&[EXEC]),
+    op("v_mov_b16_e64", "v.mov.b16", Valu, &[Foreign, Partial], &[w(Int, 16, "v"), r(Int, 16, "vscknm")], &[(&VOP3_2K, 412)]).of("v_mov_b16").reads(&[EXEC]),
+    op("v_mov_b32", "v.mov.b32", Valu, &[], &[w(Int, 32, "v"), r(Int, 32, "vscknm")], &[(&VOP1_2, 1), (&VOP3_2L, 385)]).calc(Copy, [At(1), Just(0), Just(0)]).reads(&[EXEC]),
     op("v_mov_b32_dpp", "v.mov.b32.dpp", Valu, &[CrossLane, Partial, Dpp], &[w(Int, 32, "v"), r(Int, 32, "v")], &[(&VOP1_DPP16_2, 1)]).of("v_mov_b32").reads(&[EXEC]),
     op("v_mov_b32_e32", "v.mov.b32", Valu, &[], &[w(Int, 32, "v"), r(Int, 32, "vscknm")], &[(&VOP1_2, 1)]).of("v_mov_b32").calc(Copy, [At(1), Just(0), Just(0)]).reads(&[EXEC]),
-    op("v_mov_b32_e64", "v.mov.b32", Valu, &[], &[w(Int, 32, "v"), r(Int, 32, "vscknm")], &[(&VOP3_2I, 385)]).of("v_mov_b32").calc(Copy, [At(1), Just(0), Just(0)]).reads(&[EXEC]),
+    op("v_mov_b32_e64", "v.mov.b32", Valu, &[], &[w(Int, 32, "v"), r(Int, 32, "vscknm")], &[(&VOP3_2L, 385)]).of("v_mov_b32").calc(Copy, [At(1), Just(0), Just(0)]).reads(&[EXEC]),
     op("v_movreld_b32", "v.movreld.b32", Valu, &[Foreign], &[w(Int, 32, "v"), r(Int, 32, "vsck")], &[(&VOP1_2, 66), (&VOP3_2, 450)]).reads(&[EXEC, M0]),
     op("v_movreld_b32_dpp", "v.movreld.b32.dpp", Valu, &[Foreign, CrossLane, Partial, Dpp], &[w(Int, 32, "v"), r(Int, 32, "v")], &[(&VOP1_DPP16_2, 66)]).of("v_movreld_b32").reads(&[EXEC, M0]),
     op("v_movreld_b32_e32", "v.movreld.b32", Valu, &[Foreign], &[w(Int, 32, "v"), r(Int, 32, "vsck")], &[(&VOP1_2, 66)]).of("v_movreld_b32").reads(&[EXEC, M0]),
@@ -1917,10 +1926,10 @@ pub static OPS: &[Op] = &[
     op("v_nop", "v.nop", Valu, &[Nop], &[], &[(&VOP1_0, 0), (&VOP3_0, 384)]),
     op("v_nop_e32", "v.nop", Valu, &[Nop], &[], &[(&VOP1_0, 0)]).of("v_nop"),
     op("v_nop_e64", "v.nop", Valu, &[Nop], &[], &[(&VOP3_0, 384)]).of("v_nop"),
-    op("v_not_b16", "v.not.b16", Valu, &[Partial], &[w(Int, 16, "v"), r(Int, 16, "vsck")], &[(&VOP1_2, 105), (&VOP3_2J, 489)]).reads(&[EXEC]),
+    op("v_not_b16", "v.not.b16", Valu, &[Partial], &[w(Int, 16, "v"), r(Int, 16, "vsck")], &[(&VOP1_2, 105), (&VOP3_2M, 489)]).reads(&[EXEC]),
     op("v_not_b16_dpp", "v.not.b16.dpp", Valu, &[CrossLane, Partial, Dpp], &[w(Int, 16, "v"), r(Int, 16, "v")], &[(&VOP1_DPP16_2, 105)]).of("v_not_b16").reads(&[EXEC]),
     op("v_not_b16_e32", "v.not.b16", Valu, &[Partial], &[w(Int, 16, "v"), r(Int, 16, "vsck")], &[(&VOP1_2, 105)]).of("v_not_b16").reads(&[EXEC]),
-    op("v_not_b16_e64", "v.not.b16", Valu, &[Partial], &[w(Int, 16, "v"), r(Int, 16, "vsck")], &[(&VOP3_2J, 489)]).of("v_not_b16").reads(&[EXEC]),
+    op("v_not_b16_e64", "v.not.b16", Valu, &[Partial], &[w(Int, 16, "v"), r(Int, 16, "vsck")], &[(&VOP3_2M, 489)]).of("v_not_b16").reads(&[EXEC]),
     op("v_not_b32", "v.not.b32", Valu, &[], &[w(Int, 32, "v"), r(Int, 32, "vsck")], &[(&VOP1_2, 55), (&VOP3_2, 439)]).reads(&[EXEC]),
     op("v_not_b32_dpp", "v.not.b32.dpp", Valu, &[CrossLane, Partial, Dpp], &[w(Int, 32, "v"), r(Int, 32, "v")], &[(&VOP1_DPP16_2, 55)]).of("v_not_b32").reads(&[EXEC]),
     op("v_not_b32_e32", "v.not.b32", Valu, &[], &[w(Int, 32, "v"), r(Int, 32, "vsck")], &[(&VOP1_2, 55)]).of("v_not_b32").reads(&[EXEC]),
@@ -1931,7 +1940,7 @@ pub static OPS: &[Op] = &[
     op("v_or_b32_dpp", "v.or.b32.dpp", Valu, &[CrossLane, Partial, Dpp], &[w(Int, 32, "v"), r(Int, 32, "v"), r(Int, 32, "v")], &[(&VOP2_DPP16_3A, 28)]).of("v_or_b32").reads(&[EXEC]),
     op("v_or_b32_e32", "v.or.b32", Valu, &[], &[w(Int, 32, "v"), r(Int, 32, "vsck"), r(Int, 32, "vsck")], &[(&VOP2_3, 28)]).of("v_or_b32").calc(Or, [At(1), At(2), Just(0)]).reads(&[EXEC]),
     op("v_or_b32_e64", "v.or.b32", Valu, &[], &[w(Int, 32, "v"), r(Int, 32, "vsck"), r(Int, 32, "vsck")], &[(&VOP3_3E, 284)]).of("v_or_b32").calc(Or, [At(1), At(2), Just(0)]).reads(&[EXEC]),
-    op("v_pack_b32_f16", "v.pack.b32.f16", Valu, &[], &[w(Int, 32, "v"), r(Float, 16, "vscknm"), r(Float, 16, "vscknm")], &[(&VOP3_3H, 785)]).reads(&[EXEC]),
+    op("v_pack_b32_f16", "v.pack.b32.f16", Valu, &[], &[w(Int, 32, "v"), r(Float, 16, "vscknm"), r(Float, 16, "vscknm")], &[(&VOP3_3I, 785)]).reads(&[EXEC]),
     op("v_perm_b32", "v.perm.b32", Valu, &[], &[w(Int, 32, "v"), r(Int, 32, "vsck"), r(Int, 32, "vsck"), r(Int, 32, "vsck")], &[(&VOP3_4, 580)]).reads(&[EXEC]),
     op("v_permlane16_b32", "v.permlane16.b32", Valu, &[CrossLane, Partial, Permlane], &[w(Int, 32, "v"), r(Int, 32, "v"), r(Int, 32, "sck"), r(Int, 32, "sck")], &[(&VOP3_4K, 603)]).reads(&[EXEC]),
     op("v_permlane16_var_b32", "v.permlane16.var.b32", Valu, &[CrossLane, Partial, Permlane], &[w(Int, 32, "v"), r(Int, 32, "v"), r(Int, 32, "v")], &[(&VOP3_3E, 783)]).reads(&[EXEC]),
@@ -2019,10 +2028,10 @@ pub static OPS: &[Op] = &[
     op("v_sad_u16", "v.sad.u16", Valu, &[], &[w(Int, 32, "v"), r(Packed, 32, "vsck"), r(Packed, 32, "vsck"), r(Int, 32, "vsck")], &[(&VOP3_4J, 548)]).reads(&[EXEC]),
     op("v_sad_u32", "v.sad.u32", Valu, &[], &[w(Int, 32, "v"), r(Int, 32, "vsck"), r(Int, 32, "vsck"), r(Int, 32, "vsck")], &[(&VOP3_4J, 549)]).reads(&[EXEC]),
     op("v_sad_u8", "v.sad.u8", Valu, &[], &[w(Int, 32, "v"), r(Packed, 32, "vsck"), r(Packed, 32, "vsck"), r(Int, 32, "vsck")], &[(&VOP3_4J, 546)]).reads(&[EXEC]),
-    op("v_sat_pk_u8_i16", "v.sat.pk.u8.i16", Valu, &[Partial], &[w(Packed, 16, "v"), r(Packed, 32, "vsck")], &[(&VOP1_2, 98), (&VOP3_2K, 482)]).reads(&[EXEC]),
+    op("v_sat_pk_u8_i16", "v.sat.pk.u8.i16", Valu, &[Partial], &[w(Packed, 16, "v"), r(Packed, 32, "vsck")], &[(&VOP1_2, 98), (&VOP3_2N, 482)]).reads(&[EXEC]),
     op("v_sat_pk_u8_i16_dpp", "v.sat.pk.u8.i16.dpp", Valu, &[CrossLane, Partial, Dpp], &[w(Packed, 16, "v"), r(Packed, 32, "v")], &[(&VOP1_DPP16_2, 98)]).of("v_sat_pk_u8_i16").reads(&[EXEC]),
     op("v_sat_pk_u8_i16_e32", "v.sat.pk.u8.i16", Valu, &[Partial], &[w(Packed, 16, "v"), r(Packed, 32, "vsck")], &[(&VOP1_2, 98)]).of("v_sat_pk_u8_i16").reads(&[EXEC]),
-    op("v_sat_pk_u8_i16_e64", "v.sat.pk.u8.i16", Valu, &[Partial], &[w(Packed, 16, "v"), r(Packed, 32, "vsck")], &[(&VOP3_2K, 482)]).of("v_sat_pk_u8_i16").reads(&[EXEC]),
+    op("v_sat_pk_u8_i16_e64", "v.sat.pk.u8.i16", Valu, &[Partial], &[w(Packed, 16, "v"), r(Packed, 32, "vsck")], &[(&VOP3_2N, 482)]).of("v_sat_pk_u8_i16").reads(&[EXEC]),
     op("v_sin_f16", "v.sin.f16", Valu, &[Trans, Partial], &[w(Float, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP1_2, 96), (&VOP3_2A, 480)]).reads(&[EXEC]),
     op("v_sin_f16_dpp", "v.sin.f16.dpp", Valu, &[CrossLane, Partial, Trans, Dpp], &[w(Float, 16, "v"), r(Float, 16, "vnm")], &[(&VOP1_DPP16_2A, 96)]).of("v_sin_f16").reads(&[EXEC]),
     op("v_sin_f16_e32", "v.sin.f16", Valu, &[Trans, Partial], &[w(Float, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP1_2, 96)]).of("v_sin_f16").reads(&[EXEC]),
@@ -2079,6 +2088,7 @@ pub static OPS: &[Op] = &[
     op("v_subrev_nc_u32_dpp", "v.subrev.u32.dpp", Valu, &[CrossLane, Partial, Dpp], &[w(Int, 32, "v"), r(Int, 32, "v"), r(Int, 32, "v")], &[(&VOP2_DPP16_3A, 39)]).of("v_subrev_nc_u32").reads(&[EXEC]),
     op("v_subrev_nc_u32_e32", "v.subrev.u32", Valu, &[], &[w(Int, 32, "v"), r(Int, 32, "vsck"), r(Int, 32, "vsck")], &[(&VOP2_3, 39)]).of("v_subrev_nc_u32").calc(Sub, [At(2), At(1), Just(0)]).reads(&[EXEC]),
     op("v_subrev_nc_u32_e64", "v.subrev.u32", Valu, &[], &[w(Int, 32, "v"), r(Int, 32, "vsck"), r(Int, 32, "vsck")], &[(&VOP3_3C, 295)]).of("v_subrev_nc_u32").calc(Sub, [At(2), At(1), Just(0)]).reads(&[EXEC]),
+    op("v_swap_b16", "v.swap.b16", Valu, &[Foreign, Partial], &[rw(Int, 16, "v"), rw(Int, 16, "v")], &[(&VOP1_2, 102)]).reads(&[EXEC]),
     op("v_swap_b32", "v.swap.b32", Valu, &[], &[rw(Int, 32, "v"), rw(Int, 32, "v")], &[(&VOP1_2, 101)]).reads(&[EXEC]),
     op("v_swaprel_b32", "v.swaprel.b32", Valu, &[Foreign], &[rw(Int, 32, "v"), rw(Int, 32, "v")], &[(&VOP1_2, 104)]).reads(&[EXEC, M0]),
     op("v_swmmac_bf16_16x16x32_bf16", "v.swmmac.bf16.16x16x32.bf16", Matrix, &[CrossLane], &[rw(Int, 128, "v"), r(Int, 128, "v"), r(Int, 256, "v"), r(Int, 32, "v")], &[(&VOP3P_4D, 83)]).reads(&[EXEC]),
@@ -2092,7 +2102,7 @@ pub static OPS: &[Op] = &[
     op("v_swmmac_i32_16x16x32_iu4", "v.swmmac.i32.16x16x32.iu4", Matrix, &[CrossLane], &[rw(Int, 256, "v"), r(Int, 32, "v"), r(Int, 64, "v"), r(Int, 32, "v")], &[(&VOP3P_4F, 85)]).reads(&[EXEC]),
     op("v_swmmac_i32_16x16x32_iu8", "v.swmmac.i32.16x16x32.iu8", Matrix, &[CrossLane], &[rw(Int, 256, "v"), r(Int, 64, "v"), r(Int, 128, "v"), r(Int, 32, "v")], &[(&VOP3P_4F, 84)]).reads(&[EXEC]),
     op("v_swmmac_i32_16x16x64_iu4", "v.swmmac.i32.16x16x64.iu4", Matrix, &[CrossLane], &[rw(Int, 256, "v"), r(Int, 64, "v"), r(Int, 128, "v"), r(Int, 32, "v")], &[(&VOP3P_4F, 86)]).reads(&[EXEC]),
-    op("v_trig_preop_f64", "v.trig.preop.f64", Valu, &[], &[w(Float, 64, "v"), r(Float, 64, "vscknm"), r(Int, 32, "vsck")], &[(&VOP3_3I, 815)]).reads(&[EXEC]),
+    op("v_trig_preop_f64", "v.trig.preop.f64", Valu, &[], &[w(Float, 64, "v"), r(Float, 64, "vscknm"), r(Int, 32, "vsck")], &[(&VOP3_3J, 815)]).reads(&[EXEC]),
     op("v_trunc_f16", "v.trunc.f16", Valu, &[Partial], &[w(Float, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP1_2, 93), (&VOP3_2A, 477)]).reads(&[EXEC]),
     op("v_trunc_f16_dpp", "v.trunc.f16.dpp", Valu, &[CrossLane, Partial, Dpp], &[w(Float, 16, "v"), r(Float, 16, "vnm")], &[(&VOP1_DPP16_2A, 93)]).of("v_trunc_f16").reads(&[EXEC]),
     op("v_trunc_f16_e32", "v.trunc.f16", Valu, &[Partial], &[w(Float, 16, "v"), r(Float, 16, "vscknm")], &[(&VOP1_2, 93)]).of("v_trunc_f16").reads(&[EXEC]),

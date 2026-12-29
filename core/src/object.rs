@@ -69,7 +69,7 @@ pub type Fact = fn(&Placed) -> u32;
 /// A value of the kernel descriptor.
 #[derive(Clone, Copy, Debug)]
 pub struct Directive {
-    /// Its name after `.amdhsa_`; empty for one the assembler works out.
+    /// Its name after `.amdhsa_`; AMD's, in capitals, for one the assembler works out.
     pub name: &'static str,
     /// The value.
     pub value: Fact,
@@ -193,7 +193,7 @@ pub fn assembly(k: &Placed, body: &str) -> String {
          \t.section\t.rodata,\"a\",@progbits\n\t.p2align\t6, 0x0\n\t.amdhsa_kernel {name}\n"
     );
     let directives = k.f.target.object.descriptor.iter();
-    for d in directives.filter(|d| !d.name.is_empty()) {
+    for d in directives.filter(|d| !d.name.starts_with(char::is_uppercase)) {
         let _ = writeln!(out, "\t\t.amdhsa_{} {}", d.name, (d.value)(k));
     }
     let _ = write!(
