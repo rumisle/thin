@@ -17,10 +17,10 @@ from pathlib import Path
 
 RDNA, CDNA = "gfx12", "gfx9"
 
-# Ops left out: they reach registers or code by a number the compiler cannot see, or only graphics,
-# traps and the like use them.
+# Ops left out: they reach registers or code by a number the compiler cannot see, or LDS and memory
+# at once, on two counters, or only graphics, traps and the like use them.
 LEFT_OUT = re.compile(
-    "tbuffer|image|export|v_interp|v_dual|ds_(direct|param|gws|bvh|append|consume|ordered)|s_atomic|s_scratch"
+    "tbuffer|flat_|image|export|v_interp|v_dual|ds_(direct|param|gws|bvh|append|consume|ordered)|s_atomic|s_scratch"
     "|s_buffer_atomic|s_(setpc|swappc|call|rfe|set_gpr|setvskip|alloc_vgpr|cbranch_(cdbg|i_|g_|join))"
     "|s_atc_probe|s_clause|v_nop_dpp|v_pipeflush|v_clrexcp|s_code_end|.*(movrel|swaprel|addtid|_fork|_sdwa)"
 )
