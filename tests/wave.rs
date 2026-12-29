@@ -2,30 +2,11 @@
 
 mod common;
 
-use _core::emu::program::{Do, Program};
 use _core::emu::semantics::{find, Sem};
-use _core::emu::wave::{step, Mode, Run, Size, Step, Wave, Work};
+use _core::emu::wave::{step, Mode, Step, Wave, Work};
 use _core::emu::Fault;
 use _core::table::target;
-
-/// Runs the steps of a kernel in assembly on `wave`, whatever they jump over: why one is unknown.
-fn run<const W: usize>(name: &str, wave: &mut Wave<W>, text: &str) -> Result<(), String>
-where
-    Wave<W>: Size<Run = Run<W>>,
-{
-    let t = target(name).expect("a target");
-    let program = Program::new(t, &common::program(t, text), [wave.vectors.len() - 1, 0]);
-    let mut work = Work::default();
-    for step in &program.steps {
-        match step {
-            Do::Compute(step) => (step.run)(wave, step, &mut work),
-            Do::End => break,
-            Do::Unknown(why) => return Err(why.clone()),
-            other => panic!("{other:?}"),
-        }
-    }
-    Ok(())
-}
+use common::run;
 
 #[test]
 fn lanes_that_are_on_are_written() {
