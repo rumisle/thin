@@ -253,7 +253,7 @@ def new(launch: Launch) -> Run:
         memory, slots = emu.Memory(), kernel._core.args
         group = three(launch.group)
         grid = [n * g for n, g in zip(three(launch.grid), group, strict=True)]
-        shape = {"grid": grid, "group": group, "memory": memory, "lds": launch.dynamic_lds}
+        shape = {"grid": grid, "group": group, "lds": launch.dynamic_lds}
         ranks = []
         for rank in range(launch.ranks):
             given = [*launch.args, *([np.uint32(rank)] if launch.ranks > 1 else [])]
@@ -268,7 +268,7 @@ def new(launch: Launch) -> Run:
                 args = [block(args).ljust(slots[0][-1], b"\0")]
             ranks.append([emu.Launch(kernel, *args, **shape)])
         threads = int(os.environ.get("RAYON_NUM_THREADS", 0)) or None
-        emu.run(*ranks, seed=launch.seed, threads=threads)
+        emu.run(*ranks, memory=memory, seed=launch.seed, threads=threads)
         if not launch.trusted:
             kernel.check()
     except Diag as e:

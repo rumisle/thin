@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use pyo3::prelude::*;
 
-use super::entry::Given;
 use super::launch::{self, Call};
 use super::memory::{self, Buffer, Held, Memory};
 use crate::foreign;
@@ -118,7 +117,7 @@ type There = (String, u64, usize, u64, bool);
 type Asked<'py> = (
     u32,
     PyRef<'py, PyKernel>,
-    Vec<Given>,
+    Vec<u8>,
     [[u32; 3]; 2],
     u32,
     Option<Vec<u64>>,

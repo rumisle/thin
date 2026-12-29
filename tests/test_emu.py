@@ -108,10 +108,13 @@ error[out-of-bounds]: `global_store_b32` writes past the end of `z`, which has 6
     ("args", "why"),
     [
         ((1, 2), "`scale` takes 4 arguments, not 2"),
-        ((0, 0, 1.5, 1.0), "argument `n` is 4 bytes, which 1.5 does not fit"),
-        ((0, 0, 1 << 32, 1.0), "argument `n` is 4 bytes, which 4294967296 does not fit"),
+        ((0, 0, 1.5, 1.0), "argument `n` is a whole number from 0 to 4294967295, not 1.5"),
+        (
+            (0, 0, 1 << 32, 1.0),
+            "argument `n` is a whole number from 0 to 4294967295, not 4294967296",
+        ),
         (("x", 0, 1, 1.0), "argument `x` is an array, not str"),
-        ((np.ones((4, 4))[:, 0], 0, 1, 1.0), "x is not in one piece"),
+        ((np.ones((4, 4))[:, 0], 0, 1, 1.0), "argument `x` is not in one piece"),
     ],
 )
 def test_an_argument_that_does_not_fit_is_refused(args, why):
@@ -195,5 +198,5 @@ def test_parts_of_the_lds_are_arguments():
         s_endpgm"""
     kernel = emu.CodeObject(assemble("gfx1201", body, ("ptr", "lds", "lds"), lds=20)).kernel()
     x = np.zeros(2, np.uint32)
-    kernel.launch(x, emu.Lds(40), emu.Lds(4000), grid=1, group=1)
+    kernel.launch(x, 40, 4000, grid=1, group=1)
     assert x.tolist() == [32, 80]  # each at a multiple of 16

@@ -264,9 +264,9 @@ def _emulator(compiled: dict) -> None:
                     self._name(kernel, kernarg)
                     group = [*block, 1]
                     lanes = [n * g for n, g in zip(grid, group, strict=True)]
-                    one = emu.Launch(kernel, kernarg, grid=lanes, group=group, memory=self.memory)
+                    one = emu.Launch(kernel, kernarg, grid=lanes, group=group)
                     ranks[rank or 0].append(one)
-                emu.run(*ranks, seed=seed)
+                emu.run(*ranks, memory=self.memory, seed=seed)
             except LaunchError as e:
                 raise OldLaunchError(f"{what}: {e}") from None
             except RunError as e:
@@ -280,13 +280,13 @@ def _emulator(compiled: dict) -> None:
 
         def _name(self, kernel, kernarg):
             """Calls the arrays as the arguments that have their addresses."""
-            args = (kernel._manifest or {"args": ()})["args"]
+            args = kernel.args if kernel.manifest else ()
             at = {
-                int.from_bytes(kernarg[a["offset"] : a["offset"] + 8], "little"): a["name"]
+                int.from_bytes(kernarg[a.at : a.at + 8], "little"): a.name
                 for a in args
-                if a["kind"] == "ptr"
+                if a.kind in ("ptr", "ranks")
             }
-            rows = self.memory._arrays
+            rows = self.memory.arrays
             rows[:] = [(at.get(row[1], row[0]), *row[1:]) for row in rows]
 
     def spec(key, image, symbol, asm):

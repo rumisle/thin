@@ -7,7 +7,7 @@ import contextvars
 from dataclasses import asdict, dataclass, field, replace
 
 from thin import _core
-from thin.errors import Sites, raised
+from thin.errors import Sites, refusing
 
 __all__ = ["Artifact", "Options", "build", "compile_kernel", "using"]
 
@@ -58,11 +58,8 @@ def compile_kernel(
         "build": build or {},
         **asdict(_OPTIONS.get()),
     }
-    try:
-        out = _core.compile(b.target.name, symbol, b.values, b.items, launch)
-    except _core.Refused as e:
-        raise raised(e.args[0], b.sites) from None
-    asm, co, facts, summary, listing = out
+    args = b.target.name, symbol, b.values, b.items, launch
+    asm, co, facts, summary, listing = refusing(_core.compile, *args, sites=b.sites)
     kept = {k: launch[k] for k in ("args", "build", "grid", "max_grid", "needs")}
     return Artifact(asm, co, {"symbol": symbol, **facts, **kept}, summary, listing, b.sites)
 

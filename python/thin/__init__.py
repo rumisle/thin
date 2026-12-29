@@ -1,5 +1,29 @@
 """thin: AMD GPU kernels written instruction by instruction in Python."""
 
+import importlib
+
+_FROM = {
+    "Call": "kernel",
+    "Diag": "errors",
+    "Kernel": "kernel",
+    "KernelDef": "kernel",
+    "LaunchError": "errors",
+    "RunError": "errors",
+    "cdiv": "kernel",
+    "compile": "kernel",
+    "target": "target",
+    "targeting": "target",
+}
+"""The public names and the module of each, which is loaded when one of them is asked for."""
+
+__all__ = list(_FROM)
+
+
+def __getattr__(name: str):
+    if name not in _FROM:
+        raise AttributeError(f"module 'thin' has no attribute {name!r}")
+    return getattr(importlib.import_module(f"thin.{_FROM[name]}"), name)
+
 
 def _lacking(cpuinfo: str) -> list[str]:
     """What thin's Rust half is compiled for and an x86 CPU lacks, by Linux's description of it."""

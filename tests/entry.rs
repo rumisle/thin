@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::io::Read;
 
-use _core::emu::entry::{Addresses, Given, Launch, Place};
+use _core::emu::entry::{Addresses, Launch, Place};
 use _core::emu::wave::{Mode, Wave, POISON};
 use _core::image::{Image, Passed};
 use _core::table::Fill;
@@ -103,7 +103,7 @@ fn waves(
         launch.at.image = address(&theirs[96 + 8..]) - kernel.descriptor as u64;
     }
     let block = launch
-        .arguments(&[Given::Address(address(&theirs[32..]))])
+        .arguments(&address(&theirs[32..]).to_le_bytes())
         .expect("a block");
     let entry = launch.entry(&block);
     let sgprs = 3
@@ -188,7 +188,7 @@ fn arguments_in_registers_are_there_and_their_loads_skipped() {
         },
     };
     let given: Vec<u8> = (0..24).collect();
-    let block = launch.arguments(&[Given::Bytes(given.clone())]);
+    let block = launch.arguments(&given);
     let block = block.expect("a block");
     assert_eq!(block[..24], given);
     assert_eq!(block[24..], [POISON.to_le_bytes(); 2].concat());

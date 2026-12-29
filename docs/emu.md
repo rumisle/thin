@@ -39,7 +39,7 @@ kernel = emu.CodeObject(swap(True).co).kernel("swap")
 kernel.check()  # raises if a wait or a wait state is missing on any path, run or not
 memory = emu.Memory()
 block = b"".join(memory.add(a).to_bytes(8, "little") for a in (y, x))
-emu.run([emu.Launch(kernel, block, grid=64, group=64, memory=memory)])
+emu.run([emu.Launch(kernel, block, grid=64, group=64)], memory=memory)
 print(x[:4])
 ```
 

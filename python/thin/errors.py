@@ -9,6 +9,8 @@ import os
 import sys
 from typing import NamedTuple
 
+from thin import _core
+
 __all__ = [
     "AssignError",
     "Diag",
@@ -25,6 +27,7 @@ __all__ = [
     "Sites",
     "fail",
     "raised",
+    "refusing",
 ]
 
 
@@ -115,11 +118,19 @@ def raised(found: list, sites: Sites) -> Diag:
     return KINDS[found[0][0]](*findings)
 
 
+def refusing(call, *args, sites=None):
+    """``call(*args)`` of the core, its refusal as the exception it is."""
+    try:
+        return call(*args)
+    except _core.Refused as e:
+        raise raised(e.args[0], sites) from None
+
+
 # --- Where the author is ----------------------------------------------------------------
 
 _THIN = os.path.dirname(__file__)
 _OWN = {os.path.join(_THIN, "dsl", f) for f in os.listdir(os.path.join(_THIN, "dsl"))}
-_OWN |= {os.path.join(_THIN, f) for f in ("codegen.py", "emu.py")}
+_OWN |= {os.path.join(_THIN, f) for f in ("codegen.py", "emu.py", "gpu.py", "kernel.py")}
 _PYTHON = os.path.dirname(os.__file__)
 _WITH = contextlib.contextmanager.__code__.co_filename
 _SKIP = _OWN | {_WITH}

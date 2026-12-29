@@ -12,6 +12,8 @@ use crate::table::{self, Flag, Holds, Op, Unit};
 pub struct Facts {
     wave: u32,
     lds_max: u32,
+    /// The compute units, or pairs of them, that the chip has.
+    cus: u32,
     vgprs: u32,
     sgprs: u32,
     agprs: u32,
@@ -48,6 +50,7 @@ pub fn facts(name: &str) -> PyResult<Facts> {
     Ok(Facts {
         wave: t.wave,
         lds_max: t.lds_max,
+        cus: t.chip.cus,
         vgprs: t.files[0],
         sgprs: t.files[1],
         agprs: t.files[2],
