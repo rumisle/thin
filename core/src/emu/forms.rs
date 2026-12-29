@@ -3,7 +3,7 @@
 //! their own.
 
 use super::wave::{From, Place, Run, Size, Step, Wave};
-use crate::ir::Inst;
+use crate::ir::{Inst, EXEC};
 use crate::table::{Role, Slot};
 
 use super::semantics::{lane_of, part_of};
@@ -30,7 +30,7 @@ pub struct Lanes {
 
 impl Lanes {
     /// Brings the operand together, and turns off the lanes that write nothing.
-    pub fn run<const W: usize>(&self, wave: &mut Wave<W>, exec: usize) {
+    pub fn run<const W: usize>(&self, wave: &mut Wave<W>) {
         let was = wave.exec();
         let mut valid = 0;
         let source = |l: usize| self.source[l].map(usize::from);
@@ -40,10 +40,17 @@ impl Lanes {
         }
         for n in 0..self.rows {
             let row = wave.vectors[usize::from(self.from + n)];
-            let get = |l: usize| source(l).filter(|_| valid >> l & 1 == 1).map_or(0, |s| row[s]);
+            let get = |l: usize| {
+                source(l)
+                    .filter(|_| valid >> l & 1 == 1)
+                    .map_or(0, |s| row[s])
+            };
             wave.vectors[usize::from(self.to + n)] = std::array::from_fn(get);
         }
-        wave.set_mask(exec, was & self.on & if self.bound { !0 } else { valid });
+        wave.set_mask(
+            EXEC as usize,
+            was & self.on & if self.bound { !0 } else { valid },
+        );
     }
 }
 
@@ -106,7 +113,9 @@ impl Put {
             let x = new[l] << at & mask;
             row[l] = x | match self.rest {
                 Rest::Zero => 0,
-                Rest::Sign if x >> (at + bits - 1) & 1 == 1 => !(mask | (mask & mask.wrapping_neg()) - 1),
+                Rest::Sign if x >> (at + bits - 1) & 1 == 1 => {
+                    !(mask | (mask & mask.wrapping_neg()) - 1)
+                }
                 Rest::Sign => 0,
                 Rest::Kept => row[l] & !mask,
             };
@@ -125,7 +134,16 @@ pub enum Form {
 
 /// The fields of a form.
 const FIELDS: [&str; 10] = [
-    "dpp", "row_mask", "bank_mask", "bound_ctrl", "fi", "src0_sel", "src1_sel", "sext", "dst_sel", "dst_unused",
+    "dpp",
+    "row_mask",
+    "bank_mask",
+    "bound_ctrl",
+    "fi",
+    "src0_sel",
+    "src1_sel",
+    "sext",
+    "dst_sel",
+    "dst_unused",
 ];
 
 /// Instruction `i` without what makes it a form.
@@ -137,7 +155,11 @@ pub fn plain(i: &Inst) -> Inst {
 
 /// The form of `i`, if it has one, whose plain instruction is `step`: that is changed to read and
 /// write the rows from `spare` on.
-pub fn form<const W: usize>(i: &Inst, step: &mut Step<W>, spare: usize) -> Result<Option<Form>, String>
+pub fn form<const W: usize>(
+    i: &Inst,
+    step: &mut Step<W>,
+    spare: usize,
+) -> Result<Option<Form>, String>
 where
     Wave<W>: Size<Run = Run<W>>,
 {

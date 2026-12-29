@@ -11,6 +11,7 @@ use super::order::Order;
 use super::program::{Do, Program};
 use super::wave::{Mode, Run, Size, Wave, Work};
 use super::Fault;
+use crate::ir::EXEC;
 use crate::table::{Reach, COUNTERS};
 
 /// A launch, ready to run.
@@ -28,6 +29,8 @@ pub struct Launch<'a, const W: usize> {
     pub waves: u32,
     /// Its bytes of LDS.
     pub lds: u32,
+    /// Bytes of scratch a lane.
+    pub scratch: u32,
     /// Whether its waves stay on one compute unit of a workgroup processor.
     pub one_unit: bool,
     /// How many workgroups the chip holds at once.
@@ -70,6 +73,10 @@ struct Runner<const W: usize> {
     wave: Wave<W>,
     /// Its next step.
     at: usize,
+    /// Its lanes' scratch.
+    scratch: Vec<AtomicU32>,
+    /// The lanes that were on before a step turned some off for one instruction.
+    exec: u64,
     state: State,
     barrier: Barrier,
     /// How often it jumped back, and how it was the last time that was looked at.
@@ -298,6 +305,10 @@ where
             let runner = |_| Runner {
                 wave: Wave::new(launch.program.rows),
                 at: 0,
+                scratch: (0..W * launch.scratch.div_ceil(4) as usize)
+                    .map(|_| AtomicU32::new(0))
+                    .collect(),
+                exec: 0,
                 state: State::Ready,
                 barrier: Barrier::None,
                 laps: 0,
@@ -319,6 +330,7 @@ where
         let place = [number % x, number / x % y, number / x / y];
         for (n, w) in (0..).zip(&mut group.waves) {
             w.wave.vectors.fill([0; W]);
+            w.scratch.iter_mut().for_each(|x| *x.get_mut() = 0);
             let at = Place {
                 group: place,
                 wave: n,
@@ -389,8 +401,17 @@ where
                     }
                     (step.run)(&mut w.wave, step, &mut self.work);
                 }
+                Do::Lanes(lanes) => {
+                    w.exec = w.wave.exec();
+                    lanes.run(&mut w.wave);
+                }
+                Do::Restore => w.wave.set_mask(EXEC as usize, w.exec),
+                Do::Part(part) => part.run(&mut w.wave),
+                Do::Put(put) => put.run(&mut w.wave),
                 Do::Access(access) => {
                     let id = order.issue(me, at);
+                    let scratch = &w.scratch[..];
+                    let reached = Reached { scratch, ..reached };
                     access.run(&mut w.wave, &reached, order, (id, at as u32))?;
                 }
                 Do::Scalar(load) => {

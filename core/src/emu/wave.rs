@@ -13,6 +13,7 @@
 //! Of the thousand functions only their loops are made each on its own. What is around them, the
 //! fetching and the writing, is made once for a number of operands.
 
+use super::forms::SPARE;
 use crate::encode;
 use crate::ir::{Arg, Cell, Field, File, Inst, EXEC, NULL};
 pub use crate::sem::float::Mode;
@@ -30,8 +31,8 @@ const RESULTS: usize = 3;
 pub struct Wave<const W: usize> {
     /// The SGPRs and the named scalars, by [`Cell`].
     pub scalars: [u32; 256],
-    /// The VGPRs, then the AGPRs, a row each, then one that data smaller than a dword passes
-    /// through on its way from or to memory.
+    /// The VGPRs, then the AGPRs, a row each, then some that operands pass through on their way
+    /// from or to them.
     pub vectors: Vec<[u32; W]>,
     /// The MODE register.
     pub mode: Mode,
@@ -92,7 +93,7 @@ impl<const W: usize> Wave<W> {
     pub fn new(rows: usize) -> Wave<W> {
         let mut wave = Wave {
             scalars: [0; 256],
-            vectors: vec![[0; W]; rows + 1],
+            vectors: vec![[0; W]; rows + SPARE],
             mode: Mode::DEFAULT,
         };
         wave.set_mask(EXEC as usize, Wave::<W>::ALL);
@@ -159,6 +160,15 @@ pub struct From {
     pub flip: [u32; 2],
 }
 
+/// An operand there is not.
+pub const NOWHERE: From = From {
+    place: Place::Nowhere,
+    rows: None,
+    at: [0, 16],
+    keep: [!0; 2],
+    flip: [0; 2],
+};
+
 /// Where a result goes.
 #[derive(Clone, Copy, Debug)]
 pub struct To {
@@ -216,6 +226,8 @@ pub struct Compute {
     pub clamped: Option<&'static Compute>,
     /// The fields it takes as numbers, after its other operands.
     pub fields: &'static [&'static str],
+    /// Which values of those it does not know, and what to say of them.
+    pub refuses: Option<(fn(&[u64]) -> bool, &'static str)>,
 }
 
 /// Applies output modifiers to a value.
@@ -269,6 +281,15 @@ impl Compute {
     /// list's first is the lowest bit.
     pub const fn fields(self, fields: &'static [&'static str]) -> Compute {
         Compute { fields, ..self }
+    }
+
+    /// This, for one that does not know the instruction where `when` holds of its fields' values:
+    /// it is refused with `why`.
+    pub const fn refuses(self, when: fn(&[u64]) -> bool, why: &'static str) -> Compute {
+        Compute {
+            refuses: Some((when, why)),
+            ..self
+        }
     }
 }
 
@@ -718,6 +739,7 @@ where
         output: F::OUTPUT,
         clamped: None,
         fields: &[],
+        refuses: None,
     }
 }
 
@@ -778,6 +800,7 @@ macro_rules! wave {
             output: None,
             clamped: None,
             fields: &[],
+        refuses: None,
         }
     };
 }
@@ -804,6 +827,9 @@ where
         .iter()
         .map(|name| take(name).unwrap_or(0))
         .collect();
+    if let Some((_, why)) = sem.refuses.filter(|(when, _)| when(&given)) {
+        return Err(why.into());
+    }
     let sem = match sem.clamped {
         Some(clamped) if take("clamp").is_some() => clamped,
         _ => sem,
@@ -830,13 +856,6 @@ where
         return Err(format!("its field `{name}` is not modelled"));
     }
 
-    let nowhere = From {
-        place: Place::Nowhere,
-        rows: None,
-        at: [0, 16],
-        keep: [!0; 2],
-        flip: [0; 2],
-    };
     let sources = i.op.slots.iter().filter(|s| s.role.has(Role::R)).count();
     let bit = |list: u64, n: usize| (list >> n & 1) as u8;
     let mut from = Vec::new();
@@ -874,6 +893,12 @@ where
         }
         if slot.role.has(Role::R) {
             let half = mixed && bit(high, source) == 1;
+            let halves = mixed || slot.bits == 16 || slot.num == Num::Packed;
+            if !halves && bit(neg_lo | neg_hi, source) == 1 {
+                let what =
+                    format!("`neg_lo` or `neg_hi` of its source {source}, which has no halves,");
+                return Err(format!("{what} is not modelled"));
+            }
             const SIGN: u32 = 1 << 31;
             let (at, signs) = match (slot.num, slot.bits) {
                 (_, 8) => ([8 * byte, 16], [0; 2]),
@@ -913,11 +938,11 @@ where
             .filter(|cells| !(lanes && cells.start == EXEC));
     from.extend(implied.map(|cells| From {
         place: place(cells.start, agprs),
-        ..nowhere
+        ..NOWHERE
     }));
     from.extend(given.iter().map(|x| From {
         place: Place::Constant(*x),
-        ..nowhere
+        ..NOWHERE
     }));
     to.extend(i.op.writes.iter().map(|cells| To {
         place: place(cells.start, agprs),
@@ -936,7 +961,7 @@ where
     let mut step = Step {
         run: Wave::<W>::of(sem.kernel, from.len()),
         compute: *sem,
-        from: [nowhere; SOURCES],
+        from: [NOWHERE; SOURCES],
         to: [To {
             place: Place::Nowhere,
             at: 0,

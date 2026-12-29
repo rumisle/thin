@@ -3,12 +3,13 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use super::access::{Access, Address, Does, Scalar, Space};
+use super::access::{Access, Address, Descriptor, Does, Scalar, Space};
+use super::forms::{self, Form, Lanes, Part, Put};
 use super::order::{Kind, Registers};
 use super::semantics::{find, Cache, Sem};
-use super::wave::{self, Place, Run, Size, Step, Wave};
+use super::wave::{self, Compute, Place, Run, Size, Step, Wave};
 use crate::decode::Decoded;
-use crate::ir::{Arg, Inst, NULL};
+use crate::ir::{meet, Arg, Inst, EXEC, NULL};
 use crate::table::{By, Flag, Op, Reach, Role, Target, Unit, COUNTERS};
 
 /// A condition on the two scalars from a cell on.
@@ -20,6 +21,14 @@ pub type When = (fn(u64) -> bool, u8);
 pub enum Do<const W: usize> {
     /// Computes.
     Compute(Step<W>),
+    /// Brings an operand from other lanes and turns off those that write nothing.
+    Lanes(Lanes),
+    /// Turns the lanes on again that the last [`Do::Lanes`] turned off.
+    Restore,
+    /// Brings a part of an operand.
+    Part(Part),
+    /// Writes a result to a part of a register.
+    Put(Put),
     /// Reaches memory with every lane.
     Access(Access),
     /// Loads scalars.
@@ -113,7 +122,7 @@ where
     pub fn talks(&self) -> bool {
         let far = |k: &Kind| k.scope >= Reach::Agent || k.load && k.store;
         let array = |step: &Do<W>| match step {
-            Do::Access(access) => access.space == Space::Global,
+            Do::Access(access) => matches!(access.space, Space::Global | Space::Flat),
             _ => false,
         };
         self.steps
@@ -187,7 +196,7 @@ where
 
     fn bind(&mut self, d: &Decoded) -> Result<(), String> {
         let [i] = &d.insts[..] else {
-            return Err("a pair is not modelled".into());
+            return self.pair(&d.insts);
         };
         let op = i.op;
         if op.is(Flag::End) {
@@ -206,10 +215,7 @@ where
             let row = find(self.target.name, op);
             let row = row.ok_or("it has no row in `tables/semantics.rs`")?;
             match (&row.sem, op.reads) {
-                (Sem::Compute(f), _) => {
-                    let step = wave::step(self.target, i, f, self.agprs)?;
-                    self.steps.push(Do::Compute(step));
-                }
+                (Sem::Compute(f), _) => self.compute(i, f)?,
                 (Sem::Go(when), [Range { start, .. }]) => {
                     let to = d.to.ok_or("where does it go?")?;
                     self.steps.push(Do::Go(Some((*when, *start as u8)), to));
@@ -231,11 +237,70 @@ where
         Ok(())
     }
 
+    /// Binds an instruction that computes, in whatever form.
+    fn compute(&mut self, i: &Inst, f: &Compute) -> Result<(), String> {
+        let mut step = wave::step(self.target, &forms::plain(i), f, self.agprs)?;
+        match forms::form(i, &mut step, self.rows)? {
+            None => self.steps.push(Do::Compute(step)),
+            Some(Form::Lanes(lanes)) => {
+                self.steps.extend([Do::Lanes(lanes), Do::Compute(step)]);
+                if !i.op.writes.iter().any(|cells| cells.start == EXEC) {
+                    self.steps.push(Do::Restore);
+                }
+            }
+            Some(Form::Parts(parts, put)) => {
+                self.steps.extend(parts.into_iter().map(Do::Part));
+                self.steps.push(Do::Compute(step));
+                self.steps.extend(put.map(Do::Put));
+            }
+        }
+        Ok(())
+    }
+
+    /// Binds two instructions of which both read before either writes.
+    fn pair(&mut self, insts: &[Inst]) -> Result<(), String> {
+        let cells = |i: &Inst, role: Role| {
+            let args = i
+                .args
+                .iter()
+                .zip(i.op.slots)
+                .filter(|(_, s)| s.role.has(role));
+            let named = args.filter_map(|(o, _)| match o.arg {
+                Arg::Named(cell, n) => Some(cell..cell + n),
+                _ => None,
+            });
+            named.collect::<Vec<_>>()
+        };
+        let spoils = |a: &Inst, b: &Inst| {
+            let writes = cells(a, Role::W);
+            cells(b, Role::R)
+                .iter()
+                .any(|r| writes.iter().any(|w| meet(w, r)))
+        };
+        let [x, y] = insts else {
+            return Err("three instructions in one word".into());
+        };
+        let order = match (spoils(x, y), spoils(y, x)) {
+            (false, _) => [x, y],
+            (_, false) => [y, x],
+            _ => return Err("a pair that reads each other's results is not modelled".into()),
+        };
+        for i in order {
+            let row =
+                find(self.target.name, i.op).ok_or("it has no row in `tables/semantics.rs`")?;
+            let Sem::Compute(f) = &row.sem else {
+                return Err("its row does not fit it".into());
+            };
+            self.compute(i, f)?;
+        }
+        Ok(())
+    }
+
     /// Binds an instruction that reaches memory.
     fn memory(&mut self, i: &Inst, sem: &'static Sem) -> Result<(), String> {
         let op = i.op;
         let known = [
-            "offset", "offset0", "offset1", "scope", "th", "sc0", "sc1", "nt",
+            "offset", "offen", "idxen", "scope", "th", "sc0", "sc1", "nt", "glc",
         ];
         if let Some(x) = i.fields.iter().find(|x| !known.contains(&x.0.as_str())) {
             return Err(format!("its field `{}` is not modelled", x.0));
@@ -277,17 +342,51 @@ where
         }
         let slots = || op.slots.iter().enumerate();
         let result = slots().find(|(_, s)| s.role != Role::R).map(|(k, _)| k);
-        let mut reads = slots().filter(|(_, s)| s.role != Role::W).map(|(k, _)| k);
-        let at = reads.next().ok_or("it has no address")?;
+        let reads = || slots().filter(|(_, s)| s.role != Role::W);
+        let wide = reads().find(|(_, s)| s.by != By::Nothing);
+        let (at, _) = wide.or(reads().next()).ok_or("it has no address")?;
+        let reads = reads().map(|(k, _)| k).filter(|k| *k != at);
+        let mut descriptor = None;
         let (space, data): (Space, Vec<usize>) = match (op.unit, op.slots[at].by) {
             (Unit::Vmem, By::Base(base)) => {
                 address.scalar = scalar(base).map(|cell| (cell, true));
                 address.row = Some((row(at)?, address.scalar.is_none()));
                 (Space::Global, reads.filter(|k| *k != base).collect())
             }
+            (Unit::Vmem, By::Fields(..)) => {
+                let [index, offset] = ["idxen", "offen"].map(|f| i.bits(f) == Some(1));
+                let first = if index || offset { row(at)? } else { 0 };
+                address.row = offset.then_some((first + u16::from(index), false));
+                let (table, base) = (at + 1, at + 2);
+                address.scalar = scalar(base).map(|cell| (cell, false));
+                if let Arg::Int(n) = i.args[base].arg {
+                    address.offset += n;
+                }
+                descriptor = Some(Descriptor {
+                    cell: scalar(table).ok_or("its descriptor is no register")?,
+                    index: index.then_some(first),
+                });
+                let data = reads.filter(|k| ![table, base].contains(k));
+                (Space::Global, data.collect())
+            }
             (Unit::Ds, _) => {
                 address.row = Some((row(at)?, false));
                 (Space::Lds, reads.collect())
+            }
+            (Unit::Vmem, _) if op.also.is_some() => {
+                address.row = Some((row(at)?, true));
+                (Space::Flat, reads.collect())
+            }
+            (Unit::Vmem, _) if op.is(Flag::Flat) => {
+                let from: Vec<usize> = reads.collect();
+                let (base, data) = from.split_last().ok_or("it has no base")?;
+                address.scalar = scalar(*base).map(|cell| (cell, false));
+                address.row = place(at)
+                    .is_some()
+                    .then(|| row(at))
+                    .transpose()?
+                    .map(|r| (r, false));
+                (Space::Scratch, data.to_vec())
             }
             _ => return Err("the way its address is made is not modelled".into()),
         };
@@ -300,6 +399,7 @@ where
         self.steps.push(Do::Access(Access {
             space,
             address,
+            descriptor,
             does,
             bytes: op.bytes,
         }));

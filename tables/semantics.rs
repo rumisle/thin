@@ -171,6 +171,40 @@ macro_rules! atomic {
     };
 }
 
+/// The lane that lane `l` of `lanes` reads under DPP's `control`, by the codes of `DPP_RDNA4` and
+/// `DPP_CDNA`; inside, none where it would be past the row or the wave. A row is 16 lanes.
+/// (`row_bcast` measured on gfx942: the lanes with no row before them read themselves.)
+pub fn lane_of(control: u64, l: usize, lanes: usize) -> Option<Option<usize>> {
+    let (row, at, by) = (l & !15, l & 15, control as usize & 15);
+    Some(match control {
+        0..=0xFF => Some((l & !3) + (control as usize >> (2 * (l & 3)) & 3)),
+        0x101..=0x10F => (at + by < 16).then_some(l + by),
+        0x111..=0x11F => (at >= by).then(|| l - by),
+        0x121..=0x12F => Some(row + (at + 16 - by) % 16),
+        0x130 => (l + 1 < lanes).then_some(l + 1),
+        0x134 => Some((l + 1) % lanes),
+        0x138 => l.checked_sub(1),
+        0x13C => Some((l + lanes - 1) % lanes),
+        0x140 => Some(row + 15 - at),
+        0x141 => Some((l & !7) + 7 - (l & 7)),
+        0x142 => Some(if l < 16 { l } else { row - 1 }),
+        0x143 => Some(if l < 32 { l } else { 31 }),
+        0x150..=0x15F => Some(row + by),
+        0x160..=0x16F => Some(row + (at ^ by)),
+        _ => return None,
+    })
+}
+
+/// The lowest bit and the width of the part of a dword that an SDWA select is, by the codes of
+/// `SEL`. (The guide calls the bytes reserved; LLVM emits them.)
+pub fn part_of(select: u64) -> (u32, u32) {
+    match select {
+        0..=3 => (8 * select as u32, 8),
+        4 | 5 => (16 * (select as u32 - 4), 16),
+        _ => (0, 32),
+    }
+}
+
 pub static ROWS: &[&[Row]] = &[
     // ------------------------------------------------------------ memory, by its name without the space
     &[

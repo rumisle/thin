@@ -16,6 +16,8 @@ mod table;
 #[rustfmt::skip]
 mod matrix;
 
+pub use table::{lane_of, part_of};
+
 /// How we know what an instruction computes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Known {
