@@ -18,6 +18,7 @@ pub mod report;
 pub mod run;
 pub mod semantics;
 pub mod wave;
+mod waves;
 
 /// Waves that wait for one thing at one place.
 #[derive(Clone, Debug, PartialEq)]

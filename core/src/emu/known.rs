@@ -3,8 +3,8 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use super::order::Id;
-use crate::table::COUNTERS;
+use super::waves::Id;
+use crate::table::{Reach, COUNTERS};
 
 /// How far a wave has got.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -18,6 +18,28 @@ pub struct Clock {
 }
 
 impl Clock {
+    /// Of a wave whose accesses below `id` are all done.
+    pub fn all_below(id: Id) -> Clock {
+        Clock {
+            landed: [id; COUNTERS],
+            written: [id; 2],
+            flag: 0,
+        }
+    }
+
+    /// Whether access `id`, which is on these counters, has landed.
+    pub fn has(&self, id: Id, counters: u8) -> bool {
+        (0..COUNTERS).all(|c| counters >> c & 1 == 0 || id < self.landed[c])
+    }
+
+    /// The stores below `id` are written back as far as `reach`.
+    pub fn write_back(&mut self, reach: Reach, id: Id) {
+        self.written[0] = id;
+        if reach == Reach::System {
+            self.written[1] = id;
+        }
+    }
+
     fn join(&mut self, other: &Clock) {
         let most = |a: &mut Id, b: Id| *a = (*a).max(b);
         (0..COUNTERS).for_each(|c| most(&mut self.landed[c], other.landed[c]));
@@ -131,5 +153,41 @@ impl Known {
             }
         }
         Known(Rc::new(new))
+    }
+}
+
+/// What a wave knows of others, and what of it the caches that it shares with its workgroup were
+/// cleared of since: the vector caches past its own, and the scalar cache.
+#[derive(Clone, Debug, Default)]
+pub struct View {
+    /// What it knows.
+    pub knows: Known,
+    /// And its caches.
+    pub clean: [Known; 2],
+    /// Its workgroup, in the order that they entered.
+    pub group: u32,
+}
+
+impl View {
+    /// That of a workgroup whose waves know this and have clean caches.
+    pub fn new(group: u32, known: &Known) -> View {
+        View {
+            knows: known.clone(),
+            clean: [known.clone(), known.clone()],
+            group,
+        }
+    }
+
+    /// Learns what `other` has; of the caches, if they are the same ones.
+    pub fn join(&mut self, other: &View) {
+        self.knows.join(&other.knows);
+        let caches = self.clean.iter_mut().zip(&other.clean);
+        let same = self.group == other.group;
+        caches.filter(|_| same).for_each(|(a, b)| a.join(b));
+    }
+
+    /// Whether nobody learned anything between them.
+    pub fn is(&self, other: &View) -> bool {
+        self.knows.is(&other.knows) && (0..2).all(|n| self.clean[n].is(&other.clean[n]))
     }
 }

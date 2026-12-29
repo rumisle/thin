@@ -6,9 +6,9 @@ use std::collections::hash_map::{Entry, HashMap};
 use super::access::Space;
 use super::crowd::Clash;
 use super::memory::Memory;
-use super::order::{cells, Kind};
 use super::program::{Do, Program};
 use super::run::{Outcome, Queued, Stopped};
+use super::waves::{cells, Kind};
 use super::{Awaited, Fault};
 use crate::diag::{Diag, Kind as Class};
 use crate::foreign;
@@ -127,9 +127,8 @@ impl<const W: usize> Seen<'_, W> {
                     .help("pass a copy of the array, if the kernel is to write it")
             }
             Fault::InFlight(load) => {
-                let [uses, writes] = &self.program.uses[s.step as usize];
-                let loads = &self.program.uses[*load as usize][1];
-                let both = std::array::from_fn(|n| (uses[n] | writes[n]) & loads[n]);
+                let [kind, old] = [s.step, *load].map(|k| &self.program.kinds[k as usize]);
+                let both = std::array::from_fn(|n| (kind.uses[n] | kind.loads[n]) & old.loads[n]);
                 let mut both = cells(&both);
                 let first = both.next().unwrap_or(0);
                 let n = (1..).zip(both).take_while(|(n, c)| *c == first + n).count();
