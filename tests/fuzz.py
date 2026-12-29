@@ -235,37 +235,52 @@ def put(slot, v, t):
 """
 
 
-def serve() -> None:
-    """Answers programs with what the core of this process makes of them."""
-    import numpy as np
-    from thin.emu import EmuError, codeobject, hunting
-    from thin.runtime.args import pack
+GIVEN = {"w": 0xFFFFFFF0, "n": 154320, "d": 37}
 
+
+def build(target: str, code: str) -> tuple:
+    """What this process's thin compiles a program to, and its code object."""
     from thin import KernelDef, codegen, dsl
     from thin.target import targeting
 
+    def body(b, k):
+        names = {n: getattr(dsl, n) for n in dsl.__all__} | {"b": b, "k": k}
+        exec(PRELUDE, names)
+        exec(compile(code, "program", "exec"), names)
+
     n, d = dsl.u32.within(1, 1 << 20), dsl.u32.within(1, 1000).divisor()
     args = dsl.Args(x=dsl.ptr, out=dsl.ptr, w=dsl.u64, n=n, d=d)
+    with targeting(target):
+        art = KernelDef("k", args, body, wgsize=128, max_grid=(2,)).compile()
+        return args, art, codegen.code_object(art.text)
+
+
+def buffers() -> tuple:
+    """What the buffers ``x`` and ``out`` hold at the start."""
+    import numpy as np
+
+    out = np.zeros(64 * 128, np.uint32)
+    return np.arange(128, dtype=np.uint32) * 0x01234567, out
+
+
+def serve() -> None:
+    """Answers programs with what the core of this process makes of them."""
+    from thin.emu import EmuError, codeobject, hunting
+    from thin.runtime.args import pack
 
     def run(target, code) -> dict:
-        def body(b, k):
-            names = {n: getattr(dsl, n) for n in dsl.__all__} | {"b": b, "k": k}
-            exec(PRELUDE, names)
-            exec(compile(code, "program", "exec"), names)
-
         try:
-            with targeting(target):
-                art = KernelDef("k", args, body, wgsize=128, max_grid=(2,)).compile()
-                co = codeobject.CodeObject.read(codegen.code_object(art.text))
+            args, art, image = build(target, code)
+            co = codeobject.CodeObject.read(image)
         except Exception as e:
             return {
                 "refused": ("" if isinstance(e, ValueError) else f"{type(e).__name__} ") + str(e)
             }
         x, out = co.memory.alloc("x", 512), co.memory.alloc("out", 256 * 128)
-        x.write(0, np.arange(128, dtype=np.uint32) * 0x01234567)
-        out.write(0, np.zeros(64 * 128, np.uint32))
-        given = {"w": 0xFFFFFFF0, "n": 154320, "d": 37}, {"x": x.base, "out": out.base}.get
-        blob, why = pack([args[n] for n in args.names()], args.size, *given), ""
+        for buffer, holds in zip((x, out), buffers(), strict=True):
+            buffer.write(0, holds)
+        bases = {"x": x.base, "out": out.base}.get
+        blob, why = pack([args[n] for n in args.names()], args.size, GIVEN, bases), ""
         try:
             spec = co.kernel("k")
             done = spec.launch(grid=2, block=128, args=[blob], checks=hunting.CHECKS)

@@ -13,7 +13,6 @@ import dataclasses
 import os
 import pickle
 import re
-import resource
 import struct
 import subprocess
 import sys
@@ -90,10 +89,12 @@ class Run:
 
 
 class Emulator:
-    """An emulator's process: ``old`` or ``new``."""
+    """An emulator's process: ``old`` or ``new``. A new one now and then, as the old one grows."""
+
+    ASKED = 1000
 
     def __init__(self, name: str, threads: int | None = None, timeout: float = 600):
-        self.name, self.timeout, self.process = name, timeout, None
+        self.name, self.timeout, self.process, self.left = name, timeout, None, 0
         self.env = os.environ | {"PYTHONDONTWRITEBYTECODE": "1", "THIN_STORE": "off"}
         if threads:
             self.env["RAYON_NUM_THREADS"] = str(threads)
@@ -117,7 +118,11 @@ class Emulator:
 
     def ask(self, what: str, given):
         """What ``Server.<what>(given)`` gives in the process."""
+        self.left -= 1
+        if self.left < 0:
+            self.__exit__()
         if not self.process:
+            self.left = self.ASKED
             pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE}
             command = [PYTHON[self.name], HERE, self.name]
             self.process = subprocess.Popen(command, **pipes, env=self.env, cwd="/")
@@ -140,9 +145,15 @@ class Emulator:
 # What runs in the process.
 
 
-def peak() -> int:
-    """The most memory the process had."""
-    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+def memory(what: str) -> int:
+    """The bytes this process has (``VmRSS``), or the most it had since ``forget`` (``VmHWM``)."""
+    return int(re.search(rf"{what}:\s+(\d+)", Path("/proc/self/status").read_text())[1]) * 1024
+
+
+def forget() -> int:
+    """Starts the count of the most memory anew, from what the process has now."""
+    Path("/proc/self/clear_refs").write_text("5")
+    return memory("VmRSS")
 
 
 def block(args) -> bytes:
@@ -179,7 +190,7 @@ def old(launch: Launch) -> Run:
         at = f.site and f.site.offset and f.site.offset - entry(launch.image, kernel.symbol)
         return Finding(CODES.get(f.kind, f.kind), f.message, at)
 
-    run, before = Run([a for a in launch.args if isinstance(a, np.ndarray)]), peak()
+    run, before = Run([a for a in launch.args if isinstance(a, np.ndarray)]), forget()
     start = time.perf_counter()
     try:
         co = codeobject.CodeObject.read(launch.image)
@@ -206,7 +217,7 @@ def old(launch: Launch) -> Run:
                 run.refused.offset = finding(e.finding).offset
     except ValueError as e:
         run.refused = refusal(str(e))
-    run.seconds, run.added = time.perf_counter() - start, peak() - before
+    run.seconds, run.added = time.perf_counter() - start, memory("VmHWM") - before
     return run
 
 
