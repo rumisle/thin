@@ -41,6 +41,8 @@ pub struct Form {
 pub trait Unit {
     /// The lanes of the waves it works for.
     const LANES: usize;
+    /// Whether it is known to do the same under any MODE.
+    const ANY_MODE: bool;
     /// How.
     const SUM: Sum;
     /// The products of a step, by their place among as many.

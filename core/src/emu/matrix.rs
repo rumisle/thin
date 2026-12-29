@@ -1,6 +1,6 @@
 //! The matrix and dot instructions on a wave: where their operands are.
 
-use super::wave::{Place, Step, Wave};
+use super::wave::{Compute, Place, Shape, Step, Wave};
 use crate::sem::dot::{Elem, Factor, Four};
 use crate::sem::format::F32;
 use crate::sem::matrix::{Form, Unit};
@@ -14,7 +14,7 @@ macro_rules! matrix {
         fn run<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
             $crate::emu::matrix::multiply::<$unit, W>(&FORM, wave, step);
         }
-        $crate::wave!(run).fields(FORM.fields)
+        $crate::emu::matrix::modes::<$unit>($crate::wave!(run)).fields(FORM.fields)
     }};
 }
 
@@ -27,8 +27,20 @@ macro_rules! dot {
         fn run<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
             $crate::emu::matrix::dot::<$unit, W>([$a, $b], $places, wave, step);
         }
-        $crate::wave!(run)
+        $crate::emu::wave::Compute {
+            output: Some(<f32 as $crate::emu::wave::Results>::modify),
+            ..$crate::emu::matrix::modes::<$unit>($crate::wave!(run))
+        }
     }};
+}
+
+/// `run` under those MODEs that the unit is known to do the same under.
+pub const fn modes<U: Unit>(run: Compute) -> Compute {
+    if U::ANY_MODE {
+        run.any_mode()
+    } else {
+        run.only(0)
+    }
 }
 
 /// The first of the VGPRs that an operand is.
@@ -108,12 +120,16 @@ pub fn dot<U: Unit, const W: usize>(
     if W != U::LANES {
         unreachable!("a unit of the other wave size");
     }
+    let one = Shape {
+        dwords: 1,
+        mask: false,
+    };
     let mut spread = [[[0; W]; 2]; 3];
     let [of_a, of_b, of_c] = &mut spread;
-    let [a, _] = step.from[a].rows::<u32, W>(wave, of_a);
-    let [b, _] = step.from[b].rows::<u32, W>(wave, of_b);
-    let [c, _] = step.from[c].rows::<f32, W>(wave, of_c);
-    let mut to = [[0; W]; 2];
+    let a = step.from[a].rows(wave, of_a, one)[0];
+    let b = step.from[b].rows(wave, of_b, one)[0];
+    let c = step.from[c].rows(wave, of_c, one)[0];
+    let mut to = [0; W];
     for first in (0..W).step_by(4) {
         let four = |from: &[u32; W]| [0, 1, 2, 3].map(|l| u64::from(from[first + l]));
         let [a, b, c] = [a, b, c].map(four);
@@ -128,7 +144,7 @@ pub fn dot<U: Unit, const W: usize>(
         }
         let c = Elem::Float(F32).decode(c).value;
         let Four(sum) = U::SUM.add(count, |k| factors[k], c, false);
-        (0..4).for_each(|l| to[0][first + l] = (sum[l] as f32).to_bits());
+        (0..4).for_each(|l| to[first + l] = (sum[l] as f32).to_bits());
     }
-    step.to[0].lanes::<f32, W>(wave, &to);
+    step.to[0].row(wave, &to);
 }

@@ -8,6 +8,7 @@ pub mod wave;
 #[macro_use]
 pub mod matrix;
 pub mod access;
+pub mod across;
 pub mod memory;
 pub mod program;
 pub mod run;

@@ -1,5 +1,5 @@
-//! The matrix and dot units against what chips gave: `tests/captures.py` says where it is from.
-//! `THIN_CAPTURES` names a file with more of it.
+//! The matrix and dot units against what chips gave (`tests/captures.py`), and the old emulator
+//! where none was asked (`tests/layouts.py`). `THIN_CAPTURES` names another such file to compare.
 
 mod common;
 
@@ -19,8 +19,7 @@ const KNOWN: [(&str, usize); 2] = [
 ];
 
 /// A line of what a capture is, and the dwords of its waves.
-fn captures() -> Vec<(String, Vec<u32>)> {
-    let path = std::env::var("THIN_CAPTURES").unwrap_or("tests/data/matrix.gz".into());
+fn captures(path: &str) -> Vec<(String, Vec<u32>)> {
     let mut all = Vec::new();
     let file = std::fs::File::open(path).expect("captures");
     flate2::read::GzDecoder::new(file)
@@ -68,10 +67,10 @@ where
     count
 }
 
-#[test]
-fn what_chips_gave() {
+/// Runs what is in a file.
+fn compare(path: &str) {
     let mut all = BTreeMap::<String, (usize, usize)>::new();
-    for (head, dwords) in captures() {
+    for (head, dwords) in captures(path) {
         let words: Vec<&str> = head.split(' ').collect();
         let (bad, of) = match words[0] {
             "gfx1201" => differing::<32>(&head, &dwords),
@@ -87,4 +86,50 @@ fn what_chips_gave() {
         all.is_empty(),
         "dwords that differ, and of how many: {all:#?}"
     );
+}
+
+#[test]
+fn what_chips_gave() {
+    let more = std::env::var("THIN_CAPTURES");
+    compare(more.as_deref().unwrap_or("tests/data/matrix.gz"));
+}
+
+#[test]
+fn elements_are_where_the_old_emulator_has_them() {
+    compare("tests/data/layouts.gz");
+}
+
+/// One integer dot product, in every lane.
+fn integers(name: &str, text: &str, [a, b, c]: [u32; 3]) -> u32 {
+    let t = target(name).unwrap();
+    let program = Program::new(t, &common::code(t, text), 0, [8, 0]);
+    let memory = Memory::default();
+    let mut wave = Wave::<64>::new(8);
+    wave.vectors[..4].copy_from_slice(&[[a; 64], [b; 64], [c; 64], [c; 64]]);
+    Machine::new(&program, &memory).run(&mut wave, 0).unwrap();
+    assert_eq!(wave.vectors[3], [wave.vectors[3][0]; 64]);
+    wave.vectors[3][0]
+}
+
+#[test]
+fn integers_have_their_sign_and_their_range() {
+    let one = |text, given| integers("gfx950", text, given);
+    let bytes = [0x80FF_0102, 0x7F01_FF03, 5];
+    let signed = -128 * 127 - 1 - 1 + 2 * 3 + 5;
+    assert_eq!(one("v_dot4_i32_i8 v3, v0, v1, v2", bytes) as i32, signed);
+    assert_eq!(one("v_dot4c_i32_i8 v3, v0, v1", bytes) as i32, signed);
+    let unsigned = 128 * 127 + 255 + 255 + 2 * 3 + 5;
+    assert_eq!(one("v_dot4_u32_u8 v3, v0, v1, v2", bytes), unsigned);
+    let nibbles = [0x8000_0F01, 0x7000_0F02, 0];
+    assert_eq!(
+        one("v_dot8_i32_i4 v3, v0, v1, v2", nibbles) as i32,
+        -56 + 1 + 2
+    );
+    // Two of the largest products there are pass the range, whatever the third operand is.
+    let least = [0x8000_8000, 0x8000_8000, 1];
+    assert_eq!(one("v_dot2_i32_i16 v3, v0, v1, v2", least), 0x8000_0001);
+    let clamped = one("v_dot2_i32_i16 v3, v0, v1, v2 clamp", least);
+    assert_eq!(clamped as i32, i32::MAX);
+    let clamped = one("v_dot2_u32_u16 v3, v0, v1, v2 clamp", [!0, !0, !0]);
+    assert_eq!(clamped, u32::MAX);
 }

@@ -176,7 +176,7 @@ impl Elem {
             Elem::Float(f) if x.is_nan() => {
                 // With its payload.
                 let payload = x.to_bits() >> (52 - f.frac) & ((1 << f.frac) - 1);
-                x.to_bits() >> 63 << (f.bits() - 1) | f.max() + 1 | payload
+                (x.to_bits() >> 63 << (f.bits() - 1)) | (f.max() + 1) | payload
             }
             Elem::Float(f) => f.nearest(x as f32).into(),
             Elem::Signed(_) | Elem::Unsigned(_) => (x as i32 as u32).into(),

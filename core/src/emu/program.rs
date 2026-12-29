@@ -151,7 +151,7 @@ where
     }
 
     /// Binds an instruction that reaches memory.
-    fn memory(&mut self, i: &Inst, sem: &Sem) -> Result<(), String> {
+    fn memory(&mut self, i: &Inst, sem: &'static Sem) -> Result<(), String> {
         let op = i.op;
         let known = ["offset", "scope", "th", "sc0", "sc1", "nt"];
         if let Some(x) = i.fields.iter().find(|x| !known.contains(&x.0.as_str())) {
@@ -229,7 +229,7 @@ where
             (Sem::Copy, [from], None) => access(Does::Store(row(*from)?), op.bytes),
             (Sem::Atomic(f), [from], to) => {
                 let old = to.map(row).transpose()?;
-                access(Does::Atomic(*f, row(*from)?, old), op.bytes);
+                access(Does::Atomic(f, row(*from)?, old), op.bytes);
             }
             _ => return Err("its operands".into()),
         }

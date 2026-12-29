@@ -2,8 +2,8 @@
 
     uv run --with numpy tests/captures.py OUT [WAVES]     # so many waves of a capture, 0 for all
 
-A capture is a line, `target waves given first rows instruction`, and for each wave the VGPRs from v0
-on that it was given and those from `first` on that it left, a row of u32 a register.
+A capture is a line, `target waves given first rows instruction`, and for each wave the VGPRs from
+v0 on that it was given and those from `first` on that it left, a row of u32 a register.
 """
 
 from __future__ import annotations
@@ -97,13 +97,14 @@ def mi300():
     x, y = np.load(MI300 / "sem/inputs.npz"), np.load(MI300 / "sem/gpu_out.npz")
     for name in sorted(k.removesuffix("/a") for k in x.files if re.match("v_(mfma|dot).*/a$", k)):
         count = [len(x[f"{name}/{k}"]) for k in "abc"]
-        lanes = 64 * (len(np.ravel(y[name])) // 64 // 16) if "dot" in name else 64 * 256
-        lanes = min(count) if "dot" in name else lanes
+        lanes = min(count) if "dot" in name else 64 * 256
         given = {k: rows(x[f"{name}/{k}"], 64, count[i] // lanes) for i, k in enumerate("abc")}
         left = np.asarray(y[name]).astype(np.uint32).reshape(-1, lanes // 64, 64).transpose(1, 0, 2)
         operands = "{c}, {a}, {b}" if "dot2c" in name else "{d}, {a}, {b}, {c}"
         text = name.replace("_neglo", "")
-        yield capture("gfx942", f"{text} {operands}{' neg_lo:[1,0,0]' * (text != name)}", given, left)
+        yield capture(
+            "gfx942", f"{text} {operands}{' neg_lo:[1,0,0]' * (text != name)}", given, left
+        )
     x, y = np.load(MI300 / "probe3/inputs.npz"), np.load(MI300 / "probe3/gpu_out.npz")
     given = {k: rows(x[f"p_fp8_red2/{k}"], 64, 4 if k == "c" else 2) for k in "abc"}
     text = "v_mfma_f32_16x16x32_fp8_fp8 {d}, {a}, {b}, {c}"
@@ -115,7 +116,9 @@ def mi355():
         if not case["group"].startswith("matrix"):
             continue
         name, rest = case["text"].split(None, 1)
-        operands = re.findall(r"v\[\d+:\d+\]|v\d+|\b0(?=[, ]|$)", rest)[: 6 if "scale" in name else 4]
+        operands = re.findall(r"v\[\d+:\d+\]|v\d+|\b0(?=[, ]|$)", rest)[
+            : 6 if "scale" in name else 4
+        ]
         fields = re.findall(r"[a-z_]+:(?:\d|\[[^\]]*\])", rest)
         u32 = lambda x: np.frombuffer(base64.b64decode(x), "<u4").reshape(-1, 64)  # noqa: E731
         given = {}

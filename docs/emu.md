@@ -54,6 +54,7 @@ Those of `DESIGN.md`, and:
 | `core/src/emu/order.rs` | what is ordered before what: every race and missing wait | prove |
 | `core/src/emu/run.rs` | workgroups, barriers, ranks, threads, deadlock | prove |
 | `core/src/emu/report.rs`, `python/thin/emu.py` | findings and the Python API | prove |
+| `core/src/emu/matrix.rs`, `core/src/sem/{dot,matrix}.rs`, `tables/matrix.rs` | the matrix and dot units: what they multiply, how they add | matrix |
 | `core/src/sem/` | pure arithmetic: formats, rounding, integer and float ops, conversions, dot and matrix units | dsl |
 | `tables/semantics.rs`, `tables/measured/` | the rows, and measured numbers | dsl |
 
