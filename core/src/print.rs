@@ -2,6 +2,7 @@
 
 use std::fmt::Write;
 
+use crate::encode::{constant, round};
 use crate::ir::{Arg, Claim, Field, Func, Inst, Item, Operand, Reg, What};
 use crate::table::{BitField, Holds, Slot};
 
@@ -77,8 +78,11 @@ fn operand(f: &Func, o: &Operand, slot: &Slot) -> String {
             format!("hwreg({id}, {from}, {size})")
         }
         Arg::Int(v) => v.to_string(),
-        Arg::Float(x) if x.is_finite() => float(*x),
-        Arg::Float(x) => format!("{:#x}", (*x as f32).to_bits()),
+        // What is encoded: its bits, where no decimal of the slot's type was written.
+        Arg::Float(x) => match round(*x, slot) {
+            Some((_, held)) if held == *x && x.is_finite() => float(*x),
+            _ => format!("{:#x}", constant(&o.arg, slot).1.unwrap_or_default()),
+        },
         Arg::Label(name) => name.clone(),
     };
     match (o.neg, o.abs) {

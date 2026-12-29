@@ -351,16 +351,16 @@ impl<'a> Fit<'a> {
     }
 }
 
-/// The bits of `x` in the slot's type, rounded to the nearest; none where that would make it
-/// infinite or lose what a NaN carries.
-pub fn round(x: f64, slot: &Slot) -> Option<i64> {
+/// `x` as the slot's type, rounded to the nearest: its bits and its value. None where that would
+/// make it infinite or lose what a NaN carries.
+pub fn round(x: f64, slot: &Slot) -> Option<(i64, f64)> {
     let (bits, held) = match (slot.bits, slot.num) {
         (16, Num::Float) => half(x),
         (16, Num::Int | Num::SignExtended) => return None,
         (64, Num::Float | Num::Int | Num::SignExtended) => (x.to_bits() as i64, x),
         _ => (i64::from((x as f32).to_bits() as i32), f64::from(x as f32)),
     };
-    (held.is_finite() || held.to_bits() == x.to_bits()).then_some(bits)
+    (held.is_finite() || held.to_bits() == x.to_bits()).then_some((bits, held))
 }
 
 /// `x` as f16: its bits, and what they hold.
@@ -386,7 +386,9 @@ fn half(x: f64) -> (i64, f64) {
 pub fn constant(arg: &Arg, slot: &Slot) -> (Option<u32>, Option<u32>) {
     let packed = slot.num == Num::Packed;
     let float = |v| {
-        let i = FLOATS.iter().position(|x| round(*x, slot) == Some(v))?;
+        let i = FLOATS
+            .iter()
+            .position(|x| round(*x, slot).is_some_and(|x| x.0 == v))?;
         Some(240 + i as u32)
     };
     let (lo, hi) = slot.literals();
@@ -394,8 +396,8 @@ pub fn constant(arg: &Arg, slot: &Slot) -> (Option<u32>, Option<u32>) {
         Arg::Int(v) if slot.bits == 32 && !packed && lo <= v && v <= hi => i64::from(v as i32),
         Arg::Int(v) => v,
         Arg::Float(x) => match round(x, slot) {
-            Some(v) if packed => return (if v == 0 { Some(128) } else { float(v) }, None),
-            Some(v) => v,
+            Some((v, _)) if packed => return (if v == 0 { Some(128) } else { float(v) }, None),
+            Some((v, _)) => v,
             None => return (None, None),
         },
         _ => return (None, None),

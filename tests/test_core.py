@@ -89,3 +89,14 @@ def test_arguments_in_registers_come_with_firmware_and_without(name):
         args = struct.pack("<IIQQ", 7, 0, x.base, z.base)
         co.kernel("k").launch(grid=1, block=64, args=[args], preload_firmware=firmware)
         assert np.array_equal(np.frombuffer(z.read(0, 256), np.uint32), data + 7)
+
+
+def test_the_listing_says_what_is_encoded():
+    b = Builder()
+    f = b.v.f32(name="f", at=1)
+    for x in (0.5, 0.1, 3.0, 0.15915494, float("inf")):
+        b.emit(O.op("v_mul_f32", f, x, f))
+    b.emit(O.op("v_add_f16", f, 0.1, f))
+    asm = codegen.compile_kernel(b, "k").asm
+    read = re.findall(r"v_(?:mul_f32|add_f16) v1, (\S+), v1", asm)
+    assert read == ["0.5", "0x3dcccccd", "3.0", "0x3e22f983", "0x7f800000", "0x2e66"]

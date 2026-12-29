@@ -372,7 +372,7 @@ impl Written<'_> {
         let bare = match o.arg {
             // As bits, where the DSL has no type for such a float.
             Arg::Float(x) if slot.bits != 32 => {
-                round(x, slot).map_or_else(|| self.bare(k), |v| format!("{v:#x}"))
+                round(x, slot).map_or_else(|| self.bare(k), |v| format!("{:#x}", v.0))
             }
             _ => self.bare(k),
         };
