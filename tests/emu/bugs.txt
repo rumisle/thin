@@ -1042,3 +1042,101 @@ load v20, v8, 32
 wait load
 store v5, v20, 32
 end
+
+== One rank hands a value to the other
+: ranks=2 waves=1 out[1]=9
+one
+when rank 0
+store v10, v12
+release sys                     ! global-race|stale-read -> release dev
+add v10, v11, 512, sys          ! global-race|stale-read|deadlock -> add v10, v11, 512, dev
+end
+when rank 1
+spin_sys 512
+acquire sys
+load v2, v10
+wait load
+store v10, v2, 4
+end
+
+== The other rank had loaded the line before
+: ranks=2 waves=1 out[1]=9
+one
+when rank 0
+spin_sys 512
+acquire sys
+store v10, v12
+release sys                     ! global-race|stale-read
+add v10, v11, 516, sys
+end
+when rank 1
+load v2, v10
+wait load
+release sys
+add v10, v11, 512, sys
+spin_sys 516
+acquire sys                     ! stale-read -> acquire dev
+load v2, v10
+wait load
+store v10, v2, 4
+end
+
+== Each rank has a line of its own
+: ranks=2 waves=2 out[0]=7 out[128]=7
+s_lshl_b32 s13, s12, 9
+v_mov_b32 v5, s13
+v_add_u32 v5, v5, v1
+store v5, v3
++ store v1, v5                  ! global-race
+wait store
+load v2, v5
+wait load
+
+== Two ranks write one word
+: ranks=2 waves=1
+one
+when rank 0
++ store v10, v12                ! global-race
+end
+when rank 1
+store v10, v11
+end
+
+== Two ranks count in one word
+: ranks=2 waves=2 out[0]={4*lanes}
+add v10, v11, sys               ! global-race -> add v10, v11, dev
+
+== A value goes there and back
+: ranks=2 waves=1 out[2]=10
+one
+when rank 0
+load v2, v10, 4
+store v10, v12
+release sys                     ! global-race|stale-read
+add v10, v11, 512, sys
+spin_sys 516
+acquire sys                     ! stale-read
+load v2, v10, 4
+wait load
+store v10, v2, 8
+end
+when rank 1
+spin_sys 512
+acquire sys
+load v2, v10
+wait load                       ! missing-wait
+v_add_u32 v2, v2, v11
+store v10, v2, 4
+release sys                     ! global-race|stale-read
+add v10, v11, 516, sys
+end
+
+== A flag that nobody of the other rank sets
+: ranks=2 waves=1
+one
+when rank 0
+add v10, v11, 8, sys            ! deadlock
+end
+when rank 1
+spin_sys 8
+end

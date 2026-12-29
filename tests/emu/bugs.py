@@ -71,6 +71,11 @@ WORD = {
         "s_wait_loadcnt 0\nglobal_wb scope:SCOPE_DEV\ns_wait_storecnt 0",
         "buffer_wbl2 sc1\ns_waitcnt vmcnt(0)",
     ),
+    "release sys": (
+        "s_wait_loadcnt 0\nglobal_wb scope:SCOPE_SYS\ns_wait_storecnt 0",
+        "buffer_wbl2 sc0 sc1\ns_waitcnt vmcnt(0)",
+    ),
+    "acquire sys": ("global_inv scope:SCOPE_SYS", "buffer_inv sc0 sc1"),
     "acquire group": ("global_inv scope:SCOPE_SE", ""),
     "acquire dev": ("global_inv scope:SCOPE_DEV", "buffer_inv sc1"),
     "one": ("s_mov_b32 exec, 1", "s_mov_b64 exec, 1"),
@@ -94,6 +99,7 @@ WORD = {
     "store_one": ("one\nstore {}, {}{more}\nall",) * 2,
     # Until the word there is not 0, or is this workgroup's number.
     "spin": (".L{n}:\nfetch_add v30, v10, v10, {}, dev\nagain {n} s_cbranch_scc1 0",) * 2,
+    "spin_sys": (".L{n}:\nfetch_add v30, v10, v10, {}, sys\nagain {n} s_cbranch_scc1 0",) * 2,
     "spin_load": (".L{n}:\nload v30, v10{more}\nagain {n} s_cbranch_scc1 0",) * 2,
     "turn": (".L{n}:\nfetch_add v30, v10, v10, {}, dev\nagain {n} s_cbranch_scc0 s7",) * 2,
     # v[20:21] or v[20:23] to `{0}`, or v[24:25] or v[24:27] from there until the last is not 0.
@@ -119,7 +125,11 @@ WORD = {
     "take": (".L{n}:\nfetch_cas v30, v10, v[20:21], {}, dev\nagain {n} s_cbranch_scc0 0",) * 2,
     "again": ("wait load\nv_readfirstlane_b32 s20, v30\ns_cmp_eq_u32 s20, {2}\n{1} .L{0}",) * 2,
 }
-SCOPES = {"group": ("SCOPE_SE", "sc0"), "dev": ("SCOPE_DEV", "sc1")}
+SCOPES = {
+    "group": ("SCOPE_SE", "sc0"),
+    "dev": ("SCOPE_DEV", "sc1"),
+    "sys": ("SCOPE_SYS", "sc0 sc1"),
+}
 COUNTERS = {
     "load": ("s_wait_loadcnt {}", "s_waitcnt vmcnt({})"),
     "store": ("s_wait_storecnt {}", "s_waitcnt vmcnt({})"),
@@ -152,7 +162,7 @@ v_mov_b32 v12, 9
 class Assembler:
     """Turns a section's words into a target's assembly."""
 
-    def __init__(self, target: str):
+    def __init__(self, target: str, ranks: int = 1):
         self.cdna = target in CDNA
         lanes = 64 if self.cdna else 32
         self.numbers = {"lanes": lanes, "bytes": 4 * lanes}
@@ -161,6 +171,10 @@ class Assembler:
         start = START.format(load=load, group=group, shift=lanes.bit_length() - 1, bytes=4 * lanes)
         self.out = []
         self.lines(start)
+        if ranks > 1:
+            self.lines(
+                f"{'s_load_dword' if self.cdna else 's_load_b32'} s12, s[0:1], 8\nwait scalar"
+            )
 
     def lines(self, text: str) -> None:
         """Adds lines of words or of assembly."""
@@ -185,7 +199,7 @@ class Assembler:
             what, value = rest.split()
             self.labels += 1
             self.open.append((self.labels, self.labels))
-            register = {"wave": "s6", "group": "s7"}.get(what, what)
+            register = {"wave": "s6", "group": "s7", "rank": "s12"}.get(what, what)
             if register.startswith("v"):
                 register = "s20"
                 self.out.append(f"v_readfirstlane_b32 s20, {what}")
@@ -213,7 +227,10 @@ class Assembler:
             if x in SCOPES:
                 at += f" scope:{SCOPES[x][0]}" if not self.cdna else ""
                 # (On CDNA an atomic's scope is what is written back, but for the system's.)
-                at += f" {SCOPES[x][1]}" if self.cdna and name.startswith(("load", "store")) else ""
+                if self.cdna and name.startswith(("load", "store")):
+                    at += f" {SCOPES[x][1]}"
+                elif self.cdna and x == "sys":
+                    at += " sc1"
             else:
                 at += f" offset:{x}"
         self.labels += "{n}" in text
@@ -238,24 +255,26 @@ class Bug:
     groups: int = 1
     lds: int = 0
     private: int = 0
+    ranks: int = 1
     words: dict[int, int] = dataclasses.field(default_factory=dict)
     """What the buffer holds after."""
 
     def __str__(self) -> str:
         return f"{self.target}, {self.title}{', ' + self.change if self.change else ''}"
 
-    def launch(self) -> Launch:
+    def launch(self, seed: int | None = None) -> Launch:
         """Its launch, on a buffer of its own."""
         out = np.concatenate([np.zeros(256, np.uint32), np.arange(WORDS - 256, dtype=np.uint32)])
-        code = Assembler(self.target)
+        code = Assembler(self.target, self.ranks)
         code.lines("\n".join(self.lines))
         group = self.waves * code.numbers["lanes"]
         fields = {}
         if self.private:
             fields = {"private_segment_fixed_size": self.private, "enable_private_segment": 1}
         body = "\n".join([*code.out, "s_endpgm"])
-        image = assemble(self.target, body, lds=self.lds, **fields)
-        return Launch(image, [out], self.groups, group)
+        args = ("ptr", 4) if self.ranks > 1 else ("ptr",)
+        image = assemble(self.target, body, args, lds=self.lds, **fields)
+        return Launch(image, [out], self.groups, group, ranks=self.ranks, seed=seed)
 
     def judge(self, run: Run, old: bool = False) -> str:
         """What is wrong with what an emulator says; nothing if it is right."""
@@ -324,26 +343,43 @@ def _ways(title: str, target: str, lines: list[str], settings: dict) -> list[Bug
     return out
 
 
+def judged(emulator: str, bugs: list[Bug], seeds=(None,)) -> list[tuple[Bug, Run, str]]:
+    """What is wrong with what is said of each, and with one seed only if so: a seed is another
+    order of the waves, which a verdict must not depend on."""
+    out = []
+    with Emulator(emulator) as e:
+        runs = [e.launches([b.launch(seed) for b in bugs]) for seed in seeds]
+    for bug, *some in zip(bugs, *runs, strict=True):
+        whys = [bug.judge(run, emulator == "old") for run in some]
+        why = next(filter(None, whys), "")
+        if why and not all(whys):
+            bad = [seed for seed, x in zip(seeds, whys, strict=True) if x]
+            why = f"with seed {', '.join(map(str, bad))} of {len(seeds)}: {why}"
+        out.append((bug, some[0], why))
+    return out
+
+
 def main() -> int:
     """Runs them, and says what an emulator gets wrong."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("emulator", nargs="?", default="new", choices=["old", "new"])
     parser.add_argument("title", nargs="?", default="")
+    parser.add_argument("--seeds", type=int, default=0, help="so many orders of the waves too")
     parser.add_argument("--show", action="store_true", help="the assembly, and what is found")
     given = parser.parse_args()
     bugs = [b for b in read() if given.title.lower() in str(b).lower()]
+    if given.emulator == "old":
+        bugs = [b for b in bugs if b.ranks == 1]
     wrong = 0
-    with Emulator(given.emulator) as emulator:
-        for bug, run in zip(bugs, emulator.launches([b.launch() for b in bugs]), strict=True):
-            why = bug.judge(run, given.emulator == "old")
-            wrong += bool(why)
-            if why or given.show:
-                print(f"{bug}\n    {why or 'as it must be'}")
-            if given.show:
-                code = Assembler(bug.target)
-                code.lines("\n".join(bug.lines))
-                print(*(f"    | {x}" for x in code.out), sep="\n")
-                print(*(f"    {f.code}: {f.text}" for f in run.findings), sep="\n")
+    for bug, run, why in judged(given.emulator, bugs, [None, *range(1, given.seeds + 1)]):
+        wrong += bool(why)
+        if why or given.show:
+            print(f"{bug}\n    {why or 'as it must be'}")
+        if given.show:
+            code = Assembler(bug.target, bug.ranks)
+            code.lines("\n".join(bug.lines))
+            print(*(f"    | {x}" for x in code.out), sep="\n")
+            print(*(f"    {f.code}: {f.text}" for f in run.findings), sep="\n")
     right = sum(not b.codes for b in bugs)
     print(f"{len(bugs)} kernels, {right} of them right: {wrong} judged wrongly")
     return bool(wrong)
