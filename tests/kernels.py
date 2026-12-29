@@ -36,7 +36,8 @@ def vadd(block: int = 256):
     def host(bind, x, y, z, n):
         return bind(cdiv(n, block), {"x": x, "y": y, "z": z, "n": n})
 
-    args = Args(x=ptr, y=ptr, z=ptr, n=u32.within(1, 1 << 24))
+    f32s = ptr(lambda n: 4 * n)
+    args = Args(x=f32s, y=f32s, z=f32s, n=u32.within(1, 1 << 24))
     return KernelDef("vadd", args, body, wgsize=block, max_grid=(1 << 16,), host=host)
 
 

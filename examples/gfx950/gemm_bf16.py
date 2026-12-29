@@ -425,6 +425,5 @@ def build_gemm_bf16(
         return bind(grid=(num_tiles,), args={"a": a, "b": b, "c": c})
 
     name = f"gemm_bf16_gfx950_{M}x{N}x{K}_t{BM}x{BN}x{BK}_g{eff_group_m}"
-    return KernelDef(
-        name, Args(a=ptr, b=ptr, c=ptr), body, wgsize=WGSIZE, max_grid=(num_tiles,), host=host
-    )
+    args = Args(a=ptr(lambda: 2 * M * K), b=ptr(lambda: 2 * K * N), c=ptr(lambda: 2 * M * N))
+    return KernelDef(name, args, body, wgsize=WGSIZE, max_grid=(num_tiles,), host=host)

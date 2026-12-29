@@ -1509,6 +1509,7 @@ record (`offset`, `bytes`, `kind`, `lo`, `hi`, `divisor`, `multiple`,
 | Kind | The argument |
 |---|---|
 | `ptr` | a buffer: bind gives an array or tensor, the kernel gets its address |
+| `ptr(lambda n: n * 4)` | the same, of so many bytes at least: `bind` refuses a smaller one. A parameter is a number the kernel is given, by its name |
 | `u32`, `i32`, `u64`, `f32` | a number |
 | `T.within(lo, hi)` | a number in `lo .. hi`: `bind` refuses others, and the range checks rely on it ([7.5](#75-ranges)) |
 | `k.multiple_of(m)` | of a ranged kind: a multiple of `m` |

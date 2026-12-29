@@ -42,7 +42,8 @@ def build_vadd(
         grid = cdiv(n, BLOCK)
         return bind(grid=grid, args={"x": x, "y": y, "z": z, "n": n, **clock.sizes(grid)})
 
-    args = Args(x=ptr, y=ptr, z=ptr, n=u32.within(*n), **clock.args())
+    f32s = ptr(lambda n: 4 * n)
+    args = Args(x=f32s, y=f32s, z=f32s, n=u32.within(*n), **clock.args())
     grid = cdiv((1 << 30) - 1, BLOCK)
     name = f"vadd_b{BLOCK}" + ("_laps" if laps else "")
     return KernelDef(

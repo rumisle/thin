@@ -6,6 +6,7 @@ import inspect
 import operator
 import struct
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -86,6 +87,8 @@ class Arg(NamedTuple):
     uncached: bool = False
     range: tuple = ()
     """The least and the greatest number it may be, and what it is a multiple of."""
+    needs: Callable | None = None
+    """How many bytes the kernel uses there, by the numbers it is given."""
 
     def refuse(self, takes: str, v, **more):
         """That ``v`` is not what it takes."""
@@ -137,7 +140,7 @@ def _ours(a: dict) -> Arg:
     low = low if a["lo"] is None else a["lo"]
     high = high if a["hi"] is None else a["hi"]
     where = a["offset"], a["bytes"], a["owned"], a["mem"] == "uncached"
-    return Arg(a["name"], kind, *where, (low, high, a["multiple"]))
+    return Arg(a["name"], kind, *where, (low, high, a["multiple"]), a["needs"])
 
 
 def _theirs(name: str, kind: str, ctype: str, at: int, size: int) -> Arg:
@@ -263,6 +266,9 @@ class Call:
                 self.pointers.append((a, _pointed(a, v)))
             else:
                 self._block[a.at : a.at + a.size] = a.number(v)
+        given = dict(zip((a.name for a in kernel.args), values, strict=False))
+        for a, v in self.pointers:
+            _holds(a, v, given)
 
     @property
     def workgroups(self) -> int:
@@ -365,6 +371,18 @@ def _pointed(a: Arg, v):
         what = f"argument `{a.name}` is not in one piece, and a kernel uses it in place"
         fail(LaunchError, "bad-argument", what, help=["pass a contiguous copy"])
     return v
+
+
+def _holds(a: Arg, array, given: dict) -> None:
+    """Refuses an array with fewer bytes than the kernel uses."""
+    size = getattr(array, "nbytes", None)
+    if a.needs is None or size is None:
+        return
+    by = {n: given[n] for n in inspect.signature(a.needs).parameters}
+    if size < (least := a.needs(**by)):
+        what = f"argument `{a.name}` has {size} bytes, and the kernel uses {least}"
+        why = [", ".join(f"`{n}` is {v}" for n, v in by.items())] if by else []
+        fail(LaunchError, "bad-argument", what, notes=why)
 
 
 def three(n) -> list[int]:
