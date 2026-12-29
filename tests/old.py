@@ -23,7 +23,10 @@ OLD = ROOT / "python" / "thin"
 
 def _load(name: str, file: str):
     """One of the old modules our own hides, under another name."""
-    spec = importlib.util.spec_from_file_location(name, OLD / file)
+    parts = [str((OLD / file).parent)] if file.endswith("/__init__.py") else None
+    spec = importlib.util.spec_from_file_location(
+        name, OLD / file, submodule_search_locations=parts
+    )
     module = sys.modules[name] = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -181,13 +184,17 @@ KINDS = {"lds-race": "lds_race", "race": "global_race", "stale-read": "scope"}
 def _emulator(compiled: dict) -> None:
     """The old runtime's emulated device on our emulator."""
     import numpy as np
-    from thin.runtime import emulated
-    from thin.runtime.errors import DeviceFault, NotEmulated
-    from thin.runtime.errors import LaunchError as OldLaunchError
 
+    import thin
     from thin import emu
     from thin.errors import LaunchError, RunError
     from thin.target import target as facts
+
+    # Tests that run the old emulator by itself import it by the name that is ours.
+    thin.emu = _load("thin.emu", "emu/__init__.py")
+    from thin.runtime import emulated
+    from thin.runtime.errors import DeviceFault, NotEmulated
+    from thin.runtime.errors import LaunchError as OldLaunchError
 
     class Emulator:
         """Memory and a way to run a group's queue on it."""

@@ -4,6 +4,8 @@
 
 #[macro_use]
 pub mod wave;
+#[macro_use]
+pub mod matrix;
 pub mod access;
 pub mod across;
 pub mod crowd;
