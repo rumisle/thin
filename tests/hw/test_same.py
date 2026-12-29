@@ -4,6 +4,7 @@ import numpy as np
 
 from tests.emu import kernels
 from tests.emu.emulators import Launch
+from tests.hw import wmma
 from thin import codegen
 from thin.dsl import Args, O, ptr, u32
 from thin.target import targeting

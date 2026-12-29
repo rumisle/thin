@@ -142,7 +142,7 @@ def together(seeds: range) -> str:
         code = f"{before(p.vgprs)}\n{name}_from:\n{code}{after(name, p)}\n"
         bodies.append(f"{begin}{code}\t.section\t.rodata{tail}")
         metadata.append(meta.partition("amdhsa.kernels:\n")[2].partition("amdhsa.target")[0])
-    end = f"amdhsa.target: amdgcn-amd-amdhsa--gfx1201\namdhsa.version:\n  - 1\n  - 2\n...\n"
+    end = "amdhsa.target: amdgcn-amd-amdhsa--gfx1201\namdhsa.version:\n  - 1\n  - 2\n...\n"
     meta = "\t.amdgpu_metadata\n---\namdhsa.kernels:\n" + "".join(metadata) + end
     image = objects.llvm(
         "gfx1201", "\n".join(bodies) + "\n" + meta + "\t.end_amdgpu_metadata\n", "-x"

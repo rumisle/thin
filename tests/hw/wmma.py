@@ -3,8 +3,9 @@
     THIN_GPU=.. tools/gpu.sh -- python -m tests.hw.wmma
 
 A VALU instruction reads `v18` with some lanes off. A WMMA follows, EXEC is written, and a second
-WMMA on the same A and B comes right after. The next VALU instruction that reads `v18` gets something
-else in the lanes that were off, though the register is right. AMD's guide and LLVM say nothing of it.
+WMMA on the same A, B and C comes with no VALU instruction between. The next VALU instruction that
+reads `v18` gets something else in the lanes that were off, though the register is right. AMD's
+guide and LLVM say nothing of it.
 """
 
 from __future__ import annotations
@@ -109,7 +110,7 @@ FILL = "".join(f"v_mov_b32_e32 v{k}, 0x3c003c00\n" for k in range(32) if k not i
 FILL += "v_mov_b32_e32 v18, 0x1234\n"
 STORED = "global_store_b32 v19, v18, s[4:5] offset:{}\n"
 WORDS = 1 << 14
-"""Of each third of the buffer: what the last instruction read, and `v18` stored before and after."""
+"""Of each third of the buffer: what the last one read, and `v18` stored before and after."""
 
 
 def kernel(does: list) -> bytes:
