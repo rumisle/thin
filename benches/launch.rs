@@ -195,9 +195,15 @@ impl Saved {
         })
     }
 
-    /// Runs it five times on so many threads and says how it went.
+    /// Runs it five times on so many threads, less often if that takes long, and says how it went.
     fn show(&self, threads: usize) {
-        let all: Result<Vec<Took>, String> = (0..5).map(|_| self.run(threads)).collect();
+        let start = Instant::now();
+        let mut runs = 0..5;
+        let next = || {
+            let more = runs.start == 0 || start.elapsed().as_secs() < 1;
+            runs.next().filter(|_| more).map(|_| self.run(threads))
+        };
+        let all: Result<Vec<Took>, String> = std::iter::from_fn(next).collect();
         let name = format!("{:36} {threads:2}", self.name);
         match all {
             Err(why) => println!("{name}  {}", why.lines().next().unwrap_or_default()),
