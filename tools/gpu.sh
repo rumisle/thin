@@ -12,5 +12,6 @@ to=.cache/thin-next
 tree=$to/$(git branch --show-current | tr / -)
 [ "$1" = -- ] && shift || set -- pytest -q tests/hw "$@"
 rsync -a --mkpath --delete --filter=':- .gitignore' --exclude=.git ./ "$THIN_GPU:$tree/"
+[ ! -d ~/$to/hw ] || rsync -a --delete ~/$to/hw/ "$THIN_GPU:$to/hw/"
 quoted=$(printf " '%s'" "$@")
 exec ssh -tt "$THIN_GPU" "cd $tree && uv sync -q && exec uv run --no-sync $quoted" </dev/null
