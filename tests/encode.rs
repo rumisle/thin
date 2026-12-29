@@ -33,18 +33,18 @@ const REFUSED: [&str; 11] = [
     "no such op",
     // An integer in an f64's place, which they take as its high dword and nobody means, or a float
     // whose low dword is not 0, which LLVM drops.
-    "[Constant(1)] v_",
-    "[Constant(2)] v_",
-    "[Constant(1), Constant(2)] v_",
-    "[Constant(2), Literal(1)] v_",
-    "[Literal(1), Constant(2)] v_",
+    "[At(1, Constant)] v_",
+    "[At(2, Constant)] v_",
+    "[At(1, Constant), At(2, Constant)] v_",
+    "[At(2, Constant), At(1, Literal)] v_",
+    "[At(1, Literal), At(2, Constant)] v_",
     // LLVM drops the high half.
-    "[Constant(1)] v_pk_mov_b32",
-    "[Constant(2)] v_pk_mov_b32",
+    "[At(1, Constant)] v_pk_mov_b32",
+    "[At(2, Constant)] v_pk_mov_b32",
     // LLVM takes op_sel there and writes none.
     "[Field(\"op_sel\")] v_pk_fmac_f16",
     // Its short form reads an inline float as no other packed op does.
-    "[Operand(1)] v_pk_fmac_f16",
+    "[At(1, Operand)] v_pk_fmac_f16",
     // The result is an integer, which has no output scale.
     "[Field(\"omod\")] v_cvt",
 ];

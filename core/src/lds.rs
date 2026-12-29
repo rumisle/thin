@@ -29,8 +29,9 @@ pub struct Epoch {
     pub name: String,
     /// Its LDS ops, and whether each writes.
     pub accesses: Vec<(i64, bool)>,
-    /// The pairs of them with a write: why their order is right or does not
-    /// count, the author's claim where that is why, and the access it is about.
+    /// The pairs of them with a write where not all that is known of the bytes
+    /// keeps any two waves apart: what does, the author's claim where it is that,
+    /// and the access it is about.
     pub pairs: Vec<(i64, i64, &'static str, String, String)>,
 }
 
@@ -341,7 +342,11 @@ impl<'a> Lds<'a> {
                 .iter()
                 .map(|&n| (place(&self.ops[n]), self.ops[n].writes()))
                 .collect(),
-            pairs: self.pairs(ops).map(pair).collect(),
+            pairs: self
+                .pairs(ops)
+                .map(pair)
+                .filter(|p| p.2 != "apart")
+                .collect(),
         };
         self.epochs.values().enumerate().map(epoch).collect()
     }

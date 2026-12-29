@@ -33,8 +33,9 @@ FIELDS = """offset:16 offset:-16 offset:4096 offset:65535 offset:8388607 offset0
     byte_sel:1 byte_sel:3 bitop3:0xa8 bitop3:256 bound_ctrl:1 fi:1 bound_ctrl:1|fi:1
     cbsz:2 blgp:1 cbsz:4|blgp:2 abid:3 neg:[1,0,1] row_shl:1 row_shr:15 row_ror:0
     quad_perm:[0,1,2,3] quad_perm:[3,2,1,4] row_mirror row_xmask:3 row_share:2
-    wave_shl:1 row_bcast:15 row_shl:1|row_mask:0x5|bank_mask:0xa
-    row_half_mirror|bound_ctrl:1 row_mirror|fi:1""".split()
+    wave_shl:1 wave_rol:1 wave_shr:1 wave_ror:1 row_bcast:15 row_bcast:31
+    row_newbcast:3 row_shl:1|row_mask:0x5|bank_mask:0xa row_half_mirror|bound_ctrl:1
+    row_mirror|fi:1""".split()
 
 
 def register(kind: str, bits: int, at: count) -> str:

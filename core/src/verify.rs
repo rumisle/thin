@@ -1,413 +1,339 @@
 //! Whether each instruction exists in the form it was written, and if not, what to write instead.
 
-use crate::diag::{Diag, Kind};
-use crate::encode::{constant, round, word, Fault};
-use crate::ir::{Arg, Field, File, Func, Inst, M0, VCC, VIRTUAL};
-use crate::table::{self, BitField, By, Holds, Num, Op, Role, Slot, Target};
+use std::collections::BTreeSet;
 
-/// The instructions no encoding takes.
+use crate::diag::{Diag, Kind};
+use crate::encode::{constant, round, word, Fault, Why};
+use crate::ir::{Arg, Field, File, Func, Inst, Reg, What, VCC, VIRTUAL};
+use crate::table::{self, By, Holds, Num, Op, Role, Slot, Take, Target};
+
+/// The instructions no encoding takes, and the waits on counters there are not.
 pub fn check(f: &Func) -> Vec<Diag> {
     let faults = |i| word(f, i).err().map(|faults| explain(f, i, &faults));
-    f.insts().filter_map(|(_, i)| faults(i)).flatten().collect()
+    let mut found: Vec<Diag> = f.insts().filter_map(|(_, i)| faults(i)).flatten().collect();
+    for item in &f.items {
+        if let What::Wait(w) = &item.what {
+            let unknown = w
+                .counters
+                .iter()
+                .filter(|name| f.target.counters(name).is_none());
+            found.extend(unknown.map(|name| no_counter(f.target, name, item.loc)));
+        }
+    }
+    found
 }
 
 /// A finding for each fault of `i`.
 pub fn explain(f: &Func, i: &Inst, faults: &[Fault]) -> Vec<Diag> {
-    faults
-        .iter()
-        .map(|fault| Written { f, i }.explain(fault))
-        .collect()
+    let written = Written { f, i, op: i.op };
+    let explain = |fault: &Fault| {
+        let mut say = Say::default();
+        let what = written.explain(fault, &mut say);
+        say.diag(code(fault), i.loc, what)
+    };
+    faults.iter().map(explain).collect()
+}
+
+fn code(fault: &Fault) -> &'static str {
+    match fault {
+        Fault::At(_, Why::Operand) => "wrong-operand",
+        Fault::At(_, Why::Width(..)) => "operand-width",
+        Fault::At(_, Why::Align(..)) => "misaligned",
+        Fault::At(_, Why::High) => "far-half",
+        Fault::At(_, Why::Sign) => "no-sign",
+        Fault::At(_, Why::Vcc) => "vcc-only",
+        Fault::At(_, Why::Mixed(..)) => "mixed-files",
+        Fault::At(_, Why::Literal) => "no-literal",
+        Fault::At(_, Why::Literals) => "two-literals",
+        Fault::At(_, Why::Constant) => "bad-constant",
+        Fault::At(_, Why::Range(..)) => "out-of-range",
+        Fault::Bus(..) => "constant-bus",
+        Fault::Field(_) => "unknown-field",
+        Fault::Value(_) => "field-value",
+        Fault::Missing(_) => "missing-field",
+    }
+}
+
+/// What a finding says beside what is wrong; empty for nothing.
+#[derive(Default)]
+struct Say {
+    note: String,
+    help: String,
+}
+
+impl Say {
+    fn diag(self, code: &'static str, loc: u32, what: String) -> Diag {
+        let mut diag = Diag::new(Kind::Form, code, loc, what);
+        diag.notes
+            .extend(Some(self.note).filter(|text| !text.is_empty()));
+        diag.help
+            .extend(Some(self.help).filter(|text| !text.is_empty()));
+        diag
+    }
+
+    /// Offers the name a typo was meant to be; whether there is one.
+    fn meant<'a>(&mut self, name: &str, all: impl Iterator<Item = &'a str>) -> bool {
+        let near = nearest(name, all);
+        self.help = near.map_or_else(String::new, |near| format!("did you mean `{near}`?"));
+        near.is_some()
+    }
 }
 
 /// An instruction as its author wrote it.
 struct Written<'a> {
     f: &'a Func,
     i: &'a Inst,
+    op: &'static Op,
 }
 
 impl Written<'_> {
-    fn explain(&self, fault: &Fault) -> Diag {
-        let (op, target) = (self.i.op.name, self.f.target.name);
-        let new = |code, what: String| Diag::new(Kind::Form, code, self.i.loc, what);
-        match *fault {
-            Fault::Operand(k) => {
-                let (it, place, slot) = (self.what(k), self.place(k), &self.i.op.slots[k]);
-                let what = format!("{place} of `{op}` is {}, not {it}", takes(slot));
-                let diag = new("wrong-operand", what);
-                match &self.i.args[k].arg {
-                    Arg::Label(name) => {
-                        match nearest(name, self.f.target.registers.iter().map(|r| r.0)) {
-                            Some(near) => diag.help(format!("there is a register `{near}`")),
-                            None => diag,
-                        }
+    /// What is wrong with operand `k`.
+    fn operand(&self, k: usize, why: Why, say: &mut Say) -> String {
+        let (it, bare, place) = (self.text(k), self.bare(k), self.place(k));
+        let (o, slot) = (&self.i.args[k], &self.op.slots[k]);
+        let (file, r) = self.registers(k).unwrap_or((File::S, Reg::new(0, 0, 0)));
+        let own = file.letter().to_ascii_uppercase();
+        match why {
+            Why::Width(want) => {
+                let part = self.f.reg_name(Reg::new(r.val, r.lo, want.min(r.n)));
+                say.help = match (r.n, want) {
+                    (2, 1) if !it.contains('[') => {
+                        format!("say which: `{part}`, or `{it}.lo` of a 64-bit value")
                     }
-                    _ if slot.role == Role::R => self.copied(diag, k),
-                    _ => {
-                        let Some(ty) = self.ty(k) else { return diag };
-                        let file = if slot.takes.v { "V" } else { "S" };
-                        let from = if slot.takes.v && self.file(k) == File::S {
-                            "first_lane(x)"
-                        } else {
-                            "x"
-                        };
-                        diag.help(format!(
-                            "write `x = {file}.{ty}()`, and after it `{}[...] = {from}`",
-                            self.bare(k)
-                        ))
-                    }
-                }
+                    _ if want < r.n => format!("say which part: `{part}`"),
+                    _ => format!("a value of {want} dwords is `{own}.u32(n={want})`"),
+                };
+                say.note = match slot.by {
+                    By::Nothing => String::new(),
+                    By::Fields(names, _) => format!("that follows from `{}`", names.join("`, `")),
+                    By::Base(_) => "an address is 2, beside a pointer in SGPRs 1".into(),
+                };
+                let dwords = if r.n == 1 { "dword" } else { "dwords" };
+                format!("`{it}` is {} {dwords}, and {place} is {want}", r.n)
             }
-            Fault::Width(k, want) => {
-                let Arg::Reg(r) = self.i.args[k].arg else {
-                    let what = format!("{} of `{op}` is {}", self.place(k), dwords(want));
-                    return new(
-                        "operand-width",
-                        format!("{what}, and `{}` is not", self.text(k)),
+            Why::Align(by) => {
+                let (n, kind, cell) = (r.n, files(file, r.n), self.f.cells(r).start);
+                if cell < VIRTUAL {
+                    say.help = format!("give it `at=` a multiple of {by}");
+                    return format!(
+                        "`{it}` is at {own}{}, and {kind} start at a multiple of {by}",
+                        cell - file.base()
                     );
-                };
-                let (it, place) = (self.text(k), self.place(k));
-                let what = format!("`{it}` is {}, and {place} of `{op}` is {want}", dwords(r.n));
-                let diag = new("operand-width", what);
-                let name = &self.f.values[r.val as usize].names[0];
-                let diag = match self.i.op.slots[k].by {
-                    By::Nothing => diag,
-                    By::Fields(names, _) => diag.note(format!(
-                        "how many it is follows from `{}`",
-                        names.join("` and `")
-                    )),
-                    By::Base(_) => diag.note(
-                        "an address is 2 dwords, or beside a pointer in SGPRs an offset of 1",
-                    ),
-                };
-                if want < r.n {
-                    let parts = match want {
-                        1 if r.n == 2 => {
-                            format!("{name}[{}]`, or of a 64-bit one `{name}.lo", r.lo)
-                        }
-                        1 => format!("{name}[{}]", r.lo),
-                        _ => format!("{name}[{}:{}]", r.lo, r.lo + want),
-                    };
-                    return diag.help(format!("say which part: `{parts}`"));
                 }
-                let file = home(self.f.values[r.val as usize].file);
-                diag.help(format!(
-                    "a value of {} is `{file}.u32(n={want})`",
-                    dwords(want)
-                ))
-            }
-            Fault::Align(k, by) => {
-                let (it, n) = (self.text(k), by);
-                let Arg::Reg(r) = self.i.args[k].arg else {
-                    unreachable!("named ones may be anywhere")
-                };
-                let file = self.f.values[r.val as usize].file;
-                let at = self.f.cells(r).start;
-                let kind = files(file, r.n);
-                if at < VIRTUAL {
-                    let at = format!("{}{}", file.letter(), at - file.base());
-                    let what = format!("`{it}` is at {at}, and {kind} start at a multiple of {n}");
-                    return new("misaligned", what)
-                        .help(format!("give it `at=` a multiple of {n}"));
-                }
-                let what = format!(
-                    "`{it}` starts at dword {}, and {kind} at a multiple of {n}",
+                let earlier = self.f.reg_name(Reg::new(r.val, r.lo / by * by, n));
+                say.help =
+                    format!("begin earlier: `{earlier}`, or copy it into `{own}.u32(n={n})`");
+                format!(
+                    "`{it}` starts at dword {}, and {kind} at a multiple of {by}",
                     r.lo
-                );
-                let lo = r.lo / by * by;
-                let whole = &self.f.values[r.val as usize].names[0];
-                new("misaligned", what)
-                    .help(format!(
-                        "begin at an earlier one: `{whole}[{lo}:{}]`",
-                        lo + r.n
-                    ))
-                    .help(format!(
-                        "or copy it into a value of its own: `{}.u32(n={})`",
-                        home(file),
-                        r.n
-                    ))
+                )
             }
-            Fault::High(k) => {
-                let what = format!(
-                    "`{}` is placed past v127, where `{op}` reaches no 16 bits",
-                    self.text(k)
-                );
-                new("far-half", what).help("pin it lower, with `at=`, or keep fewer values at once")
+            Why::High => {
+                say.help = format!("give `{it}` a lower `at=`");
+                format!("{place} is past v127, where this form reaches no 16 bits")
             }
-            Fault::Sign(k) => {
-                let (it, o) = (self.text(k), &self.i.args[k]);
-                let what = format!("{} of `{op}` takes no sign: `{it}`", self.place(k));
-                let float = self.i.op.slots[k].num != Num::Int;
-                let bare = self.bare(k);
-                let code = match (float, o.neg, o.abs) {
-                    (false, true, false) => format!("V.i32(0 - {bare})"),
+            Why::Sign => {
+                let code = match (slot.num, o.neg, o.abs) {
+                    (Num::Int, true, false) => format!("V.i32(0 - {bare})"),
                     (_, true, true) => format!("V.f32(-abs({bare}))"),
                     (_, true, false) => format!("V.f32(-{bare})"),
                     _ => format!("V.f32(abs({bare}))"),
                 };
-                new("no-sign", what).help(format!("compute it first: `{code}`"))
+                say.help = format!("compute it first: `{code}`");
+                format!("{place} takes no sign: `{it}`")
             }
-            Fault::Vcc(k) => {
-                let what = format!(
-                    "{} of `{op}` is `O.VCC` only, not {}",
-                    self.place(k),
-                    self.what(k)
-                );
-                let mov = match self.i.op.slots[k].role {
-                    Role::R => format!(
-                        "copy it there first: `b.emit(O.op(\"s.mov.mask\", O.VCC, {}))`",
-                        self.bare(k)
-                    ),
-                    _ => "write `O.VCC`, and copy it from there".into(),
+            Why::Vcc => {
+                say.help = match slot.role {
+                    Role::R => format!("first `b.emit(O.op(\"s.mov.mask\", O.VCC, {bare}))`"),
+                    _ => format!("write `O.VCC`, and after it `{bare}` from there"),
                 };
-                new("vcc-only", what).help(mov)
+                format!("{place} is `O.VCC` only, not {}", self.what(k))
             }
-            Fault::Mixed(k, j) => {
-                let what = format!(
-                    "`{op}` takes {} and {} of one file",
-                    self.place(j),
-                    self.place(k)
-                );
-                let both = format!("{} beside {}", self.what(j), self.what(k));
-                new("mixed-files", what)
-                    .here(both)
-                    .help("make both values of `V`, or both of `A`")
+            Why::Mixed(j) => {
+                say.help = "make both values of `V`, or both of `A`".into();
+                format!("{} and {} must be of one file", self.what(j), self.what(k))
             }
-            Fault::Literal(k) => {
-                let (it, place) = (self.text(k), self.place(k));
-                let what = format!("{place} of `{op}` takes no literal, and `{it}` needs one");
-                let diag = new("no-literal", what).note(INLINE);
-                let reads = (0..self.i.args.len()).filter(|&j| self.i.op.slots[j].role == Role::R);
-                let other = reads.clone().find(|&j| {
+            Why::Literal => {
+                let other = (0..self.i.args.len()).find(|&j| {
                     let mut i = self.i.clone();
                     i.args.swap(j, k);
-                    word(self.f, &i).is_ok()
+                    self.op.slots[j].role == Role::R && word(self.f, &i).is_ok()
                 });
-                let diag = match other {
-                    Some(j) => diag.note(format!("{} takes one", self.place(j))),
-                    None => diag,
-                };
-                self.copied(diag, k)
+                let other = other.map(|j| format!("; {} takes one", self.place(j)));
+                say.note = INLINE.to_owned() + &other.unwrap_or_default();
+                say.help = self.copy(k);
+                format!("{place} takes no literal, and `{it}` needs one")
             }
-            Fault::Literals(k) => {
+            Why::Literals => {
                 let first = (0..k).find(|&j| self.literal(j)).unwrap_or(k);
-                let (first, it) = (self.text(first), self.text(k));
-                let what =
-                    format!("`{it}` is a second literal beside `{first}`, and `{op}` holds one");
-                self.copied(new("two-literals", what), k)
+                let (first, op) = (self.text(first), self.op.name);
+                say.help = self.copy(k);
+                format!("`{it}` is a second literal beside `{first}`, and `{op}` holds one")
             }
-            Fault::Constant(k) => self.constant(k),
-            Fault::Range(k, lo, hi) => {
-                let (it, place) = (self.text(k), self.place(k));
-                new(
-                    "out-of-range",
-                    format!("{place} of `{op}` is {lo} to {hi}, not {it}"),
-                )
-            }
-            Fault::Bus(most) => {
-                let scalars = self.scalars();
-                let all: Vec<&str> = scalars.iter().map(|s| s.0.as_str()).collect();
-                let what = format!(
-                    "`{op}` reads {} scalars, `{}`, and {target} lets it read {most}",
-                    all.len(),
-                    all.join("`, `")
-                );
-                let diag = new("constant-bus", what);
-                let diag = match scalars.iter().any(|s| s.2) {
-                    true => diag.note("a literal counts as one"),
-                    false => diag,
-                };
-                match scalars
-                    .iter()
-                    .rev()
-                    .find(|s| self.i.op.slots.get(s.1).is_some_and(|s| s.takes.v))
-                {
-                    Some(s) => self.copied(diag, s.1),
-                    None => diag,
+            Why::Range(lo, hi) => format!("{place} is {lo} to {hi}, not {it}"),
+            Why::Constant => self.constant(k, say),
+            Why::Operand => {
+                match &o.arg {
+                    Arg::Label(name) => {
+                        say.meant(name, self.f.target.registers.iter().map(|r| r.0));
+                    }
+                    _ if slot.role == Role::R => say.help = self.copy(k),
+                    _ => say.help = self.copy_back(k),
                 }
-            }
-            Fault::Field(ref name) => {
-                let fields = self.fields();
-                let diag = new("unknown-field", format!("`{op}` has no field `{name}`"));
-                let names = || fields.iter().map(|f| f.name);
-                match nearest(name, names()) {
-                    Some(near) => diag.help(format!("there is a field `{near}`")),
-                    None if fields.is_empty() => diag.note("it has none"),
-                    None => diag.note(format!(
-                        "it has `{}`",
-                        names().collect::<Vec<_>>().join("`, `")
-                    )),
-                }
-            }
-            Fault::Value(ref name) => self.value(name),
-            Fault::Missing(name) => {
-                let field = self
-                    .fields()
-                    .iter()
-                    .find(|f| f.name == name)
-                    .expect("it is one of them");
-                let example = match field.holds {
-                    Holds::Name(all) => format!("\"{}\"", all[0].0),
-                    Holds::Control(all) => format!("\"{}\"", control(&all[1]).0),
-                    Holds::Flag | Holds::On => "True".into(),
-                    _ => "0".into(),
-                };
-                let what = format!("`{op}` needs the field `{name}`");
-                new("missing-field", what).help(format!("give it, as `{name}={example}`"))
+                format!("{place} is {}, not {}", takes(slot), self.what(k))
             }
         }
     }
 
-    /// Why a constant fits no operand.
-    fn constant(&self, k: usize) -> Diag {
-        let (slot, it) = (&self.i.op.slots[k], self.text(k));
-        let place = format!("{} of `{}`", self.place(k), self.i.op.name);
-        let new = |what: String| Diag::new(Kind::Form, "bad-constant", self.i.loc, what);
-        match self.i.args[k].arg {
-            Arg::Float(x) => match (slot.bits, slot.num, round(x, slot)) {
-                (_, Num::Packed, _) => {
-                    let what = format!(
-                        "{place} is a vector of small numbers, and `{it}` has no code there"
-                    );
-                    new(what)
-                        .note(INLINE)
-                        .help("write the bits of the whole vector, as an integer")
-                }
-                (16 | 64, Num::Int | Num::SignExtended, _) => new(format!(
-                    "{place} is an integer of {} bits, and `{it}` a float",
-                    slot.bits
-                )),
-                (bits, _, None) => {
-                    let bits = if bits > 64 { 32 } else { bits };
-                    new(format!("{place} is an f{bits}, which cannot hold `{it}`"))
-                }
-                (.., Some(_)) => {
-                    let what =
-                        format!("a literal gives an f64 its high dword, and `{it}` needs both");
-                    self.copied(new(what), k)
-                }
-            },
-            Arg::Int(v) if (slot.bits, slot.num) == (64, Num::Float) => {
-                let what = format!("{place} is an f64, and `{it}` an integer");
-                new(what).help(format!("write it as a float: `{v}.0`"))
+    /// Why a constant does not fit where it is.
+    fn constant(&self, k: usize, say: &mut Say) -> String {
+        let slot = &self.op.slots[k];
+        let (it, place, bits) = (self.text(k), self.place(k), slot.bits);
+        match (&self.i.args[k].arg, slot.num) {
+            (Arg::Float(_), Num::Packed) => {
+                say.note = INLINE.into();
+                say.help = "write its bits, as an integer".into();
+                format!("{place} is a vector of small numbers, and `{it}` has no code there")
             }
-            _ if slot.bits == 64 => {
-                let sign = if slot.num == Num::Int {
-                    ""
-                } else {
-                    ", sign-extended"
+            (Arg::Float(_), Num::Int | Num::SignExtended) if bits != 32 => {
+                format!("{place} is an integer of {bits} bits, and `{it}` a float")
+            }
+            (Arg::Float(x), _) if round(*x, slot).is_none() => {
+                let bits = if bits > 64 { 32 } else { bits };
+                format!("{place} is an f{bits}, which cannot hold `{it}`")
+            }
+            (Arg::Float(_), _) => {
+                say.help = self.copy(k);
+                format!("a literal gives an f64 its high dword, and `{it}` needs both")
+            }
+            (_, Num::Float) if bits == 64 => {
+                say.help = format!("write it as a float: `{it}.0`");
+                format!("{place} is an f64, and `{it}` an integer")
+            }
+            _ if bits == 64 => {
+                say.help = self.copy(k);
+                format!("a literal is the low 32 bits of {place}, and `{it}` needs more")
+            }
+            _ => format!("{place} is {bits} bits, and `{it}` needs more"),
+        }
+    }
+
+    /// What is wrong.
+    fn explain(&self, fault: &Fault, say: &mut Say) -> String {
+        let (op, fields) = (self.op.name, self.op.modifiers());
+        match fault {
+            Fault::Field(name) => {
+                let names: Vec<_> = fields.iter().map(|f| f.name).collect();
+                if !say.meant(name, names.iter().copied()) {
+                    say.note = format!("it has {}", quoted(&names));
+                }
+                format!("`{op}` has no field `{name}`")
+            }
+            Fault::Missing(name) => {
+                let field = fields.iter().find(|f| f.name == *name);
+                let example = match field.expect("one of the op's").holds {
+                    Holds::Name(all) => format!("\"{}\"", all[0].0),
+                    Holds::Control(all) => format!("\"{}\"", control(&all[1]).0),
+                    _ => "True".into(),
                 };
-                let what =
-                    format!("a literal is the low 32 bits of {place}{sign}, and `{it}` needs more");
-                self.copied(new(what), k)
+                say.help = format!("give it, as `{name}={example}`");
+                format!("`{op}` needs the field `{name}`")
             }
-            _ => new(format!(
-                "{place} is {} bits, and `{it}` needs more",
-                slot.bits
-            )),
+            Fault::Value(name) => self.value(name, say),
+            Fault::Bus(most, operands) => {
+                if operands.iter().any(|k| self.literal(*k)) {
+                    say.note = "a literal counts as one".into();
+                }
+                let vector = |k: &&usize| self.op.slots[**k].takes(Take::V);
+                let last = operands.iter().rfind(vector);
+                say.help = last.map_or_else(String::new, |k| self.copy(*k));
+                let vcc = self.op.reads.iter().any(|r| r.start == VCC);
+                let all = operands.iter().map(|k| self.bare(*k));
+                let all: Vec<String> = all.chain(vcc.then(|| "vcc".into())).collect();
+                let (all, target) = (all.join("`, `"), self.f.target.name);
+                format!("`{op}` reads the scalars `{all}`, and {target} lets it read {most}")
+            }
+            Fault::At(k, why) => self.operand(*k, *why, say),
         }
     }
 
     /// Why a field does not hold its value.
-    fn value(&self, name: &str) -> Diag {
-        let field = self
-            .fields()
-            .iter()
-            .find(|f| f.name == name)
-            .expect("it is one of them");
-        let given = self
-            .i
-            .fields
-            .iter()
-            .find(|(n, _)| n == name)
-            .expect("it was given");
+    fn value(&self, name: &str, say: &mut Say) -> String {
+        let field = self.op.modifiers().iter().find(|f| f.name == name);
+        let given = self.i.fields.iter().find(|(n, _)| n == name);
+        let (field, given) = field.zip(given).expect("both have it");
         let text = match &given.1 {
             Field::Int(v) => v.to_string(),
-            Field::Name(v) => format!("\"{v}\""),
+            Field::Name(v) => v.clone(),
             Field::Bits(v) => format!("{v:?}"),
         };
-        let (lo, hi) = field.range();
-        let quoted = |names: Vec<String>| match &names[..] {
-            [one] => format!("`{one}`"),
-            _ => format!("one of `{}`", names.join("`, `")),
-        };
         let takes = match field.holds {
-            Holds::Name(all) => quoted(all.iter().map(|n| format!("\"{}\"", n.0)).collect()),
+            Holds::Name(all) => {
+                let all: Vec<&str> = all.iter().map(|n| n.0).collect();
+                say.meant(&text, all.iter().copied());
+                format!("one of {}", quoted(&all))
+            }
             Holds::Control(all) => {
-                let meant = |c: &&Control| text[1..].starts_with(&format!("{}:", c.0));
-                let one = all.iter().filter(meant);
-                let some = if one.clone().next().is_some() {
-                    one.collect()
-                } else {
-                    all.iter().collect::<Vec<_>>()
-                };
-                let ends = some.into_iter().map(|c| match control(c) {
-                    (first, last) if first == last => format!("\"{first}\""),
-                    (first, last) => format!("\"{first}\"` to `\"{last}\""),
-                });
-                quoted(ends.collect())
+                let meant = |c: &&Control| text.starts_with(&format!("{}:", c.0));
+                let one = all.iter().filter(meant).map(control).next();
+                let all = all.iter().map(|c| control(c).0).collect::<Vec<_>>();
+                let one = one.map(|(first, last)| format!("`{first}` to `{last}`"));
+                one.unwrap_or_else(|| format!("one like `{}`", all.join("`, `")))
             }
             Holds::List => {
                 let n = field.bits.iter().filter(|b| b.1 > 0).count();
                 format!("a list of {n} bits, one for each operand it can change")
             }
-            _ => format!("{lo} to {hi}"),
-        };
-        let what = format!("`{name}` of `{}` is {takes}, not `{text}`", self.i.op.name);
-        let diag = Diag::new(Kind::Form, "field-value", self.i.loc, what);
-        match (field.holds, &given.1) {
-            (Holds::Name(all), Field::Name(v)) => match nearest(v, all.iter().map(|n| n.0)) {
-                Some(near) => diag.help(format!("did you mean `{name}=\"{near}\"`?")),
-                None => diag,
-            },
-            (_, Field::Int(v)) if name.starts_with("offset") && (*v > hi || *v < lo) => {
-                diag.help("add the rest to the address")
+            _ => {
+                if name.starts_with("offset") {
+                    say.help = "add the rest to the address".into();
+                }
+                let (lo, hi) = field.range();
+                format!("{lo} to {hi}")
             }
-            _ => diag,
-        }
+        };
+        format!("`{name}` of `{}` is {takes}, not `{text}`", self.op.name)
     }
 
-    /// `diag`, with the code that copies operand `k` to a register its slot takes.
-    fn copied(&self, diag: Diag, k: usize) -> Diag {
-        let (o, slot) = (&self.i.args[k], &self.i.op.slots[k]);
+    /// The code that copies operand `k` to a register its slot takes.
+    fn copy(&self, k: usize) -> String {
+        let (o, slot, it) = (&self.i.args[k], &self.op.slots[k], self.text(k));
         let bare = match o.arg {
-            // As bits, where the DSL has no type for such a float.
+            // As bits: the DSL has no type for a float of another size.
             Arg::Float(x) if slot.bits != 32 => {
-                round(x, slot).map_or_else(|| self.bare(k), |v| format!("{:#x}", v.0))
+                round(x, slot).map_or_else(String::new, |x| format!("{:#x}", x.0))
             }
             _ => self.bare(k),
         };
-        let from = match o.arg {
-            Arg::Reg(r) => Some(self.f.values[r.val as usize].file),
-            _ => None,
-        };
-        let other = |j: usize| j != k && self.scalars().iter().any(|s| s.1 == j);
-        let free = from.is_none() && !(0..self.i.args.len()).any(other);
-        let file = match slot.takes {
-            t if t.s && (free || !t.v) => "S",
-            t if t.v => "V",
-            t if t.a => "A",
-            _ => return diag,
-        };
-        let Some(ty) = self.ty(k) else { return diag };
-        let copy = match (from, file) {
-            (Some(File::V | File::A), "S") => format!("first_lane({bare})"),
-            _ => bare,
-        };
-        let it = self.text(k);
-        diag.help(
-            format!("write `{file}.{ty}({copy})` in place of `{it}`: a copy in an {file}GPR")
-                .replace("an V", "a V"),
-        )
+        let constant = matches!(o.arg, Arg::Int(_) | Arg::Float(_));
+        let other = |j: usize| j != k && (self.scalar(j) || self.literal(j));
+        let alone = constant && !(0..self.i.args.len()).any(other);
+        let scalar = slot.takes(Take::S) && (alone || !slot.takes(Take::V));
+        let lanes = !constant && !self.scalar(k);
+        match (ty(slot), scalar) {
+            (Some(ty), true) if lanes => {
+                format!("write `S.{ty}(first_lane({bare}))` in place of `{it}`: a copy in an SGPR")
+            }
+            (Some(ty), true) => {
+                format!("write `S.{ty}({bare})` in place of `{it}`: a copy in an SGPR")
+            }
+            (Some(ty), false) if slot.takes(Take::V) => {
+                format!("write `V.{ty}({bare})` in place of `{it}`: a copy in a VGPR")
+            }
+            _ => String::new(),
+        }
     }
 
-    /// The type of a copy of operand `k`, where the DSL has one.
-    fn ty(&self, k: usize) -> Option<&'static str> {
-        let slot = &self.i.op.slots[k];
-        match (slot.bits, slot.num) {
-            (32, Num::Float) => Some("f32"),
-            (..=32, _) => Some("u32"),
-            (64, _) => Some("u64"),
-            _ => None,
+    /// The code that writes operand `k` through a register its slot takes.
+    fn copy_back(&self, k: usize) -> String {
+        let (slot, to) = (&self.op.slots[k], self.bare(k));
+        match (ty(slot), slot.takes(Take::V)) {
+            (Some(ty), true) if self.scalar(k) => {
+                format!("write `x = V.{ty}()`, and after it `{to}[...] = first_lane(x)`")
+            }
+            (Some(ty), true) => format!("write `x = V.{ty}()`, and after it `{to}[...] = x`"),
+            (Some(ty), false) => format!("write `x = S.{ty}()`, and after it `{to}[...] = x`"),
+            _ => String::new(),
         }
     }
 
@@ -415,80 +341,41 @@ impl Written<'_> {
     fn literal(&self, k: usize) -> bool {
         let arg = &self.i.args[k].arg;
         let number = matches!(arg, Arg::Int(_) | Arg::Float(_));
-        number && constant(arg, &self.i.op.slots[k]).0.is_none()
-    }
-
-    /// The scalars it reads, once each: its text, its operand, and whether it is a literal.
-    fn scalars(&self) -> Vec<(String, usize, bool)> {
-        let mut out: Vec<(String, usize, bool)> = Vec::new();
-        for (k, (o, slot)) in self.i.args.iter().zip(self.i.op.slots).enumerate() {
-            let literal = self.literal(k);
-            let scalar = match o.arg {
-                Arg::Reg(r) => self.f.values[r.val as usize].file == File::S,
-                Arg::Named(cell, n) => n > 0 && !(slot.takes.m0 && cell == M0),
-                _ => literal,
-            };
-            if scalar && slot.role.has(Role::R) && !out.iter().any(|s| s.0 == self.bare(k)) {
-                out.push((self.bare(k), k, literal));
-            }
-        }
-        if self.i.op.reads.iter().any(|r| r.start == VCC) {
-            out.insert(0, ("vcc".into(), usize::MAX, false));
-        }
-        out
-    }
-
-    /// Every field it may be given.
-    fn fields(&self) -> &'static [BitField] {
-        self.i
-            .op
-            .encodings
-            .last()
-            .expect("an op has an encoding")
-            .0
-            .modifiers
+        number && constant(arg, &self.op.slots[k]).0.is_none()
     }
 
     /// Which operand `k` is, to someone who counts them in the call.
     fn place(&self, k: usize) -> String {
-        let writes = self
-            .i
-            .op
-            .slots
-            .iter()
-            .take_while(|s| s.role != Role::R)
-            .count();
-        match (k, writes) {
-            (0, 1) => "the destination".into(),
-            (0, 2..) => "the first destination".into(),
-            (1, 2..) => "the second destination".into(),
-            _ => format!("operand {}", k + 1),
+        let (op, slots) = (self.op.name, self.op.slots);
+        let one = slots.get(1).is_none_or(|s| s.role == Role::R);
+        match k {
+            0 if one && slots[0].role != Role::R => format!("the destination of `{op}`"),
+            _ => format!("operand {} of `{op}`", k + 1),
         }
     }
 
-    /// The file of operand `k`, a register.
-    fn file(&self, k: usize) -> File {
+    /// The file of operand `k`, and its registers, or as many of no value.
+    fn registers(&self, k: usize) -> Option<(File, Reg)> {
         match self.i.args[k].arg {
-            Arg::Reg(r) => self.f.values[r.val as usize].file,
-            _ => File::S,
+            Arg::Reg(r) => Some((self.f.values[r.val as usize].file, r)),
+            Arg::Named(_, n) => Some((File::S, Reg::new(0, 0, n))),
+            _ => None,
         }
+    }
+
+    /// Whether operand `k` is registers of the scalar file.
+    fn scalar(&self, k: usize) -> bool {
+        self.registers(k).is_some_and(|r| r.0 == File::S)
     }
 
     /// Operand `k` without its sign.
     fn bare(&self, k: usize) -> String {
         match &self.i.args[k].arg {
             Arg::Reg(r) => self.f.reg_name(*r),
-            Arg::Named(_, 0) => "off".into(),
-            Arg::Named(cell, n) => {
-                let named = self
-                    .f
-                    .target
-                    .registers
-                    .iter()
-                    .find(|r| (r.1, r.2) == (*cell, *n));
-                named.map_or_else(|| format!("s{cell}"), |r| r.0.to_owned())
-            }
-            Arg::Int(v) => number(*v),
+            Arg::Named(cell, n) => self.f.target.register_name(*cell, *n),
+            // In hex where that is how one would write it.
+            Arg::Int(v) if *v > 9999 => format!("{v:#x}"),
+            Arg::Int(v) => v.to_string(),
             Arg::Float(x) => format!("{x:?}"),
             Arg::Label(name) => name.clone(),
         }
@@ -505,7 +392,10 @@ impl Written<'_> {
     fn what(&self, k: usize) -> String {
         let it = self.text(k);
         match &self.i.args[k].arg {
-            Arg::Reg(r) => format!("`{it}`, {}", files(self.f.values[r.val as usize].file, r.n)),
+            Arg::Reg(r) => {
+                let file = self.f.values[r.val as usize].file;
+                format!("`{it}`, {}", files(file, r.n))
+            }
             Arg::Int(_) | Arg::Float(_) => format!("the constant `{it}`"),
             Arg::Label(_) => format!("`{it}`, which is no register"),
             Arg::Named(..) => format!("`{it}`"),
@@ -515,29 +405,37 @@ impl Written<'_> {
 
 /// What an operand may be.
 fn takes(slot: &Slot) -> String {
-    let (t, n) = (slot.takes, slot.bits.div_ceil(32));
-    let constant = if t.literal {
-        "a constant"
-    } else {
-        "an inline constant"
-    };
+    let n = slot.bits.div_ceil(32);
     let all = [
-        (t.v, files(File::V, n)),
-        (t.s, files(File::S, n)),
-        (t.a, files(File::A, n)),
-        (t.m0 && !t.s, "`O.M0`".into()),
-        (t.inline || t.literal, constant.into()),
-        (t.imm, "a number".into()),
-        (t.label, "a label".into()),
-        (t.off, "`\"off\"`".into()),
-        (t.zero, "0".into()),
+        (Take::V, files(File::V, n)),
+        (Take::S, files(File::S, n)),
+        (Take::A, files(File::A, n)),
+        (Take::M0, "`O.M0`".into()),
+        (Take::Literal, "a constant".into()),
+        (Take::Inline, "an inline constant".into()),
+        (Take::Number, "a number".into()),
+        (Take::Label, "a label".into()),
+        (Take::Off, "`\"off\"`".into()),
+        (Take::Zero, "0".into()),
     ];
-    let mut all: Vec<String> = all.into_iter().filter(|t| t.0).map(|t| t.1).collect();
+    let all = all.into_iter().filter(|t| slot.takes(t.0));
+    let all = all.filter(|t| t.0 != Take::Inline || !slot.takes(Take::Literal));
+    let mut all: Vec<String> = all.map(|t| t.1).collect();
     let last = all.pop().unwrap_or_default();
     if all.is_empty() {
         last
     } else {
         format!("{} or {last}", all.join(", "))
+    }
+}
+
+/// The type of a copy of what goes in `slot`, where the DSL has one.
+fn ty(slot: &Slot) -> Option<&'static str> {
+    match (slot.bits, slot.num) {
+        (32, Num::Float) => Some("f32"),
+        (..=32, _) => Some("u32"),
+        (64, _) => Some("u64"),
+        _ => None,
     }
 }
 
@@ -555,33 +453,20 @@ fn control(&(name, _, least, most): &Control) -> (String, String) {
 const INLINE: &str =
     "the constants with a code of their own are -16 to 64, 0.5, 1.0, 2.0, 4.0, their negatives and 1/(2π)";
 
-fn home(file: File) -> &'static str {
-    match file {
-        File::V => "V",
-        File::S => "S",
-        File::A => "A",
-    }
-}
-
 /// `n` registers of `file`.
 fn files(file: File, n: u32) -> String {
     match (n, file) {
         (1, File::V) => "a VGPR".into(),
-        (1, _) => format!("an {}GPR", home(file)),
-        _ => format!("{n} {}GPRs", home(file)),
+        (1, File::S) => "an SGPR".into(),
+        (1, File::A) => "an AGPR".into(),
+        _ => format!("{n} {}GPRs", file.letter().to_ascii_uppercase()),
     }
 }
 
-fn dwords(n: u32) -> String {
-    format!("{n} dword{}", if n == 1 { "" } else { "s" })
-}
-
-/// An integer, in hex where that is how one would write it.
-fn number(v: i64) -> String {
-    if v > 9999 {
-        format!("{v:#x}")
-    } else {
-        v.to_string()
+fn quoted(names: &[&str]) -> String {
+    match names {
+        [] => "none".into(),
+        _ => format!("`{}`", names.join("`, `")),
     }
 }
 
@@ -592,10 +477,9 @@ pub fn nearest<'a>(name: &str, all: impl Iterator<Item = &'a str>) -> Option<&'a
         for (i, a) in name.bytes().enumerate() {
             let mut diagonal = std::mem::replace(&mut row[0], i + 1);
             for (j, b) in other.bytes().enumerate() {
-                let new = (diagonal + usize::from(a != b))
-                    .min(row[j] + 1)
-                    .min(row[j + 1] + 1);
-                diagonal = std::mem::replace(&mut row[j + 1], new);
+                let same = diagonal + usize::from(a != b);
+                diagonal = row[j + 1];
+                row[j + 1] = same.min(row[j] + 1).min(diagonal + 1);
             }
         }
         row[other.len()]
@@ -606,50 +490,47 @@ pub fn nearest<'a>(name: &str, all: impl Iterator<Item = &'a str>) -> Option<&'a
 
 /// Why the target has no `name` of `n` operands.
 pub fn no_op(t: &Target, name: &str, n: usize, loc: u32) -> Diag {
-    let new = |code, what| Diag::new(Kind::Form, code, loc, what);
     let all: Vec<&Op> = t.named(name).collect();
-    if !all.is_empty() {
-        let mut counts: Vec<String> = all.iter().map(|o| o.slots.len().to_string()).collect();
-        counts.dedup();
-        let what = format!("`{name}` takes {} operands, not {n}", counts.join(" or "));
-        let each = |s: &Slot| match s.role {
+    let mut say = Say::default();
+    if let Some(op) = all.first() {
+        let counts = all.iter().map(|o| o.slots.len().to_string());
+        let counts = counts
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let each = op.slots.iter().map(|s| match s.role {
             Role::R => takes(s),
-            _ => format!("{} it writes", takes(s)),
-        };
-        let shape = |o: &&Op| o.slots.iter().map(each).collect::<Vec<_>>().join("; ");
-        let shapes = all.iter().filter(|o| !o.slots.is_empty());
-        return shapes.fold(new("operand-count", what), |d, o| {
-            d.note(format!("it takes: {}", shape(o)))
+            _ => takes(s) + " it writes",
         });
+        let each = each.collect::<Vec<_>>().join("; ");
+        say.note = format!("it takes {}", if each.is_empty() { "none" } else { &each });
+        let what = format!("`{name}` takes {} operands, not {n}", counts.join(" or "));
+        return say.diag("operand-count", loc, what);
     }
-    let diag = new("unknown-op", format!("{} has no `{name}`", t.name));
     let others = table::TARGETS
         .iter()
         .filter_map(|o| Some((o.name, o.named(name).next()?)));
-    if let Some((other, op)) = others.clone().next() {
-        return match t.ops.iter().find(|o| o.canon == op.canon) {
-            Some(same) => diag.help(format!(
-                "what {other} calls `{name}` is `{}` here",
-                same.name
-            )),
-            None => {
-                let names: Vec<&str> = others.map(|o| o.0).collect();
-                diag.note(format!("it is an instruction of {}", names.join(" and ")))
-            }
-        };
+    let others: Vec<(&str, &Op)> = others.collect();
+    if let Some((other, op)) = others.first() {
+        let have: Vec<&str> = others.iter().map(|o| o.0).collect();
+        match t.ops.iter().find(|o| o.canon == op.canon) {
+            Some(op) => say.help = format!("what {other} calls so is `{}` here", op.name),
+            None => say.note = format!("it is an instruction of {}", have.join(" and ")),
+        }
+    } else {
+        let dotted = name.contains('.');
+        say.meant(
+            name,
+            t.ops.iter().map(|o| if dotted { o.canon } else { o.name }),
+        );
     }
-    let dots = name.contains('.');
-    let names = t.ops.iter().map(|o| if dots { o.canon } else { o.name });
-    match nearest(name, names) {
-        Some(near) => diag.help(format!("there is `{near}`")),
-        None => diag,
-    }
+    say.diag("unknown-op", loc, format!("{} has no `{name}`", t.name))
 }
 
 /// Why a wait has no counter `name`.
-pub fn no_counter(t: &Target, name: &str, loc: u32) -> Diag {
-    let names: Vec<_> = t.groups.iter().map(|g| format!("`{}`", g.0)).collect();
+fn no_counter(t: &Target, name: &str, loc: u32) -> Diag {
+    let names: Vec<_> = t.groups.iter().map(|g| g.0).collect();
     let what = format!("{} has no counter `{name}`", t.name);
-    Diag::new(Kind::Schedule, "unknown-counter", loc, what)
-        .help(format!("it has {}", names.join(", ")))
+    let help = format!("it has {}", quoted(&names));
+    Diag::new(Kind::Schedule, "unknown-counter", loc, what).help(help)
 }

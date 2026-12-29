@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import importlib.util
+import itertools
 import json
 import os
 import sys
@@ -140,6 +141,11 @@ def _compiler() -> None:
             max_grid=d.max_grid,
             build=build,
         )
+        for epoch in art.manifest["lds_epochs"]:
+            stated = {tuple(p[:2]) for p in epoch["pairs"]}
+            pairs = itertools.combinations_with_replacement(epoch["accesses"], 2)
+            apart = [(a, b) for (a, x), (b, y) in pairs if (x or y) and (a, b) not in stated]
+            epoch["pairs"] += [(a, b, "apart") for a, b in apart]
         manifest = old.Manifest(**art.manifest)
         text = f"{art.asm.rstrip()}\n; thin.manifest {json.dumps(art.manifest)}\n"
         objects[text] = art.co

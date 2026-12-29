@@ -185,17 +185,32 @@ pub struct Inst {
     pub waves: Option<u64>,
 }
 
-/// What a wait lands the ops of.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Landing {
-    /// The loads that write it.
-    Reg(Reg),
-    /// Those on an LDS region.
-    Region(usize),
-    /// Those with a tag.
-    Tag(String),
-    /// Those on a counter.
-    Counter(usize),
+/// What a wait lands: every op that any of its lists names.
+#[derive(Clone, Debug, Default, FromPyObject)]
+pub struct Wait {
+    /// The loads that write these.
+    #[pyo3(item(1))]
+    pub regs: Vec<Reg>,
+    /// The ops on these LDS regions.
+    #[pyo3(item(2))]
+    pub regions: Vec<usize>,
+    /// The ops with these tags.
+    #[pyo3(item(3))]
+    pub tags: Vec<String>,
+    /// The ops on these counters, as [`Target::groups`] calls them.
+    #[pyo3(item(4))]
+    pub counters: Vec<String>,
+    /// All but this many of the ops on `counters`.
+    #[pyo3(item(5))]
+    pub left: Option<u32>,
+}
+
+impl Wait {
+    /// Whether it lands the ops on the target's counter `k`.
+    pub fn counts(&self, t: &Target, k: usize) -> bool {
+        let on = |name: &String| t.counters(name).is_some_and(|all| all.contains(&k));
+        self.counters.iter().any(on)
+    }
 }
 
 /// A fact the author states.
@@ -224,9 +239,8 @@ pub enum What {
         /// Whether a loop here may wait for its entry's sake.
         conservative: bool,
     },
-    /// A wait the author asked for: it lands every op that any of these names,
-    /// all but this many of a counter's if a number is given.
-    Wait(Vec<Landing>, Option<u32>),
+    /// A wait the author asked for.
+    Wait(Wait),
     /// The author's claim about registers.
     Claim(Claim, Vec<Reg>),
     /// A comment line.
@@ -510,13 +524,7 @@ impl Func {
                 ..r
             })
         });
-        let special = || match cells.start {
-            VCC => "vcc".into(),
-            EXEC => "exec".into(),
-            SCC => "scc".into(),
-            M0 => "m0".into(),
-            cell => format!("ttmp{}", cell.saturating_sub(108)),
-        };
+        let special = || self.target.register_name(cells.start, cells.len() as u32);
         named.into_iter().next().unwrap_or_else(special)
     }
 
@@ -543,20 +551,28 @@ impl Func {
     }
 }
 
+impl Reg {
+    /// Dwords `lo..lo + n` of `val`.
+    pub fn new(val: u32, lo: u32, n: u32) -> Reg {
+        Reg { val, lo, n }
+    }
+}
+
 impl Item {
-    /// An item with no text.
-    pub fn new(what: What, loc: Loc) -> Item {
+    /// The target's instruction `name`, which a pass inserts for the author's line `loc`.
+    pub fn new(t: &Target, name: &str, args: Vec<Arg>, loc: Loc, comment: &str) -> Item {
+        let op = t.op(name, args.len(), &[]).expect("the target has it");
+        let what = What::Inst(Box::new(Inst::new(op, args, loc, comment)));
+        Item { loc, ..what.into() }
+    }
+}
+
+impl From<What> for Item {
+    fn from(what: What) -> Item {
         Item {
             what,
-            loc,
+            loc: 0,
             text: String::new(),
         }
-    }
-
-    /// An instruction a pass inserts for the author's line `loc`: one the target
-    /// has.
-    pub fn inst(t: &Target, name: &str, args: Vec<Arg>, loc: Loc, comment: &str) -> Item {
-        let op = t.op(name, args.len(), &[]).expect("an op of the target");
-        Item::new(What::Inst(Box::new(Inst::new(op, args, loc, comment))), loc)
     }
 }

@@ -5,13 +5,12 @@ use std::collections::BTreeMap;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyString, PyTuple};
+use pyo3::types::{IntoPyDict, PyBytes, PyDict, PyString, PyTuple};
 
 use crate::diag::{Diag, Kind};
 use crate::facts::facts;
 use crate::ir::{
-    Arg, Cell, Claim, Field, File, Func, Inst, Item, Landing, Launch, Operand, Reg, Value, What,
-    VIRTUAL,
+    Arg, Cell, Claim, Field, File, Func, Inst, Item, Launch, Operand, Value, What, VIRTUAL,
 };
 use crate::table::{self, Target};
 use crate::{compile, verify};
@@ -59,12 +58,8 @@ fn compile_record<'py>(
         false => Err(found),
     };
     let o = done.map_err(refused)?;
-    let facts = PyDict::new(py);
-    for (name, n) in o.facts {
-        facts.set_item(name, n)?;
-    }
+    let facts = o.facts.into_py_dict(py)?;
     facts.set_item("lds_epochs", o.epochs)?;
-    facts.set_item("mix", o.mix)?;
     Ok((o.assembly, PyBytes::new(py, &o.object), facts, o.summary))
 }
 
@@ -120,24 +115,8 @@ fn read_item(f: &Func, t: &Bound<'_, PyTuple>, found: &mut Vec<Diag>) -> PyResul
             (loc, What::Label { name, conservative })
         }
         "wait" => {
-            type Row<'py> = (Any<'py>, Vec<Reg>, Vec<usize>, Vec<String>, Vec<String>);
-            let (row, tail) = (t.get_slice(0, 5).extract::<Row>()?, t.get_slice(5, 8));
-            let (_, regs, regions, tags, names) = row;
-            let (left, loc, comment): (_, _, Option<_>) = tail.extract()?;
-            text = comment.unwrap_or_default();
-            let regs = regs.into_iter().map(Landing::Reg);
-            let regions = regions.into_iter().map(Landing::Region);
-            let mut all: Vec<_> = regs
-                .chain(regions)
-                .chain(tags.into_iter().map(Landing::Tag))
-                .collect();
-            for name in names {
-                match f.target.counters(&name) {
-                    Some(some) => all.extend(some.iter().map(|&c| Landing::Counter(c))),
-                    None => found.push(verify::no_counter(f.target, &name, loc)),
-                }
-            }
-            (loc, What::Wait(all, left))
+            text = t.get_item(7)?.extract::<Option<_>>()?.unwrap_or_default();
+            (t.get_item(6)?.extract()?, What::Wait(t.extract()?))
         }
         "claim" => {
             let (_, kind, regs, lo, hi, loc, why): (Any, String, _, _, _, _, _) = t.extract()?;
@@ -169,10 +148,8 @@ fn inst(f: &Func, t: &Bound<'_, PyTuple>, found: &mut Vec<Diag>) -> PyResult<Opt
         Option<Bound<'py, PyDict>>,
     );
     let (_, name, args, fields, loc, comment, extra): Row = t.extract()?;
-    let args = args
-        .iter()
-        .map(|a| operand(f, a))
-        .collect::<PyResult<Vec<_>>>()?;
+    let args = args.iter().map(|a| operand(f, a));
+    let args = args.collect::<PyResult<Vec<_>>>()?;
     let fields: Vec<_> = fields.unwrap_or_default().into_iter().collect();
     let Some(op) = f.target.op(&name, args.len(), &fields) else {
         found.push(verify::no_op(f.target, &name, args.len(), loc));
@@ -203,11 +180,11 @@ fn operand(f: &Func, v: &Any<'_>) -> PyResult<Operand> {
         Ok(t) if t.len() == 4 => (Arg::Reg(t.extract()?), t.get_item(3)?.extract()?),
         Ok(t) => {
             let (name, mods): (String, u8) = t.extract()?;
-            let named = f
-                .target
-                .register(&name)
-                .map(|(cell, n)| Arg::Named(cell, n));
-            (named.unwrap_or(Arg::Label(name)), mods)
+            let register = f.target.register(&name);
+            (
+                register.map_or(Arg::Label(name), |(cell, n)| Arg::Named(cell, n)),
+                mods,
+            )
         }
         Err(_) => match v.extract() {
             Ok(n) => (Arg::Int(n), 0),

@@ -9,6 +9,7 @@
 use std::ops::Range;
 
 use crate::ir::{Cell, Field};
+use crate::object::{Directive, Meta};
 
 #[path = "../../tables/targets.rs"]
 #[rustfmt::skip]
@@ -176,8 +177,8 @@ pub struct Op {
     pub canon: &'static str,
     /// Its unit.
     pub unit: Unit,
-    /// Its [`Flag`]s, a bit each.
-    pub flags: u64,
+    /// What passes ask of it.
+    pub flags: &'static [Flag],
     /// The counter it counts on, by index in [`Target::counters`].
     pub counter: Option<usize>,
     /// Its explicit operands, destinations first.
@@ -216,8 +217,8 @@ pub struct Slot {
     pub bits: u32,
     /// What its bits depend on.
     pub by: By,
-    /// What it takes.
-    pub takes: Takes,
+    /// What it takes, a [`Take`] a letter.
+    pub takes: &'static str,
     /// How a constant is read there.
     pub num: Num,
 }
@@ -233,35 +234,35 @@ pub enum By {
     Base(usize),
 }
 
-/// What an operand slot takes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Takes {
-    /// `v`: a VGPR.
-    pub v: bool,
-    /// `s`: an SGPR or a named scalar.
-    pub s: bool,
-    /// `a`: an AGPR.
-    pub a: bool,
-    /// `0`: M0; beside SGPRs, it does not count on the constant bus.
-    pub m0: bool,
-    /// `o`: nothing, written `off`.
-    pub off: bool,
-    /// `c`: an inline constant.
-    pub inline: bool,
-    /// `z`: 0, written as `null`, which reads as 0.
-    pub zero: bool,
-    /// `k`: a 32-bit literal.
-    pub literal: bool,
-    /// `n`: negation.
-    pub neg: bool,
-    /// `m`: absolute value (magnitude).
-    pub abs: bool,
-    /// `l`: a label.
-    pub label: bool,
-    /// `i`: an immediate of its own field.
-    pub imm: bool,
-    /// `h`: a hardware register's bits, packed as `hwreg(..)` is.
-    pub hwreg: bool,
+/// What an operand slot may take, by the letter that says so in the table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Take {
+    /// A VGPR.
+    V = b'v' as isize,
+    /// An SGPR or a named scalar.
+    S = b's' as isize,
+    /// An AGPR.
+    A = b'a' as isize,
+    /// M0; beside SGPRs, it does not count on the constant bus.
+    M0 = b'0' as isize,
+    /// Nothing, written `off`.
+    Off = b'o' as isize,
+    /// An inline constant.
+    Inline = b'c' as isize,
+    /// 0, written as `null`, which reads as 0.
+    Zero = b'z' as isize,
+    /// A 32-bit literal.
+    Literal = b'k' as isize,
+    /// Negation.
+    Neg = b'n' as isize,
+    /// Absolute value (magnitude).
+    Abs = b'm' as isize,
+    /// A label.
+    Label = b'l' as isize,
+    /// An immediate of its own field.
+    Number = b'i' as isize,
+    /// An immediate that is a hardware register's bits, packed as `hwreg(..)` is.
+    HwReg = b'h' as isize,
 }
 
 /// How a slot reads a constant.
@@ -288,8 +289,8 @@ pub struct Class {
     pub op: u32,
     /// Whether a literal may follow.
     pub literal: bool,
-    /// The scalars and literals its op may read; none for no limit.
-    pub bus: Option<usize>,
+    /// The scalars and literals its op may read, 0 for no limit.
+    pub bus: usize,
     /// Whether a 16-bit operand reaches only the first half of the VGPRs.
     pub half: bool,
     /// Where each operand goes.
@@ -312,14 +313,21 @@ pub struct BitField {
     pub required: bool,
     /// The number is stored divided by this.
     pub unit: u32,
-    /// The bit that negates the operand.
-    pub neg: Option<u8>,
-    /// The bit that takes its absolute value.
-    pub abs: Option<u8>,
-    /// The bit that says it is an AGPR.
-    pub agpr: Option<u8>,
-    /// The bit that says there is a register.
-    pub given: Option<u8>,
+    /// The operand's [`Mark`]s: each one's bit, if it has one.
+    pub marks: [Option<u8>; 4],
+}
+
+/// What one bit beside an operand's field says.
+#[derive(Clone, Copy, Debug)]
+pub enum Mark {
+    /// It is negated.
+    Neg,
+    /// Its absolute value is taken.
+    Abs,
+    /// It is an AGPR.
+    Agpr,
+    /// There is a register.
+    Given,
 }
 
 /// No bit: what goes here must be 0.
@@ -402,8 +410,6 @@ pub struct Chip {
     pub wave_slots: u32,
     /// VGPRs are allocated in multiples of this.
     pub vgpr_granule: u32,
-    /// VGPRs and AGPRs come from one file.
-    pub unified: bool,
 }
 
 /// How the target's waits for hazards are found.
@@ -415,61 +421,6 @@ pub enum Hazards {
     Cdna3,
     /// CDNA 4: wait states.
     Cdna4,
-}
-
-/// A number the kernel descriptor or the metadata holds.
-#[derive(Clone, Copy, Debug)]
-pub enum Fact {
-    /// This one, in every kernel.
-    Is(u32),
-    /// LDS bytes.
-    Lds,
-    /// The argument block's bytes.
-    Kernarg,
-    /// Argument dwords loaded into SGPRs.
-    Preload,
-    /// The SGPRs filled at entry.
-    UserSgprs,
-    /// Whether it reads the workgroup id's y.
-    IdY,
-    /// Lanes a workgroup.
-    Wgsize,
-    /// Vector registers, AGPRs included.
-    Vectors,
-    /// AGPRs.
-    Agprs,
-    /// Where the AGPRs start among the vector registers.
-    AgprsFrom,
-    /// SGPRs, and this many more for VCC and its like.
-    Sgprs(u32),
-    /// The code's lines, up to 255.
-    CodeLines,
-}
-
-/// A value of the kernel descriptor.
-#[derive(Clone, Copy, Debug)]
-pub struct Directive {
-    /// Its name after `.amdhsa_`; empty for one the assembler works out.
-    pub name: &'static str,
-    /// The value.
-    pub value: Fact,
-    /// Its first bit and its width, 0 for a value the descriptor lacks.
-    pub at: (u32, u32),
-    /// Above 1, it is stored as blocks of this many, less one.
-    pub block: u32,
-}
-
-/// A value of the metadata.
-#[derive(Clone, Copy, Debug)]
-pub enum Datum {
-    /// A number.
-    Fact(Fact),
-    /// A flag.
-    Bool(bool),
-    /// A text; `{}` stands for the kernel's symbol.
-    Text(&'static str),
-    /// A version.
-    Pair(u32, u32),
 }
 
 /// How a target's code objects are.
@@ -484,7 +435,7 @@ pub struct Object {
     /// The kernel descriptor's values.
     pub descriptor: &'static [Directive],
     /// The kernel's metadata, by key.
-    pub metadata: &'static [(&'static str, Datum)],
+    pub metadata: &'static [(&'static str, Meta<'static>)],
 }
 
 /// A target.
@@ -553,23 +504,27 @@ impl Target {
     /// The op `name` with `arity` operands. Where the fields tell two apart (an atomic that gives
     /// the old value back), the one they fit.
     pub fn op(&self, name: &str, arity: usize, fields: &[(String, Field)]) -> Option<&'static Op> {
-        // How many of the fields it must have are given; none if one is not.
-        let fits = |o: &&Op| {
-            let given = |f: &BitField| {
-                let holds = |(n, v): &(String, Field)| n == f.name && f.code(v).is_some();
-                fields.iter().any(holds)
-            };
-            let all = o.encodings.last()?.0.modifiers.iter();
-            let must = all.filter(|f| f.required);
-            must.map(|f| given(f).then_some(1)).sum::<Option<u32>>()
+        let given = |f: &BitField| {
+            let holds = |(n, v): &(String, Field)| n == f.name && f.code(v).is_some();
+            fields.iter().any(holds)
         };
-        let ops = self.named(name).filter(|o| o.slots.len() == arity);
-        ops.max_by_key(fits)
+        self.named(name)
+            .filter(|o| o.slots.len() == arity)
+            .max_by_key(|o| {
+                let must = o.modifiers().iter().filter(|f| f.required);
+                must.clone().all(given).then(|| must.count())
+            })
     }
 
     /// The counters a wait calls `name`, by index.
     pub fn counters(&self, name: &str) -> Option<&'static [usize]> {
         Some(self.groups.iter().find(|g| g.0 == name)?.1)
+    }
+
+    /// What the assembler calls the named register of these cells.
+    pub fn register_name(&self, cell: Cell, n: u32) -> String {
+        let named = self.registers.iter().rfind(|r| (r.1, r.2) == (cell, n));
+        named.map_or_else(|| format!("s{cell}"), |r| r.0.to_owned())
     }
 
     /// The named register `name`.
@@ -580,9 +535,14 @@ impl Target {
 }
 
 impl Op {
+    /// The fields it may be given: those of its longest encoding, which has the most.
+    pub fn modifiers(&self) -> &'static [BitField] {
+        self.encodings[self.encodings.len() - 1].0.modifiers
+    }
+
     /// Whether it has `flag`.
     pub fn is(&self, flag: Flag) -> bool {
-        self.flags >> flag as u32 & 1 == 1
+        self.flags.contains(&flag)
     }
 }
 
@@ -594,6 +554,11 @@ impl Role {
 }
 
 impl Slot {
+    /// Whether it takes `what`.
+    pub fn takes(&self, what: Take) -> bool {
+        self.takes.contains(what as u8 as char)
+    }
+
     /// The least and greatest integer a literal can give it.
     pub fn literals(&self) -> (i64, i64) {
         match (self.bits, self.num) {
@@ -638,43 +603,31 @@ impl BitField {
     pub fn code(&self, value: &Field) -> Option<u64> {
         match (self.holds, value) {
             (Holds::List, Field::Bits(list)) => {
-                let takes = |k: usize| self.bits.get(k).is_some_and(|b| b.1 == 1 && b.0 != ZERO);
-                let ok = list
-                    .iter()
-                    .enumerate()
-                    .all(|(k, b)| *b == 0 || *b == 1 && takes(k));
+                let bits = list.iter().zip(&self.bits);
+                let mut fits = bits.map(|(b, at)| *b == 0 || *b == 1 && at.1 == 1 && at.0 != ZERO);
+                let ok = list.len() <= self.bits.len() && fits.all(|fits| fits);
                 ok.then(|| list.iter().rev().fold(0, |v, b| v << 1 | u64::from(*b)))
             }
             (Holds::Name(names), Field::Name(name)) => Some(names.iter().find(|n| n.0 == name)?.1),
+            (Holds::Control(all), Field::Int(v)) => {
+                Some(all.iter().find(|c| c.3 == 0 && c.1 as i64 == *v)?.1)
+            }
             (Holds::Control(all), Field::Name(text)) => {
-                if let Some(c) = all.iter().find(|c| c.0 == text) {
-                    return (c.3 == 0).then_some(c.1);
+                if let Some(c) = all.iter().find(|c| c.0 == text && c.3 == 0) {
+                    return Some(c.1);
                 }
                 let (name, n) = text.split_once(':')?;
-                let (_, code, least, most) = all.iter().find(|c| c.0 == name)?;
-                if let Some(lanes) = n.strip_prefix('[') {
-                    // quad_perm:[a,b,c,d], a lane of four each.
-                    let lanes = lanes
-                        .strip_suffix(']')?
-                        .split(',')
-                        .map(|l| l.trim().parse().ok());
-                    let lanes = lanes.collect::<Option<Vec<u64>>>()?;
-                    let ok = lanes.len() == 4 && *most == 4 && lanes.iter().all(|l| l < most);
-                    return ok.then(|| lanes.iter().rev().fold(0, |v, l| v << 2 | l));
-                }
-                let n = n.parse().ok()?;
-                (*least..=*most).contains(&n).then_some(code + n)
-            }
-            (Holds::Control(all), Field::Int(v)) => {
-                let named = all.iter().find(|c| c.3 == 0 && c.1 as i64 == *v)?;
-                Some(named.1)
+                let &(_, code, least, most) = all.iter().find(|c| c.0 == name)?;
+                // A number, or a lane of four each, as `quad_perm:[0,1,2,3]`.
+                let lanes = n.trim_matches(['[', ']']).split(',').rev();
+                let n = lanes.map(|l| l.trim().parse().ok());
+                let n = n.reduce(|v, l| Some(v? << 2 | l.filter(|l| *l < 4)?))??;
+                (least..=most).contains(&n).then_some(code + n)
             }
             (Holds::List | Holds::Name(_) | Holds::Control(_), _) => None,
             (_, Field::Int(v)) => {
                 let (lo, hi) = self.range();
-                (lo..=hi)
-                    .contains(v)
-                    .then_some(*v as u64 & ((1 << self.width()) - 1))
+                (lo..=hi).contains(v).then_some(*v as u64)
             }
             _ => None,
         }
@@ -687,20 +640,15 @@ const fn op(
     name: &'static str,
     canon: &'static str,
     unit: Unit,
-    flags: &[Flag],
+    flags: &'static [Flag],
     slots: &'static [Slot],
     encodings: &'static [(&'static Class, u32)],
 ) -> Op {
-    let (mut all, mut i) = (0, 0);
-    while i < flags.len() {
-        all |= 1 << flags[i] as u32;
-        i += 1;
-    }
     Op {
         name,
         canon,
         unit,
-        flags: all,
+        flags,
         counter: None,
         slots,
         reads: &[],
@@ -713,23 +661,18 @@ const fn op(
 }
 
 impl Op {
-    const fn moves(self, bytes: u32, counter: usize) -> Op {
-        Op {
-            bytes,
-            counter: Some(counter),
-            ..self
-        }
+    const fn moves(mut self, bytes: u32, counter: usize) -> Op {
+        (self.bytes, self.counter) = (bytes, Some(counter));
+        self
     }
 
     const fn passes(self, passes: u32) -> Op {
         Op { passes, ..self }
     }
 
-    const fn calc(self, calc: Calc, from: [Source; 3]) -> Op {
-        Op {
-            calc: Some((calc, from)),
-            ..self
-        }
+    const fn calc(mut self, calc: Calc, from: [Source; 3]) -> Op {
+        self.calc = Some((calc, from));
+        self
     }
 
     const fn reads(self, reads: &'static [Range<Cell>]) -> Op {
@@ -741,24 +684,24 @@ impl Op {
     }
 }
 
-const fn r(num: Num, bits: u32, takes: &str) -> Slot {
+const fn r(num: Num, bits: u32, takes: &'static str) -> Slot {
     slot(Role::R, num, bits, takes)
 }
 
-const fn w(num: Num, bits: u32, takes: &str) -> Slot {
+const fn w(num: Num, bits: u32, takes: &'static str) -> Slot {
     slot(Role::W, num, bits, takes)
 }
 
-const fn rw(num: Num, bits: u32, takes: &str) -> Slot {
+const fn rw(num: Num, bits: u32, takes: &'static str) -> Slot {
     slot(Role::RW, num, bits, takes)
 }
 
-const fn slot(role: Role, num: Num, bits: u32, takes: &str) -> Slot {
+const fn slot(role: Role, num: Num, bits: u32, takes: &'static str) -> Slot {
     Slot {
         role,
         bits,
         by: By::Nothing,
-        takes: Takes::of(takes.as_bytes()),
+        takes,
         num,
     }
 }
@@ -769,38 +712,6 @@ impl Slot {
     }
 }
 
-impl Takes {
-    /// By their letters.
-    const fn of(letters: &[u8]) -> Takes {
-        const fn has(letters: &[u8], c: u8) -> bool {
-            let mut i = 0;
-            while i < letters.len() {
-                if letters[i] == c {
-                    return true;
-                }
-                i += 1;
-            }
-            false
-        }
-        Takes {
-            v: has(letters, b'v'),
-            s: has(letters, b's'),
-            a: has(letters, b'a'),
-            m0: has(letters, b'0'),
-            off: has(letters, b'o'),
-            inline: has(letters, b'c'),
-            zero: has(letters, b'z'),
-            literal: has(letters, b'k'),
-            neg: has(letters, b'n'),
-            abs: has(letters, b'm'),
-            label: has(letters, b'l'),
-            imm: has(letters, b'i') || has(letters, b'h'),
-            hwreg: has(letters, b'h'),
-        }
-    }
-}
-
-/// `bus` and `op` as in [`Class`], 0 for no limit.
 const fn class(
     bytes: usize,
     base: u128,
@@ -809,7 +720,6 @@ const fn class(
     operands: &'static [BitField],
     modifiers: &'static [BitField],
 ) -> Class {
-    let bus = if bus == 0 { None } else { Some(bus) };
     Class {
         bytes,
         base,
@@ -823,11 +733,9 @@ const fn class(
 }
 
 impl Class {
-    const fn literal(self) -> Class {
-        Class {
-            literal: true,
-            ..self
-        }
+    const fn literal(mut self) -> Class {
+        self.literal = true;
+        self
     }
 
     const fn half(self) -> Class {
@@ -852,10 +760,7 @@ const fn pieces(name: &'static str, holds: Holds, at: &[(u8, u8)]) -> BitField {
         bits,
         required: false,
         unit: 1,
-        neg: None,
-        abs: None,
-        agpr: None,
-        given: None,
+        marks: [None; 4],
     }
 }
 
@@ -868,42 +773,17 @@ const fn at(holds: Holds, lo: u8, width: u8) -> BitField {
 const VCC: BitField = pieces("", Holds::Vcc, &[]);
 
 impl BitField {
-    const fn must(self) -> BitField {
-        BitField {
-            required: true,
-            ..self
-        }
+    const fn must(mut self) -> BitField {
+        self.required = true;
+        self
     }
 
     const fn unit(self, unit: u32) -> BitField {
         BitField { unit, ..self }
     }
 
-    const fn neg(self, bit: u8) -> BitField {
-        BitField {
-            neg: Some(bit),
-            ..self
-        }
-    }
-
-    const fn abs(self, bit: u8) -> BitField {
-        BitField {
-            abs: Some(bit),
-            ..self
-        }
-    }
-
-    const fn agpr(self, bit: u8) -> BitField {
-        BitField {
-            agpr: Some(bit),
-            ..self
-        }
-    }
-
-    const fn given(self, bit: u8) -> BitField {
-        BitField {
-            given: Some(bit),
-            ..self
-        }
+    const fn mark(mut self, mark: Mark, bit: u8) -> BitField {
+        self.marks[mark as usize] = Some(bit);
+        self
     }
 }

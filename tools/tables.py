@@ -210,7 +210,7 @@ TAKES = {
     "vsc", "SRC_VGPR_OR_INLINE": "vc", "SSRC": "sck", "SSRC_NOLIT": "sc", "SSRC_LANESEL": "sc0",
     "SSRC_BARRIER_ID": "c0", "SMEM_OFFSET": "si", "SMEM_OFFSET_NOK": "sz", "SREG": "s",
     "SREG_NOVCC": "s", "SREG_M0": "sz", "SREG_LITERAL": "sk", "SDST": "s", "VCC": "s", "LABEL":
-    "l", "SIMM32": "k", "HWREG": "h",
+    "l", "SIMM32": "k", "HWREG": "ih",
 }  # fmt: skip
 NUMS = [("B?FP?8|BF16|PK.*", "Packed"), ("F..", "Float"), ("I64", "SignExtended"), ("", "Int")]
 NO_SIGNS = {  # float sources that take none all the same
@@ -289,7 +289,7 @@ def passes(name: str) -> int:
 
 HEAD = """//! Written by tools/tables.py.
 
-use super::super::{{Calc::*, Flag::*, Holds::*, Num::*, Source::*, Unit::*, TOP}};
+use super::super::{{Calc::*, Flag::*, Holds::*, Mark::*, Num::*, Source::*, Unit::*, TOP}};
 use super::*;
 
 const EXEC: Range<Cell> = 126..{exec};
@@ -357,15 +357,15 @@ class Table:
         out += {"sbase": ".unit(2)", "srsrc": ".unit(4)"}.get(f["kind"], "")
         n = re.fullmatch(r"v?src([012])", field)
         if n and "acc_cd" not in w:
-            for part, names in ("neg", ["neg"]), ("abs", ["abs", "neg_hi"]):
+            for part, names in ("Neg", ["neg"]), ("Abs", ["abs", "neg_hi"]):
                 lo = [w[b]["lo"] + int(n[1]) for b in names if b in w]
-                lo += [w[b]["lo"] for b in [f"src{n[1]}_{part}"] if b in w]
-                out += f".{part}({lo[0]})" if lo else ""
+                lo += [w[b]["lo"] for b in [f"src{n[1]}_{part.lower()}"] if b in w]
+                out += f".mark({part}, {lo[0]})" if lo else ""
         bank = "acc_cd" if field in ("vdst", "src2") and "acc_cd" in w else "acc"
         if bank in w and re.fullmatch(r"vdst|v?data[01]?|src[012]", field):
-            out += f".agpr({w[bank]['lo'] + (field == 'src1')})"
+            out += f".mark(Agpr, {w[bank]['lo'] + (field == 'src1')})"
         if "SCRATCH" in cls and field in ("addr", "vaddr"):
-            out += f".given({w['sve']['lo']})"
+            out += f".mark(Given, {w['sve']['lo']})"
         return out
 
     def immediate(self, cls: str, field: str, kind: str) -> str:
@@ -461,7 +461,7 @@ class Table:
         for kind, f in zip(kinds, places, strict=True):
             if f == "VCC":
                 operands.append("VCC")
-            elif TAKES.get(kind, "i") in "ilkh":
+            elif set(TAKES.get(kind, "i")) <= set("ilkh"):
                 operands.append(self.immediate(cls, f, kind))
             else:
                 operands.append(self.register(cls, "vsrc0" if name != base and f == "src0" else f))

@@ -15,8 +15,8 @@
 
 use _core::diag::Diag;
 use _core::ir::{
-    Access, Arg, Claim, Field, File, Func, Inst, Item, Landing, Launch, Operand, Reg, Region,
-    Value, What, VIRTUAL,
+    Access, Arg, Claim, Field, File, Func, Inst, Item, Launch, Operand, Reg, Region, Value, Wait,
+    What, VIRTUAL,
 };
 use _core::table::Target;
 
@@ -176,20 +176,19 @@ fn item(f: &mut Func, line: &str, loc: u32) -> (What, String) {
         "enter" => What::Enter,
         "leave" => What::Leave,
         "wait" => {
-            let mut all = Vec::new();
+            let mut wait = Wait::default();
             for word in rest.split_whitespace() {
                 let region = f.launch.regions.iter().position(|r| r.name == word);
-                let counter = f.target.counters.iter().position(|c| c.name == word);
-                all.push(match (region, counter) {
-                    (Some(region), _) => Landing::Region(region),
-                    (_, Some(counter)) => Landing::Counter(counter),
-                    _ => match operand(f, word).arg {
-                        Arg::Reg(r) => Landing::Reg(r),
+                match (region, f.target.counters(word)) {
+                    (Some(region), _) => wait.regions.push(region),
+                    (_, Some(_)) => wait.counters.push(word.into()),
+                    _ => wait.regs.extend(match operand(f, word).arg {
+                        Arg::Reg(r) => Some(r),
                         _ => panic!("{word}: no register"),
-                    },
-                });
+                    }),
+                }
             }
-            What::Wait(all, None)
+            What::Wait(wait)
         }
         "undefined" => What::Claim(Claim::Undefined, regs(f)),
         "uniform" => What::Claim(Claim::Uniform, regs(f)),

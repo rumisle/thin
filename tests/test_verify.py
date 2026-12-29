@@ -41,9 +41,10 @@ def emit(op: str) -> str:
 CASES = {
     "gfx1201": [
         ("v_add3_u32 v, s, t, r",
-         "constant-bus: `v_add3_u32` reads 3 scalars, `s`, `t`, `r`, and gfx1201 lets it read 2"),
+         "constant-bus: `v_add3_u32` reads the scalars `s`, `t`, `r`, and gfx1201 lets it read 2"),
         ("v_add3_u32 v, s, 1000, r",
-         "constant-bus: `v_add3_u32` reads 3 scalars, `s`, `1000`, `r`, and gfx1201 lets it read 2"),
+         "constant-bus: `v_add3_u32` reads the scalars `s`, `1000`, `r`, "
+         "and gfx1201 lets it read 2"),
         ("v_add_f32 f, 0.1, 0.2",
          "two-literals: `0.2` is a second literal beside `0.1`, and `v_add_f32` holds one"),
         ("s_add_co_u32 s, 1000, 2000",
@@ -74,7 +75,8 @@ CASES = {
          emit("v_add_nc_u32 v, V.i32(0 - i32(w)), 3")),
         ("v_cndmask_b32_dpp v, v, w, m, dpp='row_shl:1'",
          "vcc-only: operand 4 of `v_cndmask_b32_dpp` is `O.VCC` only, not `m`, an SGPR",
-         emit("s.mov.mask O.VCC, m") + "; " + emit("v_cndmask_b32_dpp v, v, w, O.VCC, dpp='row_shl:1'")),
+         emit("s.mov.mask O.VCC, m") + "; "
+         + emit("v_cndmask_b32_dpp v, v, w, O.VCC, dpp='row_shl:1'")),
         ("v_fma_f64 q[0:2], 0.1, q[0:2], q[2:4]",
          "bad-constant: a literal gives an f64 its high dword, and `0.1` needs both"),
         ("v_fma_f64 q[0:2], q[0:2], q[0:2], 100",
@@ -103,13 +105,13 @@ CASES = {
         ("ds_store_b32 v, w, offset=70000",
          "field-value: `offset` of `ds_store_b32` is 0 to 65535, not `70000`"),
         ("global_load_b32 v, w, p, th='TH_LOAD_NV'",
-         "field-value: `th` of `global_load_b32` is one of `\"TH_LOAD_RT\"`, `\"TH_LOAD_NT\"`, "
-         "`\"TH_LOAD_HT\"`, `\"TH_LOAD_NT_RT\"`, `\"TH_LOAD_RT_NT\"`, `\"TH_LOAD_NT_HT\"`, "
-         "not `\"TH_LOAD_NV\"`",
+         "field-value: `th` of `global_load_b32` is one of `TH_LOAD_RT`, `TH_LOAD_NT`, "
+         "`TH_LOAD_HT`, `TH_LOAD_NT_RT`, `TH_LOAD_RT_NT`, `TH_LOAD_NT_HT`, "
+         "not `TH_LOAD_NV`",
          emit("global_load_b32 v, w, p, th='TH_LOAD_NT'")),
         ("v_mov_b32_dpp v, w, dpp='row_shl:16'",
-         "field-value: `dpp` of `v_mov_b32_dpp` is `\"row_shl:1\"` to `\"row_shl:15\"`, "
-         "not `\"row_shl:16\"`"),
+         "field-value: `dpp` of `v_mov_b32_dpp` is `row_shl:1` to `row_shl:15`, "
+         "not `row_shl:16`"),
         ("v_mov_b32_dpp v, w",
          "missing-field: `v_mov_b32_dpp` needs the field `dpp`",
          emit("v_mov_b32_dpp v, w, dpp='row_shl:1'")),
@@ -130,9 +132,9 @@ CASES = {
         ("v_mul_f32 f, 0.1, s",
          "no-literal: operand 2 of `v_mul_f32` takes no literal, and `0.1` needs one"),
         ("v_add_u32 v, s, t",
-         "constant-bus: `v_add_u32` reads 2 scalars, `s`, `t`, and gfx942 lets it read 1"),
+         "constant-bus: `v_add_u32` reads the scalars `s`, `t`, and gfx942 lets it read 1"),
         ("v_addc_co_u32 v, O.VCC, s, v, O.VCC",
-         "constant-bus: `v_addc_co_u32` reads 2 scalars, `s`, `vcc`, and gfx942 lets it read 1"),
+         "constant-bus: `v_addc_co_u32` reads the scalars `s`, `vcc`, and gfx942 lets it read 1"),
         ("v_lshlrev_b64 q[1:3], 3, q[2:4]",
          "misaligned: `q[1:3]` starts at dword 1, and 2 VGPRs at a multiple of 2",
          emit("v_lshlrev_b64 q[0:2], 3, q[2:4]")),
@@ -167,6 +169,5 @@ def test_all_of_it(tmp_path):
         6 | b.emit(O.op('v_mul_f32', f, g, 0.1))
           | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
           |
-          = note: the constants with a code of their own are -16 to 64, 0.5, 1.0, 2.0, 4.0, their negatives and 1/(2π)
-          = note: operand 2 takes one
+          = note: the constants with a code of their own are -16 to 64, 0.5, 1.0, 2.0, 4.0, their negatives and 1/(2π); operand 2 of `v_mul_f32` takes one
           = help: write `S.f32(0.1)` in place of `0.1`: a copy in an SGPR""")  # noqa: E501
