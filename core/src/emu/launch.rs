@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use super::entry::{Addresses, Given, Launch};
 use super::memory::{Array, Memory};
-use super::program::Program;
+use super::program::{Do, Program};
 use super::report::{Found, Seen, Shown};
 use super::run::{self, Nth, Outcome};
 use super::semantics::{known, Known};
@@ -129,7 +129,12 @@ where
         memory.write(launch.at.packet, &launch.packet());
         let rows = [launch.split(), launch.vectors() - launch.split()].map(|n| n as usize);
         let first = program.steps.len();
-        program.add(&call.image.program(call.kernel), launch.at.image, rows);
+        program.add(
+            &call.image.program(call.kernel),
+            launch.at.image,
+            rows,
+            Some(call.listing),
+        );
         launches.push((launch, block, rows, first));
     }
     let entries: Vec<_> = launches
@@ -177,7 +182,13 @@ where
         let steps = program.at[*first..end]
             .iter()
             .zip(&outcome.counts[*first..end]);
-        for (at, n) in steps.filter(|c| *c.1 > 0) {
+        for ((at, n), step) in steps
+            .zip(&program.steps[*first..end])
+            .filter(|c| *c.0 .1 > 0)
+        {
+            if matches!(step, Do::Claim(_)) {
+                continue;
+            }
             let at = (at - launch.at.image) as u32;
             // (An instruction may take several steps.)
             if counts.last().is_none_or(|last| last.0 != at) {

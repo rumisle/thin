@@ -4,12 +4,14 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use super::access::{Access, Address, Descriptor, Does, Scalar, Space};
+use super::claims::Claimed;
 use super::forms::{self, Form, Lanes, Part, Put};
 use super::order::{self, Kind, Registers};
 use super::semantics::{find, Cache, Sem};
 use super::wave::{self, Compute, Exec, Place, Run, Size, Step, Wave};
 use crate::decode::Decoded;
 use crate::ir::{Arg, Cell, File, Inst, EXEC, M0, NULL, VCC, VIRTUAL};
+use crate::listing::Listing;
 use crate::table::{
     lds_load_apart, By, Flag, Op, Reach, Role, Target, Unit, APERTURES, COUNTERS, LDS_LOAD_FROM,
 };
@@ -53,6 +55,8 @@ pub enum Do<const W: usize> {
     Signal,
     /// Waits for it.
     Pass,
+    /// Checks a claim.
+    Claim(Claimed),
     /// Takes time.
     Nothing,
     /// Ends the wave.
@@ -105,8 +109,15 @@ where
     }
 
     /// Adds a kernel's code, which is at `base` in memory, after all there is. `rows` are its VGPRs
-    /// and AGPRs.
-    pub fn add(&mut self, code: &BTreeMap<usize, Decoded>, base: u64, rows: [usize; 2]) {
+    /// and AGPRs, and `listing` what its author claims.
+    pub fn add(
+        &mut self,
+        code: &BTreeMap<usize, Decoded>,
+        base: u64,
+        rows: [usize; 2],
+        listing: Option<&Listing>,
+    ) {
+        let claims = listing.map(Listing::claims).unwrap_or_default();
         let mut bind = Bind {
             to: self,
             base,
@@ -117,8 +128,19 @@ where
         let (mut first, mut end) = (BTreeMap::new(), base);
         let from = bind.to.steps.len();
         for (&at, d) in code {
+            for (n, claims) in claims.get(&(at as u32)).into_iter().flatten().enumerate() {
+                for (item, claim, cells) in claims {
+                    let claim = Claimed::new(*item as u32, claim, cells, rows[0]);
+                    bind.to.steps.push(Do::Claim(claim));
+                    bind.to.kinds.push(Kind::default());
+                    bind.to.uses.push(Default::default());
+                }
+                if n == 0 {
+                    first.insert(at, bind.to.steps.len());
+                }
+            }
             let k = bind.to.steps.len();
-            first.insert(at, k);
+            first.entry(at).or_insert(k);
             if let Err(why) = bind.bind(d, at) {
                 bind.to.steps.push(Do::Unknown(why));
             }

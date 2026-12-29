@@ -3,6 +3,7 @@
 //! `docs/emu.md` is its design.
 
 pub mod access;
+pub mod claims;
 pub mod crowd;
 pub mod entry;
 pub mod forms;
@@ -65,6 +66,8 @@ pub enum Fault {
     Unsignalled,
     /// No wave gets any further: what they wait for, each kind once.
     Stuck(Vec<Waiting>),
+    /// The author's claim is false.
+    False(claims::False),
     /// The instruction, or something in it, is not modelled.
     Unknown(String),
 }
@@ -75,6 +78,7 @@ impl Fault {
         match self {
             Fault::Unmapped { lane, .. } | Fault::Fixed { lane, .. } => *lane,
             Fault::Race(race) => race.lane,
+            Fault::False(claim) => claim.lane,
             _ => 0,
         }
     }

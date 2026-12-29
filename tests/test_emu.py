@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from thin import codegen, emu
-from thin.dsl import Args, O, f32, ptr, u32
+from thin.dsl import Args, O, f32, first_lane, ptr, u32
 from thin.errors import LaunchError, RunError
 from thin.target import target_names, targeting
 
@@ -148,3 +148,37 @@ def test_arrays_that_share_part_of_their_memory():
 def test_a_grid_is_whole_workgroups():
     with pytest.raises(LaunchError, match="no whole number of workgroups"):
         emu.CodeObject(build()).kernel().launch(0, 0, 1, 1.0, grid=100)
+
+
+
+def claims(what, target="gfx1201"):
+    """Two waves, with a claim about each wave's first lane and what an argument makes."""
+
+    def body(b, k):
+        x, most = k.load("x", "most")
+        lane = b.v.u32(k.tid, name="lane")
+        b.assume(lane, hi=127, why="a workgroup has no more")
+        first = b.s.u32(first_lane(lane), name="first")
+        alike = b.s.u32(most * 2, name="alike")
+        for _ in b.loop(3):
+            b.uniform({"alike": alike, "first": first}[what], why="it is an argument's")
+            alike += 1
+        b.assume(alike, lo=3, hi=12, why="the argument is small")
+        b.emit(O.global_store(lane * 4, b.v.u32(lane + alike), x))
+
+    with targeting(target):
+        art = codegen.build("claims", Args(x=ptr, most=u32), body, 128)
+    return emu.CodeObject(art).kernel()
+
+
+@pytest.mark.parametrize("target", target_names())
+def test_a_claim_is_checked_where_it_stands(target):
+    x = np.zeros(128, np.uint32)
+    claims("alike", target).launch(x, 4, grid=128)
+    assert (x == np.arange(128) + 11).all()
+    got = error(claims("alike", target), x, 5, grid=128)
+    assert got.startswith("error[false-claim]: `alike` is 13, and is claimed to be in 3 .. 12\n")
+    assert "^ the argument is small\n" in got
+    got = error(claims("first", target), x, 4, grid=128)
+    wave = 32 if target == "gfx1201" else 64
+    assert f"`first` is {wave} here and 0 in wave 0, and is claimed to be the same" in got

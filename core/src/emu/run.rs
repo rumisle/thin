@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
 use super::access::{Does, Reached};
+use super::claims::Said;
 use super::crowd::{self, Clash, Crowd};
 use super::entry::{Entry, Place};
 use super::memory::Memory;
@@ -86,6 +87,8 @@ struct Runner<const W: usize> {
     exec: u64,
     state: State,
     barrier: Barrier,
+    /// How many barriers it passed.
+    passed: u32,
     /// How often it jumped back, and how it was the last time that was looked at.
     laps: u32,
     was: Was,
@@ -165,6 +168,7 @@ struct Group<const W: usize> {
     first: u32,
     waves: Vec<Runner<W>>,
     lds: Vec<AtomicU32>,
+    said: Said<W>,
 }
 
 /// The launches of a rank that a thread has yet to run.
@@ -401,6 +405,7 @@ where
                 exec: 0,
                 state: State::Ready,
                 barrier: Barrier::None,
+                passed: 0,
                 laps: 0,
                 was: Was::default(),
             };
@@ -414,9 +419,11 @@ where
                 lds: (0..launch.lds.div_ceil(4))
                     .map(|_| AtomicU32::new(0))
                     .collect(),
+                said: Said::default(),
             }
         });
         group.number = number;
+        group.said.clear();
         let waves = group.waves.len();
         group.first = self.order.enter(launch.rank, number, waves, group.place);
         group.lds.iter_mut().for_each(|x| *x.get_mut() = POISON);
@@ -431,6 +438,7 @@ where
             };
             launch.entry.enter(&mut w.wave, at);
             (w.at, w.state, w.barrier) = (launch.start, State::Ready, Barrier::None);
+            w.passed = 0;
         }
         group
     }
@@ -604,9 +612,15 @@ where
                     }
                     Barrier::Open => {
                         order.pass(me);
+                        w.passed += 1;
                         w.barrier = Barrier::None;
                     }
                 },
+                Do::Claim(claim) => {
+                    let who = [n as u32, w.passed];
+                    let true_ = claim.check(&w.wave, who, &mut group.said);
+                    true_.map_err(Fault::False)?;
+                }
                 Do::Nothing => {}
                 Do::End => {
                     order.land(me, &[0; COUNTERS]);
