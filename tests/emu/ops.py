@@ -15,6 +15,7 @@ import collections
 import concurrent.futures
 import dataclasses
 import functools
+import hashlib
 import json
 import re
 import subprocess
@@ -174,6 +175,8 @@ def run(emulator: Emulator, forms: Forms, file: File, given: np.ndarray) -> Answ
 # Telling what came of it.
 
 DEFAULT = 0xF0
+# What the old one made of each file, by what is in it.
+KEPT = Path.home() / ".cache/thin-next/ops"
 HOW = "agrees", "differs", "old only", "new only", "neither"
 
 
@@ -189,32 +192,61 @@ class Verdict:
     """What differs, or why one does not run it."""
 
 
-def judge(forms: Forms, file: File, given: np.ndarray, old: Answer, new: Answer) -> list[Verdict]:
-    """Compares two answers, case by case."""
-    out = []
-    for k, c in enumerate(file.cases):
-        no = [a.refused.get(k) for a in (old, new)]
+def case_results(results: np.ndarray, c: Case) -> np.ndarray:
+    """What an emulator made of a case, without the lanes that are not written."""
+    out = results[:, c.row : c.row + 1 + c.rows].copy()
+    out[:, 0, c.scalars :] = 0
+    return out
+
+
+def before(emulator: Emulator, forms: Forms, file: File, given: np.ndarray) -> list[str]:
+    """What the old emulator made of a file, case by case: the digest of its results, or why it
+    has none, after a space. It never changes, so it is run once."""
+    kept = KEPT / hashlib.sha256(file.image).hexdigest()
+    if kept.exists():
+        return json.loads(kept.read_text())
+    answer = run(emulator, forms, file, given)
+    digests = [
+        f" {answer.refused[k]}" if k in answer.refused else digest(answer.results, c)
+        for k, c in enumerate(file.cases)
+    ]
+    KEPT.mkdir(parents=True, exist_ok=True)
+    kept.write_text(json.dumps(digests))
+    return digests
+
+
+def digest(results: np.ndarray, c: Case) -> str:
+    return hashlib.blake2b(case_results(results, c), digest_size=8).hexdigest()
+
+
+def judge(forms: Forms, file: File, given: np.ndarray, emulator) -> list[Verdict]:
+    """Compares the two, case by case."""
+    kept, out = before(emulator("old"), forms, file, given), []
+    if not HAS_NEW:
+        hows = [("new only", x[1:]) if x[0] == " " else ("agrees", "") for x in kept]
+        return [Verdict(forms.target, c, *how) for c, how in zip(file.cases, hows, strict=True)]
+    new, old = run(emulator("new"), forms, file, given), None
+    for k, (c, was) in enumerate(zip(file.cases, kept, strict=True)):
+        no = [was[0] == " " and was[1:], new.refused.get(k)]
         if any(no):
             how = "neither" if all(no) else "old only" if no[1] else "new only"
             out.append(Verdict(forms.target, c, how, no[1] or no[0]))
             continue
-        rows = slice(c.row, c.row + 1 + c.rows)
-        a, b = old.results[:, rows], new.results[:, rows]
-        differs = a != b
-        differs[:, 0, c.scalars :] = False
-        if not differs.any():
+        if digest(new.results, c) == was:
             out.append(Verdict(forms.target, c, "agrees"))
             continue
+        old = old or run(emulator("old"), forms, file, given)
+        a, b = case_results(old.results, c), case_results(new.results, c)
+        differs = a != b
         wg, row, lane = (int(x[0]) for x in np.nonzero(differs))
         what = f"dword {row - 1}, lane {lane}"
         if not row:
             names = STATE if forms.wave == 64 else STATE[:4]
             what = names[lane] if lane < len(names) else f"SGPR dword {lane - len(names)}"
-        values = f"old {a[wg, row, lane]:#x}, new {b[wg, row, lane]:#x}"
-        why = f"{int(differs.sum())} words; workgroup {wg}, {what}: {values}"
-        out.append(
-            Verdict(forms.target, c, "differs", f"{why}; {operands(forms, c, given[wg], lane)}")
-        )
+        numbers = f"old {a[wg, row, lane]:#x}, new {b[wg, row, lane]:#x}"
+        why = f"{int(differs.sum())} words; workgroup {wg}, {what}: {numbers}"
+        why = f"{why}; {operands(forms, c, given[wg], lane)}"
+        out.append(Verdict(forms.target, c, "differs", why))
     return out
 
 
@@ -253,10 +285,10 @@ def compare(targets, jobs: int, only: str = "", tell=lambda text: None) -> list[
     def one(work):
         forms, file = work
         given = inputs(forms, file.grid)
-        old = run(emulator("old"), forms, file, given)
-        new = run(emulator("new"), forms, file, given) if HAS_NEW else Answer(old.results, {})
-        tell(f"{forms.target}: {len(file.cases)} cases, {len(old.refused)} refused by the old one")
-        return judge(forms, file, given, old, new)
+        out = judge(forms, file, given, emulator)
+        counts = collections.Counter(v.how for v in out)
+        tell(f"{forms.target}: " + ", ".join(f"{n} {how}" for how, n in counts.items()))
+        return out
 
     with tempfile.TemporaryDirectory() as directory:
         work = []
@@ -279,7 +311,8 @@ def reason(text: str) -> str:
         why = "undecoded, " + parts[-1]
     else:
         why = parts[0] if "not emulated" in parts[0] else parts[-1]
-    why = re.sub(r"`[^`]*`|\b[vs](\.\w+)+", "it", why)
+    why = re.sub(r" \(workgroup.*", "", why)
+    why = re.sub(r"(?<!field )`[^`]*`|\b[vs](\.\w+)+", "it", why)
     why = re.sub(r"\b(src|code)\w*\b.*", r"\1", why) if "undecoded" in why else why
     return re.sub(r"\b0x[0-9a-f]+\b|\b\d+\b", "#", why)
 

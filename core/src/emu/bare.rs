@@ -15,6 +15,8 @@ use crate::image::{Image, Passed};
 /// What is wrong: a code, the text, where from the start of the kernel's code.
 type Finding = (&'static str, String, Option<usize>);
 
+const GLOBAL: &str = "global-race";
+
 /// An argument.
 #[derive(FromPyObject)]
 pub enum Argument {
@@ -111,6 +113,10 @@ fn launch(
         given.push(Value::Bytes(all, places));
     } else {
         for (a, slot) in args.into_iter().zip(slots) {
+            if let Passed::Lds(_) = slot.kind {
+                given.push(Value::Lds(lds));
+                continue;
+            }
             given.push(match (a, slot.kind) {
                 (Argument::Buffer(n), Passed::Value) => Value::Bytes(vec![0; 8], vec![(0, n)]),
                 (Argument::Buffer(n), _) => Value::Array(n),
@@ -128,7 +134,6 @@ fn launch(
         threads,
         nth: &|n| n,
     };
-    let _ = lds;
     let done = call.run()?;
     let code = image.program(&k);
     let at = match image.target.wave {
@@ -150,7 +155,10 @@ fn launch(
                 ("out-of-bounds", format!("lane {lane}, {address:#x}"))
             }
             Fault::InFlight(load) => ("missing-wait", format!("the load `{}`", name(load))),
-            Fault::Race(r) => ("race", format!("with `{}`: {r:?}", name(r.other[0]))),
+            Fault::Race(r) => (
+                [GLOBAL, "lds-race"][usize::from(r.place.0 == 0)],
+                format!("with `{}`: {r:?}", name(r.other[0])),
+            ),
             Fault::Stuck => ("deadlock", String::new()),
             Fault::Unknown(why) => ("refused", why),
         };
@@ -164,7 +172,7 @@ fn launch(
     }
     for c in done.clashes {
         let why = format!("`{}` and `{}`: {c:?}", name(c.steps[0]), name(c.steps[1]));
-        found.push(("race", why, place(c.steps[0])));
+        found.push((GLOBAL, why, place(c.steps[0])));
     }
     Ok(found)
 }
