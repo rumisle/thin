@@ -7,11 +7,11 @@ use super::access::{Access, Address, Descriptor, Does, Scalar, Space};
 use super::forms::{self, Form, Lanes, Part, Put};
 use super::order::{self, Kind, Registers};
 use super::semantics::{find, Cache, Sem};
-use super::wave::{self, Compute, Place, Run, Size, Step, Wave};
+use super::wave::{self, Compute, Exec, Place, Run, Size, Step, Wave};
 use crate::decode::Decoded;
-use crate::ir::{Arg, Cell, Inst, EXEC, M0, NULL};
+use crate::ir::{Arg, Cell, File, Inst, EXEC, M0, NULL, VCC, VIRTUAL};
 use crate::table::{
-    lds_load_apart, By, Flag, Op, Reach, Role, Target, Unit, COUNTERS, LDS_LOAD_FROM,
+    lds_load_apart, By, Flag, Op, Reach, Role, Target, Unit, APERTURES, COUNTERS, LDS_LOAD_FROM,
 };
 
 /// A condition on the two scalars from a cell on.
@@ -25,7 +25,9 @@ pub enum Do<const W: usize> {
     Compute(Step<W>),
     /// Brings an operand from other lanes and turns off those that write nothing.
     Lanes(Lanes),
-    /// Turns the lanes on again that the last [`Do::Lanes`] turned off.
+    /// Turns every lane on, or asks that they are.
+    Whole(Exec),
+    /// Has EXEC again what it was before [`Do::Lanes`] or [`Do::Whole`].
     Restore,
     /// Brings a part of an operand.
     Part(Part),
@@ -110,9 +112,7 @@ where
             base,
             rows: rows[0] + rows[1],
             agprs: rows[0],
-            indexes: code
-                .values()
-                .any(|d| d.insts[0].op.base == "s_set_gpr_idx_on"),
+            indexes: code.values().any(|d| d.insts[0].op.is(Flag::Indexes)),
         };
         let (mut first, mut end) = (BTreeMap::new(), base);
         let from = bind.to.steps.len();
@@ -209,6 +209,8 @@ where
             kind.rides = access(step) && self.to.steps[k..n].iter().any(access);
             self.to.kinds.push(kind);
             let uses = if n == k { uses } else { Registers::default() };
+            let around = matches!(step, Do::Whole(_) | Do::Restore);
+            let loads = if around { Registers::default() } else { loads };
             self.to.uses.push([uses, loads]);
         }
     }
@@ -248,7 +250,32 @@ where
         }
     }
 
+    /// Whether what is in every register that `i` names is known.
+    fn registers(&self, i: &Inst) -> Result<(), String> {
+        for o in &i.args {
+            let Arg::Named(cell, n @ 1..) = o.arg else {
+                continue;
+            };
+            let named = |c: Cell| {
+                let mut all = self.to.target.registers.iter();
+                all.any(|(name, first, _)| *first == c && !["vccz", "execz"].contains(name))
+            };
+            let aperture = APERTURES.iter().any(|(first, _)| *first == cell);
+            let plain = |c: Cell| c < VCC + 2 || (File::V.base()..VIRTUAL).contains(&c);
+            let known = match aperture {
+                true => matches!(i.op.unit, Unit::Salu | Unit::Valu),
+                false => (cell..cell + n).all(|c| plain(c) || named(c)),
+            };
+            if !known {
+                let name = self.to.target.register_name(cell, n);
+                return Err(format!("nobody says what `{name}` holds there"));
+            }
+        }
+        Ok(())
+    }
+
     fn bind(&mut self, d: &Decoded, at: usize) -> Result<(), String> {
+        d.insts.iter().try_for_each(|i| self.registers(i))?;
         let [i] = &d.insts[..] else {
             return self.pair(&d.insts);
         };
@@ -314,7 +341,7 @@ where
 
     /// Binds an instruction that computes, in whatever form.
     fn compute(&mut self, i: &Inst, f: &Compute) -> Result<(), String> {
-        let mut step = wave::step(self.to.target, &forms::plain(i), f, self.agprs)?;
+        let mut step = wave::step(self.to.target, &forms::plain(i, f.fields), f, self.agprs)?;
         if self.indexes {
             step = step.indexed();
         }
@@ -380,7 +407,8 @@ where
             _ => None,
         };
         if op.unit == Unit::Smem {
-            let (Sem::Copy, 3) = (sem, op.slots.len()) else {
+            let (true, Sem::Copy | Sem::Load(_), 3) = (op.is(Flag::Load), sem, op.slots.len())
+            else {
                 return Err("its operands are not modelled".into());
             };
             if let Arg::Int(n) = i.args[2].arg {
@@ -393,7 +421,8 @@ where
                 more: scalar(2),
                 descriptor: scalar(1).filter(|_| table),
                 to: scalar(0),
-                dwords: (op.bytes / 4) as u8,
+                bytes: op.bytes as u8,
+                signed: matches!(sem, Sem::Load(_)),
             }));
             return Ok(());
         }
@@ -455,6 +484,13 @@ where
             let does = match (&data[..], result) {
                 ([], Some(to)) => Does::Load(row(to)? + op.bytes.div_ceil(4) as u16),
                 ([_, from], None) => Does::Store(row(*from)?),
+                ([_, from], Some(to)) => {
+                    let Sem::Atomic(f) = sem else {
+                        return Err("its operands are not modelled".into());
+                    };
+                    let to = row(to)? + op.bytes.div_ceil(4) as u16;
+                    Does::Atomic(f, [row(*from)?; 2], Some(to))
+                }
                 _ => return Err("its operands are not modelled".into()),
             };
             twin = Some((second - first, does));
@@ -505,7 +541,11 @@ where
             bytes: op.bytes,
         };
         if !lds {
+            let exec = makes.as_ref().map_or(Exec::Lanes, |step| step.compute.exec);
+            let own = exec != Exec::Lanes;
+            self.to.steps.extend(own.then_some(Do::Whole(exec)));
             self.to.steps.push(Do::Access(access, makes));
+            self.to.steps.extend(own.then_some(Do::Restore));
             return Ok(());
         }
         // Each lane's bytes go to a place of its own from M0 on, as far as the offset says for both

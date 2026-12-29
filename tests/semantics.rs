@@ -60,6 +60,18 @@ fn a_function_has_the_shape_of_its_instruction() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// What works on memory runs under any MODE: nothing asks it.
+#[test]
+fn memory_does_not_ask_for_a_mode() {
+    let reaches = |sem: &Sem| !matches!(sem, Sem::Compute(_));
+    let all = rows().filter(|row| reaches(&row.sem));
+    let asks: Vec<_> = all
+        .filter(|row| row.sem.compute().is_some_and(|f| f.modes != 0))
+        .map(|row| row.name)
+        .collect();
+    assert!(asks.is_empty(), "{asks:?}");
+}
+
 /// Every name in a row is an instruction's.
 #[test]
 fn no_row_is_for_nothing() {

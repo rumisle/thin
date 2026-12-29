@@ -244,3 +244,28 @@ fn rows_become_columns() {
     let want: Vec<u32> = (0..8).map(|l| half(2, l) | half(3, l) << 16).collect();
     assert_eq!(made("gfx1201", 32, text)[..8], want);
 }
+
+#[test]
+fn lanes_without_a_partner_get_zero_if_asked() {
+    let mut w = numbered::<64>();
+    w.set_mask(126, 0xFFFF);
+    let text = "v_permlane16_swap_b32 v0, v1 bound_ctrl:1";
+    run("gfx950", &mut w, text).expect("known");
+    assert_eq!(w.vectors[1][..16], [0; 16]);
+}
+
+#[test]
+fn parts_of_a_dword_into_scalars() {
+    let ops = [
+        ("s_load_u8", 0x86),
+        ("s_load_i8", 0xFFFF_FF86),
+        ("s_load_u16", 0x8887),
+        ("s_load_i16", 0xFFFF_8887),
+    ];
+    let loaded = |(op, _): (&str, u32)| {
+        let at = if op.ends_with('8') { 5 } else { 6 };
+        let text = format!("{op} s6, s[2:3], {at}\n s_wait_kmcnt 0\n v_mov_b32 v2, s6");
+        made("gfx1201", 32, &text)[0]
+    };
+    assert_eq!(ops.map(|x| (x.0, loaded(x))), ops);
+}

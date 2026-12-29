@@ -8,7 +8,7 @@ use super::program::Program;
 use super::report::{Found, Seen, Shown};
 use super::run::{self, Nth, Outcome};
 use super::semantics::{known, Known};
-use super::wave::{Run, Size, Wave};
+use super::wave::{Mode, Run, Size, Wave};
 use crate::diag::Diag;
 use crate::image::{Image, Kernel};
 use crate::listing::Listing;
@@ -171,8 +171,8 @@ where
         .skip(1)
         .map(|l| l.3)
         .chain([program.steps.len()]);
-    let did = calls.iter().zip(&entries).zip(&launches).zip(ends);
-    let did = did.map(|(((call, entry), (launch, _, _, first)), end)| {
+    let did = calls.iter().zip(&launches).zip(ends);
+    let did = did.map(|((call, (launch, _, _, first)), end)| {
         let mut counts: Vec<(u32, u64)> = Vec::new();
         let steps = program.at[*first..end]
             .iter()
@@ -186,8 +186,9 @@ where
         }
         let ran = counts.iter().flat_map(|c| call.listing.insts(c.0));
         let mut unverified = BTreeMap::new();
+        let mode = Mode(Mode::DEFAULT.0 ^ outcome.modes);
         for op in ran.filter_map(|k| Some(call.listing.f.inst(k)?.op)) {
-            let why = match known(target.name, op, entry.mode) {
+            let why = match known(target.name, op, mode) {
                 Some(Known::Copied(chip)) => format!("as {chip} does it"),
                 Some(Known::Assumed(what)) => what.to_owned(),
                 _ => continue,

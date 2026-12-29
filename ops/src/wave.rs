@@ -85,6 +85,35 @@ pub struct Shape {
     pub dwords: usize,
     /// Whether it is one bit of a mask of lanes, or SCC.
     pub mask: bool,
+    /// What it or each half of it is.
+    pub number: Number,
+}
+
+/// What the bits of a value are.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Number {
+    /// An integer, or no number.
+    #[default]
+    Int,
+    /// An f16.
+    F16,
+    /// A bf16.
+    Bf16,
+    /// An f32.
+    F32,
+    /// An f64.
+    F64,
+}
+
+impl Shape {
+    /// `dwords` of an integer.
+    pub const fn new(dwords: usize) -> Shape {
+        Shape {
+            dwords,
+            mask: false,
+            number: Number::Int,
+        }
+    }
 }
 
 impl<const W: usize> Default for Work<W> {
@@ -237,6 +266,10 @@ pub struct Compute {
     pub guess: (u32, &'static str),
     /// Whether it leaves the other half of its register as it is on a target that clears it.
     pub keeps: bool,
+    /// Whether its first result, of 16 bits, goes to the high half of the register.
+    pub high: bool,
+    /// Which lanes EXEC has it work on.
+    pub exec: Exec,
     /// The output modifiers of its first result, if that is a float.
     pub output: Option<Modify>,
     /// What it is instead if the field `clamp` is set.
@@ -247,6 +280,17 @@ pub struct Compute {
     pub refuses: Option<Refusal>,
     /// Whether it knows what the instruction's immediate stands for, if that is not a number.
     pub about: Option<fn(u64) -> bool>,
+}
+
+/// What EXEC is to an instruction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Exec {
+    /// The lanes that take part.
+    Lanes,
+    /// Nothing: every lane takes part.
+    Ignored,
+    /// It has to have every lane on.
+    Full,
 }
 
 /// Whether an instruction with these fields is not known, and why.
@@ -315,6 +359,16 @@ impl Compute {
             keeps: true,
             ..self
         }
+    }
+
+    /// This, for one that treats EXEC otherwise than most.
+    pub const fn exec(self, exec: Exec) -> Compute {
+        Compute { exec, ..self }
+    }
+
+    /// This, for one whose result goes to the high half of its register.
+    pub const fn high(self) -> Compute {
+        Compute { high: true, ..self }
     }
 
     /// This, for one that takes the values of these fields too, as `u32` after its operands; a
@@ -430,12 +484,9 @@ fn run_scalar<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W
 /// A type an operand is read as or a result given as.
 pub trait Value: Copy {
     /// How it is read and written.
-    const SHAPE: Shape = Shape {
-        dwords: 1,
-        mask: false,
-    };
+    const SHAPE: Shape;
     /// Whether it is a float, so that MODE may matter.
-    const FLOAT: bool = false;
+    const FLOAT: bool = !matches!(Self::SHAPE.number, Number::Int);
     /// It after the output modifiers.
     fn output(self, _: Output) -> Self {
         self
@@ -449,7 +500,7 @@ pub trait Value: Copy {
 macro_rules! values {
     ($($t:ty, $dwords:expr, |$lo:ident, $hi:ident| $get:expr, |$x:ident| $put:expr;)*) => {$(
         impl Value for $t {
-            const SHAPE: Shape = Shape { dwords: $dwords, mask: false };
+            const SHAPE: Shape = Shape::new($dwords);
             #[inline(always)]
             fn from_dwords($lo: u32, $hi: u32) -> $t { $get }
             #[inline(always)]
@@ -470,10 +521,9 @@ values! {
 }
 
 macro_rules! floats {
-    ($($t:ty: $dwords:expr),*) => {$(
+    ($($t:ty: $dwords:expr, $number:ident;)*) => {$(
         impl Value for $t {
-            const SHAPE: Shape = Shape { dwords: $dwords, mask: false };
-            const FLOAT: bool = true;
+            const SHAPE: Shape = Shape { number: Number::$number, ..Shape::new($dwords) };
             #[inline(always)]
             fn from_dwords(lo: u32, hi: u32) -> $t { Float::of(u64::from_dwords(lo, hi)) }
             #[inline(always)]
@@ -488,13 +538,12 @@ macro_rules! floats {
     )*};
 }
 
-floats! { F16: 1, Bf16: 1, f32: 1, f64: 2 }
+floats! { F16: 1, F16; Bf16: 1, Bf16; f32: 1, F32; f64: 2, F64; }
 
 macro_rules! pairs {
     ($($t:ty: $dwords:expr),*) => {$(
         impl Value for [$t; 2] {
-            const SHAPE: Shape = Shape { dwords: $dwords, mask: false };
-            const FLOAT: bool = <$t as Value>::FLOAT;
+            const SHAPE: Shape = Shape { dwords: $dwords, ..<$t as Value>::SHAPE };
             #[inline(always)]
             fn from_dwords(lo: u32, hi: u32) -> [$t; 2] {
                 if $dwords == 1 {
@@ -518,8 +567,8 @@ pairs! { u16: 1, i16: 1, F16: 1, Bf16: 1, u32: 2, f32: 2 }
 
 impl Value for bool {
     const SHAPE: Shape = Shape {
-        dwords: 1,
         mask: true,
+        ..Shape::new(1)
     };
     #[inline(always)]
     fn from_dwords(lo: u32, _hi: u32) -> bool {
@@ -553,7 +602,7 @@ impl From {
     }
 
     fn spread<const W: usize>(&self, wave: &Wave<W>, rows: &mut Rows<W>, shape: Shape) {
-        let Shape { dwords, mask } = shape;
+        let Shape { dwords, mask, .. } = shape;
         for (n, row) in rows.iter_mut().enumerate().take(dwords) {
             match self.place {
                 Place::Row(first) => *row = wave.vectors[first as usize + n],
@@ -666,11 +715,7 @@ impl To {
         for (part, row) in row.chunks_exact(32).enumerate() {
             made[part][0][0].copy_from_slice(row);
         }
-        let shape = Shape {
-            dwords: 1,
-            mask: false,
-        };
-        self.lanes(wave, &made, 0, shape);
+        self.lanes(wave, &made, 0, Shape::new(1));
     }
 
     /// Writes a scalar.
@@ -793,20 +838,33 @@ functions! {
     (A a a2 0, B b b2 1, C c c2 2, D d d2 3, E e e2 4)
 }
 
-/// An instruction that computes `body` as `kernel` does; `modes`: the bits of MODE it does not know.
-pub const fn compute<F: Function>(_body: fn(Mode) -> F, kernel: Kernel, modes: u32) -> Compute {
+/// An instruction that `kernel` computes, and nothing else is known of.
+pub const fn plain(kernel: Kernel) -> Compute {
     Compute {
         kernel,
-        takes: F::TAKES,
-        gives: F::GIVES,
-        modes: if F::FLOAT { modes } else { 0 },
+        takes: &[],
+        gives: &[],
+        modes: 0,
         guess: (0, ""),
         keeps: false,
-        output: F::OUTPUT,
+        high: false,
+        exec: Exec::Lanes,
+        output: None,
         clamped: None,
         fields: &[],
         refuses: None,
         about: None,
+    }
+}
+
+/// An instruction that computes `body` as `kernel` does; `modes`: the bits of MODE it does not know.
+pub const fn compute<F: Function>(_body: fn(Mode) -> F, kernel: Kernel, modes: u32) -> Compute {
+    Compute {
+        takes: F::TAKES,
+        gives: F::GIVES,
+        modes: if F::FLOAT { modes } else { 0 },
+        output: F::OUTPUT,
+        ..plain(kernel)
     }
 }
 
@@ -866,19 +924,7 @@ macro_rules! scalar {
 #[macro_export]
 macro_rules! wave {
     ($($f:ident)::+) => {
-        $crate::wave::Compute {
-            kernel: $crate::wave::Kernel::Wave($($f)::+::<32>, $($f)::+::<64>),
-            takes: &[],
-            gives: &[],
-            modes: 0,
-            guess: (0, ""),
-            keeps: false,
-            output: None,
-            clamped: None,
-            fields: &[],
-            refuses: None,
-            about: None,
-        }
+        $crate::wave::plain($crate::wave::Kernel::Wave($($f)::+::<32>, $($f)::+::<64>))
     };
 }
 

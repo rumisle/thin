@@ -155,10 +155,11 @@ const FIELDS: [&str; 11] = [
     "dst_unused",
 ];
 
-/// Instruction `i` without what makes it a form.
-pub fn plain(i: &Inst) -> Inst {
+/// Instruction `i` without what makes it a form, but for the fields that its row asks for.
+pub fn plain(i: &Inst, asked: &[&str]) -> Inst {
     let mut plain = i.clone();
-    plain.fields.retain(|f| !FIELDS.contains(&f.0.as_str()));
+    let stays = |name: &str| asked.contains(&name) || !FIELDS.contains(&name);
+    plain.fields.retain(|f| stays(&f.0));
     plain
 }
 
