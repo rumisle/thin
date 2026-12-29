@@ -12,6 +12,7 @@
 
 use crate::encode;
 use crate::ir::{Arg, Cell, File, Func, Inst, EXEC, NULL};
+pub use crate::sem::float::Mode;
 use crate::table::{Role, Slot};
 
 /// Dwords the registers of one operand's type take at most.
@@ -21,23 +22,13 @@ const SOURCES: usize = 5;
 /// Results an instruction has at most.
 const RESULTS: usize = 2;
 
-/// How floats are rounded and which denormals are flushed: the low byte of the
-/// MODE register.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Mode(pub u8);
-
-impl Mode {
-    /// To the nearest or the even one, and none flushed: as Rust does.
-    pub const DEFAULT: Mode = Mode(0xF0);
-}
-
 /// The registers of a wave of `W` lanes.
 pub struct Wave<const W: usize> {
     /// The SGPRs and the named scalars, by [`Cell`].
     pub scalars: [u32; 256],
     /// The VGPRs, then the AGPRs, a row each.
     pub vectors: Vec<[u32; W]>,
-    /// MODE, as far as it is about floats.
+    /// The MODE register.
     pub mode: Mode,
 }
 
@@ -470,7 +461,7 @@ macro_rules! sem {
         use $crate::emu::wave::{Function, Mode, Sem, Step, Wave, Work};
         fn run<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _work: &mut Work<W>) {
             $(let $work = _work;)?
-            if wave.mode == Mode::DEFAULT {
+            if wave.mode.is_default() {
                 let $m = Mode::DEFAULT;
                 Function::$how(|$($x: $t),+| $f, wave, step $(, $work)?);
             } else {
