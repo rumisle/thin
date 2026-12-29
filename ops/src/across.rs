@@ -1,10 +1,9 @@
 //! What works across lanes, on more registers than two, or on the wave itself.
 
-use super::wave::{From, Place, Run, Shape, Size, Step, To, Wave, Work};
-use crate::ir::M0;
 use crate::sem::convert;
 use crate::sem::float::{Float, Mode};
 use crate::sem::format::Format;
+use crate::wave::{From, Place, Run, Shape, Size, Step, To, Wave, Work, M0};
 
 type Row<const W: usize> = [u32; W];
 

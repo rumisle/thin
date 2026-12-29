@@ -9,12 +9,12 @@ use crate::sem::matrix::{Form, Unit};
 #[macro_export]
 macro_rules! matrix {
     ($unit:ident, $form:expr) => {{
-        use $crate::emu::wave::{Step, Wave, Work};
+        use $crate::wave::{Step, Wave, Work};
         static FORM: Form = $form;
         fn run<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
-            $crate::emu::matrix::multiply::<$unit, W>(&FORM, wave, step);
+            $crate::matrix::multiply::<$unit, W>(&FORM, wave, step);
         }
-        $crate::emu::matrix::modes::<$unit>($crate::wave!(run)).fields(FORM.fields)
+        $crate::matrix::modes::<$unit>($crate::wave!(run)).fields(FORM.fields)
     }};
 }
 
@@ -23,13 +23,13 @@ macro_rules! matrix {
 #[macro_export]
 macro_rules! dot {
     ($unit:ident, $a:expr, $b:expr, $places:expr) => {{
-        use $crate::emu::wave::{Step, Wave, Work};
+        use $crate::wave::{Step, Wave, Work};
         fn run<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
-            $crate::emu::matrix::dot::<$unit, W>([$a, $b], $places, wave, step);
+            $crate::matrix::dot::<$unit, W>([$a, $b], $places, wave, step);
         }
-        $crate::emu::wave::Compute {
-            output: Some(<f32 as $crate::emu::wave::Results>::modify),
-            ..$crate::emu::matrix::modes::<$unit>($crate::wave!(run))
+        $crate::wave::Compute {
+            output: Some(<f32 as $crate::wave::Results>::modify),
+            ..$crate::matrix::modes::<$unit>($crate::wave!(run))
         }
     }};
 }
@@ -51,9 +51,10 @@ fn row(place: Place) -> usize {
     }
 }
 
-/// Runs `form`. Lanes that are off take part as the others do.
+/// Runs `form`. Lanes that are off take part as the others do. (A `const` condition: the other wave size
+/// is not even compiled.)
 pub fn multiply<U: Unit, const W: usize>(form: &Form, wave: &mut Wave<W>, step: &Step<W>) {
-    if W != U::LANES {
+    if const { W != U::LANES } {
         unreachable!("a unit of the other wave size");
     }
     let from = |n: usize| step.from[n].place;
@@ -125,7 +126,7 @@ pub fn dot<U: Unit, const W: usize>(
     wave: &mut Wave<W>,
     step: &Step<W>,
 ) {
-    if W != U::LANES {
+    if const { W != U::LANES } {
         unreachable!("a unit of the other wave size");
     }
     let one = Shape {
