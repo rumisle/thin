@@ -96,7 +96,7 @@ pub fn program(target: &'static Target, text: &str) -> BTreeMap<usize, Decoded> 
 }
 
 /// Runs the kernel `text` writes on arrays of dwords, whose addresses are its arguments, `groups`
-/// workgroups of `lanes` lanes. It has 1 KiB of LDS and its first 16 SGPRs, VGPRs and AGPRs.
+/// workgroups of `lanes` lanes. It has 1 KiB of LDS, 64 bytes of scratch a lane and its first 16 SGPRs, VGPRs and AGPRs.
 pub fn emulate(
     target: &'static Target,
     text: &str,
@@ -133,7 +133,14 @@ pub fn emulate_on(
         });
     }
     let code = encode(&f).unwrap_or_else(|found| panic!("{}", report(&found)));
-    let file = object::elf(&Placed::new(&f), &code);
+    let mut file = object::elf(&Placed::new(&f), &code);
+    // (Our own kernels have no scratch.)
+    let image = Image::read(&file, None).expect("an image");
+    let descriptor = image.kernel(None).expect("a kernel").descriptor;
+    file[descriptor + 4] = 64;
+    let key = b".private_segment_fixed_size";
+    let at = file.windows(key.len()).position(|x| x == key);
+    file[at.expect("its metadata") + key.len() + 4] = 64;
     let image = Image::read(&file, None).expect("an image");
     let arrays: Vec<Array> = arrays
         .iter()
@@ -366,6 +373,7 @@ fn inst(f: &mut Func, name: &str, rest: &str, loc: u32) -> Inst {
     });
     let fields: Vec<(String, Field)> = fields.collect();
     let args: Vec<Operand> = args.into_iter().map(|t| operand(f, t)).collect();
+    // (One that only other compilers make is no `op`.)
     let foreign = |o: &&_core::table::Op| o.name == name && o.slots.len() == args.len();
     let op = f.target.op(name, args.len(), &fields);
     let op = op.or_else(|| f.target.ops.iter().find(foreign));

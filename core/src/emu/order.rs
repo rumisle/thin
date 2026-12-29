@@ -468,7 +468,7 @@ impl Page {
     fn split(&mut self, shift: u32) {
         while self.shift > shift {
             self.places = self.places.iter().flat_map(|p| [*p; 2]).collect();
-            self.used = self.used.map(|x| 2 * x);
+            self.used = self.used.map(|x| x.saturating_mul(2)); // (None: from the largest to 0.)
             self.shift -= 1;
         }
     }
@@ -800,7 +800,7 @@ impl<'a> Order<'a> {
             } = self;
             let page = &mut pages.pages[n];
             page.split(shift);
-            let first = part.start % PAGE >> page.shift;
+            let first = (part.start % PAGE) >> page.shift;
             let last = first + (part.len() >> page.shift);
             page.used = [page.used[0].min(first), page.used[1].max(last)];
             let mut from = first;

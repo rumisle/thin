@@ -124,7 +124,7 @@ impl Open<'_> {
         if changed {
             let before = &page.stores.0[0][places.clone()];
             for (flags, before) in page.flags[places.clone()].iter_mut().zip(before) {
-                *flags |= CHANGED | DIFFERS * u8::from(*before != NONE);
+                *flags |= CHANGED | (DIFFERS * u8::from(*before != NONE));
             }
         }
         page.stores.add(places, self.id, self.each);

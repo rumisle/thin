@@ -159,7 +159,7 @@ fn launch(
                 [GLOBAL, "lds-race"][usize::from(r.place.0 == 0)],
                 format!("with `{}`: {r:?}", name(r.other[0])),
             ),
-            Fault::Stuck => ("deadlock", String::new()),
+            Fault::Stuck(others) => ("deadlock", format!("{others:?}")),
             Fault::Unknown(why) => ("refused", why),
         };
         let who = format!(
