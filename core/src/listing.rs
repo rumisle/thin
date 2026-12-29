@@ -18,6 +18,9 @@ pub struct Listing {
     pub at: Vec<u32>,
 }
 
+/// A claim: its item, and the registers it is about.
+pub type Claimed<'a> = (usize, &'a Claim, Vec<Cells>);
+
 impl Listing {
     /// That of code we did not compile.
     pub fn of(target: &'static Target, program: &BTreeMap<usize, Decoded>) -> Listing {
@@ -35,8 +38,8 @@ impl Listing {
 
     /// The author's claims about what registers hold, by address: the item and its registers. The
     /// first of the two lists is of those that a branch to the address goes past.
-    pub fn claims(&self) -> BTreeMap<u32, [Vec<(usize, &Claim, Vec<Cells>)>; 2]> {
-        let mut all: BTreeMap<u32, [Vec<_>; 2]> = BTreeMap::new();
+    pub fn claims(&self) -> BTreeMap<u32, [Vec<Claimed<'_>>; 2]> {
+        let mut all: BTreeMap<u32, [Vec<Claimed>; 2]> = BTreeMap::new();
         for (k, (at, item)) in self.at.iter().zip(&self.f.items).enumerate() {
             match &item.what {
                 What::Claim(claim @ (Claim::Uniform | Claim::Assume(..)), regs) => {
