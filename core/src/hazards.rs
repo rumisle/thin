@@ -260,8 +260,8 @@ impl Flow for Sgprs<'_> {
         }
         let read = mask(&self.f.uses(i));
         if valu {
-            let low = (read | read >> 1) & u128::MAX / 3;
-            state.read |= low | low << 1;
+            let low = (read | (read >> 1)) & (u128::MAX / 3);
+            state.read |= low | (low << 1);
         } else {
             // An SALU read waits for the VALU's writes, VCC's or the others'.
             for part in [VCC_BITS, !VCC_BITS] {
