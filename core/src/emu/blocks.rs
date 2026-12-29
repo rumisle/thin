@@ -9,96 +9,107 @@ pub const BLOCK: usize = 128;
 
 /// What each byte of a page remembers.
 #[derive(Debug, Default)]
-pub struct Blocks<T>(Vec<Block<T>>);
+pub struct Blocks<T> {
+    blocks: Vec<Block<T>>,
+    /// Those that anybody touched are among these.
+    used: Range<usize>,
+    /// The places of the blocks that have some of their own.
+    places: Vec<T>,
+}
 
-/// What the places of a block remember. (Most blocks were touched as a whole.)
-#[derive(Clone, Debug)]
-enum Block<T> {
-    /// All the same.
-    Alike(T),
-    /// These, of 4 bytes or of 1.
-    Places(Box<[T]>),
+/// A block, and what it remembers. (Most were touched as a whole.)
+#[derive(Clone, Copy, Debug, Default)]
+struct Block<T> {
+    /// What all its bytes do; else its places do, of 4 bytes or of 1.
+    alike: Option<T>,
+    /// Where those are, and how many; they stay its own when it has no use for them.
+    from: usize,
+    count: usize,
 }
 
 impl<T: Copy + Default + PartialEq> Block<T> {
-    fn places(&self) -> &[T] {
-        match self {
-            Block::Alike(place) => std::slice::from_ref(place),
-            Block::Places(places) => places,
+    /// What its places remember: one if they are alike.
+    fn places<'a>(&'a self, all: &'a [T]) -> &'a [T] {
+        match &self.alike {
+            Some(one) => std::slice::from_ref(one),
+            None => &all[self.from..][..self.count],
         }
     }
 
-    /// Splits it until bytes `at` are whole places.
-    fn split(&mut self, at: &Range<usize>) {
-        let old = self.places();
-        let count = match (at.start | at.end) % 4 {
-            _ if at.len() == BLOCK => 1,
-            0 => BLOCK / 4,
-            _ => BLOCK,
-        };
-        if old.len() < count {
-            let spread = |place: &T| std::iter::repeat_n(*place, count / old.len());
-            *self = Block::Places(old.iter().flat_map(spread).collect());
+    /// Gives it `count` places of its own at least.
+    fn split(&mut self, count: usize, all: &mut Vec<T>) {
+        let had = self.places(all).len();
+        if had >= count {
+            return;
         }
-    }
-
-    /// See [`Blocks::change`]; the bytes `at` are of the block, which starts at `first`.
-    fn change<E>(
-        &mut self,
-        first: usize,
-        at: Range<usize>,
-        f: &mut impl FnMut(Range<usize>, T) -> Result<T, E>,
-    ) -> Result<(), E> {
-        self.split(&at);
-        let places = match self {
-            Block::Alike(place) => {
-                *place = f(first..first + BLOCK, *place)?;
-                return Ok(());
-            }
-            Block::Places(places) => places,
-        };
-        let bytes = BLOCK / places.len();
-        let mut from = at.start / bytes;
-        for alike in places[from..at.end / bytes].chunk_by_mut(|a, b| a == b) {
-            let to = from + alike.len();
-            alike.fill(f(first + from * bytes..first + to * bytes, alike[0])?);
-            from = to;
+        let old = *self;
+        if self.count < count {
+            (self.from, self.count) = (all.len(), count);
+            all.resize(all.len() + count, T::default());
         }
-        let one = places[0];
-        if places.iter().all(|place| *place == one) {
-            *self = Block::Alike(one);
+        for n in 0..self.count {
+            all[self.from + n] = old
+                .alike
+                .unwrap_or_else(|| all[old.from + n * had / self.count]);
         }
-        Ok(())
+        self.alike = None;
     }
 }
 
 impl<T: Copy + Default + PartialEq> Blocks<T> {
-    /// Changes what the bytes `at` remember: `f` is given bytes that remember the same, and what.
+    /// Changes what the bytes `at` remember: `f` is given bytes of a block that remember the same,
+    /// and what.
     pub fn change<E>(
         &mut self,
         at: Range<usize>,
         mut f: impl FnMut(Range<usize>, T) -> Result<T, E>,
     ) -> Result<(), E> {
-        if self.0.is_empty() {
-            self.0 = vec![Block::Alike(T::default()); PAGE / BLOCK];
+        if self.blocks.is_empty() {
+            let new = Block {
+                alike: Some(T::default()),
+                ..Block::default()
+            };
+            self.blocks = vec![new; PAGE / BLOCK];
         }
-        let blocks = at.start / BLOCK..at.end.div_ceil(BLOCK);
-        for (n, block) in blocks.clone().zip(&mut self.0[blocks]) {
-            let first = n * BLOCK;
-            let part = at.start.max(first) - first..at.end.min(first + BLOCK) - first;
-            block.change(first, part, &mut f)?;
+        let touched = at.start / BLOCK..at.end.div_ceil(BLOCK);
+        self.used = match self.used.is_empty() {
+            true => touched.clone(),
+            false => self.used.start.min(touched.start)..self.used.end.max(touched.end),
+        };
+        let whole = (at.start | at.end) % 4 == 0;
+        for n in touched {
+            let (block, first) = (&mut self.blocks[n], n * BLOCK);
+            let part = at.start.max(first)..at.end.min(first + BLOCK);
+            if let (Some(one), BLOCK) = (&mut block.alike, part.len()) {
+                *one = f(part, *one)?;
+                continue;
+            }
+            block.split(if whole { BLOCK / 4 } else { BLOCK }, &mut self.places);
+            let places = &mut self.places[block.from..][..block.count];
+            let bytes = BLOCK / places.len();
+            let mut from = part.start;
+            let some = (part.start - first) / bytes..(part.end - first) / bytes;
+            for alike in places[some].chunk_by_mut(|a, b| a == b) {
+                let to = from + alike.len() * bytes;
+                alike.fill(f(from..to, alike[0])?);
+                from = to;
+            }
+            let one = places[0];
+            if places.iter().all(|place| *place == one) {
+                block.alike = Some(one);
+            }
         }
         Ok(())
     }
 
-    /// Every byte and what it remembers, in runs; none if nobody touched any.
+    /// The bytes that anybody touched, and some others, and what they remember, in runs.
     pub fn runs(&self) -> impl Iterator<Item = (Range<usize>, &T)> {
-        self.0.iter().enumerate().flat_map(|(n, block)| {
-            let bytes = BLOCK / block.places().len();
+        self.used.clone().flat_map(|n| {
+            let places = self.blocks[n].places(&self.places);
             let mut to = n * BLOCK;
-            block.places().chunk_by(|a, b| a == b).map(move |alike| {
+            places.chunk_by(|a, b| a == b).map(move |alike| {
                 let from = to;
-                to += alike.len() * bytes;
+                to += alike.len() * BLOCK / places.len();
                 (from..to, &alike[0])
             })
         })
@@ -106,6 +117,12 @@ impl<T: Copy + Default + PartialEq> Blocks<T> {
 
     /// Forgets everything.
     pub fn clear(&mut self) {
-        self.0.fill(Block::Alike(T::default()));
+        for block in &mut self.blocks[std::mem::take(&mut self.used)] {
+            *block = Block {
+                alike: Some(T::default()),
+                ..Block::default()
+            };
+        }
+        self.places.clear();
     }
 }
