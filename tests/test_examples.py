@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import re
 import struct
@@ -226,3 +227,23 @@ def test_llama_layer(tmp_path, capsys):
     check_llama.main([str(tmp_path / "llama.gguf"), "--emulate"])
     got = errors(capsys)
     assert len(got) == 9 and all(e < 2e-2 for e in got.values()), got
+
+
+@pytest.mark.parametrize(("window", "batch"), [(0, 1), (128, 1), (0, 4)])
+def test_gptoss_layer_compiles(window, batch):
+    """(Its weights are too many to run it here: `check_gptoss` does, on the model's file.)"""
+    from examples.gfx1201 import mk
+    from examples.gfx1201.gemm import plan
+    from examples.gfx1201.mk import gptoss
+
+    rng, params = np.random.default_rng(8), []
+    widths = {"q": gptoss.H, "k": gptoss.H, "v": gptoss.H, "o": gptoss.HEADS * gptoss.HD}
+    for name, k in (widths | {"gu": gptoss.H, "down": gptoss.FF}).items():
+        form = "mxfp4" if name in ("gu", "down") else "q8_0"
+        packed = convert.to_records(form, convert.random_gguf(rng, form, 16, k))
+        rows, m = gptoss.VIRT[name]
+        whole = dataclasses.replace(packed, n=rows)
+        made = gptoss.planned(whole, m, plan.Options(gptoss.ROLE[name]))
+        params.append((name, tuple(sorted(made.items()))))
+    kernel = mk.compile(gptoss.gen_layer, bps=tuple(params), window=window, batch=batch)
+    assert kernel.manifest.resident * 32 >= mk.WGS
