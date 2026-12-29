@@ -103,7 +103,9 @@ def assemble(target: str, body: str, *args, **fields) -> bytes:
     return _kept()[key]
 
 
-def llvm(target: str, text: str) -> bytes:
+def llvm(target: str, text: str, strip: str = "-s") -> bytes:
+    """Has LLVM assemble and link a file. (HIP does not load a stripped one: ``-x`` is without the
+    local labels.)"""
     with tempfile.TemporaryDirectory() as d:
         source, linked = Path(d) / "k.s", Path(d) / "k.co"
         source.write_text(text)
@@ -113,5 +115,5 @@ def llvm(target: str, text: str) -> bytes:
         )
         if done.returncode:
             raise ValueError(done.stderr)
-        subprocess.run(["ld.lld", "-shared", "-s", f"{linked}.o", "-o", linked], check=True)
+        subprocess.run(["ld.lld", "-shared", strip, f"{linked}.o", "-o", linked], check=True)
         return linked.read_bytes()
