@@ -17,21 +17,34 @@ pub fn load(words: &Words, at: usize) -> u32 {
     low >> shift | high << (32 - shift)
 }
 
-/// Writes the low `bytes` of `x`, up to four, at byte `at`.
+/// Writes the low `bytes` of `x`, up to four, at byte `at`; whether that changed anything.
 #[inline(always)]
-pub fn store(words: &Words, at: usize, bytes: usize, x: u32) {
+pub fn store(words: &Words, at: usize, bytes: usize, x: u32) -> bool {
     let (k, shift) = (at / 4, at % 4 * 8);
     if bytes == 4 && shift == 0 {
-        return words[k].store(x, Relaxed);
-    }
-    let mask = (u32::MAX >> (32 - 8 * bytes)) as u64;
-    let (mask, x) = (mask << shift, (u64::from(x) & mask) << shift);
-    for (n, word) in words[k..].iter().enumerate().take(2) {
-        let (mask, x) = ((mask >> (32 * n)) as u32, (x >> (32 * n)) as u32);
-        if mask != 0 {
-            word.store(word.load(Relaxed) & !mask | x, Relaxed);
+        let changed = words[k].load(Relaxed) != x;
+        if changed {
+            words[k].store(x, Relaxed);
         }
+        return changed;
     }
+    let mask = u64::from(u32::MAX >> (32 - 8 * bytes));
+    let (mask, x) = (mask << shift, (u64::from(x) & mask) << shift);
+    let mut changed = false;
+    for (word, half) in words[k..].iter().zip([0, 32]) {
+        let (mask, x) = ((mask >> half) as u32, (x >> half) as u32);
+        if mask == 0 {
+            continue;
+        }
+        // Another thread may be writing the bytes beside these.
+        let mut old = word.load(Relaxed);
+        let put = |old: u32| old & !mask | x;
+        while let Err(now) = word.compare_exchange_weak(old, put(old), Relaxed, Relaxed) {
+            old = now;
+        }
+        changed |= old & mask != x;
+    }
+    changed
 }
 
 /// An array of the launch.
@@ -43,10 +56,29 @@ pub struct Buffer<'a> {
     pub base: u64,
     /// Its bytes.
     pub len: u64,
-    /// How far into `words` it starts, less than a dword.
+    /// How far into its words it starts, less than a dword.
     pub skew: usize,
+    words: Held<'a>,
+}
+
+/// The dwords a buffer lies in.
+#[derive(Debug)]
+enum Held<'a> {
+    /// The caller's.
+    Theirs(&'a Words),
+    /// The emulator's own.
+    Ours(Vec<AtomicU32>),
+}
+
+impl Buffer<'_> {
     /// The dwords it lies in.
-    pub words: &'a Words,
+    #[inline(always)]
+    pub fn words(&self) -> &Words {
+        match &self.words {
+            Held::Theirs(words) => words,
+            Held::Ours(words) => words,
+        }
+    }
 }
 
 /// Every array of a launch.
@@ -60,9 +92,20 @@ pub struct Memory<'a> {
 const FIRST: u64 = 1 << 44;
 
 impl<'a> Memory<'a> {
-    /// Adds an array and returns its address. A 4 GiB boundary is in its middle, so that an
-    /// address made in 32 bits is wrong for half of it, and unmapped space is around it.
+    /// Adds an array of the caller's and returns its address.
     pub fn add(&mut self, name: &str, words: &'a Words, skew: usize, len: u64) -> u64 {
+        self.put(name, Held::Theirs(words), skew, len)
+    }
+
+    /// Adds an array of `len` bytes of 0 and returns its address.
+    pub fn own(&mut self, name: &str, len: usize) -> u64 {
+        let words = (0..len.div_ceil(4)).map(|_| AtomicU32::new(0));
+        self.put(name, Held::Ours(words.collect()), 0, len as u64)
+    }
+
+    /// A 4 GiB boundary is in the middle of each, so that an address made in 32 bits is wrong for
+    /// half of it, and nothing is around it.
+    fn put(&mut self, name: &str, words: Held<'a>, skew: usize, len: u64) -> u64 {
         let end = self.buffers.last().map_or(FIRST, |b| b.base + b.len);
         let boundary = ((end >> 32) + 2) << 32;
         let base = boundary - (len / 2).next_multiple_of(4096).min(1 << 31);
@@ -78,8 +121,16 @@ impl<'a> Memory<'a> {
 
     /// The buffer that `address` is in, or the last one below it.
     pub fn below(&self, address: u64) -> Option<usize> {
-        self.buffers
-            .partition_point(|b| b.base <= address)
-            .checked_sub(1)
+        let after = self.buffers.partition_point(|b| b.base <= address);
+        after.checked_sub(1)
+    }
+
+    /// Writes `bytes` at `address`, which is in a buffer.
+    pub fn write(&self, address: u64, bytes: &[u8]) {
+        let b = &self.buffers[self.below(address).expect("a buffer")];
+        let at = (address - b.base) as usize + b.skew;
+        for (n, byte) in bytes.iter().enumerate() {
+            store(b.words(), at + n, 1, u32::from(*byte));
+        }
     }
 }

@@ -2,12 +2,15 @@
 //!
 //! `docs/emu.md` is its design.
 
-pub mod entry;
 #[macro_use]
 pub mod wave;
 pub mod access;
 pub mod across;
+pub mod crowd;
+pub mod entry;
+pub mod launch;
 pub mod memory;
+pub mod order;
 pub mod program;
 pub mod run;
 pub mod semantics;
@@ -15,8 +18,19 @@ pub mod semantics;
 /// What stops a wave.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fault {
-    /// This lane's address is in no array.
-    Unmapped(u32),
+    /// A lane's address is in no array, or not all of its bytes are.
+    Unmapped {
+        /// The lane.
+        lane: u32,
+        /// Its address; in LDS and in scratch, the byte.
+        address: u64,
+    },
+    /// It uses a register that the load of this step has not landed in.
+    InFlight(u32),
+    /// Nothing orders it and an earlier access.
+    Race(order::Race),
+    /// It waits, and nobody will wake it.
+    Stuck,
     /// The instruction, or something in it, is not modelled.
     Unknown(String),
 }

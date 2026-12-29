@@ -13,13 +13,40 @@
 //! A line's number is its location.
 #![allow(dead_code)]
 
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU32;
+
+use _core::decode::{self, Decoded};
 use _core::diag::Diag;
+use _core::emu::{
+    self,
+    launch::{Array, Call},
+    run::{Nth, Outcome},
+};
 use _core::encode::encode;
+use _core::image::Image;
 use _core::ir::{
     Access, Arg, Claim, Field, File, Func, Inst, Item, Launch, Operand, Reg, Region, Value, Wait,
     What, VIRTUAL,
 };
+use _core::object::{self, Placed};
 use _core::table::Target;
+
+/// The code objects below a directory.
+pub fn files(dir: &Path) -> Vec<PathBuf> {
+    let mut all = Vec::new();
+    for entry in std::fs::read_dir(dir).expect("a directory").flatten() {
+        match entry.path() {
+            path if path.is_dir() => all.extend(files(&path)),
+            path => all.push(path),
+        }
+    }
+    let ends = ["co", "hsaco", "o", "hipfb"];
+    all.retain(|p| p.extension().is_some_and(|e| ends.iter().any(|x| e == *x)));
+    all.sort();
+    all
+}
 
 /// The kernel `text` writes.
 pub fn read(target: &'static Target, text: &str) -> Func {
@@ -59,10 +86,75 @@ pub fn read(target: &'static Target, text: &str) -> Func {
     f
 }
 
-/// The bytes of the kernel `text` writes, of hardware registers, and an `s_endpgm` after them.
-pub fn code(target: &'static Target, text: &str) -> Vec<u8> {
+/// The kernel `text` writes, of hardware registers, and an `s_endpgm`, from its bytes.
+pub fn program(target: &'static Target, text: &str) -> BTreeMap<usize, Decoded> {
     let f = read(target, &format!("{text}\ns_endpgm"));
-    encode(&f).unwrap_or_else(|found| panic!("{}", report(&found)))
+    let code = encode(&f).unwrap_or_else(|found| panic!("{}", report(&found)));
+    decode::program(target, &code, std::iter::once(0..code.len()))
+}
+
+/// Runs the kernel `text` writes on arrays of dwords, whose addresses are its arguments, `groups`
+/// workgroups of `lanes` lanes. It has 1 KiB of LDS and its first 16 SGPRs, VGPRs and AGPRs.
+pub fn emulate(
+    target: &'static Target,
+    text: &str,
+    arrays: &[&[AtomicU32]],
+    [groups, lanes]: [u32; 2],
+    nth: Nth,
+) -> Outcome {
+    emulate_on(target, text, arrays, [groups, lanes], nth, 1)
+}
+
+/// The same on so many threads.
+pub fn emulate_on(
+    target: &'static Target,
+    text: &str,
+    arrays: &[&[AtomicU32]],
+    [groups, lanes]: [u32; 2],
+    nth: Nth,
+    threads: usize,
+) -> Outcome {
+    let mut f = read(target, &format!("{text}\ns_endpgm"));
+    (f.launch.wgsize, f.launch.lds) = (lanes, 1024);
+    f.launch.kernarg = 8 * arrays.len() as u32;
+    for file in [File::S, File::V, File::A]
+        .into_iter()
+        .take(if target.wave == 32 { 2 } else { 3 })
+    {
+        f.values.push(Value {
+            file,
+            n: 16,
+            align: 1,
+            pin: None,
+            names: Vec::new(),
+            cell: file.base(),
+        });
+    }
+    let code = encode(&f).unwrap_or_else(|found| panic!("{}", report(&found)));
+    let file = object::elf(&Placed::new(&f), &code);
+    let image = Image::read(&file, None).expect("an image");
+    let arrays: Vec<Array> = arrays
+        .iter()
+        .map(|words| Array {
+            name: "x",
+            words,
+            skew: 0,
+            len: 4 * words.len() as u64,
+        })
+        .collect();
+    let places = (0..arrays.len()).map(|k| (8 * k, k)).collect();
+    let call = Call {
+        image: &image,
+        kernel: None,
+        arrays: &arrays,
+        args: vec![emu::launch::Value::Bytes(vec![0; 8 * arrays.len()], places)],
+        groups: [groups, 1, 1],
+        lanes: [lanes, 1, 1],
+        threads,
+        nth,
+    };
+    call.run()
+        .unwrap_or_else(|found| panic!("{}", report(&found)))
 }
 
 /// Makes the hardware registers a kernel names pinned values to place.

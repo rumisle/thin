@@ -23,11 +23,70 @@ fn new(f: &Func, k: usize, name: &str, args: Vec<Arg>, comment: &str) -> (usize,
     (k, Item::new(f.target, name, args, f.items[k].loc, comment))
 }
 
+/// What an instruction of a stream comes too early for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Early {
+    /// Its item.
+    pub item: usize,
+    /// The one that needs the time, where it is one.
+    pub after: Option<usize>,
+    /// What there must be between.
+    pub needs: String,
+}
+
+/// The hazards left in a stream that has its own waits. Of the rules, those that every reading of
+/// the hardware agrees on.
+pub fn missing(f: &Func, g: &Cfg) -> Vec<Early> {
+    let mut found = Vec::new();
+    let cdna = f.target.hazards != Hazards::Rdna4;
+    let rules = Rules::new(f, if cdna { &[CDNA] } else { &[RDNA4] });
+    visit(g, &rules, |k, state| {
+        let (left, after) = rules.need(k, state);
+        if left > 0 {
+            found.push(Early {
+                item: k,
+                after,
+                needs: match cdna {
+                    true => format!("{left} more wait states"),
+                    false => "a VALU op that is no `v_nop`".into(),
+                },
+            });
+        }
+    });
+    if !cdna {
+        let sgprs = Sgprs { f, as_llvm: true };
+        visit(g, &sgprs, |k, state| {
+            let waits = depctr(sgprs.need(k, state)).map(|field| format!("{field}(0)"));
+            let waits = waits.collect::<Vec<_>>().join(" ");
+            if !waits.is_empty() {
+                let needs = format!("`s_wait_alu {waits}`");
+                found.push(Early {
+                    item: k,
+                    after: None,
+                    needs,
+                });
+            }
+        });
+    }
+    found.sort_by_key(|e| e.item);
+    found
+}
+
+/// The fields of `s_wait_alu` that wait for these writes of the SALU and the VALU.
+fn depctr((salu, valu): (u128, u128)) -> impl Iterator<Item = &'static str> {
+    let all = [
+        ("depctr_va_sdst", valu & !VCC_BITS),
+        ("depctr_sa_sdst", salu),
+        ("depctr_va_vcc", valu & VCC_BITS),
+    ];
+    all.into_iter().filter(|x| x.1 != 0).map(|x| x.0)
+}
+
 fn cdna(f: &Func, g: &Cfg) -> Vec<(usize, Item)> {
-    let rules = Rules::new(f, CDNA);
+    let rules = Rules::new(f, &[CDNA, CAREFUL]);
     let mut out = Vec::new();
     visit(g, &rules, |k, state| {
-        let left = rules.need(k, state);
+        let left = rules.need(k, state).0;
         for passed in (0..left).step_by(16) {
             let n = (left - passed).min(16);
             out.push(new(
@@ -43,9 +102,9 @@ fn cdna(f: &Func, g: &Cfg) -> Vec<(usize, Item)> {
 }
 
 fn rdna4(f: &Func, g: &Cfg) -> Vec<(usize, Item)> {
-    let (rules, sgprs) = (Rules::new(f, RDNA4), Sgprs { f });
+    let (rules, sgprs) = (Rules::new(f, &[RDNA4]), Sgprs { f, as_llvm: false });
     let mut spaced = vec![false; f.items.len()];
-    visit(g, &rules, |k, state| spaced[k] = rules.need(k, state) > 0);
+    visit(g, &rules, |k, state| spaced[k] = rules.need(k, state).0 > 0);
     let mut waits = vec![(0, 0); f.items.len()];
     visit(g, &sgprs, |k, state| waits[k] = sgprs.need(k, state));
     let mut out = Vec::new();
@@ -57,17 +116,11 @@ fn rdna4(f: &Func, g: &Cfg) -> Vec<(usize, Item)> {
         delays.forget();
         for k in b.clone() {
             let Some(i) = f.inst(k) else { continue };
-            let (salu, valu) = waits[k];
-            if (salu, valu) != (0, 0) {
-                let fields = [
-                    ("depctr_va_sdst", valu & !VCC_BITS),
-                    ("depctr_sa_sdst", salu),
-                    ("depctr_va_vcc", valu & VCC_BITS),
-                ];
+            if waits[k] != (0, 0) {
                 let mut wait = new(f, k, "s_wait_alu", Vec::new(), "hazard");
                 if let What::Inst(w) = &mut wait.1.what {
-                    let waited = fields.iter().filter(|x| x.1 != 0);
-                    w.fields = waited.map(|x| (x.0.to_owned(), Field::Int(0))).collect();
+                    let zero = |field: &str| (field.to_owned(), Field::Int(0));
+                    w.fields = depctr(waits[k]).map(zero).collect();
                 }
                 out.push(wait);
             }
@@ -122,28 +175,26 @@ const RDNA4: &[Rule] = rules! { a b
 };
 
 /// Counted in wait states (CDNA 3 and 4 ISA guides, 4.5 and 7.6, and LLVM's
-/// reading of them). Four ask for more than LLVM does, as no test on the
-/// hardware has shown that less will do: a scalar before SMEM, a VGPR before
-/// `v_writelane`, a dot product into itself, the data of an LDS store.
+/// reading of them).
 #[allow(unused_variables)]
 const CDNA: &[Rule] = rules! { a b
     // SGPRs, VCC, EXEC and M0, by name.
     a.on(VALU), b.on(VECTOR), b.reads(a, |_, t| scalar(t)) => 2;
     a.on(VALU), b.is(Flag::Lane), b.reads(a, |_, t| scalar(t) && t.arg == Some(2)) => 4;
     a.on(VALU), b.is(Flag::DivFmas), b.reads(a, |_, t| t.cells.start == VCC) => 4;
-    a.on(VALU), b.on(&[Unit::Vmem, Unit::Smem]), b.reads(a, |_, t| scalar(t)) => 5;
-    a.is(Flag::HwReg), b.is(Flag::HwReg) || b.on(VECTOR) || b.on(MEMORY), true => 2;
+    a.on(VALU), b.on(&[Unit::Vmem]), b.reads(a, |_, t| scalar(t)) => 5;
+    a.is(Flag::HwReg), b.is(Flag::HwReg), true => 2;
     a.writes_m0(), !b.on(&[Unit::Smem]), b.reads(a, |_, t| t.cells.start == M0) => 1;
     // EXEC as the mask of lanes, where a pipe looks at it early.
     a.is(Flag::Cmpx), b.is(Flag::Dpp), true => 5;
     a.is(Flag::Cmpx), b.is(Flag::Lane) || b.on(MATRIX) || b.permlane(), true => 4;
     // Vector registers a VALU op writes, where they do not forward.
-    a.on(VALU), b.is(Flag::Lane), b.reads(a, |_, _| true) => 1;
+    a.on(VALU), b.is(Flag::Lane), b.reads(a, |_, t| t.arg == Some(1)) => 1;
     a.on(VALU), b.is(Flag::Dpp) || b.permlane(), b.reads(a, |_, _| true) => 2;
     a.is(Flag::Trans), b.on(VALU), b.reads(a, |_, _| true) => 1;
     a.half, b.on(VALU), b.touches(a) => 1;
     a.on(VALU) && !a.is(Flag::Dot), b.on(MATRIX), b.reads(a, |_, _| true) => 2;
-    a.is(Flag::Dot), b.on(VALU), b.same(a) && b.reads(a, |_, t| t.arg != Some(3)) => 3;
+    a.is(Flag::Dot), b.on(VALU), b.same(a) && b.reads(a, |b, t| !b.c(t)) => 3;
     a.is(Flag::Dot), b.on(VALU) || b.on(MEMORY), !b.same(a) && b.touches(a) => 3;
     // What a matrix op writes, by its passes.
     a.on(MATRIX), b.on(VALU), b.touches(a) => a.lands(6, 11, 19);
@@ -153,6 +204,17 @@ const CDNA: &[Rule] = rules! { a b
     a.on(MATRIX) && a.is(Flag::Double), b.on(VALU) && b.is(Flag::Double), true => 2;
     // What the earlier still reads: a matrix op its C, a store wide data.
     a.reads_c_late(), b.on(VALU) || b.on(MEMORY), b.spoils(a, 3, 1) => a.passes - 1;
+    a.fixed_store() && a.on(&[Unit::Vmem]), b.on(VALU), b.spoils(a, 1, 3) || b.spoils(a, 0, 3) => 2;
+};
+
+/// What we ask for and LLVM does not, as no test on the hardware has shown that
+/// less will do.
+#[allow(unused_variables)]
+const CAREFUL: &[Rule] = rules! { a b
+    a.is(Flag::HwReg), b.on(VECTOR) || b.on(MEMORY), true => 2;
+    a.on(VALU), b.on(&[Unit::Smem]), b.reads(a, |_, t| scalar(t)) => 5;
+    a.on(VALU), b.is(Flag::Lane), b.reads(a, |_, _| true) => 1;
+    a.is(Flag::Dot), b.on(VALU), b.same(a) && b.reads(a, |_, t| t.arg != Some(3)) => 3;
     a.fixed_store(), b.on(VALU), b.spoils(a, 1, 3) || b.spoils(a, 0, 3) => 2;
 };
 
@@ -189,7 +251,7 @@ struct Site {
 }
 
 impl Site {
-    fn new(f: &Func, i: &Inst, table: &[Rule]) -> Site {
+    fn new(f: &Func, i: &Inst, tables: &[&[Rule]]) -> Site {
         let coarse = i.field("cbsz") >= 2 && i.field("blgp") >= 2;
         let halved = i.op.is(Flag::HalvesPasses) && coarse;
         // Past the sources' bits, `op_sel` has one for the half it writes.
@@ -197,6 +259,9 @@ impl Site {
             Field::Bits(b) => name == "op_sel" && b.len() == i.args.len() && b.ends_with(&[1]),
             _ => false,
         });
+        // An SDWA op writes a dword (code 6) or part of one, and keeps the rest if it says so (2).
+        let part = i.bits("dst_sel").is_some_and(|sel| sel != 6);
+        let keeps = i.op.is(Flag::Partial) && i.bits("dst_unused").is_none_or(|rest| rest == 2);
         let in_place = i.op.slots.first().is_some_and(|s| s.role == Role::RW);
         let accumulator = if in_place { 0 } else { 3 };
         let nop = i.op.is(Flag::Nop);
@@ -213,18 +278,18 @@ impl Site {
             op: i.op,
             // What keeps part of its destination reads it.
             reads: (f.uses(i).filter(named))
-                .chain(f.defs(i).filter(|_| i.op.is(Flag::Partial)))
+                .chain(f.defs(i).filter(|_| keeps))
                 .collect(),
             writes: f.defs(i).collect(),
             hazards: f.target.hazards,
-            half: i.op.unit == Unit::Valu && (i.op.is(Flag::Half) || high),
+            half: i.op.unit == Unit::Valu && (i.op.is(Flag::Half) || high || part),
             passes: if halved { i.op.passes / 2 } else { i.op.passes },
             accumulator,
             moves,
             from: 0,
             to: 0,
         };
-        for (n, r) in table.iter().enumerate() {
+        for (n, r) in tables.iter().copied().flatten().enumerate() {
             site.from |= u32::from((r.from)(&site)) << n;
             site.to |= u32::from((r.to)(&site)) << n;
         }
@@ -341,7 +406,7 @@ impl Site {
 /// The spacing a table of rules asks for. A state is the instructions passed
 /// and how far back each is on the shortest path, spacing included.
 struct Rules {
-    table: &'static [Rule],
+    rules: Vec<&'static Rule>,
     sites: Vec<Option<Site>>,
 }
 
@@ -349,23 +414,26 @@ struct Rules {
 const WINDOW: u32 = 20;
 
 impl Rules {
-    fn new(f: &Func, table: &'static [Rule]) -> Rules {
-        let site = |k| Some(Site::new(f, f.inst(k)?, table));
+    fn new(f: &Func, tables: &[&'static [Rule]]) -> Rules {
+        let site = |k| Some(Site::new(f, f.inst(k)?, tables));
         let sites = (0..f.items.len()).map(site).collect();
-        Rules { table, sites }
+        let rules = tables.iter().copied().flatten().collect();
+        Rules { rules, sites }
     }
 
-    /// How much further back what came before item `k` must be.
-    fn need(&self, k: usize, state: &Since) -> u32 {
-        let Some(b) = &self.sites[k] else { return 0 };
+    /// How much further back what came before item `k` must be, and the one furthest from it.
+    fn need(&self, k: usize, state: &Since) -> (u32, Option<usize>) {
+        let Some(b) = &self.sites[k] else {
+            return (0, None);
+        };
         let short = |(&p, &back): (&usize, &u32)| {
             let a = self.sites[p].as_ref().expect("an instruction");
             let both = |n: &usize| (a.from & b.to) >> n & 1 == 1;
-            let rules = (0..self.table.len()).filter(both);
-            let apart = rules.map(|n| (self.table[n].apart)(a, b)).max();
-            apart.unwrap_or(0).saturating_sub(back)
+            let rules = (0..self.rules.len()).filter(both);
+            let apart = rules.map(|n| (self.rules[n].apart)(a, b)).max();
+            (apart.unwrap_or(0).saturating_sub(back), Some(p))
         };
-        state.iter().map(short).max().unwrap_or(0)
+        state.iter().map(short).max().unwrap_or((0, None))
     }
 }
 
@@ -383,7 +451,7 @@ impl Flow for Rules {
 
     fn step(&self, k: usize, state: &mut Since) {
         let Some(site) = &self.sites[k] else { return };
-        let moved = self.need(k, state) + site.moves;
+        let moved = self.need(k, state).0 + site.moves;
         state.retain(|_, back| {
             *back += moved;
             *back < WINDOW
@@ -414,6 +482,10 @@ struct Pending {
 
 struct Sgprs<'a> {
     f: &'a Func,
+    /// Whether to take LLVM's word, which no hardware test has confirmed: that SMEM and buffer ops
+    /// wait for every write, and an SALU read for the VALU's if on some path a VALU op has read
+    /// its pair.
+    as_llvm: bool,
 }
 
 impl Sgprs<'_> {
@@ -430,8 +502,6 @@ impl Sgprs<'_> {
     }
 
     /// The instruction at `k` and whether it is a VALU op, if it is an ALU op.
-    /// (By LLVM, SMEM and buffer ops wait for every write too. No hardware test
-    /// has confirmed it.)
     fn alu(&self, k: usize) -> Option<(&Inst, bool)> {
         let i = self.f.inst(k)?;
         let valu = VECTOR.contains(&i.op.unit);
@@ -468,7 +538,19 @@ impl Flow for Sgprs<'_> {
     }
 
     fn step(&self, k: usize, state: &mut Pending) {
-        let Some((i, valu)) = self.alu(k) else { return };
+        let Some((i, valu)) = self.alu(k) else {
+            let buffer = |i: &Inst| i.op.unit == Unit::Vmem && !i.op.is(Flag::Flat);
+            let commits = |i: &Inst| i.op.unit == Unit::Smem || buffer(i);
+            if self.as_llvm && self.f.inst(k).is_some_and(commits) {
+                (state.salu, state.valu) = (0, 0);
+            }
+            return;
+        };
+        // An `s_wait_alu` of the stream's own.
+        let waited = |field| if i.bits(field) == Some(0) { !0 } else { 0 };
+        let vcc = waited("depctr_va_vcc") & VCC_BITS;
+        state.salu &= !waited("depctr_sa_sdst");
+        state.valu &= !(waited("depctr_va_sdst") & !VCC_BITS | vcc);
         let (salu, valu_made) = self.need(k, state);
         state.salu &= !salu;
         state.valu &= !valu_made;
@@ -481,7 +563,12 @@ impl Flow for Sgprs<'_> {
         } else {
             // An SALU read of a pair a VALU op has read waits for the VALU's
             // writes by itself. (One to wait for says that its own pair was.)
-            state.valu &= !(wide(state.always & read) | pairs);
+            let seen = if self.as_llvm {
+                state.read
+            } else {
+                state.always
+            };
+            state.valu &= !(wide(seen & read) | pairs);
         }
         let written = mask(self.f.defs(i)) & state.read;
         let (own, other) = match valu {
