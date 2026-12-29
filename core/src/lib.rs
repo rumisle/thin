@@ -6,7 +6,9 @@
 //! it found wrong; the first step with findings ends the compilation.
 
 pub mod diag;
+pub mod encode;
 pub mod flow;
 pub mod hazards;
 pub mod ir;
 pub mod table;
+pub mod verify;
