@@ -23,7 +23,7 @@ use crate::table::{Num, Role, Slot, Target, Unit};
 /// Dwords the registers of one operand's type take at most.
 const DWORDS: usize = 2;
 /// Operands an instruction reads at most.
-const SOURCES: usize = 5;
+const SOURCES: usize = 9;
 /// Results an instruction has at most.
 const RESULTS: usize = 3;
 
@@ -359,7 +359,7 @@ fn run_lanes<const W: usize>(sources: usize) -> Run<W> {
         2 => run::<W, 2>,
         3 => run::<W, 3>,
         4 => run::<W, 4>,
-        _ => run::<W, SOURCES>,
+        _ => run::<W, 5>,
     }
 }
 

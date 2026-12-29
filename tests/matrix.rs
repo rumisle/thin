@@ -1,0 +1,133 @@
+//! The matrix and dot units against what chips gave (`tests/captures.py`), and the old emulator
+//! where none was asked (`tests/layouts.py`). `THIN_CAPTURES` names another such file to compare.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::io::Read;
+
+use _core::emu::wave::{Run, Size, Wave};
+use common::run;
+
+/// Those the units differ in, and in how many dwords at most.
+const KNOWN: [(&str, usize); 2] = [
+    ("gfx942 v_mfma_f32_16x16x32_bf8_fp8", 1),
+    ("gfx950 v_mfma_f32_16x16x128_f8f6f4", 27),
+];
+
+/// A line of what a capture is, and the dwords of its waves.
+fn captures(path: &str) -> Vec<(String, Vec<u32>)> {
+    let mut all = Vec::new();
+    let file = std::fs::File::open(path).expect("captures");
+    flate2::read::GzDecoder::new(file)
+        .read_to_end(&mut all)
+        .expect("gzip");
+    let (mut found, mut left) = (Vec::new(), &all[..]);
+    while let Some(end) = left.iter().position(|x| *x == b'\n') {
+        let head = String::from_utf8(left[..end].into()).expect("text");
+        let mut numbers = head.split(' ').skip(1).map(|x| x.parse().unwrap_or(0));
+        let [waves, given, _, rows]: [usize; 4] = std::array::from_fn(|_| numbers.next().unwrap());
+        let lanes = if head.starts_with("gfx12") { 32 } else { 64 };
+        let (these, rest) = left[end + 1..].split_at(4 * waves * lanes * (given + rows));
+        let dword = |x: &[u8]| u32::from_le_bytes(x.try_into().unwrap());
+        found.push((head, these.chunks(4).map(dword).collect()));
+        left = rest;
+    }
+    found
+}
+
+/// How many dwords of how many a capture differs in.
+fn differing<const W: usize>(head: &str, dwords: &[u32]) -> (usize, usize)
+where
+    Wave<W>: Size<Run = Run<W>>,
+{
+    let parts: Vec<&str> = head.splitn(6, ' ').collect();
+    let [given, first, rows] = [2, 3, 4].map(|k| parts[k].parse::<usize>().unwrap());
+    let mut wave = Wave::<W>::new(256);
+    let mut count = (0, 0);
+    for one in dwords.chunks(W * (given + rows)) {
+        let row = |k: usize| -> [u32; W] { one[W * k..][..W].try_into().unwrap() };
+        (0..given).for_each(|k| wave.vectors[k] = row(k));
+        run(parts[0], &mut wave, parts[5]).expect(head);
+        for k in 0..rows {
+            let pairs = row(given + k).into_iter().zip(wave.vectors[first + k]);
+            count.0 += pairs.filter(|(chip, ours)| chip != ours).count();
+            count.1 += W;
+        }
+    }
+    count
+}
+
+/// Runs what is in a file.
+fn compare(path: &str) {
+    let mut all = BTreeMap::<String, (usize, usize)>::new();
+    for (head, dwords) in captures(path) {
+        let words: Vec<&str> = head.split(' ').collect();
+        let (bad, of) = match words[0] {
+            "gfx1201" => differing::<32>(&head, &dwords),
+            _ => differing::<64>(&head, &dwords),
+        };
+        let sum = all.entry(format!("{} {}", words[0], words[5])).or_default();
+        *sum = (sum.0 + bad, sum.1 + of);
+    }
+    let of: usize = all.values().map(|x| x.1).sum();
+    println!("{} instructions, {of} dwords", all.len());
+    all.retain(|name, (bad, _)| *bad > KNOWN.iter().find(|x| x.0 == name).map_or(0, |x| x.1));
+    assert!(
+        all.is_empty(),
+        "dwords that differ, and of how many: {all:#?}"
+    );
+}
+
+#[test]
+fn what_chips_gave() {
+    let more = std::env::var("THIN_CAPTURES");
+    compare(more.as_deref().unwrap_or("tests/data/matrix.gz"));
+}
+
+#[test]
+fn elements_are_where_the_old_emulator_has_them() {
+    compare("tests/data/layouts.gz");
+}
+
+/// One integer dot product, in every lane.
+fn integers<const W: usize>(name: &str, text: &str, [a, b, c]: [u32; 3]) -> u32
+where
+    Wave<W>: Size<Run = Run<W>>,
+{
+    let mut wave = Wave::<W>::new(8);
+    wave.vectors[..4].copy_from_slice(&[[a; W], [b; W], [c; W], [c; W]]);
+    run(name, &mut wave, text).unwrap();
+    assert_eq!(wave.vectors[3], [wave.vectors[3][0]; W]);
+    wave.vectors[3][0]
+}
+
+#[test]
+fn integers_have_their_sign_and_their_range() {
+    let one = |text, given| integers::<64>("gfx950", text, given);
+    let bytes = [0x80FF_0102, 0x7F01_FF03, 5];
+    let signed = -128 * 127 - 1 - 1 + 2 * 3 + 5;
+    assert_eq!(one("v_dot4_i32_i8 v3, v0, v1, v2", bytes) as i32, signed);
+    assert_eq!(one("v_dot4c_i32_i8 v3, v0, v1", bytes) as i32, signed);
+    let unsigned = 128 * 127 + 255 + 255 + 2 * 3 + 5;
+    assert_eq!(one("v_dot4_u32_u8 v3, v0, v1, v2", bytes), unsigned);
+    let nibbles = [0x8000_0F01, 0x7000_0F02, 0];
+    assert_eq!(
+        one("v_dot8_i32_i4 v3, v0, v1, v2", nibbles) as i32,
+        -56 + 1 + 2
+    );
+    // Two of the largest products there are pass the range, whatever the third operand is.
+    let least = [0x8000_8000, 0x8000_8000, 1];
+    assert_eq!(one("v_dot2_i32_i16 v3, v0, v1, v2", least), 0x8000_0001);
+    let clamped = one("v_dot2_i32_i16 v3, v0, v1, v2 clamp", least);
+    assert_eq!(clamped as i32, i32::MAX);
+    let clamped = one("v_dot2_u32_u16 v3, v0, v1, v2 clamp", [!0, !0, !0]);
+    assert_eq!(clamped, u32::MAX);
+    let rdna = |text, given| integers::<32>("gfx1201", text, given) as i32;
+    let mixed = "v_dot4_i32_iu8 v3, v0, v1, v2 neg_lo:[1,0,0]";
+    assert_eq!(rdna(mixed, bytes), -128 * 127 - 1 + 255 + 2 * 3 + 5);
+    assert_eq!(
+        rdna("v_dot4_i32_iu8 v3, v0, v1, v2", bytes),
+        unsigned as i32
+    );
+}

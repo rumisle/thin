@@ -12,6 +12,9 @@ use std::sync::LazyLock;
 #[rustfmt::skip]
 #[allow(clippy::double_comparisons, clippy::neg_cmp_op_on_partial_ord)] // `!(a < b)` of a NaN
 mod table;
+#[path = "../../../tables/matrix.rs"]
+#[rustfmt::skip]
+mod matrix;
 
 /// How we know what an instruction computes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -112,7 +115,8 @@ pub fn known(target: &str, op: &Op, mode: Mode) -> Option<Known> {
 
 /// Every row.
 pub fn rows() -> impl Iterator<Item = &'static Row> {
-    table::ROWS.iter().copied().flatten()
+    let all = table::ROWS.iter().copied().flatten();
+    all.chain(matrix::ROWS)
 }
 
 /// What `op` does on `target`.
