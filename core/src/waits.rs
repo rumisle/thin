@@ -68,8 +68,12 @@ pub fn place(f: &mut Func, graphs: &[Cfg]) -> Vec<Diag> {
     flight.settle(graphs);
     let mut found = BTreeMap::new();
     for g in graphs {
-        flight.late(g, &mut found);
-        flight.tickets(g, &mut found);
+        visit(g, &flight, |k, state| {
+            if let Some(i) = flight.f.inst(k).filter(|_| !flight.f.launch.ablated) {
+                flight.late(k, i, state, &mut found);
+                flight.ticket(k, i, state, &mut found);
+            }
+        });
         flight.uneven(g, &mut found);
     }
     let mut diags = flight.idle();
@@ -283,66 +287,55 @@ impl Flight<'_> {
         self.f.name_of(op, made.unwrap_or(at))
     }
 
-    /// The instructions that touch a register whose load may be in flight.
-    fn late(&self, g: &Cfg, found: &mut Found) {
+    /// The registers `i`, item `k`, touches while their load may be in flight.
+    fn late(&self, k: usize, i: &Inst, state: &[Flying], found: &mut Found) {
         let f = self.f;
-        visit(g, self, |k, state| {
-            let Some(i) = f.inst(k).filter(|_| !f.launch.ablated) else {
-                return;
+        let flying = state.iter().filter(|o| !self.lands(o, &self.plan[k]));
+        for o in flying.filter(|o| !self.auto(o.op)) {
+            let writes = &self.issue(o.op).writes;
+            let touched = self.touches[k]
+                .iter()
+                .find(|t| writes.iter().any(|w| w.meets(t)));
+            let Some(touched) = touched else { continue };
+            let load = f.inst(o.op).expect("an operation");
+            let (name, loaded) = (f.name_of(k, touched), self.name(o.op, touched));
+            let reads = f.uses(i).any(|t| t == *touched);
+            let (verb, done) = if reads {
+                ("reads", "read")
+            } else {
+                ("writes", "written")
             };
-            let flying = state.iter().filter(|o| !self.lands(o, &self.plan[k]));
-            for o in flying.filter(|o| !self.auto(o.op)) {
-                let writes = &self.issue(o.op).writes;
-                let touched = self.touches[k]
-                    .iter()
-                    .find(|t| writes.iter().any(|w| w.meets(t)));
-                let Some(touched) = touched else { continue };
-                let load = f.inst(o.op).expect("an operation");
-                let (name, loaded) = (f.name_of(k, touched), self.name(o.op, touched));
-                let reads = f.uses(i).any(|t| t == *touched);
-                let (verb, done) = if reads {
-                    ("reads", "read")
-                } else {
-                    ("writes", "written")
-                };
-                let when = if o.op >= k { ", a trip earlier" } else { "" };
-                let message = format!(
-                    "`{}` {verb} `{name}` while its load is in flight",
-                    i.op.name
-                );
-                found.entry((o.op, 0)).or_insert_with(|| {
-                    Diag::new(Kind::Schedule, "missing-wait", i.loc, message)
-                        .here(format!("{done} here"))
-                        .label(load.loc, format!("`{loaded}` is loaded here{when}"))
-                        .help(format!("wait before it: b.wait({loaded})"))
-                });
-            }
-        });
+            let when = if o.op >= k { ", a trip earlier" } else { "" };
+            let message = format!(
+                "`{}` {verb} `{name}` while its load is in flight",
+                i.op.name
+            );
+            found.entry((o.op, 0)).or_insert_with(|| {
+                Diag::new(Kind::Schedule, "missing-wait", i.loc, message)
+                    .here(format!("{done} here"))
+                    .label(load.loc, format!("`{loaded}` is loaded here{when}"))
+                    .help(format!("wait before it: b.wait({loaded})"))
+            });
+        }
     }
 
-    /// The integer atomics that may tell other workgroups of float ones that have
-    /// not landed: memory takes the two in any order.
-    fn tickets(&self, g: &Cfg, found: &mut Found) {
-        let f = self.f;
+    /// The float atomics not landed when `i`, an integer one, may tell other
+    /// workgroups of them: memory takes the two in any order.
+    fn ticket(&self, k: usize, i: &Inst, state: &[Flying], found: &mut Found) {
         let sums = |i: &Inst| i.op.is(Flag::FloatAtomic);
-        visit(g, self, |k, state| {
-            let global = |i: &&Inst| i.op.unit == Unit::Vmem && i.op.is(Flag::Atomic);
-            let Some(ticket) = f.inst(k).filter(|i| global(i) && !sums(i)) else {
-                return;
-            };
-            let mut flying = state.iter().filter(|o| !self.lands(o, &self.plan[k]));
-            let sum = flying.find_map(|o| f.inst(o.op).filter(|i| sums(i)));
-            let Some(sum) = sum.filter(|_| !f.launch.ablated) else {
-                return;
-            };
-            let counter = f.target.counters[sum.op.counter.unwrap_or(0)].name;
-            let message = format!("`{}` may be seen before the sums it counts", ticket.op.name);
-            let diag = Diag::new(Kind::Schedule, "early-ticket", ticket.loc, message)
-                .here("another workgroup may read them from here on")
-                .label(sum.loc, format!("`{}` may be in flight", sum.op.name))
-                .help(format!("wait before it: b.wait(\"{counter}\")"));
-            found.entry((k, 2)).or_insert(diag);
-        });
+        if i.op.unit != Unit::Vmem || !i.op.is(Flag::Atomic) || sums(i) {
+            return;
+        }
+        let mut flying = state.iter().filter(|o| !self.lands(o, &self.plan[k]));
+        let sum = flying.find_map(|o| self.f.inst(o.op).filter(|i| sums(i)));
+        let Some(sum) = sum else { return };
+        let counter = self.f.target.counters[sum.op.counter.unwrap_or(0)].name;
+        let message = format!("`{}` may be seen before the sums it counts", i.op.name);
+        let diag = Diag::new(Kind::Schedule, "early-ticket", i.loc, message)
+            .here("another workgroup may read them from here on")
+            .label(sum.loc, format!("`{}` may be in flight", sum.op.name))
+            .help(format!("wait before it: b.wait(\"{counter}\")"));
+        found.entry((k, 2)).or_insert(diag);
     }
 
     /// The waits that every trip of a loop makes longer than it needs, for
