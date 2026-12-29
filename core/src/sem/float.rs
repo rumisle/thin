@@ -6,9 +6,10 @@
 use std::cmp::Ordering;
 use std::ops::{Add, Mul};
 
-use super::format::{self, Env, Format, Kind, Round, Value};
+use super::format::{self, odd, Env, Format, Kind, Round, Value};
 
-/// The MODE register: how f32 is rounded and its subnormals treated, and how f16 and f64.
+/// The MODE register: how f32 is rounded and its subnormals treated (and bf16's), and how f16 and
+/// f64.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mode(pub u32);
 
@@ -26,7 +27,11 @@ impl Mode {
 
     /// What it asks of an op on numbers of `f`.
     pub fn env(self, f: Format) -> Env {
-        let by = if f == format::F32 { 0 } else { 2 };
+        let by = if f == format::F16 || f == format::F64 {
+            2
+        } else {
+            0
+        };
         let (round, kept) = (self.0 >> by & 3, self.0 >> (4 + by));
         Env {
             round: [Round::Nearest, Round::Up, Round::Down, Round::ToZero][round as usize],
@@ -37,8 +42,8 @@ impl Mode {
     }
 }
 
-/// A type instructions compute in.
-pub trait Real: Copy + PartialOrd + Add<Output = Self> + Mul<Output = Self> {
+/// A float type.
+pub trait Float: Copy {
     /// Its format.
     const FORMAT: Format;
     /// Its bits.
@@ -49,66 +54,84 @@ pub trait Real: Copy + PartialOrd + Add<Output = Self> + Mul<Output = Self> {
     fn wide(self) -> f64;
     /// The nearest to a value, of two as near the even one.
     fn nearest(value: f64) -> Self;
+}
+
+/// One that instructions compute in.
+pub trait Real: Float + PartialOrd + Add<Output = Self> + Mul<Output = Self> {
     /// `self * by + more`, rounded once to the nearest even.
     fn fused(self, by: Self, more: Self) -> Self;
-}
-
-impl Real for f32 {
-    const FORMAT: Format = format::F32;
-    #[inline(always)]
-    fn code(self) -> u64 {
-        u64::from(self.to_bits())
-    }
-    #[inline(always)]
-    fn of(code: u64) -> f32 {
-        f32::from_bits(code as u32)
-    }
-    #[inline(always)]
-    fn wide(self) -> f64 {
-        f64::from(self)
-    }
-    #[inline(always)]
-    fn nearest(value: f64) -> f32 {
-        value as f32
-    }
-    #[inline(always)]
-    fn fused(self, by: f32, more: f32) -> f32 {
-        self.mul_add(by, more)
-    }
-}
-
-impl Real for f64 {
-    const FORMAT: Format = format::F64;
-    #[inline(always)]
-    fn code(self) -> u64 {
-        self.to_bits()
-    }
-    #[inline(always)]
-    fn of(code: u64) -> f64 {
-        f64::from_bits(code)
-    }
-    #[inline(always)]
-    fn wide(self) -> f64 {
-        self
-    }
-    #[inline(always)]
-    fn nearest(value: f64) -> f64 {
-        value
-    }
-    #[inline(always)]
-    fn fused(self, by: f64, more: f64) -> f64 {
-        self.mul_add(by, more)
-    }
 }
 
 /// binary16.
 #[derive(Clone, Copy, Debug)]
 pub struct F16(pub u16);
 
+/// bfloat16: converted, never computed in.
+#[derive(Clone, Copy, Debug)]
+pub struct Bf16(pub u16);
+
+macro_rules! float {
+    ($t:ty, $format:expr, |$x:ident| $code:expr, |$c:ident| $of:expr, $wide:expr, $nearest:expr) => {
+        impl Float for $t {
+            const FORMAT: Format = $format;
+            #[inline(always)]
+            fn code(self) -> u64 {
+                let $x = self;
+                $code
+            }
+            #[inline(always)]
+            fn of($c: u64) -> $t {
+                $of
+            }
+            #[inline(always)]
+            fn wide(self) -> f64 {
+                $wide(self)
+            }
+            #[inline(always)]
+            fn nearest(value: f64) -> $t {
+                $nearest(value)
+            }
+        }
+    };
+}
+
+float!(
+    f32,
+    format::F32,
+    |x| x.to_bits().into(),
+    |c| f32::from_bits(c as u32),
+    f64::from,
+    |x| x as f32
+);
+float!(
+    f64,
+    format::F64,
+    |x| x.to_bits(),
+    |c| f64::from_bits(c),
+    |x| x,
+    |x| x
+);
+float!(
+    F16,
+    format::F16,
+    |x| x.0.into(),
+    |c| F16(c as u16),
+    |x: F16| x.single().into(),
+    |x| F16::round(odd(x))
+);
+float!(
+    Bf16,
+    format::BF16,
+    |x| x.0.into(),
+    |c| Bf16(c as u16),
+    |x: Bf16| f32::from_bits(u32::from(x.0) << 16).into(),
+    |x| Bf16(format::BF16.nearest(odd(x)) as u16)
+);
+
 impl F16 {
     #[inline(always)]
     fn single(self) -> f32 {
-        format::F16.widen(u32::from(self.0))
+        format::F16.widen(self.0.into())
     }
 
     #[inline(always)]
@@ -117,24 +140,21 @@ impl F16 {
     }
 }
 
+impl Real for f32 {
+    #[inline(always)]
+    fn fused(self, by: f32, more: f32) -> f32 {
+        self.mul_add(by, more)
+    }
+}
+
+impl Real for f64 {
+    #[inline(always)]
+    fn fused(self, by: f64, more: f64) -> f64 {
+        self.mul_add(by, more)
+    }
+}
+
 impl Real for F16 {
-    const FORMAT: Format = format::F16;
-    #[inline(always)]
-    fn code(self) -> u64 {
-        u64::from(self.0)
-    }
-    #[inline(always)]
-    fn of(code: u64) -> F16 {
-        F16(code as u16)
-    }
-    #[inline(always)]
-    fn wide(self) -> f64 {
-        f64::from(self.single())
-    }
-    #[inline(always)]
-    fn nearest(value: f64) -> F16 {
-        F16::round(format::odd(value))
-    }
     #[inline(always)]
     fn fused(self, by: F16, more: F16) -> F16 {
         // The product is exact; what the sum loses is seen in its last bit.
@@ -184,46 +204,46 @@ impl PartialOrd for F16 {
 // ---------------------------------------------------------------- bits
 
 #[inline(always)]
-fn is_nan<T: Real>(x: T) -> bool {
+fn is_nan<T: Float>(x: T) -> bool {
     T::FORMAT.is_nan(x.code())
 }
 
 #[inline(always)]
-fn is_negative<T: Real>(x: T) -> bool {
+fn is_negative<T: Float>(x: T) -> bool {
     x.code() & T::FORMAT.zero(true) != 0
 }
 
 #[inline(always)]
-fn quiet<T: Real>(x: T) -> T {
+fn quiet<T: Float>(x: T) -> T {
     T::of(x.code() | 1 << (T::FORMAT.frac - 1))
 }
 
 #[inline(always)]
-fn signals<T: Real>(x: T) -> bool {
+fn signals<T: Float>(x: T) -> bool {
     is_nan(x) && x.code() != quiet(x).code()
 }
 
 /// What an invalid operation gives.
 #[inline(always)]
-pub fn invalid<T: Real>() -> T {
+pub fn invalid<T: Float>() -> T {
     T::of(T::FORMAT.nan())
 }
 
 /// `x` with its sign flipped, a NaN's too.
 #[inline(always)]
-pub fn neg<T: Real>(x: T) -> T {
+pub fn neg<T: Float>(x: T) -> T {
     T::of(x.code() ^ T::FORMAT.zero(true))
 }
 
 /// `x` without its sign.
 #[inline(always)]
-pub fn abs<T: Real>(x: T) -> T {
+pub fn abs<T: Float>(x: T) -> T {
     T::of(x.code() & !T::FORMAT.zero(true))
 }
 
 /// The result `r` of an op on `operands`: if a NaN, the one it is on the hardware.
 #[inline(always)]
-pub fn settle<T: Real, const N: usize>(r: T, operands: [T; N]) -> T {
+pub fn settle<T: Float, const N: usize>(r: T, operands: [T; N]) -> T {
     let first = (operands.into_iter().rev()).fold(invalid(), |nan, x| match is_nan(x) {
         true => quiet(x),
         false => nan,
@@ -237,7 +257,7 @@ pub fn settle<T: Real, const N: usize>(r: T, operands: [T; N]) -> T {
 
 /// `x` as an op reads it: under some MODEs a subnormal is a zero.
 #[inline(always)]
-pub fn read<T: Real>(m: Mode, x: T) -> T {
+pub fn read<T: Float>(m: Mode, x: T) -> T {
     if m.is_default() {
         x
     } else {
@@ -246,7 +266,7 @@ pub fn read<T: Real>(m: Mode, x: T) -> T {
 }
 
 /// An op's result under any MODE, from the exact values of its operands.
-fn exact<T: Real, const N: usize>(
+fn exact<T: Float, const N: usize>(
     m: Mode,
     operands: [T; N],
     op: impl Fn([Value; N], Round) -> Value,
