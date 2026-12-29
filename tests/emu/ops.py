@@ -50,6 +50,9 @@ class Case:
     mode: int
     op: str
     text: str
+    slots: str
+    """Its operands: ``r``, ``w``, ``rw``, or ``at`` for an address; bits; the VGPR with what was in
+    it before."""
 
 
 @dataclasses.dataclass
@@ -145,12 +148,16 @@ class Answer:
     refused: dict[int, str]
 
 
+def memory(forms: Forms, file: File) -> np.ndarray:
+    """What the memory ops find, beside where the results go."""
+    some = values.vectors((100_003,), 1, np.random.default_rng(2))
+    return np.resize(some, (file.grid, file.rows, forms.wave))
+
+
 def run(emulator: Emulator, forms: Forms, file: File, given: np.ndarray) -> Answer:
     """Runs a file's cases. One the emulator stops at makes way for ``s_nop``, and it runs again."""
     refused = {}
-    # What the memory ops find, beside where the results go.
-    some = values.vectors((100_003,), 1, np.random.default_rng(2))
-    before = np.resize(some, (file.grid, file.rows, forms.wave))
+    before = memory(forms, file)
     ends = [*(c.first for c in file.cases[1:]), file.end]
 
     def launch(grid: int, without) -> Run:

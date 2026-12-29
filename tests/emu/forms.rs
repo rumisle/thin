@@ -221,6 +221,24 @@ fn sources(op: &Op) -> usize {
     op.slots.iter().take_while(|s| s.role == Role::W).count()
 }
 
+/// Its operands for who reads the forms: what is done with each, its bits, and the register that has
+/// what is in it before if it is written.
+fn about(form: &Form) -> String {
+    let slots = form.op.slots.iter().enumerate();
+    let slot = slots.map(|(k, slot)| {
+        let n = dwords(slot.bits);
+        let role = match (slot.role, usage(form.op, k)) {
+            (Role::R, Use::Data) => "r",
+            (Role::R, _) => "at",
+            (Role::W, _) => "w",
+            (Role::RW, _) => "rw",
+        };
+        let old = bank(slot, 3, n, 'v') + if n > 4 { 5 } else { 0 };
+        format!("{role}:{}:{old}", slot.bits)
+    });
+    slot.collect::<Vec<_>>().join(" ")
+}
+
 /// The bytes of `form`, if it can be.
 fn bytes(t: &'static Target, form: &Form) -> Result<Vec<u8>, Vec<Fault>> {
     let mut words = Vec::new();
@@ -1114,9 +1132,10 @@ fn main() {
             if form.reach != Reach::Apart {
                 let _ = write!(text, " ; {:?}", form.reach);
             }
+            let slots = about(form);
             let _ = writeln!(
                 out,
-                "case\t{first}\t{at}\t{size}\t{row}\t{v}\t{s}\t{mode}\t{op}\t{text}"
+                "case\t{first}\t{at}\t{size}\t{row}\t{v}\t{s}\t{mode}\t{op}\t{text}\t{slots}"
             );
         }
     }
