@@ -3,11 +3,13 @@
 use std::ops::Range;
 use std::sync::atomic::Ordering::Relaxed;
 
+use super::blocks::PAGE;
 use super::crowd::Crowd;
 use super::memory::{self, Memory, Words};
-use super::order::{Id, Order, Span, PAGE};
+use super::order::{Id, Order, Span};
 use super::wave::{pack, Compute, Wave};
 use super::Fault;
+use crate::ir::EXEC;
 use crate::table::{PRIVATE_BASE, SHARED_BASE};
 
 /// Which memory an instruction is for.
@@ -126,6 +128,17 @@ pub enum Does {
     Atomic(&'static Compute, [u16; 2], Option<u16>),
 }
 
+impl Does {
+    /// It without its first `n` rows.
+    fn skip(self, n: u16) -> Does {
+        match self {
+            Does::Load(row) => Does::Load(row + n),
+            Does::Store(row) => Does::Store(row + n),
+            atomic => atomic,
+        }
+    }
+}
+
 /// A vector memory instruction.
 #[derive(Clone, Copy, Debug)]
 pub struct Access {
@@ -178,63 +191,66 @@ impl Access {
         order: &mut Order,
         by: (Id, u32),
     ) -> Result<(), Fault> {
-        let mut to = self.address.lanes(wave);
-        let mut on = wave.exec();
-        if let Some(descriptor) = self.descriptor {
-            // Past a buffer's end a load gives 0, and a store does nothing: a dword at a time.
-            let inside = descriptor.lanes(wave, self.bytes, &mut to)?;
-            if self.bytes > 4 && on & !inside != 0 && !matches!(self.does, Does::Atomic(..)) {
-                let each = (0..self.bytes as u16 / 4).map(|n| self.dword(n));
-                return each
-                    .into_iter()
-                    .try_for_each(|a| a.run(wave, reached, order, by));
+        let (at, on) = (self.address.lanes(wave), wave.exec());
+        for (further, does) in [Some((0, self.does)), self.twin].into_iter().flatten() {
+            let mut to = at.map(|x| x.wrapping_add(further as u64));
+            if on & !self.inside(wave, reached, does, &mut to)? == 0 {
+                self.reach(does, (&to, on), wave, reached, order, by)?;
+                continue;
             }
-            if let Does::Load(row) | Does::Atomic(_, _, Some(row)) = self.does {
-                let past = on & !inside;
-                for row in &mut wave.vectors[usize::from(row)..][..self.bytes.div_ceil(4) as usize]
-                {
-                    let past = (0..W).filter(|l| past >> l & 1 == 1);
-                    past.for_each(|l| row[l] = 0);
+            // Past the end a load gives 0 and a store does nothing: a dword at a time.
+            let split = self.bytes > 4 && !matches!(does, Does::Atomic(..));
+            let one = Access {
+                bytes: if split { 4 } else { self.bytes },
+                ..*self
+            };
+            let mut parts = Vec::new();
+            for n in 0..self.bytes.div_ceil(one.bytes) as u16 {
+                let mut to = at.map(|x| x.wrapping_add(further as u64 + 4 * u64::from(n)));
+                let inside = one.inside(wave, reached, does, &mut to)?;
+                parts.push((does.skip(n), to, inside));
+            }
+            for (does, to, inside) in parts {
+                if let Does::Load(row) | Does::Atomic(_, _, Some(row)) = does {
+                    let rows = one.bytes.div_ceil(4) as usize;
+                    for row in &mut wave.vectors[usize::from(row)..][..rows] {
+                        let past = (0..W).filter(|l| (on & !inside) >> l & 1 == 1);
+                        past.for_each(|l| row[l] = 0);
+                    }
                 }
+                one.reach(does, (&to, on & inside), wave, reached, order, by)?;
             }
-            on &= inside;
         }
-        self.reach(self.does, (&to, on), wave, reached, order, by)?;
-        match self.twin {
-            Some((further, does)) => {
-                let to = to.map(|x| x.wrapping_add(further as u64));
-                self.reach(does, (&to, on), wave, reached, order, by)
-            }
-            None => Ok(()),
+        Ok(())
+    }
+
+    /// The lanes whose bytes are not past the end of what has one: a buffer, whose offsets become
+    /// addresses, and the LDS for a load. (A store past the end of the LDS is a finding.)
+    fn inside<const W: usize>(
+        &self,
+        wave: &Wave<W>,
+        reached: &Reached,
+        does: Does,
+        to: &mut [u64; W],
+    ) -> Result<u64, Fault> {
+        match (&self.descriptor, self.space, does) {
+            (Some(buffer), ..) => buffer.lanes(wave, self.bytes, to),
+            (_, Space::Lds, Does::Load(_)) => Ok(self.in_lds(to, reached.lds)),
+            _ => Ok(!0),
         }
     }
 
-    /// Its `n`th dword alone.
-    fn dword(&self, n: u16) -> Access {
-        let does = match self.does {
-            Does::Load(row) => Does::Load(row + n),
-            Does::Store(row) => Does::Store(row + n),
-            atomic => atomic,
-        };
-        let offset = self.address.offset + 4 * i64::from(n);
-        Access {
-            address: Address {
-                offset,
-                ..self.address
-            },
-            does,
-            bytes: 4,
-            ..*self
-        }
-    }
-
-    /// The lanes that are on and whose bytes are in LDS.
-    pub fn in_lds<const W: usize>(&self, wave: &Wave<W>, lds: &Words) -> u64 {
+    fn in_lds<const W: usize>(&self, to: &[u64; W], lds: &Words) -> u64 {
         let len = 4 * lds.len() as u64;
-        let fits = |to: &u64| to + u64::from(self.bytes) <= len;
-        let to = self.address.lanes(wave);
-        let on = (0..).zip(&to).filter(|x| fits(x.1));
-        on.fold(0, |on, (l, _)| on | 1 << l) & wave.exec()
+        let fits = |to: &u64| to.saturating_add(u64::from(self.bytes)) <= len;
+        let lanes = (0..).zip(to);
+        lanes.fold(0, |on, (l, to)| on | u64::from(fits(to)) << l)
+    }
+
+    /// Leaves on the lanes whose bytes are in the LDS.
+    pub fn clip<const W: usize>(&self, wave: &mut Wave<W>, lds: &Words) {
+        let on = wave.exec() & self.in_lds(&self.address.lanes(wave), lds);
+        wave.set_mask(EXEC as usize, on);
     }
 
     fn reach<const W: usize>(

@@ -6,12 +6,12 @@ use std::sync::Arc;
 use pyo3::prelude::*;
 
 use super::entry::Given;
-use super::launch::Call;
+use super::launch::{self, Call};
 use super::memory::{self, Array};
 use crate::foreign;
 use crate::image::{Image, Kernel, Passed};
 use crate::listing::Listing;
-use crate::py::{refused, rows, Row};
+use crate::py::{refused, row, rows, Row};
 
 /// What stands where in a kernel compiled here.
 #[pyclass(frozen, name = "Listing")]
@@ -31,14 +31,16 @@ pub struct PyKernel {
 
 /// An argument as Python gives it.
 #[derive(FromPyObject)]
-enum Value {
+pub enum Value {
     Address(u64),
     Bytes(Vec<u8>),
     Lds((u32,)),
 }
 
-/// Findings, how often each instruction ran by address, and which ones nobody checked and why.
-type Ran = (Vec<Row>, Vec<(u32, u64)>, Vec<(&'static str, String)>);
+/// Findings, of which launch each of their places is, and of each launch how often its instructions
+/// ran, by address, and which ones nobody checked and why.
+type Ran = (Vec<(Row, Vec<usize>)>, Vec<Did>);
+type Did = (Vec<(u32, u64)>, Vec<(&'static str, String)>);
 
 #[pymethods]
 impl Object {
@@ -113,59 +115,96 @@ impl PyKernel {
     fn check(&self, py: Python) -> Vec<Row> {
         rows(py.detach(|| foreign::check(&self.image, &self.kernel)))
     }
+}
 
-    /// Runs it, all workgroups or those of `order`, with `lds` bytes of LDS that no argument has.
-    /// An array is its name, its address there and here, its bytes, and whether
-    /// nobody may write it.
-    #[allow(clippy::too_many_arguments)]
-    fn run(
-        &self,
-        py: Python,
-        arrays: Vec<(String, u64, usize, u64, bool)>,
-        args: Vec<Value>,
-        shape: [[u32; 3]; 2],
-        lds: u32,
-        order: Option<Vec<u64>>,
-        threads: usize,
-    ) -> PyResult<Ran> {
-        let [groups, lanes] = shape;
-        let arrays: Vec<Array> = arrays
-            .iter()
-            .map(|(name, at, here, len, fixed)| Array {
-                name,
-                at: *at,
-                words: words(*here, *len),
-                skew: here % 4,
-                len: *len,
-                fixed: *fixed,
-            })
-            .collect();
-        let args: Vec<Given> = args
-            .iter()
-            .map(|value| match value {
-                Value::Address(address) => Given::Address(*address),
-                Value::Bytes(bytes) => Given::Bytes(bytes),
-                Value::Lds((bytes,)) => Given::Lds(*bytes),
-            })
-            .collect();
-        let all: u64 = groups.iter().map(|n| u64::from(*n)).product();
-        let nth = |n: u64| order.as_ref().map_or(n, |order| order[n as usize]);
-        let call = Call {
-            image: &self.image,
-            kernel: &self.kernel,
-            listing: &self.listing,
-            arrays: &arrays,
-            args: &args,
-            groups,
-            lanes,
-            threads,
-            lds,
-            count: order.as_ref().map_or(all, |order| order.len() as u64),
-            nth: &nth,
-        };
-        let ran = py.detach(|| call.run()).map_err(refused)?;
-        Ok((rows(ran.found), ran.counts, ran.unverified))
+/// An array as Python gives it: its name, its address there and here, its bytes, and whether nobody
+/// may write it.
+type There = (String, u64, usize, u64, bool);
+
+/// A launch: its rank, its kernel, its arguments, its workgroups and the lanes of one, the bytes of
+/// LDS that no argument has, and the workgroups that run if not all do or in another order.
+type Asked<'py> = (
+    u32,
+    PyRef<'py, PyKernel>,
+    Vec<Value>,
+    [[u32; 3]; 2],
+    u32,
+    Option<Vec<u64>>,
+);
+
+impl Value {
+    fn given(&self) -> Given<'_> {
+        match self {
+            Value::Address(address) => Given::Address(*address),
+            Value::Bytes(bytes) => Given::Bytes(bytes),
+            Value::Lds((bytes,)) => Given::Lds(*bytes),
+        }
     }
+}
+
+/// Runs launches, those of a rank one after another and the ranks at once.
+#[pyfunction]
+pub fn emulate(
+    py: Python,
+    arrays: Vec<There>,
+    launches: Vec<Asked>,
+    seed: Option<u64>,
+    threads: usize,
+) -> PyResult<Ran> {
+    let arrays: Vec<Array> = arrays
+        .iter()
+        .map(|(name, at, here, len, fixed)| Array {
+            name,
+            at: *at,
+            words: words(*here, *len),
+            skew: here % 4,
+            len: *len,
+            fixed: *fixed,
+        })
+        .collect();
+    let args: Vec<Vec<Given>> = launches
+        .iter()
+        .map(|l| l.2.iter().map(Value::given).collect())
+        .collect();
+    let nths: Vec<_> = launches
+        .iter()
+        .map(|l| {
+            let order = l.5.as_ref();
+            move |n: u64| order.map_or(n, |order| order[n as usize])
+        })
+        .collect();
+    let calls: Vec<Call> = launches
+        .iter()
+        .zip(&args)
+        .zip(&nths)
+        .map(
+            |(((rank, kernel, _, [groups, lanes], lds, order), args), nth)| Call {
+                rank: *rank,
+                image: &kernel.image,
+                kernel: &kernel.kernel,
+                listing: &kernel.listing,
+                args,
+                groups: *groups,
+                lanes: *lanes,
+                lds: *lds,
+                count: match order {
+                    Some(order) => order.len() as u64,
+                    None => groups.iter().map(|n| u64::from(*n)).product(),
+                },
+                nth,
+            },
+        )
+        .collect();
+    let ran = py
+        .detach(|| launch::run(&calls, &arrays, threads, seed))
+        .map_err(refused)?;
+    let found = ran.found.into_iter().map(|f| (row(f.diag), f.of)).collect();
+    let did = ran
+        .did
+        .into_iter()
+        .map(|d| (d.counts, d.unverified))
+        .collect();
+    Ok((found, did))
 }
 
 /// The dwords that the `len` bytes at address `at` lie in.

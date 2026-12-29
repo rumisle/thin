@@ -45,7 +45,7 @@ SKIP = {
     "thin_store|evict|processes|killed_holder|another_process|busy_folder|helpers_edit": CHILD,
     "poisoned_scratch|stale_read_the_flight|staged_copy_takes|past_what_the_chip": EMULATOR,
     "manifest_that_disagrees|overlapping_manifest|listing_(of|line)": EMULATOR,
-    "bank_|under_slow|gfx950_hw_suite": EMULATOR,
+    "bank_|under_slow|gfx950_hw_suite|inputs_are_staged|refused_its_ipc": EMULATOR,
     "loads?_no|loads_only|root_exposes|reads?_nothing|reads_metadata": CHILD,
 }
 """Tests that ask what this core does not have or does otherwise, by what their ids match."""
