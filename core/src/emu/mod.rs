@@ -6,6 +6,7 @@
 pub mod wave;
 pub mod access;
 pub mod across;
+pub mod bare;
 pub mod crowd;
 pub mod entry;
 pub mod launch;

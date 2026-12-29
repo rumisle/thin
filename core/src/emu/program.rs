@@ -20,6 +20,8 @@ pub type When = (fn(u64) -> bool, u8);
 pub enum Do<const W: usize> {
     /// Computes.
     Compute(Step<W>),
+    /// Sets so many bits of MODE from one on, to a scalar or a number.
+    Mode(Result<u8, u32>, u32, u32),
     /// Reaches memory with every lane.
     Access(Access),
     /// Loads scalars.
@@ -199,6 +201,18 @@ where
             }
             let most = most.map(|n| n.map_or(u8::MAX, |n| n as u8));
             self.steps.push(Do::Land(most));
+        } else if op.name.starts_with("s_setreg") {
+            let read = |k: usize| match i.args[k].arg {
+                Arg::Int(n) => Ok(Err(n as u32)),
+                Arg::Named(cell, _) => Ok(Ok(cell as u8)),
+                _ => Err("its operand".to_owned()),
+            };
+            let what = read(0)?.expect_err("which bits");
+            if what & 63 != 1 {
+                return Err("only MODE is known".into());
+            }
+            self.steps
+                .push(Do::Mode(read(1)?, what >> 6 & 31, (what >> 11 & 31) + 1));
         } else if op.is(Flag::Branch) && op.is(Flag::Always) {
             self.steps
                 .push(Do::Go(None, d.to.ok_or("where does it go?")?));

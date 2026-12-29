@@ -27,7 +27,7 @@ ROOT = HERE.parents[2]
 OLD = Path(os.environ.get("THIN_OLD", Path.home() / "work" / "thin-public"))
 PYTHON = {"old": OLD / ".venv/bin/python", "new": ROOT / ".venv/bin/python"}
 
-HAS_NEW = (ROOT / "python/thin/emu.py").exists()
+HAS_NEW = (ROOT / "core/src/emu/bare.rs").exists()
 
 # What the old calls what the compiler has a code for, or would.
 CODES = {
@@ -224,10 +224,35 @@ def old(launch: Launch) -> Run:
     return run
 
 
+def new(launch: Launch) -> Run:
+    """The launch on the new emulator, which yet checks nothing."""
+    from thin._core import bare_launch
+
+    run, before = Run([a for a in launch.args if isinstance(a, np.ndarray)]), forget()
+    start = time.perf_counter()
+    threads = int(os.environ.get("RAYON_NUM_THREADS", os.cpu_count()))
+    count = iter(range(len(run.memory)))
+    args = [next(count) if isinstance(a, np.ndarray) else a.tobytes() for a in launch.args]
+    buffers = [a.tobytes() for a in run.memory]
+    grid, group = [
+        [n, 1, 1] if isinstance(n, int) else [*n, 1, 1][:3] for n in (launch.grid, launch.group)
+    ]
+    found, after = bare_launch(
+        launch.image, launch.kernel, buffers, args, grid, group, launch.dynamic_lds, threads
+    )
+    for a, b in zip(run.memory, after, strict=True):
+        a.reshape(-1).view(np.uint8)[:] = np.frombuffer(b, np.uint8)
+    refused = [Finding(*f) for f in found if f[0] == "refused"]
+    run.refused = next(iter(refused), None)
+    run.findings = [Finding(*f) for f in found if f[0] != "refused"]
+    run.seconds, run.added = time.perf_counter() - start, memory("VmHWM") - before
+    return run
+
+
 def serve(name: str) -> None:
     """Answers what comes in, until nothing does."""
     answers, sys.stdout = sys.stdout.buffer, sys.stderr
-    does = {"run": lambda launches: [{"old": old}[name](x) for x in launches]}
+    does = {"run": lambda launches: [{"old": old, "new": new}[name](x) for x in launches]}
     with contextlib.suppress(EOFError):
         while True:
             what, given = pickle.load(sys.stdin.buffer)

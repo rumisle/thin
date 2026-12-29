@@ -677,8 +677,8 @@ struct Kernel<'a> {
     rows: u32,
     /// For each case: its row, the dwords of VGPRs and of scalars it stores.
     cases: Vec<[u32; 3]>,
-    /// The line of each case's instruction.
-    lines: Vec<usize>,
+    /// Where each case starts, and the line of its instruction.
+    lines: Vec<(usize, usize)>,
     /// The bytes of the pairs, by the line of what holds their place: the compiler makes none.
     pairs: Vec<(usize, Vec<u8>)>,
 }
@@ -905,6 +905,7 @@ impl Kernel<'_> {
     fn case(&mut self, form: &Form) {
         let (op, wave, row) = (form.op, self.t.wave, self.rows);
         let mov = if wave == 32 { "s_mov_b32" } else { "s_mov_b64" };
+        let first = self.text.len() + 1;
         let (vectors, scalars) = self.destinations(form);
         let reached = row + 1 + vectors.len() as u32;
         let reach = if memory(op) {
@@ -923,7 +924,7 @@ impl Kernel<'_> {
             "s_cmp_eq_u32 s55, 1\n{mov} exec, {}",
             self.mask(50)
         ));
-        self.lines.push(self.text.len() + 1);
+        self.lines.push((first, self.text.len() + 1));
         if form.pair.is_some() {
             let bytes = bytes(self.t, form).expect("legal");
             let nops = "s_nop 0\n".repeat(bytes.len() / 4);
@@ -967,8 +968,9 @@ impl Kernel<'_> {
     }
 
     /// Its code object, where the code is there, and for each case its instruction's place and size.
-    fn finish(mut self) -> (Vec<u8>, usize, Vec<(usize, usize)>) {
+    fn finish(mut self) -> (Vec<u8>, [usize; 2], Vec<(usize, usize, usize)>) {
         self.line("s_endpgm");
+        let last = self.text.len();
         let wave = self.t.wave;
         let text = self
             .text
@@ -1001,10 +1003,12 @@ impl Kernel<'_> {
             .windows(code.len())
             .position(|w| w == code)
             .expect("the code");
+        let after = |line: usize| places.range(line..).next().expect("more").1 .0;
+        let place = |&(first, line)| (after(first), places[&line].0, places[&line].1);
         (
             object,
-            start,
-            self.lines.iter().map(|l| places[l]).collect(),
+            [start, places[&last].0],
+            self.lines.iter().map(place).collect(),
         )
     }
 }
@@ -1088,18 +1092,18 @@ fn main() {
         k.start();
         forms.iter().for_each(|f| k.case(f));
         let (rows, cases) = (k.rows, k.cases.clone());
-        let (object, start, places) = k.finish();
+        let (object, [start, end], places) = k.finish();
         std::fs::write(dir.join(format!("{n}.co")), object).expect("written");
         let scalar = u32::from(forms[0].op.unit == Unit::Salu);
-        let _ = writeln!(out, "file\t{n}\t{start}\t{rows}\t{scalar}");
-        for (form, ((at, size), [row, v, s])) in forms.iter().zip(places.iter().zip(cases)) {
+        let _ = writeln!(out, "file\t{n}\t{start}\t{end}\t{rows}\t{scalar}");
+        for (form, ((first, at, size), [row, v, s])) in forms.iter().zip(places.iter().zip(cases)) {
             let (mode, op, mut text) = (form.mode, form.op.name, form.text());
             if form.reach != Reach::Apart {
                 let _ = write!(text, " ; {:?}", form.reach);
             }
             let _ = writeln!(
                 out,
-                "case\t{at}\t{size}\t{row}\t{v}\t{s}\t{mode}\t{op}\t{text}"
+                "case\t{first}\t{at}\t{size}\t{row}\t{v}\t{s}\t{mode}\t{op}\t{text}"
             );
         }
     }

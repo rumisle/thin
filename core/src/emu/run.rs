@@ -389,6 +389,11 @@ where
                     }
                     (step.run)(&mut w.wave, step, &mut self.work);
                 }
+                Do::Mode(from, at, bits) => {
+                    let value = from.map_or_else(|n| n, |cell| w.wave.scalars[cell as usize]);
+                    let mask = (u32::MAX >> (32 - bits)) << at;
+                    w.wave.mode.0 = w.wave.mode.0 & !mask | value << at & mask;
+                }
                 Do::Access(access) => {
                     let id = order.issue(me, at);
                     access.run(&mut w.wave, &reached, order, (id, at as u32))?;

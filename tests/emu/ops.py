@@ -10,6 +10,7 @@ run by the old one only, by the new one only, by neither.
 from __future__ import annotations
 
 import argparse
+import bisect
 import collections
 import concurrent.futures
 import dataclasses
@@ -35,6 +36,8 @@ STATE = "scc", "exec_lo", "vcc_lo", "m0", "exec_hi", "vcc_hi"
 class Case:
     """An instruction and where its results are."""
 
+    first: int
+    """Where it starts: what it is given, itself, and what stores its results."""
     offset: int
     """Its bytes from the start of the code."""
     size: int
@@ -55,6 +58,8 @@ class File:
     image: bytes
     start: int
     """Where the code is in it."""
+    end: int
+    """How long it is, without the end of the program."""
     rows: int
     """Of a workgroup's results: a dword a lane each."""
     grid: int
@@ -92,12 +97,12 @@ def forms(target: str, directory: Path, only: str = "") -> Forms:
             out.left_out[f[0]] = f[1]
         elif kind == "file":
             # A scalar op does one thing a wave, a vector op one a lane.
-            grid = 128 if int(f[3]) else 16
+            grid = 128 if int(f[4]) else 16
             image = (directory / f"{f[0]}.co").read_bytes()
-            out.files.append(File(image, int(f[1]), int(f[2]), grid))
+            out.files.append(File(image, int(f[1]), int(f[2]), int(f[3]), grid))
         else:
-            numbers = [int(x, 0) for x in f[:6]]
-            out.files[-1].cases.append(Case(*numbers, *f[6:]))
+            numbers = [int(x, 0) for x in f[:7]]
+            out.files[-1].cases.append(Case(*numbers, *f[7:]))
     return out
 
 
@@ -141,7 +146,6 @@ class Answer:
 
 def run(emulator: Emulator, forms: Forms, file: File, given: np.ndarray) -> Answer:
     """Runs a file's cases. One the emulator stops at makes way for ``s_nop``, and it runs again."""
-    at = {c.offset: k for k, c in enumerate(file.cases)}
     image, refused = bytearray(file.image), {}
     # What the memory ops find, beside where the results go.
     some = values.vectors((100_003,), 1, np.random.default_rng(2))
@@ -157,17 +161,19 @@ def run(emulator: Emulator, forms: Forms, file: File, given: np.ndarray) -> Answ
         if not stop:
             grid = file.grid
             continue
-        k = at.get(stop.offset)
-        if k is None or k in refused:
-            near = [c.text for c in file.cases if c.offset < (stop.offset or 0)][-1:]
-            raise RuntimeError(f"stopped outside a case, after {near}: {stop.text}")
-        refused[k], case = stop.text, file.cases[k]
-        code = file.start + case.offset
-        image[code : code + case.size] = bytes.fromhex("000080bf") * (case.size // 4)
+        at = stop.offset or 0
+        k = bisect.bisect([c.first for c in file.cases], at) - 1
+        if k < 0 or k in refused:
+            raise RuntimeError(f"stopped outside the cases, at {at}: {stop.text}")
+        refused[k] = stop.text
+        after = file.cases[k + 1].first if k + 1 < len(file.cases) else file.end
+        first, after = file.start + file.cases[k].first, file.start + after
+        image[first:after] = bytes.fromhex("000080bf") * ((after - first) // 4)
 
 
 # Telling what came of it.
 
+DEFAULT = 0xF0
 HOW = "agrees", "differs", "old only", "new only", "neither"
 
 
@@ -227,9 +233,9 @@ def operands(forms: Forms, case: Case, given: np.ndarray, lane: int) -> str:
         else:
             continue
         out.append(f"{name}={'_'.join(f'{w:08x}' for w in words[::-1])}")
-    state = scalars[30:36]
-    exec_ = state[0] | (int(state[1]) << 32 if wave == 64 else 0)
-    vcc = state[2] | (int(state[3]) << 32 if wave == 64 else 0)
+    state = [int(x) for x in scalars[30:36]]
+    exec_ = state[0] | (state[1] << 32 if wave == 64 else 0)
+    vcc = state[2] | (state[3] << 32 if wave == 64 else 0)
     return " ".join([*out, f"exec={exec_:#x} vcc={vcc:#x} m0={state[4]:#x} scc={state[5]}"])
 
 
@@ -294,7 +300,7 @@ def table(verdicts: list[Verdict]) -> str:
     for (target, op), some in sorted(differ.items()):
         out.append(f"\n{target} {op} differs in {len(some)} forms:")
         for v in some[:3]:
-            mode = "" if v.case.mode == 0xF0 else f" under MODE {v.case.mode:#x}"
+            mode = "" if v.case.mode == DEFAULT else f" under MODE {v.case.mode:#x}"
             out.append(f"  {v.case.text}{mode}\n    {v.why}")
     for (how, target, why), some in sorted(refused.items(), key=lambda x: (x[0][:2], -len(x[1]))):
         ops = sorted({v.case.op for v in some})

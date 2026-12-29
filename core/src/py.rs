@@ -8,6 +8,7 @@ use pyo3::prelude::*;
 use pyo3::types::{IntoPyDict, PyBytes, PyDict, PyString, PyTuple};
 
 use crate::diag::{Diag, Kind};
+use crate::emu::bare::bare_launch;
 use crate::facts::facts;
 use crate::ir::{
     Arg, Cell, Claim, Field, File, Func, Inst, Item, Launch, Operand, Value, What, VIRTUAL,
@@ -204,6 +205,7 @@ fn operand(f: &Func, v: &Any<'_>) -> PyResult<Operand> {
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(compile_record, m)?)?;
     m.add_function(wrap_pyfunction!(facts, m)?)?;
+    m.add_function(wrap_pyfunction!(bare_launch, m)?)?;
     m.add("TARGETS", table::TARGETS.map(|t| t.name).to_vec())?;
     m.add("Refused", m.py().get_type::<Refused>())
 }
