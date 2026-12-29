@@ -338,7 +338,7 @@ class Table:
         opsel = self.fields[cls].keys() >= {"opsel"} and not cls.startswith("VOP3P")
         if self.family == RDNA and opsel and any(halves.values()):
             bits = [("src0", "11"), ("src1", "12"), ("src2", "13"), ("vdst", ">14")]
-            bits = [at if halves[f] else ">_"[f != "vdst" :] for f, at in bits if f in halves]
+            bits = [at if halves[f] else re.sub("[0-9]+", "_", at) for f, at in bits if f in halves]
             fields += [f"op_sel {' '.join(bits)}"] * ("op_sel" not in str(fields))
         for field in fields:
             name, *at = field.split()
