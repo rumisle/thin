@@ -244,18 +244,28 @@ pub enum Sum {
 }
 
 impl Sum {
-    /// `c` and the products of `a` and `b`, a step; integers are clamped to their range if
-    /// `clamp`.
+    /// What the accumulator is.
+    pub const fn target(&self) -> Elem {
+        match self {
+            Sum::Aligned(adder) => Elem::Float(adder.target.format),
+            Sum::Fused32 => Elem::Float(F32),
+            Sum::Fused64 => Elem::Float(F64),
+            Sum::Integer => Elem::Signed(32),
+        }
+    }
+
+    /// `c` and a step of `n` products, the factors of each from `pair`; integers are clamped to
+    /// their range if `clamp`.
     #[inline(always)]
-    pub fn add(&self, a: &[Factor], b: &[Factor], c: Four, clamp: bool) -> Four {
+    pub fn add(&self, n: usize, pair: impl Pairs, c: Four, clamp: bool) -> Four {
         let single = |a, b, c| (a as f32).mul_add(b as f32, c as f32).into();
         match self {
-            Sum::Aligned(adder) if adder.toward_zero => adder.add(a, b, c, f64::trunc),
-            Sum::Aligned(adder) => adder.add(a, b, c, f64::floor),
-            Sum::Fused32 => fused(a, b, c, single),
-            Sum::Fused64 => fused(a, b, c, f64::mul_add),
+            Sum::Aligned(adder) if adder.toward_zero => adder.add(n, pair, c, f64::trunc),
+            Sum::Aligned(adder) => adder.add(n, pair, c, f64::floor),
+            Sum::Fused32 => fused(n, pair, c, single),
+            Sum::Fused64 => fused(n, pair, c, f64::mul_add),
             Sum::Integer => {
-                let products = a.iter().zip(b).map(|(a, b)| a.value * b.value);
+                let products = (0..n).map(&pair).map(|(a, b)| a.value * b.value);
                 let sum = products.fold(c, Four::add);
                 let (half, whole) = (pow2(31), pow2(32));
                 if clamp {
@@ -269,8 +279,8 @@ impl Sum {
 }
 
 #[inline(always)]
-fn fused(a: &[Factor], b: &[Factor], c: Four, f: impl Fn(f64, f64, f64) -> f64) -> Four {
-    a.iter().zip(b).fold(c, |c, (a, b)| {
+fn fused(n: usize, pair: impl Pairs, c: Four, f: impl Fn(f64, f64, f64) -> f64) -> Four {
+    (0..n).map(pair).fold(c, |c, (a, b)| {
         let (a, b, mut c) = (a.value.0, b.value.0, c.0);
         for l in 0..4 {
             let sum = f(a[l], b[l], c[l]);
@@ -299,19 +309,20 @@ fn quiet(nan: f64) -> f64 {
     f64::from_bits(nan.to_bits() | 1 << 51)
 }
 
-/// The factors of some products.
-type Pairs<'a> = (&'a [Factor], &'a [Factor]);
+/// The two factors of the products of a step, by their place.
+pub trait Pairs: Fn(usize) -> (Factor, Factor) {}
+impl<F: Fn(usize) -> (Factor, Factor)> Pairs for F {}
 
 impl Adder {
     #[inline(always)]
-    fn add(&self, a: &[Factor], b: &[Factor], c: Four, cut: impl Fn(f64) -> f64 + Copy) -> Four {
+    fn add(&self, n: usize, pair: impl Pairs, c: Four, cut: impl Fn(f64) -> f64 + Copy) -> Four {
         let zero = Four([-0.0; 4]);
-        let (a, b) = (a.split_at(self.group.min(a.len())), b.split_at(self.group.min(b.len())));
-        let groups = [(a.0, b.0), (a.1, b.1)];
+        let first = self.group.min(n);
+        let groups = [0..first, first..n];
         // The greatest scale of each group, of all, and of all and the accumulator.
         let mut tops = [Four([LEAST; 4]); 2];
-        for (top, (a, b)) in tops.iter_mut().zip(groups) {
-            for (a, b) in a.iter().zip(b) {
+        for (top, group) in tops.iter_mut().zip(groups.clone()) {
+            for (a, b) in group.map(&pair) {
                 *top = (a.scale * b.scale).or_larger(*top);
             }
         }
@@ -323,10 +334,10 @@ impl Adder {
         let joint = if self.at_once { grid } else { products };
         let fine = pow2(self.bits);
         let mut sum = zero;
-        for (top, (a, b)) in tops.iter().zip(groups) {
+        for (top, group) in tops.iter().zip(groups) {
             let one = top.inverse() * fine;
             let mut part = zero;
-            for (a, b) in a.iter().zip(b) {
+            for (a, b) in group.map(&pair) {
                 let mut product = a.value * b.value;
                 if self.narrow {
                     product = product.map(infinite_past_f32);
@@ -345,7 +356,7 @@ impl Adder {
         let total = (sum + own * guard) * (grid * (1.0 / unit));
         let total = self.target.round(total);
         if total.0.iter().sum::<f64>().is_nan() {
-            return self.nans(&groups, c, total);
+            return self.nans(n, pair, c, total);
         }
         total
     }
@@ -353,13 +364,13 @@ impl Adder {
     /// `total` with the NaNs the unit gives.
     #[cold]
     #[inline(never)]
-    fn nans(&self, groups: &[Pairs; 2], c: Four, mut total: Four) -> Four {
+    fn nans(&self, n: usize, pair: impl Pairs, c: Four, mut total: Four) -> Four {
         let given = |code| Elem::Float(self.target.format).decode([code; 4]).value.0[0];
         for l in 0..4 {
             if !total.0[l].is_nan() {
                 continue;
             }
-            let pairs = || groups.iter().flat_map(|(a, b)| a.iter().zip(*b));
+            let pairs = || (0..n).map(&pair);
             let input = pairs().any(|(a, b)| (a.scale.0[l] + b.scale.0[l]).is_nan());
             let products: f64 = pairs().map(|(a, b)| a.value.0[l] * b.value.0[l]).sum();
             total.0[l] = if input {

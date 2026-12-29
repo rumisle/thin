@@ -22,18 +22,21 @@ pub struct Form {
     pub a: &'static [Elem],
     /// B's, by `blgp`.
     pub b: &'static [Elem],
-    /// D's and C's.
-    pub d: Elem,
-    /// How many dwords of A, B and D a lane holds before the next lane goes on. One that
-    /// is no multiple of it is in one piece.
-    pub turns: [usize; 3],
     /// Whether B has two elements for each one of A: of every four an index picks two.
     pub sparse: bool,
-    /// Which products are added at once, by their place among so many, a unit's groups one
-    /// after another.
-    pub order: &'static [usize],
+    /// How many dwords of A and of B a lane holds before the next lane goes on. One that is
+    /// no multiple of it is in one piece.
+    pub turns: [usize; 2],
+    /// How many rows of D a lane holds before the next one goes on.
+    pub rows: usize,
+}
+
+/// How a unit adds, as a type: each has its own [`Form::run`], compiled for it.
+pub trait Unit {
     /// How.
-    pub sum: Sum,
+    const SUM: Sum;
+    /// The products of a step, by their place among as many.
+    const ORDER: &'static [usize];
 }
 
 /// What an instruction's fields make of a form.
@@ -82,13 +85,12 @@ struct Line {
 }
 
 impl Line {
-    /// Of `len` elements of `bits`, `width` such lines beside each other in each of
-    /// `beside` blocks.
-    fn new(wave: usize, width: usize, beside: usize, len: usize, bits: u32, turn: usize) -> Line {
+    /// Of `len` elements, `width` such lines beside each other in each of
+    /// `beside` blocks, `turn` of them to a lane at a time.
+    fn new(wave: usize, width: usize, beside: usize, len: usize, turn: usize) -> Line {
         let stride = width * beside;
         let lanes = wave / stride;
         let each = len / lanes;
-        let turn = turn * 32 / bits as usize;
         Line {
             run: if each % turn == 0 { turn } else { each },
             lanes,
@@ -216,7 +218,7 @@ impl Form {
 
     /// Adds `A * B` to the C that is in `d`. `index` is a sparse form's. `scales` holds
     /// the e8m0 codes of A's rows and B's columns, for 32 products at a time.
-    pub fn run<const W: usize>(
+    pub fn run<U: Unit, const W: usize>(
         &self,
         o: &Options,
         (a, b): (&[[u32; W]], &[[u32; W]]),
@@ -225,16 +227,16 @@ impl Form {
         d: &mut [[u32; W]],
     ) {
         let [m, n, k] = self.shape;
-        let (blocks, [turn_a, turn_b, turn_d]) = (self.blocks, self.turns);
-        let (bits_a, bits_b, bits_d) = (o.a.bits(), o.b.bits(), self.d.bits());
+        let (blocks, elem_d) = (self.blocks, U::SUM.target());
+        let bits_d = elem_d.bits();
         let per = if self.sparse { 2 } else { 1 };
-        let run_d = turn_d * 32 / bits_d as usize;
-        let beside = (W * run_d / (m * n)).clamp(1, blocks);
-        let line_d = Line::new(W, n, beside, m, bits_d, turn_d);
+        let beside = (W * self.rows / (m * n)).clamp(1, blocks);
+        let line_d = Line::new(W, n, beside, m, self.rows);
+        let turn = |side: usize, elem: Elem| self.turns[side] * 32 / elem.bits() as usize;
         let a = Side {
             rows: a,
             elem: o.a,
-            line: Line::new(W, m, blocks, k, bits_a, turn_a),
+            line: Line::new(W, m, blocks, k, turn(0, o.a)),
             flip: o.flip[0],
             quarters: QUARTERS[0],
             scales: scales.map(|s| s[0]),
@@ -242,17 +244,16 @@ impl Form {
         let b = Side {
             rows: b,
             elem: o.b,
-            line: Line::new(W, n, blocks, k * per, bits_b, turn_b),
+            line: Line::new(W, n, blocks, k * per, turn(1, o.b)),
             flip: o.flip[1],
             quarters: o.quarters,
             scales: scales.map(|s| s[1]),
         };
 
         let sign = 1 << (bits_d - 1);
-        let step = self.order.len().min(k);
+        let step = U::ORDER.len();
         let mut of_a = [[Factor::ZERO; ROWS / 4]; STEP];
         let mut of_b = [[Factor::ZERO; 2 * STEP]; ROWS / 4];
-        let mut fours = [[Factor::ZERO; 2 * STEP]; ROWS / 4];
         for block in 0..blocks {
             let block_a = if self.sparse { block } else { block / o.share * o.share + o.pick };
             let place = |row, column| {
@@ -265,44 +266,39 @@ impl Form {
                     let codes = read(d, bits_d, place(row, column));
                     let codes = codes.map(|x| if o.abs_c { x & !sign } else { x });
                     let codes = codes.map(|x| if o.neg_c { x ^ sign } else { x });
-                    *sum = self.d.decode(codes).value;
+                    *sum = elem_d.decode(codes).value;
                 }
             }
             for first in (0..k).step_by(step) {
                 for (q, to) in of_a.iter_mut().enumerate().take(step) {
                     for (rows, to) in to.iter_mut().enumerate().take(m / 4) {
-                        *to = a.at(block_a, 4 * rows, first + self.order[q]);
+                        *to = a.at(block_a, 4 * rows, first + U::ORDER[q]);
                     }
                 }
-                for column in 0..n / 4 {
-                    for q in 0..step * per {
-                        let k = if self.sparse { q } else { self.order[q] };
-                        let to = if self.sparse { &mut fours } else { &mut of_b };
-                        to[column][q] = b.at(block, 4 * column, first * per + k);
+                for (column, to) in of_b.iter_mut().enumerate().take(n / 4) {
+                    for (q, to) in to.iter_mut().enumerate().take(step * per) {
+                        *to = b.at(block, 4 * column, first * per + q);
                     }
                 }
                 for (row, sums) in sums.iter_mut().enumerate().take(m) {
-                    let one: [Factor; STEP] =
-                        std::array::from_fn(|q| of_a[q][row / 4].spread(row % 4));
-                    if let Some(index) = index {
-                        for q in 0..step {
-                            let k = self.order[q];
+                    let mut picked = [0; STEP];
+                    for (to, &k) in picked.iter_mut().zip(U::ORDER) {
+                        *to = k;
+                        if let Some(index) = index {
                             let (lane, place) = a.line.at(block, first + k);
                             let set = index[lane + row] >> (2 * (o.pick * a.line.each + place));
-                            let picked = k / 2 * 4 + (set & 3) as usize;
-                            for (to, fours) in of_b.iter_mut().zip(&fours).take(n / 4) {
-                                to[q] = fours[picked];
-                            }
+                            *to = k / 2 * 4 + (set & 3) as usize;
                         }
                     }
-                    for (sum, b) in sums.iter_mut().zip(&of_b).take(n / 4) {
-                        *sum = self.sum.add(&one[..step], &b[..step], *sum, o.clamp);
+                    for (sum, of_b) in sums.iter_mut().zip(&of_b).take(n / 4) {
+                        let pair = |q: usize| (of_a[q][row / 4].spread(row % 4), of_b[picked[q]]);
+                        *sum = U::SUM.add(step, pair, *sum, o.clamp);
                     }
                 }
             }
             for (row, sums) in sums.iter().enumerate().take(m) {
                 for (column, sum) in sums.iter().enumerate().take(n / 4) {
-                    write(d, bits_d, place(row, column), sum.0.map(|x| self.d.encode(x)));
+                    write(d, bits_d, place(row, column), sum.0.map(|x| elem_d.encode(x)));
                 }
             }
         }
@@ -313,9 +309,10 @@ impl Form {
 mod shim {
     #[derive(Debug)]
     pub enum Known { Measured, Copied(&'static str), Assumed(&'static str) }
-    pub struct Row { pub name: &'static str, pub targets: &'static [&'static str], pub form: super::Form, pub known: Known }
-    pub const fn row(name: &'static str, targets: &'static [&'static str], form: super::Form, known: Known) -> Row { Row { name, targets, form, known } }
-    macro_rules! matrix { ($x:expr) => { $x } }
+    pub struct Row { pub name: &'static str, pub targets: &'static [&'static str], pub form: super::Form, pub run: (Run<32>, Run<64>), pub known: Known }
+    pub type Run<const W: usize> = fn(&super::Form, &super::Options, (&[[u32; W]], &[[u32; W]]), Option<&[u32; W]>, Option<[&[[u32; W]]; 2]>, &mut [[u32; W]]);
+    pub const fn row(name: &'static str, targets: &'static [&'static str], (form, run): (super::Form, (Run<32>, Run<64>)), known: Known) -> Row { Row { name, targets, form, run, known } }
+    macro_rules! matrix { ($u:ident, $x:expr) => { ($x, (crate::sem::matrix::Form::run::<$u, 32> as super::Run<32>, crate::sem::matrix::Form::run::<$u, 64> as super::Run<64>)) } }
     #[path = "../tables/matrix.rs"]
     pub mod table;
 }
@@ -324,7 +321,7 @@ mod tests {
     use super::*;
     use super::shim::table::ROWS;
 
-    fn check<const W: usize>(form: &Form, o: &Options, n: &[usize], data: &[u32]) -> usize {
+    fn check<const W: usize>(run: super::shim::Run<W>, form: &Form, o: &Options, n: &[usize], data: &[u32]) -> usize {
         let rows: Vec<[u32; W]> = data.chunks(W).map(|c| c.try_into().unwrap()).collect();
         let (a, rest) = rows.split_at(n[0]);
         let (b, rest) = rest.split_at(n[1]);
@@ -333,7 +330,7 @@ mod tests {
         let (s, want) = rest.split_at(n[4]);
         let mut d = c.to_vec();
         let scales = (n[4] > 0).then(|| [&s[..1], &s[1..]]);
-        form.run(o, (a, b), i.first(), scales, &mut d);
+        run(form, o, (a, b), i.first(), scales, &mut d);
         let mut bad = 0;
         for (x, y) in d.iter().flatten().zip(want.iter().flatten()) {
             if x != y { if bad < 3 { println!("{:e} for {:e}", f32::from_bits(*x), f32::from_bits(*y)) } bad += 1; }
@@ -361,7 +358,7 @@ mod tests {
             for _ in 0..n[0] {
                 let words: Vec<u32> = raw[at..at + 4 * size].chunks(4).map(|x| u32::from_le_bytes(x.try_into().unwrap())).collect();
                 at += 4 * size;
-                let bad = if w == 32 { check::<32>(&row.form, &o, &n[1..], &words) } else { check::<64>(&row.form, &o, &n[1..], &words) };
+                let bad = if w == 32 { check::<32>(row.run.0, &row.form, &o, &n[1..], &words) } else { check::<64>(row.run.1, &row.form, &o, &n[1..], &words) };
                 if bad > 0 { println!(" {bad} {head}") }
                 e.0 += bad;
                 e.1 += w * n[3];
@@ -370,7 +367,7 @@ mod tests {
         for (name, (bad, of)) in all { println!("{name}: {bad} of {of}"); }
     }
 
-    fn time<const W: usize>(target: &str, name: &str) {
+    fn time<const W: usize>(target: &str, name: &str, of: fn(&super::shim::Row) -> super::shim::Run<W>) {
         let row = ROWS.iter().find(|r| r.name == name && r.targets.contains(&target)).unwrap();
         let mut x = 0x9E37_79B9_7F4A_7C15u64;
         let mut next = || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; 0x3C00_3C00 ^ (x as u32 & 0x83FF_83FF) };
@@ -380,14 +377,14 @@ mod tests {
         let macs = row.form.shape.iter().product::<usize>() * row.form.blocks;
         let n = 40_000_000 / macs;
         let t = std::time::Instant::now();
-        for _ in 0..n { row.form.run(&o, (&regs[..16], &regs[16..32]), row.form.sparse.then_some(&regs[40]), None, &mut d); }
+        for _ in 0..n { of(row)(&row.form, &o, (&regs[..16], &regs[16..32]), row.form.sparse.then_some(&regs[40]), None, &mut d); }
         let s = t.elapsed().as_secs_f64();
         println!("{target} {name}: {:.2} ns a MAC, {:.0} ns each, {:x}", s * 1e9 / (n * macs) as f64, s * 1e9 / n as f64, d[0][0]);
     }
 
     #[test]
     fn speed() {
-        for name in ["v_wmma_f32_16x16x16_f16", "v_wmma_f16_16x16x16_f16", "v_wmma_f32_16x16x16_fp8_fp8", "v_wmma_i32_16x16x16_iu8", "v_wmma_i32_16x16x32_iu4", "v_swmmac_f32_16x16x32_f16"] { time::<32>("gfx1201", name) }
-        for name in ["v_mfma_f32_16x16x32_bf16", "v_mfma_f32_16x16x32_fp8_fp8", "v_mfma_f32_32x32x16_fp8_fp8", "v_mfma_i32_16x16x32_i8", "v_mfma_f32_16x16x4_f32", "v_mfma_f64_16x16x4_f64", "v_mfma_f32_4x4x4_16b_f16", "v_mfma_f32_16x16x128_f8f6f4"] { time::<64>("gfx950", name) }
+        for name in ["v_wmma_f32_16x16x16_f16", "v_wmma_f16_16x16x16_f16", "v_wmma_f32_16x16x16_fp8_fp8", "v_wmma_i32_16x16x16_iu8", "v_wmma_i32_16x16x32_iu4", "v_swmmac_f32_16x16x32_f16"] { time::<32>("gfx1201", name, |r| r.run.0) }
+        for name in ["v_mfma_f32_16x16x32_bf16", "v_mfma_f32_16x16x32_fp8_fp8", "v_mfma_f32_32x32x16_fp8_fp8", "v_mfma_i32_16x16x32_i8", "v_mfma_f32_16x16x4_f32", "v_mfma_f64_16x16x4_f64", "v_mfma_f32_4x4x4_16b_f16", "v_mfma_f32_16x16x128_f8f6f4"] { time::<64>("gfx950", name, |r| r.run.1) }
     }
 }
