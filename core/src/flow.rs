@@ -34,8 +34,13 @@ impl Cfg {
                     starts.insert(k);
                     if let Some(first) = labels.insert(name.as_str(), k) {
                         errors.push(
-                            Diag::new(Kind::Schedule, "duplicate-label", item.loc, format!("label `{name}` is placed twice"))
-                                .label(f.items[first].loc, "first placed here"),
+                            Diag::new(
+                                Kind::Schedule,
+                                "duplicate-label",
+                                item.loc,
+                                format!("label `{name}` is placed twice"),
+                            )
+                            .label(f.items[first].loc, "first placed here"),
                         );
                     }
                 }
@@ -52,7 +57,9 @@ impl Cfg {
         let mut succ = vec![Vec::new(); blocks.len()];
         for (b, items) in blocks.iter().enumerate() {
             let last = items.end - 1;
-            let i = f.inst(last).filter(|i| i.op.is(Flag::Branch) || i.op.is(Flag::End));
+            let i = f
+                .inst(last)
+                .filter(|i| i.op.is(Flag::Branch) || i.op.is(Flag::End));
             let forced = i.and_then(|i| Some(i.waves? >> wave? & 1 == 1));
             let falls = i.is_none_or(|i| !i.op.is(Flag::Always)) && forced != Some(true);
             if falls && b + 1 < blocks.len() {
@@ -71,7 +78,10 @@ impl Cfg {
                     Kind::Schedule,
                     "unknown-label",
                     i.loc,
-                    format!("no label `{}` in this kernel", target.map_or("", String::as_str)),
+                    format!(
+                        "no label `{}` in this kernel",
+                        target.map_or("", String::as_str)
+                    ),
                 )),
             }
         }
@@ -204,7 +214,11 @@ pub fn solve_from<F: Flow>(
                 if !whole && (heads.contains(&t) || !within.contains(&t)) {
                     continue;
                 }
-                let closes = if forward { g.closes(b, t) } else { g.closes(t, b) };
+                let closes = if forward {
+                    g.closes(b, t)
+                } else {
+                    g.closes(t, b)
+                };
                 dirty[t] |= match &mut states[t] {
                     Some(s) => flow.join(s, &out, closes),
                     none => {

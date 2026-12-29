@@ -286,3 +286,11 @@ pub struct Target {
     /// Its encoding classes.
     pub classes: Vec<Class>,
 }
+
+impl Target {
+    /// The op of that mnemonic and operand count.
+    pub fn op(&self, name: &str, arity: usize) -> Option<&Op> {
+        let key = |o: &Op| (o.name.as_str().cmp(name)).then(o.slots.len().cmp(&arity));
+        self.ops.binary_search_by(key).ok().map(|k| &self.ops[k])
+    }
+}

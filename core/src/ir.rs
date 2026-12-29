@@ -301,6 +301,26 @@ pub struct Touch {
     pub arg: Option<usize>,
 }
 
+impl Touch {
+    /// Whether the two share a cell.
+    pub fn meets(&self, other: &Touch) -> bool {
+        self.cells.start < other.cells.end && other.cells.start < self.cells.end
+    }
+}
+
+impl Inst {
+    /// The operand a matrix op adds into: its destination where it reads that
+    /// too, else its third source.
+    pub fn accumulator(&self) -> usize {
+        let in_place = self.op.slots.first().is_some_and(|s| s.role == Role::RW);
+        if in_place {
+            0
+        } else {
+            3
+        }
+    }
+}
+
 impl Func {
     /// The instruction at `k`, if it is one.
     pub fn inst(&self, k: usize) -> Option<&Inst> {
