@@ -187,6 +187,7 @@ reason; what is right again must be taken out. Each of these is a command too, a
 | `manual` | the programs AMD's guides give for the instructions, run beside ours |
 | `silent`, `encodings` | what is not modelled and must be refused; every bit of every instruction, for one that does nothing |
 | `ops` | every form of every instruction, beside the emulator of the thin this replaces |
+| `silent`, `encodings` | what is not modelled and must be refused, not ignored; every bit of every instruction, turned over |
 | `programs`, `real`, `scan` | the fuzzer's kernels and other libraries', beside the same one; `bench` for time and memory |
 
 Where two differ a capture decides, else the guide. Where a guide contradicts itself the row says `assumed`, and why.
