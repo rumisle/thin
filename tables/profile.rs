@@ -215,6 +215,7 @@ pub static GFX12: Profile = Profile {
         token(What::Layout, "0010001", 16, (0, 0), 7),        // LAYOUT_HEADER
         token(What::IssueOp, "010", 5, (3, 3), 7),            // INST
     ],
+    slot: 15,
     jump: 3,
     no_jump: 4,
     others: &[0x50..0x5A, 0x77..0x79, 0xBC..0xDE],
