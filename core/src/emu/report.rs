@@ -7,6 +7,7 @@ use std::mem::discriminant;
 use super::access::Space;
 use super::crowd::Clash;
 use super::memory::{self, Memory};
+use super::order::Wrong;
 use super::program::{Do, Program};
 use super::run::{Outcome, Queued, Stopped};
 use super::semantics::Buffer;
@@ -55,7 +56,8 @@ impl<const W: usize> Seen<'_, W> {
                 Fault::Race(race) => race.other[0],
                 Fault::False(claim) => claim.item,
                 Fault::Nowhere(address) => *address as u32,
-                Fault::Odd { .. } | Fault::Unsignalled | Fault::Stuck(_) | Fault::Unknown(_) => 0,
+                Fault::Lanes { .. } | Fault::Odd { .. } | Fault::Unsignalled => 0,
+                Fault::Stuck(_) | Fault::Unknown(_) => 0,
             };
             match known.entry((s.step, discriminant(&s.why), with)) {
                 Entry::Vacant(new) => {
@@ -167,10 +169,24 @@ impl<const W: usize> Seen<'_, W> {
                     who: [(step, group, Some(wave)), me],
                     place: self.place(race.place.0, race.place.1),
                     lds: race.place.0 == 0,
-                    stale: race.stale,
+                    stale: race.what == Wrong::Stale,
                 };
                 self.race(&what)
                     .note(format!("{}{}", who(Some(race.lane)), self.made(s)))
+            }
+            Fault::Lanes {
+                place,
+                lanes: [a, b],
+                values: [x, y],
+            } => {
+                let place = self.place(place.0, place.1);
+                let what = format!("two lanes of `{op}` store different values at {place}");
+                let diag = Diag::new(Class::Run, "lane-race", self.loc(s.step), what);
+                diag.here(format!("lane {a} stores {x}, lane {b} stores {y}"))
+                    .note(format!("{}{}", who(Some(*b)), self.made(s)))
+                    .help(
+                        "no lane is sure to be the last: give each its own bytes, or let one store",
+                    )
             }
             Fault::Unsignalled => {
                 let what = format!("`{op}` waits for a barrier that this wave did not signal");

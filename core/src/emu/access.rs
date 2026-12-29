@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use super::blocks::PAGE;
 use super::crowd::Crowd;
 use super::memory::{self, Memory, Words};
-use super::order::{Id, Order, Span};
+use super::order::{Id, Order, Race, Span, Wrong};
 use super::semantics::{Buffer, Buffers};
 use super::wave::{pack, Compute, Mode, Wave};
 use super::Fault;
@@ -281,12 +281,18 @@ impl Access {
                         for part in span.pages() {
                             let who = [reached.group, step];
                             let mut page = crowd.map(|c| c.open(part.start / PAGE, who));
-                            store(rows, &piece, &span, part, |at, changed| {
+                            let done = store(rows, &piece, &span, part, |at, changed| {
                                 if let Some(page) = &mut page {
                                     page.store(at.clone(), changed);
                                 }
                                 touch(at, changed)
-                            })?;
+                            });
+                            match done {
+                                Err(Fault::Race(race)) if race.what == Wrong::Lanes => {
+                                    self.lanes(wave, race, (does, to)).map_or(Ok(()), Err)?;
+                                }
+                                done => done?,
+                            }
                         }
                     }
                     Does::Atomic(f, data, old) => {
@@ -302,6 +308,59 @@ impl Access {
             }
         }
         Ok(())
+    }
+
+    /// The two lanes of this store that leave different values at one place, of which `race` found one
+    /// in the half of it that `does` it `to` these addresses. None if only bytes beside it differ.
+    #[cold]
+    fn lanes<const W: usize>(
+        &self,
+        wave: &Wave<W>,
+        race: Race,
+        (does, to): (Does, &[u64; W]),
+    ) -> Option<Fault> {
+        let mut halves = vec![(does, *to)];
+        if let Some((further, twin)) = self.twin {
+            let at = self.address.lanes(wave);
+            halves = vec![
+                (self.does, at),
+                (twin, at.map(|x| x.wrapping_add(further as u64))),
+            ];
+        }
+        let byte = |does, lane: usize, n: u64| match does {
+            Does::Store(row) => {
+                let row = &wave.vectors[usize::from(row) + n as usize / 4];
+                row[lane].to_le_bytes()[n as usize % 4]
+            }
+            _ => 0,
+        };
+        let lane = race.lane as usize;
+        let all = to[lane]..to[lane] + u64::from(self.bytes);
+        let on = (0..W).filter(|l| wave.exec() >> l & 1 == 1);
+        let others = halves
+            .iter()
+            .flat_map(|half| on.clone().map(move |l| (half, l)));
+        // (Of the two halves of a lane each finds the other.)
+        let found = others.flat_map(|((other, at), l)| {
+            let both = all
+                .clone()
+                .filter(move |x| x.wrapping_sub(at[l]) < u64::from(self.bytes));
+            both.map(move |x| (*other, l, x - at[l], x))
+        });
+        let differs = |&(other, l, n, x): &(Does, usize, u64, u64)| {
+            byte(other, l, n) != byte(does, lane, x - all.start)
+        };
+        let (other, l, n, x) = { found }.find(differs)?;
+        let value = |does, lane, n: u64| {
+            let first = n / 4 * 4;
+            let bytes = (first..u64::from(self.bytes).min(first + 4)).rev();
+            bytes.fold(0, |value, n| value << 8 | u32::from(byte(does, lane, n)))
+        };
+        Some(Fault::Lanes {
+            place: race.place,
+            lanes: [l as u32, race.lane],
+            values: [value(other, l, n), value(does, lane, x - all.start)],
+        })
     }
 
     /// The first lanes of `left` whose bytes are one after another, which it takes out.

@@ -74,6 +74,15 @@ pub enum Fault {
     InFlight(u32),
     /// Nothing orders it and an earlier access.
     Race(order::Race),
+    /// Two lanes of one store leave different values at one place.
+    Lanes {
+        /// Where.
+        place: order::Place,
+        /// The lanes.
+        lanes: [u32; 2],
+        /// The dword of each that differs, or less if a lane stores less.
+        values: [u32; 2],
+    },
     /// It waits for a barrier that it did not signal.
     Unsignalled,
     /// No wave gets any further: what they wait for, each kind once.
@@ -92,6 +101,7 @@ impl Fault {
                 *lane
             }
             Fault::Race(race) => race.lane,
+            Fault::Lanes { lanes, .. } => lanes[1],
             Fault::False(claim) => claim.lane,
             _ => 0,
         }

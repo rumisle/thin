@@ -82,19 +82,19 @@ fn an_address_outside_its_array() {
 fn what_two_waves_do_at_one_place() {
     check(
         1,
-        "v_mov_b32 v1, 4\n ds_store_b32 v1, v0",
+        "v_lshrrev_b32 v3, 7, v1\n v_mov_b32 v1, 4\n ds_store_b32 v1, v3",
         "lds-race: nothing orders two waves of a workgroup at byte 4 of the LDS
-         5408: wave 1, workgroup (0, 0, 0) writes it here
-         5408: wave 0, workgroup (0, 0, 0) writes it here
+         5412: wave 1, workgroup (0, 0, 0) writes it here
+         5412: wave 0, workgroup (0, 0, 0) writes it here
          note: lane 0 of wave 1, workgroup (0, 0, 0): `v1` is 4
          help: order them: the first waits for its access to land, then both pass a barrier",
     );
     check(
         1,
-        "v_mov_b32 v1, 4\n global_store_b32 v1, v0, s[4:5]",
+        "v_lshrrev_b32 v3, 7, v1\n v_mov_b32 v1, 4\n global_store_b32 v1, v3, s[4:5]",
         "global-race: nothing orders two waves of a workgroup at `x` + 4
-         5408: wave 1, workgroup (0, 0, 0) writes it here
-         5408: wave 0, workgroup (0, 0, 0) writes it here
+         5412: wave 1, workgroup (0, 0, 0) writes it here
+         5412: wave 0, workgroup (0, 0, 0) writes it here
          note: lane 0 of wave 1, workgroup (0, 0, 0): `s[4:5]` is `x`, `v1` is 4
          help: order them: the first waits for its access to land, then both pass a barrier",
     );
@@ -107,6 +107,28 @@ fn what_two_waves_do_at_one_place() {
          note: 4 bytes in all, the first at `x` + 4
          help: a barrier does not reach another workgroup: give each its own bytes, or let one \
          tell the other by an atomic that is released and acquired",
+    );
+}
+
+#[test]
+fn what_two_lanes_store_at_one_place() {
+    check(
+        1,
+        "v_and_b32 v1, 4, v1\n v_and_b32 v0, 31, v0\n v_lshlrev_b32 v0, 8, v0
+         global_store_b16 v1, v0, s[4:5]",
+        "lane-race: two lanes of `global_store_b16` store different values at `x` + 0
+         5416: lane 0 stores 0, lane 2 stores 512
+         note: lane 2 of wave 0, workgroup (0, 0, 0): `s[4:5]` is `x`, `v1` is 0
+         help: no lane is sure to be the last: give each its own bytes, or let one store",
+    );
+    // The first half of lane 1 and the second of lane 0.
+    check(
+        1,
+        "ds_store_2addr_b32 v1, v2, v1 offset1:1",
+        "lane-race: two lanes of `ds_store_2addr_b32` store different values at byte 4 of the LDS
+         5404: lane 1 stores 7, lane 0 stores 0
+         note: lane 0 of wave 0, workgroup (0, 0, 0): `v1` is 0
+         help: no lane is sure to be the last: give each its own bytes, or let one store",
     );
 }
 
