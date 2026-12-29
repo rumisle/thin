@@ -14,6 +14,7 @@ use crate::object::{Directive, Meta};
 #[path = "../../tables/targets.rs"]
 #[rustfmt::skip]
 mod targets;
+pub use targets::{HIDDEN, LANE_IDS, MODE, PACKET, PRIVATE_BASE, SHARED_BASE, USER};
 
 /// The unit that runs an op.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -486,6 +487,62 @@ pub struct Object {
     pub descriptor: &'static [Directive],
     /// The kernel's metadata, by key.
     pub metadata: &'static [(&'static str, Meta<'static>)],
+    /// The values of the descriptor that the emulator knows one of, and that one.
+    pub models: &'static [(&'static str, u32)],
+    /// What the scalars after the user SGPRs hold at entry, in order, and the named ones.
+    pub system: &'static [Load],
+    /// How far into a kernel with arguments in SGPRs a wave starts.
+    pub skip: u32,
+}
+
+/// What the hardware or the runtime puts somewhere for a launch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fill {
+    /// This number.
+    Number(u64),
+    /// The address of the argument block.
+    Kernarg,
+    /// The address of the dispatch packet.
+    Packet,
+    /// The address of the kernel's descriptor.
+    Descriptor,
+    /// The address of something no kernel here may touch, by its name.
+    Guard(&'static str),
+    /// The launch's number.
+    Launch,
+    /// Bytes of scratch a lane.
+    Scratch,
+    /// Bytes of LDS.
+    AllLds,
+    /// Those of them made at launch.
+    AddedLds,
+    /// Workgroups in a dimension.
+    Groups(usize),
+    /// Lanes of a workgroup in a dimension.
+    Lanes(usize),
+    /// Lanes in all in a dimension.
+    Grid(usize),
+    /// The workgroup's place in a dimension.
+    Group(usize),
+    /// Waves of the workgroup.
+    Waves,
+    /// The wave's place in it.
+    Wave,
+    /// 1 for its first wave.
+    IsFirst,
+}
+
+/// Registers filled at entry.
+#[derive(Clone, Copy, Debug)]
+pub struct Load {
+    /// The values of the descriptor that ask for it, any one of them; none if it is always there.
+    pub when: &'static [&'static str],
+    /// The first cell, or none for the next free SGPR.
+    pub cell: Option<Cell>,
+    /// Its dwords.
+    pub dwords: u32,
+    /// What is in it: each its lowest bit and width.
+    pub parts: &'static [(Fill, u32, u32)],
 }
 
 /// A target.
@@ -803,6 +860,20 @@ impl Op {
 
     const fn writes(self, writes: &'static [Range<Cell>]) -> Op {
         Op { writes, ..self }
+    }
+}
+
+/// The next free SGPRs, if the descriptor asks for them.
+const fn next(
+    when: &'static [&'static str],
+    dwords: u32,
+    parts: &'static [(Fill, u32, u32)],
+) -> Load {
+    Load {
+        when,
+        cell: None,
+        dwords,
+        parts,
     }
 }
 

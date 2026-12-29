@@ -2,6 +2,7 @@
 //! code objects.
 
 use super::*;
+use super::Fill::*;
 use crate::object::Fact;
 
 #[path = "gfx1201.rs"]
@@ -112,11 +113,12 @@ pub static GFX1201: Target = Target {
             set("group_segment_fixed_size", |k| k.launch.lds, 0, 32),
             set("private_segment_fixed_size", |_| 0, 32, 32),
             set("kernarg_size", |k| k.launch.kernarg, 64, 32),
-            set("", |k| k.entry, 128, 32),
-            set("", |k| k.lines(), 356, 8), // INST_PREF_SIZE: read as a wave launches
+            set("KERNEL_CODE_ENTRY_BYTE_OFFSET", |k| k.entry, 128, 32),
+            set("INST_PREF_SIZE", |k| k.lines(), 356, 8), // read as a wave launches
             set("next_free_vgpr", |k| k.vectors(), 384, 6).blocks(8),
             set("next_free_sgpr", |k| k.s, 0, 0),
             set("reserve_vcc", |_| 1, 0, 0),
+            set("GRANULATED_WAVEFRONT_SGPR_COUNT", |_| 0, 390, 4), // not looked at
             set("float_round_mode_32", |_| 0, 396, 2),
             set("float_round_mode_16_64", |_| 0, 398, 2),
             set("float_denorm_mode_32", |_| 3, 400, 2),
@@ -161,6 +163,17 @@ pub static GFX1201: Target = Target {
             (".wavefront_size", Meta::Int(|_| 32)),
             (".workgroup_processor_mode", Meta::Int(|_| 1)),
         ],
+        models: &[("wavefront_size32", 1), ("uses_dynamic_stack", 0)],
+        // No SGPR has a workgroup id. (RDNA 4 ISA guide 3.5.3.4; what the wave's place and the
+        // launch's number are was read off a gfx1201.)
+        system: &[
+            next(&["system_sgpr_workgroup_info"], 1, &[(Waves, 0, 6), (Wave, 6, 12)]),
+            always(117, &[(Group(0), 0, 32)]), // ttmp9
+            Load { when: YZ, ..always(115, &[(Group(1), 0, 16), (Group(2), 16, 16)]) }, // ttmp7
+            always(116, &[(Launch, 0, 25), (Wave, 25, 5)]), // ttmp8
+            Load { when: YZ, ..always(116, &[(Number(1), 30, 1)]) },
+        ],
+        skip: 0,
     },
     ops: gfx1201::OPS,
     dotted: gfx1201::DOTTED,
@@ -266,11 +279,11 @@ const CDNA: Target = Target {
             set("group_segment_fixed_size", |k| k.launch.lds, 0, 32),
             set("private_segment_fixed_size", |_| 0, 32, 32),
             set("kernarg_size", |k| k.launch.kernarg, 64, 32),
-            set("", |k| k.entry, 128, 32),
+            set("KERNEL_CODE_ENTRY_BYTE_OFFSET", |k| k.entry, 128, 32),
             set("accum_offset", |k| k.split(), 352, 6).blocks(4),
             set("tg_split", |_| 0, 368, 1),
             set("next_free_vgpr", |k| k.vectors(), 384, 6).blocks(8),
-            set("", |k| k.s + 6, 390, 4).blocks(8),
+            set("GRANULATED_WAVEFRONT_SGPR_COUNT", |k| k.s + 6, 390, 4).blocks(8),
             set("next_free_sgpr", |k| k.s, 0, 0),
             set("reserve_vcc", |_| 1, 0, 0),
             set("float_round_mode_32", |_| 0, 396, 2),
@@ -316,6 +329,20 @@ const CDNA: Target = Target {
             (".vgpr_spill_count", Meta::Int(|_| 0)),
             (".wavefront_size", Meta::Int(|_| 64)),
         ],
+        models: &[
+            ("tg_split", 0),
+            ("dx10_clamp", 1),
+            ("ieee_mode", 1),
+            ("uses_dynamic_stack", 0),
+        ],
+        system: &[ // AMDGPUUsage, "Initial Kernel Execution State"
+            next(&["system_sgpr_workgroup_id_x"], 1, &[(Group(0), 0, 32)]),
+            next(&["system_sgpr_workgroup_id_y"], 1, &[(Group(1), 0, 32)]),
+            next(&["system_sgpr_workgroup_id_z"], 1, &[(Group(2), 0, 32)]),
+            next(&["system_sgpr_workgroup_info"], 1, &[(Waves, 0, 6), (IsFirst, 31, 1)]),
+            next(&["enable_private_segment"], 1, &[]),
+        ],
+        skip: 256,
     },
     ops: &[],
     dotted: &[],
@@ -327,6 +354,86 @@ const ARGS: Meta = Meta::List(&[Meta::Map(&[
     (".size", Meta::Int(|k| k.launch.kernarg)),
     (".value_kind", Meta::Text("by_value")),
 ])]);
+
+/// The descriptor's bits that ask for what a workgroup's y and z are in.
+const YZ: &[&str] = &["system_sgpr_workgroup_id_y", "system_sgpr_workgroup_id_z"];
+
+/// The first SGPRs, in order, before the arguments in SGPRs.
+pub const USER: &[Load] = &[
+    next(&["user_sgpr_dispatch_ptr"], 2, &[(Packet, 0, 64)]),
+    next(&["user_sgpr_queue_ptr"], 2, &[(Guard("queue"), 0, 64)]),
+    next(&["user_sgpr_kernarg_segment_ptr"], 2, &[(Kernarg, 0, 64)]),
+    next(&["user_sgpr_dispatch_id"], 2, &[(Launch, 0, 64)]),
+    next(&["user_sgpr_private_segment_size"], 1, &[(Scratch, 0, 32)]),
+];
+
+/// Where a flat address is the LDS: 4 GiB from here (Linux, `kfd_flat_memory.c`).
+pub const SHARED_BASE: u64 = 1 << 48;
+/// Where it is the lane's scratch, as many.
+pub const PRIVATE_BASE: u64 = 2 << 48;
+
+/// The lowest bit in MODE of what the descriptor says a wave starts with.
+pub const MODE: &[(&str, u32)] = &[
+    ("float_round_mode_32", 0),
+    ("float_round_mode_16_64", 2),
+    ("float_denorm_mode_32", 4),
+    ("float_denorm_mode_16_64", 6),
+    ("fp16_overflow", 23),
+];
+
+/// Where in `v0` a lane's place in its workgroup is, x first: 10 bits each.
+pub const LANE_IDS: [u32; 3] = [0, 10, 20];
+
+/// The arguments the runtime adds: a kind, its bytes, what it holds. HIP launches always have 3
+/// dimensions, and those that do not cooperate, enqueue or signal have no pointers for it (read
+/// off a gfx1201).
+pub const HIDDEN: &[(&str, u32, Fill)] = &[
+    ("hidden_block_count_x", 4, Groups(0)),
+    ("hidden_block_count_y", 4, Groups(1)),
+    ("hidden_block_count_z", 4, Groups(2)),
+    ("hidden_group_size_x", 2, Lanes(0)),
+    ("hidden_group_size_y", 2, Lanes(1)),
+    ("hidden_group_size_z", 2, Lanes(2)),
+    ("hidden_remainder_x", 2, Number(0)),
+    ("hidden_remainder_y", 2, Number(0)),
+    ("hidden_remainder_z", 2, Number(0)),
+    ("hidden_global_offset_x", 8, Number(0)),
+    ("hidden_global_offset_y", 8, Number(0)),
+    ("hidden_global_offset_z", 8, Number(0)),
+    ("hidden_grid_dims", 2, Number(3)),
+    ("hidden_dynamic_lds_size", 4, AddedLds),
+    ("hidden_private_base", 4, Number(PRIVATE_BASE >> 32)),
+    ("hidden_shared_base", 4, Number(SHARED_BASE >> 32)),
+    ("hidden_queue_ptr", 8, Guard("queue")),
+    ("hidden_heap_v1", 8, Guard("heap")),
+    ("hidden_printf_buffer", 8, Guard("printf buffer")),
+    ("hidden_hostcall_buffer", 8, Guard("hostcall buffer")),
+    ("hidden_multigrid_sync_arg", 8, Number(0)),
+    ("hidden_default_queue", 8, Number(0)),
+    ("hidden_completion_action", 8, Number(0)),
+    ("hidden_none", 8, Number(0)),
+];
+
+/// The dispatch packet: a first byte, bytes, what they hold. Its header is a kernel's launch
+/// behind a barrier, acquiring from the system and releasing to the agent.
+pub const PACKET: &[(u32, u32, Fill)] = &[
+    (0, 2, Number(0x0D02)),
+    (2, 2, Number(3)), // dimensions
+    (4, 2, Lanes(0)),
+    (6, 2, Lanes(1)),
+    (8, 2, Lanes(2)),
+    (12, 4, Grid(0)),
+    (16, 4, Grid(1)),
+    (20, 4, Grid(2)),
+    (24, 4, Scratch),
+    (28, 4, AllLds),
+    (32, 8, Descriptor),
+    (40, 8, Kernarg),
+];
+
+const fn always(cell: Cell, parts: &'static [(Fill, u32, u32)]) -> Load {
+    Load { when: &[], cell: Some(cell), dwords: 1, parts }
+}
 
 const fn counter(
     name: &'static str,
