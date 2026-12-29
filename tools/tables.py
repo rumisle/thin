@@ -35,6 +35,8 @@ UNITS = [
 ]
 PERMUTE = "ds_(b?permute|swizzle)"
 NO_LDS = "b?permute|swizzle|nop|gws"  # ds_ ops that touch none
+# Those that only a gfx1201 was seen to do.
+MEASURED = ("MaskOfM0", "SecondMoves")
 FLAGS = {
     "Foreign": FOREIGN,
     "Branch": "s_(c?branch|call|setpc)",
@@ -64,6 +66,8 @@ FLAGS = {
     "Dot": "v_dot",
     "Double": "v_(mfma|fma|fmac)_f64",
     "Dpp": ".*_dpp$",
+    "MaskOfM0": r"v_(cndmask_b32|(add|sub|subrev)_co_ci_u32)(_e64)?(_dpp)?$",
+    "SecondMoves": r"v_subrev_(nc|co|co_ci)_u32(_e64)?_dpp$",
     "Sgemm": "v_mfma_f32_.*_f32$",
     "HalvesPasses": "v_mfma_.*f8f6f4",
     "Half": "v_fma_mix(lo|hi)|v_cvt_scalef32_sr_pk_fp4",
@@ -606,6 +610,8 @@ class Table:
         plain = re.sub("_dual|(_e64)?_dpp$|_sdwa$", "", name)
         named = {name + "+lds" * lds, plain + "+lds" * lds}
         flags = [f for f, p in FLAGS.items() if any(re.match(p, n) for n in named)]
+        if self.family != RDNA:
+            flags = [f for f in flags if f not in MEASURED]
         if name == "s_waitcnt" and self.family == RDNA:
             flags = ["Foreign"]
         first = slots[0][0] if slots else ("", "", 0, "")

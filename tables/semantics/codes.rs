@@ -18,6 +18,8 @@ impl Mode {
     pub const ROUNDS: u32 = 0xF;
     /// The fields of subnormals.
     pub const SUBNORMALS: u32 = 0xF0;
+    /// Those of them that keep subnormal results.
+    pub const RESULTS: u32 = 0xA0;
     /// CDNA's two of NaNs; other chips do as if they were set.
     pub const NANS: u32 = Mode::CLAMPS | Mode::SIGNALS;
     /// A clamp makes 0 of a NaN.
@@ -43,6 +45,11 @@ impl Mode {
         ("ieee_mode", Mode::SIGNALS),
         ("fp16_overflow", Mode::SATURATE),
     ];
+
+    /// This, with subnormal operands kept.
+    pub const fn kept(self) -> Mode {
+        Mode(self.0 | 0x50)
+    }
 
     /// Whether arithmetic is as the host does it.
     #[inline(always)]

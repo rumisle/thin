@@ -2,9 +2,9 @@
 //! computes is the plain instruction; its first operands and its result pass through rows of
 //! their own.
 
-use super::wave::{From, Place, Run, Size, Step, Wave};
+use super::wave::{From, Place, Run, Size, Step, Wave, EXEC_BEFORE};
 use crate::ir::{Inst, EXEC};
-use crate::table::{Role, Slot};
+use crate::table::{Flag, Role, Slot};
 use ops::WIDE_DPP;
 
 use super::semantics::{lane_of, part_of};
@@ -12,7 +12,7 @@ use super::semantics::{lane_of, part_of};
 /// An operand that comes from other lanes.
 #[derive(Clone, Debug)]
 pub struct Lanes {
-    /// Its first row, where it goes, and how many there are.
+    /// Its first row, where it goes, and how many there are: none if it is a scalar.
     from: u16,
     to: u16,
     rows: u16,
@@ -29,7 +29,9 @@ pub struct Lanes {
 impl Lanes {
     /// Brings the operand together, and turns off the lanes that write nothing.
     pub fn run<const W: usize>(&self, wave: &mut Wave<W>) {
-        let was = wave.exec();
+        let (was, exec) = (wave.exec(), EXEC as usize);
+        wave.scalars
+            .copy_within(exec..exec + 2, EXEC_BEFORE as usize);
         let mut valid = 0;
         let source = |l: usize| self.source[l].map(usize::from);
         for l in 0..W {
@@ -187,10 +189,20 @@ where
         .bits("dpp8")
         .filter(|_| i.fields.iter().any(|f| f.0 == "dpp8"));
     if let Some(control) = eights.or(i.bits("dpp")) {
-        let &(k, slot) = sources.first().ok_or("a DPP form without a source")?;
+        // (What reads EXEC as a number does not see which lanes the form leaves out.)
+        for from in &mut step.from {
+            if let Place::Scalar(cell @ 126..=127) = &mut from.place {
+                *cell += (EXEC_BEFORE - EXEC) as u8;
+            }
+        }
+        let moved = usize::from(i.op.is(Flag::SecondMoves));
+        let &(k, slot) = sources.get(moved).ok_or("a DPP form without a source")?;
         let (from, rows) = (&mut step.from[k], slot.bits.div_ceil(32) as u16);
-        let Place::Row(first) = from.place else {
-            return Err("a DPP form of a scalar is not modelled".into());
+        let (first, rows) = match from.place {
+            Place::Row(first) => (first, rows),
+            // The chip takes the second source for a VGPR, and gets 0 (measured).
+            _ if moved == 1 => (0, 0),
+            _ => return Err("a DPP form of a scalar is not modelled".into()),
         };
         if rows == 2 && !(eights.is_none() && WIDE_DPP.contains(&control)) {
             return Err("a DPP form on 64 bits takes one lane of each row only".into());
@@ -201,7 +213,10 @@ where
         });
         let source: Option<Vec<_>> = source.collect();
         let source = source.ok_or("its `dpp` is not modelled")?;
-        through(from, spare, rows);
+        match rows {
+            0 => from.place = Place::Constant(0),
+            _ => through(from, spare, rows),
+        }
         let (rows_on, banks_on) = (bits("row_mask"), bits("bank_mask"));
         let on = |l: &usize| {
             eights.is_some() || rows_on >> (l / 16) & 1 == 1 && banks_on >> (l % 16 / 4) & 1 == 1

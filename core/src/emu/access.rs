@@ -8,7 +8,7 @@ use super::crowd::Crowd;
 use super::memory::{self, Memory, Words};
 use super::order::{Id, Order, Race, Span, Wrong};
 use super::semantics::{Buffer, Buffers};
-use super::wave::{pack, Compute, Mode, Wave};
+use super::wave::{pack, Compute, Mode, Wave, SPARE};
 use super::Fault;
 use crate::ir::EXEC;
 use crate::table::{PRIVATE_BASE, SHARED_BASE};
@@ -87,11 +87,13 @@ pub struct Descriptor {
 }
 
 impl Descriptor {
-    /// Makes addresses of offsets into the buffer. The lanes that stay in it.
+    /// Makes addresses of offsets into the buffer. The lanes that stay in it; the scalar `beside`
+    /// the other offsets does not count inside a record.
     fn lanes<const W: usize>(
         &self,
         wave: &Wave<W>,
         bytes: u32,
+        beside: Option<(u8, bool)>,
         to: &mut [u64; W],
     ) -> Result<u64, Fault> {
         let said = std::array::from_fn(|n| wave.scalars[self.cell as usize + n]);
@@ -103,7 +105,10 @@ impl Descriptor {
         let mut on = 0;
         for (l, to) in to.iter_mut().enumerate() {
             let index = self.index.map(|row| wave.vectors[usize::from(row)][l]);
-            let inside = self.says.has(said, index, *to + u64::from(bytes));
+            let past = beside.filter(|_| index.is_some());
+            let past = past.map_or(0, |(cell, _)| wave.scalars[usize::from(cell)].into());
+            let end = to.wrapping_sub(past) + u64::from(bytes);
+            let inside = self.says.has(said, index, end);
             *to += u64::from(buffer.stride) * u64::from(index.unwrap_or(0));
             on |= u64::from(inside) << l;
             *to = to.wrapping_add(buffer.base);
@@ -132,6 +137,16 @@ impl Does {
             Does::Store(row) => Does::Store(row + n),
             atomic => atomic,
         }
+    }
+
+    /// It with a copy of its data, so that a result over that does not change what it stores.
+    fn aside<const W: usize>(self, wave: &mut Wave<W>, dwords: usize) -> Does {
+        let Does::Atomic(f, [data, more], old @ Some(_)) = self else {
+            return self;
+        };
+        let (from, to) = (usize::from(data), wave.vectors.len() - SPARE);
+        wave.vectors.copy_within(from..from + dwords, to);
+        Does::Atomic(f, [to as u16, more], old)
     }
 }
 
@@ -188,7 +203,9 @@ impl Access {
         by: (Id, u32),
     ) -> Result<(), Fault> {
         let (at, on) = (self.address.lanes(wave), wave.exec());
-        for (further, does) in [Some((0, self.does)), self.twin].into_iter().flatten() {
+        let dwords = self.bytes.div_ceil(4) as usize;
+        let twin = (self.twin).map(|(further, does)| (further, does.aside(wave, dwords)));
+        for (further, does) in [Some((0, self.does)), twin].into_iter().flatten() {
             let mut to = at.map(|x| x.wrapping_add(further as u64));
             if on & !self.inside(wave, reached, does, &mut to)? == 0 {
                 self.reach(does, (&to, on), wave, reached, order, by)?;
@@ -230,7 +247,7 @@ impl Access {
         to: &mut [u64; W],
     ) -> Result<u64, Fault> {
         match (&self.descriptor, self.space, does) {
-            (Some(buffer), ..) => buffer.lanes(wave, self.bytes, to),
+            (Some(buffer), ..) => buffer.lanes(wave, self.bytes, self.address.scalar, to),
             (_, Space::Lds, Does::Load(_)) => Ok(self.in_lds(to, reached.lds)),
             _ => Ok(!0),
         }
@@ -551,6 +568,8 @@ pub struct Scalar {
     pub bytes: u8,
     /// Whether what is less than a dword has a sign.
     pub signed: bool,
+    /// Whether it drops the low bits of each offset, not of their sum.
+    pub offsets_apart: bool,
 }
 
 impl Scalar {
@@ -562,8 +581,13 @@ impl Scalar {
         order: &mut Order,
         id: Id,
     ) -> Result<(), Fault> {
-        let more = self.more.map_or(0, |cell| scalars[cell as usize]);
-        let mut to = self.address.common(scalars).wrapping_add(more.into());
+        let mut more = u64::from(self.more.map_or(0, |cell| scalars[cell as usize]));
+        let mut address = self.address;
+        if self.offsets_apart {
+            let low = i64::from(self.bytes.min(4)) - 1;
+            (more, address.offset) = (more & !low as u64, address.offset & !low);
+        }
+        let mut to = address.common(scalars).wrapping_add(more);
         // Past a buffer's end it gives 0.
         let mut inside = u64::from(self.bytes);
         if let Some(cell) = self.descriptor {

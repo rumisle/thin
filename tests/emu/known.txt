@@ -24,23 +24,5 @@ gfx1201, SCC is read first # says nothing
 gfx950, SCC is read first # says nothing
 
 == ops
-an output modifier # 505 forms, as v_add_f16 v8, v56, v60 mul:2
-DPP beside EXEC as a number # 430 forms, as v_add3_u32_e64_dpp v8, v40, exec, v48 row_shr:1
-DPP on v_subrev of integers # 202 forms, as v_subrev_co_ci_u32_dpp v8, vcc, v40, v44, vcc row_shr:1
-SCC as a mask of lanes # 13 forms, as v_add_co_ci_u32 v8, s64, v40, v44, scc
-a scalar load whose offset is no whole dword # 76 forms, as s_buffer_load_b128 s[64:67], s[12:15], s11 offset:1
-global_load_tr_b64 # 27 forms, as global_load_tr_b64 v[8:9], v6, s[12:13]
-a constant in v_dot2 # 57 forms, as v_dot2_f32_bf16 v8, 0.5, v108, v80
-f64 rcp, rsq, sqrt # 111 forms, as v_rcp_f64 v[8:9], v[88:89]
-a NaN in v_div_fixup_f16 # 159 forms, as v_div_fixup_f16 v8, v56, v60, v64
-v_fmac_f16 of high halves # 19 forms, as v_fmac_f16 v8, v60, v64 op_sel:[1,0,0]
-a subnormal f16 made norm or packed # 60 forms, as v_cvt_norm_i16_f16 v8, v56 MODE 0x30
-v_cvt_pk_u8_f32 rounds by MODE # 8 forms, as v_cvt_pk_u8_f32 v8, v72, v44, v48 MODE 0xf5
-clamp of v_cvt_pk_rtz_f16_f32 # 6 forms, as v_cvt_pk_rtz_f16_f32 v8, v72, v76 clamp:1
-v_fract rounding down # 10 forms, as v_fract_f16 v8, v56 MODE 0xfa
-v_div_fmas, fixup and scale in other MODEs # 28 forms, as v_div_fixup_f32 v8, v72, v76, v80 MODE 0xf5
-a constant in s_cvt_hi_f32_f16 # 4 forms, as s_cvt_hi_f32_f16 s64, 0.5
+f64 rcp, rsq, sqrt # 126 forms, as v_rcp_f64 v[8:9], v[88:89]
 a literal in v_lshlrev_b64 # 1 forms, as v_lshlrev_b64_e64 v[8:9], 0x40490fdb, 0x40490fdb
-1/(2 pi) in v_wmma_bf16 # 1 forms, as v_wmma_bf16_16x16x16_bf16 v[8:11], v[40:43], v[44:47], 0.15915494309189535
-the range of a buffer by index and offset # 9 forms, as buffer_atomic_sub_u32 v40, v6, s[12:15], s11 idxen:1 offen:0 offset:16 th:TH_ATOMIC_NT
-ds_storexchg_2addr that writes what it reads # 4 forms, as ds_storexchg_2addr_rtn_b32 v[8:9], v6, v44, v8
