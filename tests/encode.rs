@@ -1,0 +1,112 @@
+//! Lines in, bytes out: what the old assembler and LLVM's say of each.
+//! `tests/lines.py` writes the lines.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::panic::catch_unwind;
+
+use _core::encode;
+use _core::table::{self, Target};
+
+/// The line's bytes in hex, or why it has none.
+fn bytes(target: &'static Target, line: &str) -> Result<String, String> {
+    let op = line.split_whitespace().next().unwrap_or_default();
+    if !target.ops.iter().any(|o| o.name == op) {
+        return Err("no such op".into());
+    }
+    let line = &line.replace("hwreg(1, 0, 4)", "6145");
+    let read = catch_unwind(|| common::read(target, line));
+    let f = read.map_err(|_| "not read".to_owned())?;
+    let i = f.inst(0).ok_or("no instruction")?;
+    let w = encode::word(&f, i).map_err(|e| format!("{e:?}"))?;
+    let word = w.bits.to_le_bytes();
+    let literal = w.literal.map(u32::to_le_bytes);
+    let all = word[..w.len].iter().chain(literal.iter().flatten());
+    Ok(all.map(|b| format!("{b:02x}")).collect())
+}
+
+/// Why a line both others take is refused, by the start of the line or of the fault.
+const REFUSED: [&str; 12] = [
+    // tools/tables.py leaves the op out.
+    "no such op",
+    // An integer in an f64's place: they take it as the high dword, which nobody means.
+    "[Float(1)] v_",
+    "[Float(2)] v_",
+    "[Float(1), Float(2)] v_",
+    "[Float(2), Literal(1)] v_",
+    "[Literal(1), Float(2)] v_",
+    // More than the 16 bits it reads.
+    "[Range(1, -32768, 65535)] v_cvt_pk_f32",
+    "[Range(1, -2147483648, 2147483647)] v_pk_mov_b32", // LLVM drops the high half
+    "[Range(2, -2147483648, 2147483647)] v_pk_mov_b32",
+    // LLVM takes op_sel there and writes none.
+    "[Field(\"op_sel\")] v_pk_fmac_f16",
+    // Its short form reads an inline float as no other packed op does.
+    "[Operand(1)] v_pk_fmac_f16",
+    // The result is an integer, which has no output scale.
+    "[Field(\"omod\")] v_cvt",
+];
+
+/// What neither takes and does no harm: a wait for nothing, 1/(2π) as a bf16 and EXEC as a VALU result.
+const TAKEN: [&str; 4] = ["s_wait_alu", "s_waitcnt", "v_wmma_bf16", "v_s_"];
+
+#[test]
+fn lines_encode_as_llvm_and_the_old_thin_do() {
+    let path = std::env::var("LINES").unwrap_or("tests/data/lines.tsv.gz".into());
+    let mut text = String::new();
+    let file = std::fs::File::open(path).expect("the lines");
+    flate2::read::GzDecoder::new(file)
+        .read_to_string(&mut text)
+        .expect("text");
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {})); // the reader panics on what it cannot read
+    let mut bad = Vec::new();
+    let mut counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    for row in text.lines() {
+        let cols: Vec<&str> = row.split('\t').collect();
+        let [name, old, llvm, line] = cols[..] else {
+            panic!("{row}")
+        };
+        let got = bytes(table::target(name).expect("a target"), line);
+        let half = |b: &str| b[..b.len() - 4].to_owned();
+        let says = match &got {
+            Ok(b) if b == old || b == llvm => "the same",
+            Ok(_) if llvm == "-" && TAKEN.iter().any(|t| line.starts_with(t)) => "harmless",
+            Ok(_) if llvm == "-" => "BAD: neither takes it",
+            // Of a literal for 16 bits the rest is not read, and LLVM varies it.
+            Ok(b) if b.len() == llvm.len() && half(b) == half(llvm) => "the same",
+            // LLVM finds more inline constants, for fewer than 32 bits.
+            Ok(b) if b.len() == llvm.len() + 8 => "longer than LLVM's",
+            Ok(_) => "BAD: other bytes",
+            Err(_) if (old, llvm) == ("-", "-") => "refused by all",
+            Err(_) if old == "-" => "as the old thin refuses",
+            Err(_) if llvm == "-" => "as LLVM refuses",
+            Err(why)
+                if REFUSED
+                    .iter()
+                    .any(|r| format!("{why} {line}").starts_with(r)) =>
+            {
+                "refused on purpose"
+            }
+            Err(_) => "BAD: both take it",
+        };
+        *counts.entry((name, says)).or_default() += 1;
+        if says.starts_with("BAD") {
+            bad.push(format!(
+                "{name} {line}: {says}: {got:?}, old {old}, LLVM {llvm}"
+            ));
+        }
+    }
+    std::panic::set_hook(hook);
+    counts
+        .iter()
+        .for_each(|((name, says), n)| println!("{name} {says}: {n}"));
+    assert!(
+        bad.is_empty(),
+        "{} lines:\n{}",
+        bad.len(),
+        bad[..bad.len().min(60)].join("\n")
+    );
+}

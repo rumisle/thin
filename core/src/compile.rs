@@ -8,16 +8,7 @@ use crate::flow::{self, Cfg};
 use crate::ir::{Func, Item, What};
 use crate::object::Usage;
 use crate::table::{Flag, Unit};
-use crate::{alloc, check, encode, hazards, object, print, verify, waits};
-
-/// What the compiler passes on and does not read, but for the layout as JSON.
-#[derive(Clone, Debug, Default)]
-pub struct Notes {
-    /// The LDS layout's lines.
-    pub layout: Vec<String>,
-    /// The manifest's entries that come from the recorder: key and value.
-    pub manifest: Vec<(String, String)>,
-}
+use crate::{alloc, check, encode, hazards, object, prefetch, print, verify, waits};
 
 /// A compiled kernel.
 #[derive(Clone, Debug)]
@@ -26,14 +17,16 @@ pub struct Output {
     pub assembly: String,
     /// Its code object.
     pub object: Vec<u8>,
-    /// Its manifest, a JSON object.
-    pub manifest: String,
-    /// What it takes and holds, for a person.
+    /// What it takes and holds.
+    pub facts: Vec<(&'static str, u32)>,
+    /// How many instructions each unit runs.
+    pub mix: BTreeMap<&'static str, usize>,
+    /// Both, for a person.
     pub summary: String,
 }
 
 /// Compiles `f`. The first step that finds something wrong ends it.
-pub fn compile(f: &mut Func, notes: &Notes) -> Result<Output, Vec<Diag>> {
+pub fn compile(f: &mut Func) -> Result<Output, Vec<Diag>> {
     let step = |found: Vec<Diag>| if found.is_empty() { Ok(()) } else { Err(found) };
     end(f);
     step(verify::check(f))?;
@@ -47,13 +40,17 @@ pub fn compile(f: &mut Func, notes: &Notes) -> Result<Output, Vec<Diag>> {
     step(fit.check(f, &used))?;
     let g = Cfg::new(f, None)?;
     f.insert(hazards::place(f, &g));
+    if f.launch.inst_prefetch > 0 {
+        f.insert(prefetch::place(f, f.launch.inst_prefetch).map_err(|d| vec![d])?);
+    }
     let (code, _) = encode::encode(f)?;
     let mix = mix(f);
     Ok(Output {
-        assembly: object::assembly(f, &used, &print::body(f, &notes.layout)),
+        assembly: object::assembly(f, &used, &print::body(f, &f.launch.layout)),
         object: object::elf(f, &used, &code),
-        manifest: manifest(f, notes, &used, &fit, &mix),
+        facts: facts(f, &used, &fit),
         summary: summary(f, &used, &fit, &mix),
+        mix,
     })
 }
 
@@ -84,11 +81,11 @@ struct Fit {
 impl Fit {
     fn of(f: &Func, used: &Usage) -> Fit {
         let c = &f.target.chip;
-        let waves = f.wgsize.div_ceil(f.target.wave).max(1);
+        let waves = f.launch.wgsize.div_ceil(f.target.wave).max(1);
         let vectors = used.vectors().next_multiple_of(c.vgpr_granule);
         let by = [
             ("VGPRs", c.simds * (c.vgprs_per_lane / vectors) / waves),
-            ("LDS", c.lds.checked_div(f.lds).unwrap_or(u32::MAX)),
+            ("LDS", c.lds.checked_div(f.launch.lds).unwrap_or(u32::MAX)),
             ("wave slots", c.simds * c.wave_slots / waves),
         ];
         Fit { waves, vectors, by }
@@ -115,9 +112,9 @@ impl Fit {
             let waves = format!("{} VGPRs a wave, {each} waves a SIMD", self.vectors);
             over(waves, format!("{} for all of them", c.vgprs_per_lane));
         }
-        if f.lds > f.target.lds_max {
+        if f.launch.lds > f.target.lds_max {
             over(
-                format!("{} bytes of LDS", f.lds),
+                format!("{} bytes of LDS", f.launch.lds),
                 f.target.lds_max.to_string(),
             );
         }
@@ -148,32 +145,17 @@ fn mix(f: &Func) -> BTreeMap<&'static str, usize> {
     mix
 }
 
-fn manifest(
-    f: &Func,
-    notes: &Notes,
-    used: &Usage,
-    fit: &Fit,
-    mix: &BTreeMap<&str, usize>,
-) -> String {
-    let mut out = format!("{{\"symbol\": {:?}", f.symbol);
-    for (key, v) in [
-        ("kernarg_bytes", f.kernarg),
-        ("lds", f.lds),
-        ("wgsize", f.wgsize),
-        ("wgy", f.wg - 1),
+fn facts(f: &Func, used: &Usage, fit: &Fit) -> Vec<(&'static str, u32)> {
+    vec![
+        ("kernarg_bytes", f.launch.kernarg),
+        ("lds", f.launch.lds),
+        ("wgsize", f.launch.wgsize),
+        ("wgy", f.launch.wg - 1),
         ("vgpr", used.v),
         ("agpr", used.a),
         ("sgpr", used.s),
         ("resident", fit.least().1),
-    ] {
-        let _ = write!(out, ", \"{key}\": {v}");
-    }
-    let mix: Vec<String> = mix.iter().map(|(k, n)| format!("\"{k}\": {n}")).collect();
-    let _ = write!(out, ", \"mix\": {{{}}}", mix.join(", "));
-    for (key, json) in &notes.manifest {
-        let _ = write!(out, ", \"{key}\": {json}");
-    }
-    out + "}"
+    ]
 }
 
 fn summary(f: &Func, used: &Usage, fit: &Fit, mix: &BTreeMap<&str, usize>) -> String {
@@ -186,8 +168,8 @@ fn summary(f: &Func, used: &Usage, fit: &Fit, mix: &BTreeMap<&str, usize>) -> St
         used.a,
         used.s
     );
-    if f.lds > 0 {
-        let _ = write!(out, ", lds {}", f.lds);
+    if f.launch.lds > 0 {
+        let _ = write!(out, ", lds {}", f.launch.lds);
     }
     let _ = write!(out, ", {resident} WGs per CU");
     if resident <= 4 {

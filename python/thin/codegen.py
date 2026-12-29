@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
-import json
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 
 from thin import _core
 from thin.errors import raised
@@ -54,14 +53,15 @@ def compile_kernel(
         "max_grid": list(max_grid),
         "grid": list(grid),
         "build": build or {},
+        **asdict(_OPTIONS.get()),
     }
-    options = {"inst_prefetch": _OPTIONS.get().inst_prefetch}
     try:
-        out = _core.compile(b.target.name, symbol, b.values, b.items, launch, options)
+        out = _core.compile(b.target.name, symbol, b.values, b.items, launch)
     except _core.Refused as e:
         raise raised(e.args[0], b.sites) from None
-    asm, co, manifest, summary = out
-    return Artifact(asm, co, json.loads(manifest), summary)
+    asm, co, facts, summary = out
+    kept = {k: launch[k] for k in ("args", "build", "grid", "max_grid", "needs")}
+    return Artifact(asm, co, {"symbol": symbol, **facts, **kept}, summary)
 
 
 def build(

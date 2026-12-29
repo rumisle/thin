@@ -2,30 +2,19 @@
 
 from __future__ import annotations
 
+from thin.dsl.address import Address, Offset, plus, pointer_and_rest
 from thin.dsl.expr import Expr, Named, Tree, text
-from thin.dsl.lds import Address, Region, access, dma, split_buffer, split_global, split_scalar
+from thin.dsl.lds import Region
 from thin.errors import ExprError, FormError, fail
 
 
-class Counter(str):
-    """A counter of memory operations in flight, or a group of them, for ``b.wait``."""
-
-    __slots__ = ()
-
-
-VM, LGKM = Counter("vm"), Counter("lgkm")
-
-
 class Ins:
-    """An instruction not yet emitted.
+    """An instruction not yet emitted; its addresses are formulas until it is."""
 
-    ``late(b, ins)``, if any, puts its address into registers and fields when it is.
-    """
+    __slots__ = ("abl", "args", "comment", "extra", "fields", "op")
 
-    __slots__ = ("abl", "args", "comment", "extra", "fields", "late", "op")
-
-    def __init__(self, op, args, fields, comment="", tag=(), abl=(), late=None):
-        self.op, self.args, self.comment, self.abl, self.late = op, args, comment, abl, late
+    def __init__(self, op: str, *args, comment: str = "", tag=(), abl=(), **fields):
+        self.op, self.args, self.comment, self.abl = op, args, comment, abl
         self.fields = {k: v for k, v in fields.items() if v not in (None, False, "", ())} or None
         self.extra = {"tag": repr(tag)} if tag else None
 
@@ -64,26 +53,57 @@ def operand(x):
     )
 
 
-def _bits(data, bytes, signed=False, load=False) -> str:
+def _bits(data, bytes: int | None, small: str = "b") -> str:
+    """How much an access moves, in its mnemonic's words: what ``data`` holds, or ``bytes``."""
     if bytes is None:
-        return f"b{32 * data.reg[2]}"
-    return f"{'b' if bytes > 2 or not load else 'i' if signed else 'u'}{8 * bytes}"
+        bytes = 4 if isinstance(data, (Region, Address)) else 4 * data.reg[2]
+    return f"{small if bytes < 4 else 'b'}{8 * bytes}"
+
+
+def _loaded(dst, bytes, signed) -> str:
+    return _bits(dst, bytes, "i" if signed else "u")
+
+
+OFF = ("off", 0)
+
+
+def _scalar(base, offset) -> tuple:
+    """A scalar access's pointer and its offset."""
+    if not isinstance(base, Tree):
+        return base.reg, Offset("smem", offset)
+    base, rest = pointer_and_rest(base)
+    return base.reg, Offset("smem", plus(rest, offset), base.name)
+
+
+def _global(addr, base) -> tuple:
+    """A global access's offset and its pointer, or the pointer in VGPRs alone."""
+    if base is not None:
+        return Offset("global", addr), base.reg
+    if not isinstance(addr, Tree) and addr.file == "v":
+        return addr.reg, OFF
+    base, rest = pointer_and_rest(addr)
+    return Offset("global", rest, base.name), base.reg
+
+
+def _buffer(voffset, desc, soffset) -> tuple:
+    where = OFF if voffset is None else Offset("buffer", voffset)
+    return where, operand(desc), operand(soffset)
 
 
 class Maker:
-    """Makes instructions; ``b.emit`` emits them."""
+    """Makes instructions; ``b.emit`` emits them.
 
-    VCC, EXEC, SCC, M0, NULL = (Named(n) for n in ("vcc", "exec", "scc", "m0", "null"))
-    VCC_LO, VCC_HI, EXEC_LO, EXEC_HI = (
-        Named(n) for n in ("vcc_lo", "vcc_hi", "exec_lo", "exec_hi")
-    )
-    VM, LGKM = VM, LGKM
+    Every method takes ``comment=``, ``tag=``, ``abl=`` and the instruction's fields.
+    """
 
-    def op(self, name: str, *operands, comment="", tag=(), abl=(), **fields) -> Ins:
+    VCC, EXEC, SCC, M0, NULL = map(Named, ("vcc", "exec", "scc", "m0", "null"))
+    VCC_LO, VCC_HI, EXEC_LO, EXEC_HI = map(Named, ("vcc_lo", "vcc_hi", "exec_lo", "exec_hi"))
+    VM, LGKM = "vm", "lgkm"
+    """Groups of counters, for ``b.wait``."""
+
+    def op(self, name: str, *operands, **more) -> Ins:
         """The instruction of a mnemonic or a dotted name."""
-        args = [operand(x) for x in operands]
-        late = access if any(type(a) is Address for a in args) else None
-        return Ins(name, args, fields, comment, tag, abl, late)
+        return Ins(name, *map(operand, operands), **more)
 
     @staticmethod
     def phys(name: str) -> Named:
@@ -102,107 +122,42 @@ class Maker:
         x = operand(x)
         return (*x[:-1], 2) if type(x) is tuple else abs(x)
 
-    def s_load(self, dst, base, offset=0, *, comment="", tag=(), **fields) -> Ins:
+    def s_load(self, dst, base, offset=0, **more) -> Ins:
         """Loads scalars from a pointer and a scalar offset."""
-        args = (dst.reg, base, offset)
-        return Ins(f"s.load.{_bits(dst, None)}", args, fields, comment, tag, late=split_scalar)
+        return Ins(f"s.load.{_bits(dst, None)}", dst.reg, *_scalar(base, offset), **more)
 
-    def s_store(self, data, base, offset=0, *, comment="", tag=(), **fields) -> Ins:
+    def s_store(self, data, base, offset=0, **more) -> Ins:
         """Stores scalars at a pointer and a scalar offset."""
-        args = (data.reg, base, offset)
-        return Ins(f"s.store.{_bits(data, None)}", args, fields, comment, tag, late=split_scalar)
+        return Ins(f"s.store.{_bits(data, None)}", data.reg, *_scalar(base, offset), **more)
 
-    def global_load(
-        self,
-        dst,
-        addr,
-        base=None,
-        *,
-        bytes=None,
-        signed=False,
-        comment="",
-        tag=(),
-        abl=(),
-        **fields,
-    ) -> Ins:
-        """Loads from global memory: a formula, or a VGPR offset and an SGPR base."""
-        if isinstance(dst, (Region, Address)):
-            name = f"global.load.lds.{_bits(None, bytes or 4, signed, True)}"
-            return Ins(name, (dst + 0, addr, base), fields, comment, tag, abl, dma)
-        name = f"global.load.{_bits(dst, bytes, signed, True)}"
-        return Ins(name, (dst.reg, addr, base), fields, comment, tag, abl, split_global)
+    def global_load(self, dst, addr, base=None, *, bytes=None, signed=False, **more) -> Ins:
+        """Loads from a formula, or a VGPR offset and an SGPR base, into VGPRs or the LDS."""
+        lds = "lds." if isinstance(dst, (Region, Address)) else ""
+        name = f"global.load.{lds}{_loaded(dst, bytes, signed)}"
+        return Ins(name, operand(dst), *_global(addr, base), **more)
 
-    def global_store(
-        self,
-        addr,
-        data,
-        base=None,
-        *,
-        bytes=None,
-        comment="",
-        tag=(),
-        abl=(),
-        **fields,
-    ) -> Ins:
+    def global_store(self, addr, data, base=None, *, bytes=None, **more) -> Ins:
         """Stores to global memory."""
-        name = f"global.store.{_bits(data, bytes)}"
-        return Ins(name, (data.reg, addr, base), fields, comment, tag, abl, split_global)
+        offset, base = _global(addr, base)
+        return Ins(f"global.store.{_bits(data, bytes)}", offset, data.reg, base, **more)
 
     def buffer_load(
-        self,
-        dst,
-        voffset,
-        desc,
-        soffset=0,
-        *,
-        bytes=None,
-        signed=False,
-        comment="",
-        tag=(),
-        abl=(),
-        **fields,
+        self, dst, voffset, desc, soffset=0, *, bytes=None, signed=False, **more
     ) -> Ins:
         """Loads through a buffer descriptor, into VGPRs or the LDS."""
-        if isinstance(dst, (Region, Address)):
-            name = f"buffer.load.{_bits(None, bytes or 4, signed, True)}"
-            args = (dst + 0, voffset, desc, soffset)
-            return Ins(name, args, fields, comment, tag, abl, dma)
-        name = f"buffer.load.{_bits(dst, bytes, signed, True)}"
-        args = (dst.reg, voffset, desc, soffset)
-        return Ins(name, args, fields, comment, tag, abl, split_buffer)
+        name, where = _loaded(dst, bytes, signed), _buffer(voffset, desc, soffset)
+        offen = voffset is not None
+        return Ins(f"buffer.load.{name}", operand(dst), *where, offen=offen, **more)
 
-    def buffer_store(
-        self,
-        data,
-        voffset,
-        desc,
-        soffset=0,
-        *,
-        bytes=None,
-        comment="",
-        tag=(),
-        abl=(),
-        **fields,
-    ) -> Ins:
+    def buffer_store(self, data, voffset, desc, soffset=0, *, bytes=None, **more) -> Ins:
         """Stores through a buffer descriptor."""
-        args = (data.reg, voffset, desc, soffset)
-        name = f"buffer.store.{_bits(data, bytes)}"
-        return Ins(name, args, fields, comment, tag, abl, split_buffer)
+        name, where = _bits(data, bytes), _buffer(voffset, desc, soffset)
+        offen = voffset is not None
+        return Ins(f"buffer.store.{name}", data.reg, *where, offen=offen, **more)
 
-    def ds_read(
-        self,
-        dst,
-        addr,
-        offset=0,
-        *,
-        bytes=None,
-        signed=False,
-        **more,
-    ) -> Ins:
+    def ds_read(self, dst, addr, offset=0, *, bytes=None, signed=False, **more) -> Ins:
         """Loads from the LDS."""
-        return self.op(
-            f"ds.load.{_bits(dst, bytes, signed, True)}", dst, addr, offset=offset, **more
-        )
+        return self.op(f"ds.load.{_loaded(dst, bytes, signed)}", dst, addr, offset=offset, **more)
 
     def ds_read_tr(self, dst, addr, bits=16, offset=0, **more) -> Ins:
         """Loads from the LDS, a lane's row of elements of ``bits`` bits transposed."""

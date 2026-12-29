@@ -15,6 +15,9 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 pyo3 = { version = "0.30", features = ["abi3-py310"] }
 
+[dev-dependencies]
+flate2 = "1"
+
 [lints.rust]
 missing_docs = "warn"
 unsafe_code = "forbid"
@@ -34,3 +37,7 @@ lto = false
 strip = false
 incremental = true
 codegen-units = 256
+
+# The tests read tens of thousands of lines.
+[profile.dev]
+opt-level = 1
