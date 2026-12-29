@@ -244,7 +244,8 @@ pub fn elf(k: &Placed, code: &[u8]) -> (Vec<u8>, u32) {
     ];
     let names = sections
         .iter()
-        .fold(String::from("\0"), |all, s| all + s.0 + "\0");
+        .fold(String::from("\0"), |all, s| all + s.0 + "\0")
+        + ".symtab\0.strtab\0";
     let sizes = [
         note.len(),
         72,
@@ -298,7 +299,10 @@ pub fn elf(k: &Placed, code: &[u8]) -> (Vec<u8>, u32) {
 
     let mut file = b"\x7fELF\x02\x01\x01\x40\x04\0\0\0\0\0\0\0".to_vec();
     file.extend(le("224888", &[3, 224, 1, 0, 64, table]));
-    file.extend(le("4222222", &[object.e_flags.into(), 64, 56, 6, 64, 9, 8]));
+    file.extend(le(
+        "4222222",
+        &[object.e_flags.into(), 64, 56, 6, 64, 11, 8],
+    ));
     let mut segment = |kind, rights, first: usize, from, size, align| {
         let to = address[first] - at[first] + from;
         file.extend(le(
@@ -317,11 +321,18 @@ pub fn elf(k: &Placed, code: &[u8]) -> (Vec<u8>, u32) {
         file.extend(bytes);
     }
     file.resize(table as usize + 64, 0);
-    for (i, (name, [kind, flags, link, align, each])) in sections.into_iter().enumerate() {
+    // HIP does not load what lacks the tables that a debugger reads: they are at the same bytes.
+    let again = [
+        (1, (".symtab", [2, 0, 10, 8, 24])),
+        (3, (".strtab", [3, 0, 0, 1, 0])),
+    ];
+    let all = sections.into_iter().enumerate().chain(again);
+    for (i, (name, [kind, flags, link, align, each])) in all {
         let string = names.find(&format!("\0{name}\0")).expect("one of them") as u64 + 1;
-        let local = u64::from(name == ".dynsym"); // the first symbol that is not
+        let local = u64::from(each == 24); // the first symbol that is not
+        let address = if flags == 0 { 0 } else { address[i] };
         let fields = [
-            string, kind, flags, address[i], at[i], size[i], link, local, align, each,
+            string, kind, flags, address, at[i], size[i], link, local, align, each,
         ];
         file.extend(le("4488884488", &fields));
     }
