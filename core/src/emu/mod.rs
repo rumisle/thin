@@ -3,10 +3,12 @@
 //! `docs/emu.md` is its design.
 
 pub mod access;
+mod blocks;
 pub mod claims;
 pub mod crowd;
 pub mod entry;
 pub mod forms;
+mod known;
 pub mod launch;
 pub mod memory;
 pub mod order;

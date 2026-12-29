@@ -3,9 +3,10 @@
 use std::ops::Range;
 use std::sync::atomic::Ordering::Relaxed;
 
+use super::blocks::PAGE;
 use super::crowd::Crowd;
 use super::memory::{self, Memory, Words};
-use super::order::{Id, Order, Span, PAGE};
+use super::order::{Id, Order, Span};
 use super::wave::{pack, Compute, Wave};
 use super::Fault;
 use crate::ir::EXEC;
