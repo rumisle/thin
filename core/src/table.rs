@@ -52,10 +52,14 @@ pub enum Flag {
     Store,
     /// Reads and writes memory at once.
     Atomic,
+    /// An atomic on floats, in global memory.
+    FloatAtomic,
     /// An atomic whose order among its like does not matter.
     Commutes,
     /// Reads or writes the workgroup's LDS (not the lane permutes).
     Lds,
+    /// Counts the offsets of its two places in 64 elements.
+    Stride64,
     /// A flat, global or scratch op.
     Flat,
     /// Lands in no order: only a count of 0 waits for it.
@@ -72,8 +76,6 @@ pub enum Flag {
     SccCompare,
     /// Sets SCC to a carry.
     SccCarry,
-    /// Selects by SCC: it wants a comparison there.
-    SccSelect,
     /// Reads SCC as a carry.
     SccCarryIn,
     /// Compares into EXEC.
@@ -82,7 +84,7 @@ pub enum Flag {
     Permlane,
     /// Moves one lane from or to a scalar.
     Lane,
-    /// A dot product accumulating in place.
+    /// A dot product.
     Dot,
     /// A double-precision MFMA or fused multiply-add.
     Double,

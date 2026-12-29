@@ -8,7 +8,7 @@ use crate::flow::{self, Cfg};
 use crate::ir::{Func, Item, What};
 use crate::object::Usage;
 use crate::table::{Flag, Unit};
-use crate::{alloc, check, encode, hazards, object, prefetch, print, verify, waits};
+use crate::{alloc, check, encode, hazards, object, prefetch, print, ranges, verify, waits};
 
 /// A compiled kernel.
 #[derive(Clone, Debug)]
@@ -34,6 +34,9 @@ pub fn compile(f: &mut Func) -> Result<Output, Vec<Diag>> {
     step(waits::place(f, &graphs))?;
     let graphs = flow::graphs(f)?;
     step(check::check(f, &graphs))?;
+    let ranges = ranges::check(f, &Cfg::new(f, None)?);
+    let bounds = ranges.summary();
+    step(ranges.found)?;
     alloc::place(f, &graphs)?;
     let used = Usage::of(f);
     let fit = Fit::of(f, &used);
@@ -49,7 +52,7 @@ pub fn compile(f: &mut Func) -> Result<Output, Vec<Diag>> {
         assembly: object::assembly(f, &used, &print::body(f, &f.launch.layout)),
         object: object::elf(f, &used, &code),
         facts: facts(f, &used, &fit),
-        summary: summary(f, &used, &fit, &mix),
+        summary: summary(f, &used, &fit, &mix) + &bounds,
         mix,
     })
 }
