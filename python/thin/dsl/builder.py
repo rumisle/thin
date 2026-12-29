@@ -58,7 +58,7 @@ class Builder(Lowering):
         self._loc = 0
         self._note: str | None = None
         self._open_classes: list[tuple] = []
-        self._raw = self._labels = 0
+        self._labels = 0
         self._numbers = itertools.count(1)
         self._path: list[int] = []
         """The blocks being recorded that some wave may not run."""
@@ -77,8 +77,6 @@ class Builder(Lowering):
             self._settle()
         if self._open_classes and self.ablated():
             return
-        if self._raw:
-            extra = {**(extra or {}), "raw": True}
         note, self._note = self._note, None
         self.items.append(("i", op, args, fields, self._loc, note or "", extra))
 
@@ -182,28 +180,18 @@ class Builder(Lowering):
         return not self.ablate.isdisjoint((*abl, *(c for cs in self._open_classes for c in cs)))
 
     @_statement
-    def _claim(self, kind: str, regs, why: str, lo=0, hi=0) -> None:
+    def _claim(self, kind: str, regs, why: str) -> None:
         if not why:
             fail(ScheduleError, "no-reason", f"{kind}(..) claims what no check can see: say why")
-        self.items.append(("claim", kind, [x.reg[:3] for x in regs], lo, hi, self._loc, why))
+        self.items.append(("claim", kind, [x.reg[:3] for x in regs], self._loc, why))
 
     def uniform(self, *regs, why: str) -> None:
         """Claims that every wave holds the same in these registers."""
         self._claim("uniform", regs, why)
 
-    def undefined(self, *regs, why: str) -> None:
-        """Claims that nothing reads what these registers hold now."""
-        self._claim("undefined", regs, why)
-
     def discard(self, reg, why: str) -> None:
         """Claims that the write before is not read on purpose."""
         self._claim("discard", (reg,), why)
-
-    def assume(self, x, *, lo: int = 0, hi: int, why: str) -> None:
-        """Claims that each dword of ``x`` is in ``lo .. hi``."""
-        if not 0 <= lo <= hi < 1 << 32:
-            fail(ScheduleError, "bad-range", f"assume lo={lo}, hi={hi}: a range of u32 values")
-        self._claim("assume", (x,), why, lo, hi)
 
     def need(self, what: str, why: str) -> None:
         """Asks something of the launch.
@@ -481,17 +469,6 @@ class Builder(Lowering):
             fail(FlowError, "narrow-place", what, notes=why, help=how)
         self._narrow([EXEC_LANES, c], None, comment)
         self._regions[-1].depth += 1
-
-    @contextlib.contextmanager
-    def raw_exec(self, why: str):
-        """The block writes EXEC itself."""
-        if not why:
-            fail(ScheduleError, "no-reason", "raw_exec(..) turns checks off: say why")
-        self._raw += 1
-        try:
-            yield
-        finally:
-            self._raw -= 1
 
     # --- Waves
 

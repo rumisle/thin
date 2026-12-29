@@ -15,7 +15,7 @@ use super::waves::cells;
 use super::{Awaited, Fault};
 use crate::diag::{Diag, Kind as Class};
 use crate::foreign;
-use crate::ir::{Cell, Claim, Func, Inst, What};
+use crate::ir::{Cell, Func, Inst};
 use crate::listing::Listing;
 use crate::table::{By, Role, Unit};
 
@@ -222,19 +222,10 @@ impl<const W: usize> Seen<'_, W> {
                 let f = &self.listing(s.step).f;
                 let item = &f.items[claim.item as usize];
                 let name = f.name(claim.item as usize, &(claim.cell..claim.cell + 1));
-                let what = match (&item.what, claim.other) {
-                    (_, Some([wave, value])) => {
-                        let mine = claim.value;
-                        format!("`{name}` is {mine} here and {value} in wave {wave}, and is claimed to be the same")
-                    }
-                    (What::Claim(Claim::Assume(lo, hi), _), _) => {
-                        format!(
-                            "`{name}` is {}, and is claimed to be in {lo} .. {hi}",
-                            claim.value
-                        )
-                    }
-                    _ => "a claim is false".into(),
-                };
+                let (mine, [wave, theirs]) = (claim.value, claim.other);
+                let what = format!(
+                    "`{name}` is {mine} here and {theirs} in wave {wave}, and is claimed to be the same"
+                );
                 let diag = Diag::new(Class::Run, "false-claim", item.loc, what);
                 diag.here(item.text.clone()).note(who(Some(claim.lane)))
             }

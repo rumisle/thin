@@ -158,18 +158,16 @@ def test_a_grid_is_whole_workgroups():
 
 
 def claims(what, target="gfx1201"):
-    """Two waves, with a claim about each wave's first lane and what an argument makes."""
+    """Two waves, and the claim that each wave's first lane, or what an argument makes, is alike."""
 
     def body(b, k):
         x, most = k.load("x", "most")
         lane = b.v.u32(k.tid, name="lane")
-        b.assume(lane, hi=127, why="a workgroup has no more")
         first = b.s.u32(first_lane(lane), name="first")
         alike = b.s.u32(most * 2, name="alike")
         for _ in b.loop(3):
             b.uniform({"alike": alike, "first": first}[what], why="it is an argument's")
             alike += 1
-        b.assume(alike, lo=3, hi=12, why="the argument is small")
         b.emit(O.global_store(lane * 4, b.v.u32(lane + alike), x))
 
     with targeting(target):
@@ -182,12 +180,12 @@ def test_a_claim_is_checked_where_it_stands(target):
     x = np.zeros(128, np.uint32)
     claims("alike", target).launch(x, 4, grid=128)
     assert (x == np.arange(128) + 11).all()
-    got = error(claims("alike", target), x, 5, grid=128)
-    assert got.startswith("error[false-claim]: `alike` is 13, and is claimed to be in 3 .. 12\n")
-    assert "^ the argument is small\n" in got
     got = error(claims("first", target), x, 4, grid=128)
     wave = 32 if target == "gfx1201" else 64
-    assert f"`first` is {wave} here and 0 in wave 0, and is claimed to be the same" in got
+    assert got.startswith(
+        f"error[false-claim]: `first` is {wave} here and 0 in wave 0, and is claimed"
+    )
+    assert "^ it is an argument's\n" in got
 
 
 def test_parts_of_the_lds_are_arguments():

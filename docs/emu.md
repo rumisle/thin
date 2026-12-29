@@ -89,7 +89,7 @@ not compiled here the place is an address, with the disassembly around it.
 | `lane-race` | two lanes of one store leave different values in a byte |
 | `stale-read` | they are ordered, but a cache of the reader's may still hold what was before |
 | `deadlock` | waves wait for what never comes |
-| `false-claim` | a `b.assume` or `b.uniform` does not hold |
+| `false-claim` | a `b.uniform` does not hold |
 | `not-modelled` | the emulator does not know the instruction, a field of it, or the bytes the code goes on at; it is of registers the kernel did not ask for; or no assembler writes it so |
 
 ## Limits and assumptions

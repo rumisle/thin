@@ -184,8 +184,6 @@ pub struct Inst {
     pub auto: bool,
     /// The Builder's own move: deleted when nothing reads it.
     pub droppable: bool,
-    /// EXEC may be anything here: its writes keep other lanes.
-    pub raw: bool,
     /// The author's tag, a wait's name for it.
     pub tag: Option<String>,
     /// Its LDS access.
@@ -227,10 +225,6 @@ impl Wait {
 pub enum Claim {
     /// Every wave holds the same value.
     Uniform,
-    /// Nothing reads what the registers hold.
-    Undefined,
-    /// Each dword is in this range.
-    Assume(i64, i64),
     /// The write before it is kept though nothing reads it.
     Discard,
 }
@@ -350,7 +344,7 @@ pub struct Launch {
     pub by_wave: bool,
     /// The VGPRs and SGPRs it may use.
     pub limits: [u32; 2],
-    /// Whether parts are ablated: checks an ablation breaks are off.
+    /// Whether parts are ablated: a write that nothing reads is then no finding.
     pub ablated: bool,
     /// Bytes of code between instruction prefetches, 0 for none.
     pub inst_prefetch: usize,
@@ -396,7 +390,6 @@ impl Inst {
             comment: comment.to_owned(),
             auto: false,
             droppable: false,
-            raw: false,
             tag: None,
             access: None,
             waves: None,

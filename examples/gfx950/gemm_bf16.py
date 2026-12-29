@@ -240,8 +240,6 @@ def build_gemm_bf16(
             V.u32((i_lane << 7) + (((4 * s_half + g_lane) ^ i_half) << 4), name=f"rda_l{s_half}")
             for s_half in range(2)
         ]
-        for s_half in range(2):
-            b.assume(rd_a_local[s_half], lo=0, hi=2032, why="16x64 bf16 A tile byte offset")
         rd_a = [
             V.u32(rd_a_local[s_half] + wave_m * (MTILES * 2048), name=f"rd_a{s_half}")
             for s_half in range(2)
@@ -255,7 +253,6 @@ def build_gemm_bf16(
             k_in = V.u32((g_lane << 3) + 4 * reg_half + i_q, name=f"kb_in{reg_half}")
             k_tr = V.u32(k_in ^ g_odd_bit2, name=f"kb_tr{reg_half}")
             rbl = V.u32((k_tr << 5) + i_c8, name=f"rdb_l{reg_half}")
-            b.assume(rbl, lo=0, hi=1016, why="32x16 bf16 B half-tile byte offset")
             rd_b_local.append(rbl)
         rd_b = [
             V.u32(rd_b_local[rh] + wave_n * (NTILES * 2048), name=f"rd_b{rh}") for rh in range(2)

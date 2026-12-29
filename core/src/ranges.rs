@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use crate::diag::{Diag, Kind};
 use crate::flow::{visit, Bits, Cfg, Flow, Way};
-use crate::ir::{Arg, Cell, Claim, File, Func, Inst, What, EXEC, M0, SCC};
+use crate::ir::{Arg, Cell, File, Func, Inst, What, EXEC, M0, SCC};
 use crate::live::vectors;
 use crate::span::{compute, Span, ANY, FAR};
 use crate::table::{By, Calc, Flag, Role, Source, Unit, TOP};
@@ -474,15 +474,6 @@ impl Flow for Ranges<'_> {
         let f = self.f;
         match &f.items[k].what {
             What::Label { .. } => known.values.retain(|&c, _| self.last[c as usize] > k),
-            What::Claim(Claim::Assume(lo, hi), regs) => {
-                for c in regs.iter().flat_map(|&r| f.cells(r)) {
-                    let before = known.values.get(&c).filter(|v| !v.wraps());
-                    let both = before.map(|v| v.within((*lo, *hi), self.lanes));
-                    known
-                        .values
-                        .insert(c, both.unwrap_or(Value::from(Span::new(*lo, *hi))));
-                }
-            }
             What::Enter => {
                 known.outside.push((k, Rc::new(known.values.clone())));
                 known.heed(EXEC, true, self.lanes);
@@ -757,7 +748,7 @@ impl Ranges<'_> {
         let source = source.map_or(name.clone(), |n| self.name(k, n));
         diag.label(i.loc, format!("`{name}` may come to {most} here"))
             .help("bound what it comes from: a smaller max_grid, or a range of an argument")
-            .help(assume(&source))
+            .help(format!("or keep it in bounds: min({source}, ..)"))
     }
 
     fn name(&self, k: usize, n: usize) -> String {
@@ -765,10 +756,6 @@ impl Ranges<'_> {
         let cells = arg.and_then(|o| self.f.cells_of(&o.arg));
         cells.map_or("...".into(), |c| self.f.name(k, &c))
     }
-}
-
-fn assume(name: &str) -> String {
-    format!("say what is known of it: b.assume({name}, hi=.., why=..)")
 }
 
 /// The operand that is a 32-bit offset in memory.

@@ -65,7 +65,7 @@ pub fn place(f: &mut Func, graphs: &[Cfg]) -> Vec<Diag> {
     let mut found = Found::new();
     for g in graphs {
         visit(g, &flight, |k, state| {
-            if let Some(i) = flight.f.inst(k).filter(|_| !flight.f.launch.ablated) {
+            if let Some(i) = flight.f.inst(k) {
                 flight.late(k, i, state, &mut found);
                 flight.ticket(k, i, state, &mut found);
             }
@@ -429,7 +429,7 @@ impl Flight<'_> {
         let f = self.f;
         let ops = 0..self.issues.len();
         let mut diags = Vec::new();
-        for item in f.items.iter().filter(|_| !f.launch.ablated) {
+        for item in &f.items {
             let What::Wait(w) = &item.what else { continue };
             let regs = w
                 .regs

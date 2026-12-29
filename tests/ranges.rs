@@ -43,7 +43,7 @@ fn an_offset_may_wrap() {
         8: `o` is its offset
         7: `o` may come to 17179869180 here
         help: bound what it comes from: a smaller max_grid, or a range of an argument
-        help: say what is known of it: b.assume(i, hi=.., why=..)",
+        help: or keep it in bounds: min(i, ..)",
     );
     let small = format!("grid 1024\n{}", text.trim_start());
     assert_eq!(prove("gfx1201", &small).addresses, [1, 0]);
@@ -63,7 +63,7 @@ fn a_factor_may_pass_24_bits() {
         3:
         2: `x` may come to 32505856 here
         help: bound what it comes from: a smaller max_grid, or a range of an argument
-        help: say what is known of it: b.assume(v0, hi=.., why=..)
+        help: or keep it in bounds: min(v0, ..)
         help: or multiply in 32 bits: a * b",
     );
 }
@@ -112,7 +112,7 @@ fn the_bytes_of_each_wave() {
         5: lane 63 may touch bytes 504 to 508 of its 500
         4: `a` may come to 504 here
         help: bound what it comes from: a smaller max_grid, or a range of an argument
-        help: say what is known of it: b.assume(v0, hi=.., why=..)",
+        help: or keep it in bounds: min(v0, ..)",
     );
 }
 

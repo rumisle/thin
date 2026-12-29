@@ -1,16 +1,15 @@
-//! What the author claims of registers, checked where a wave gets there.
+//! What the author claims to be the same in every wave, checked where a wave gets there.
 
 use std::collections::hash_map::{Entry, HashMap};
 
 use super::wave::{self, Place, Wave};
-use crate::ir::{Cell, Cells, Claim};
+use crate::ir::{Cell, Cells};
 
 /// A claim on registers.
 #[derive(Clone, Debug)]
 pub struct Claimed {
     /// Its place in the listing.
     pub item: u32,
-    claim: Claim,
     cells: Vec<(Cell, Place)>,
 }
 
@@ -26,7 +25,7 @@ pub struct False {
     /// (See there.)
     pub value: u32,
     /// Another wave of the workgroup, and what it held.
-    pub other: Option<[u32; 2]>,
+    pub other: [u32; 2],
 }
 
 /// A register's value by lane, and the lanes that are on.
@@ -51,11 +50,10 @@ impl<const W: usize> Said<W> {
 
 impl Claimed {
     /// The claim of item `item` about `cells`; the AGPRs start at row `agprs`.
-    pub fn new(item: u32, claim: &Claim, cells: &[Cells], agprs: usize) -> Claimed {
+    pub fn new(item: u32, cells: &[Cells], agprs: usize) -> Claimed {
         let cells = cells.iter().cloned().flatten();
         Claimed {
             item,
-            claim: claim.clone(),
             cells: cells.map(|cell| (cell, wave::place(cell, agprs))).collect(),
         }
     }
@@ -80,34 +78,21 @@ impl Claimed {
             value: held[k].0[lane],
             other,
         };
-        match self.claim {
-            Claim::Assume(lo, hi) => {
-                for (k, (row, on)) in held.iter().enumerate() {
-                    let past = |l: &usize| on >> l & 1 == 1 && !(lo..=hi).contains(&row[*l].into());
-                    if let Some(lane) = (0..W).find(past) {
-                        return Err(wrong(k, lane, None));
+        let times = said.times.entry([self.item, passed, me]).or_default();
+        *times += 1;
+        match said.first.entry([self.item, passed, *times]) {
+            Entry::Vacant(new) => {
+                new.insert((me, held));
+            }
+            Entry::Occupied(first) => {
+                let (who, theirs) = first.get();
+                for (k, ((a, on), (b, there))) in held.iter().zip(theirs).enumerate() {
+                    let differs = |l: &usize| (on & there) >> l & 1 == 1 && a[*l] != b[*l];
+                    if let Some(lane) = (0..W).find(differs) {
+                        return Err(wrong(k, lane, [*who, b[lane]]));
                     }
                 }
             }
-            Claim::Uniform => {
-                let times = said.times.entry([self.item, passed, me]).or_default();
-                *times += 1;
-                match said.first.entry([self.item, passed, *times]) {
-                    Entry::Vacant(new) => {
-                        new.insert((me, held));
-                    }
-                    Entry::Occupied(first) => {
-                        let (who, theirs) = first.get();
-                        for (k, ((a, on), (b, there))) in held.iter().zip(theirs).enumerate() {
-                            let differs = |l: &usize| (on & there) >> l & 1 == 1 && a[*l] != b[*l];
-                            if let Some(lane) = (0..W).find(differs) {
-                                return Err(wrong(k, lane, Some([*who, b[lane]])));
-                            }
-                        }
-                    }
-                }
-            }
-            _ => {}
         }
         Ok(())
     }

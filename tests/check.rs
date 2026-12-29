@@ -149,35 +149,9 @@ fn exec_is_the_lane_regions_to_write() {
         s_mov_b32 exec, -1
         s_endpgm",
         "
-        exec-write: `s_mov_b32` writes EXEC outside `b.raw_exec`
-        1: turns lanes on or off behind the lane regions
-        help: narrow the lanes with a region: with b.lanes(condition):
-        help: or take the mask over: with b.raw_exec(why):",
-    );
-}
-
-#[test]
-fn a_region_that_replaces_exec_starts_with_every_lane_on() {
-    let body = |restore: &str| {
-        format!(
-            "
-            raw s_mov_b32 exec, 255
-            {restore}
-            s_mov_b32 exec, s4
-            enter
-            leave
-            s_mov_b32 exec, -1
-            s_endpgm"
-        )
-    };
-    accept(&body("raw s_mov_b32 exec, -1"));
-    refuse(
-        &body(""),
-        "
-        partial-exec: a lane region starts where some lanes may be off already
-        3: turns them on again
-        1: EXEC is written here
-        help: keep the mask from before: b.lanes(..., save=True)",
+        exec-write: `s_mov_b32` writes EXEC, which is the lane regions'
+        1: turns lanes on or off behind them
+        help: narrow the lanes with a region: with b.lanes(condition):",
     );
 }
 

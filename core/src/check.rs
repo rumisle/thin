@@ -19,11 +19,9 @@ pub fn check(f: &Func, graphs: &[Cfg]) -> Vec<Diag> {
     let effects = effects(f);
     for g in graphs {
         conditions(f, g, &mut found);
-        masks(f, g, &mut found);
-        if !f.launch.ablated {
-            unwritten(f, g, &effects, &mut found);
-        }
+        unwritten(f, g, &effects, &mut found);
     }
+    masks(f, &mut found);
     saved(f, &effects, &mut found);
     if !f.launch.ablated {
         // On one graph of every wave: what one class loses another may read.
@@ -84,38 +82,21 @@ fn conditions(f: &Func, g: &Cfg, found: &mut Found) {
     });
 }
 
-/// EXEC is the lane regions' to write, or `b.raw_exec`'s, and a region that
-/// replaces it needs every lane on before.
-fn masks(f: &Func, g: &Cfg, found: &mut Found) {
+/// EXEC is the lane regions' to write.
+fn masks(f: &Func, found: &mut Found) {
     let depths = f.depths();
     let enters = |k: usize| matches!(f.items.get(k + 1), Some(i) if matches!(i.what, What::Enter));
     let leaves = |k: usize| k > 0 && matches!(f.items[k - 1].what, What::Leave);
     let fills = |i: &Inst| i.args.last().is_some_and(|a| a.arg == Arg::Int(-1));
-    visit(g, &writers(f, EXEC), |k, last| {
-        let Some(i) = f.inst(k).filter(|i| writes(f, i, EXEC)) else {
-            return;
-        };
-        if !enters(k) && !leaves(k) && !i.raw && !(depths[k] == 0 && fills(i)) {
-            let message = format!("`{}` writes EXEC outside `b.raw_exec`", i.op.name);
+    for (k, i) in f.insts().filter(|(_, i)| writes(f, i, EXEC)) {
+        if !enters(k) && !leaves(k) && !(depths[k] == 0 && fills(i)) {
+            let message = format!("`{}` writes EXEC, which is the lane regions'", i.op.name);
             let diag = Diag::new(Kind::Schedule, "exec-write", i.loc, message)
-                .here("turns lanes on or off behind the lane regions")
-                .help("narrow the lanes with a region: with b.lanes(condition):")
-                .help("or take the mask over: with b.raw_exec(why):");
+                .here("turns lanes on or off behind them")
+                .help("narrow the lanes with a region: with b.lanes(condition):");
             found.entry((k, EXEC)).or_insert(diag);
         }
-        if !enters(k) || reads(f, i, EXEC) {
-            return;
-        }
-        let partial = |w: &&usize| f.inst(**w).is_some_and(|w| w.raw && !fills(w));
-        if let Some(&w) = last.iter().flatten().find(partial) {
-            let message = "a lane region starts where some lanes may be off already";
-            let diag = Diag::new(Kind::Schedule, "partial-exec", i.loc, message)
-                .here("turns them on again")
-                .label(f.items[w].loc, "EXEC is written here")
-                .help("keep the mask from before: b.lanes(..., save=True)");
-            found.entry((k, EXEC)).or_insert(diag);
-        }
-    });
+    }
 }
 
 /// A lane region keeps the mask from before it until it closes.
@@ -186,7 +167,7 @@ fn unwritten(f: &Func, g: &Cfg, effects: &[Effect], found: &mut Found) {
 fn unread(f: &Func, g: &Cfg, effects: &[Effect], found: &mut Found) {
     let live = Live::new(f, effects, true);
     visit(g, &live, |k, state| {
-        let asked = |i: &&Inst| !i.droppable && !i.raw && !i.op.is(Flag::Atomic);
+        let asked = |i: &&Inst| !i.droppable && !i.op.is(Flag::Atomic);
         let Some(i) = f.inst(k).filter(asked) else {
             return;
         };

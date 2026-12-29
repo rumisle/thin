@@ -151,13 +151,12 @@ fn read_item(f: &Func, t: &Bound<'_, PyTuple>, found: &mut Vec<Diag>) -> PyResul
             (t.get_item(6)?.extract()?, What::Wait(t.extract()?))
         }
         "claim" => {
-            let (_, kind, regs, lo, hi, loc, why): (Any, String, _, _, _, _, _) = t.extract()?;
+            let (_, kind, regs, loc, why): (Any, String, _, _, _) = t.extract()?;
             text = why;
             let claim = match kind.as_str() {
                 "uniform" => Claim::Uniform,
-                "undefined" => Claim::Undefined,
                 "discard" => Claim::Discard,
-                _ => Claim::Assume(lo, hi),
+                other => return Err(PyValueError::new_err(format!("a claim {other:?}"))),
             };
             (loc, What::Claim(claim, regs))
         }
@@ -196,7 +195,6 @@ fn inst(f: &Func, t: &Bound<'_, PyTuple>, found: &mut Vec<Diag>) -> PyResult<Opt
         match key.cast::<PyString>()?.to_str()? {
             "auto" => i.auto = true,
             "droppable" => i.droppable = true,
-            "raw" => i.raw = true,
             "tag" => i.tag = v.extract()?,
             "waves" => i.waves = v.extract()?,
             "access" => i.access = v.extract()?,

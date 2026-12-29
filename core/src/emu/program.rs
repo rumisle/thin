@@ -153,8 +153,8 @@ where
         for (&at, d) in code {
             let address = base + at as u64;
             let [past, here] = claims.get(&(at as u32)).cloned().unwrap_or_default();
-            let claim = |(item, claim, cells): &Claimed| {
-                Do::Claim(Checked::new(*item as u32, claim, cells, files[0] as usize))
+            let claim = |(item, cells): &Claimed| {
+                Do::Claim(Checked::new(*item as u32, cells, files[0] as usize))
             };
             self.push(address, past.iter().map(claim).collect(), None);
             first.insert(at, self.steps.len());

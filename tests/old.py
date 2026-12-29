@@ -64,6 +64,8 @@ def install() -> None:
 
     sys.modules["thin.ir"] = thin.errors
     _targets()
+    # (Its GEMMs claim ranges that this core derives.)
+    thin.dsl.Builder.assume = lambda *claim, **why: None
     sys.path.append(str(ROOT))
     thin.__getattr__ = _load("thin.old_init", "__init__.py").__getattr__
     _emulator(_compiler())

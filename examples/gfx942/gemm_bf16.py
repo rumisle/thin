@@ -214,7 +214,6 @@ def build_gemm_bf16(
 
         wr_a_loc = V.u32((r8_a << 7) + ((u_a ^ r8_a) << 4), name="wr_a_loc")
         wr_a = V.u32(wr_a_loc + wave * a_wave_bytes, name="wr_a")
-        b.assume(wr_a, lo=0, hi=a_stage_bytes - 16, why="wave slice + 1 KiB block within LDS_A")
 
         i_low3 = V.u32(i_lane & 7, name="i_low3")
         rd_a = [
