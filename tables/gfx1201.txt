@@ -107,10 +107,10 @@ class VOP3.op_sel 8 0xd4000000 op=16 literal=1 bus=2 vdst:v:0+8 src0:x:32+9:-61:
 class VOP3.op_sel' 8 0xd4000000 op=16 literal=1 bus=2 vdst:v:0+8 src0:x:32+9:-61:|8 op_sel:list:11+1,x
 class VOP3.op_sel'' 8 0xd4000000 op=16 literal=1 bus=2 vdst:v:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9 src2:x:50+9:-63:|10 op_sel:list:11+1,12+1
 class VOP3P 8 0x18000000cc004000 op=16 literal=1 bus=2 vdst:v:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9 src2:x:50+9:-63:|10
-class VOP3P.neg_lo.clamp 8 0x18000000cc004000 op=16 literal=1 bus=2 vdst:v:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9 src2:x:50+9:-63:|10 neg_lo:list:61+1,62+1,x clamp:flag:15+1
-class VOP3P.neg_lo.neg_hi 8 0x18000000cc004000 op=16 literal=1 bus=2 vdst:v:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9 src2:x:50+9:-63:|10 neg_lo:list:x,x,63+1 neg_hi:list:x,x,10+1
-class VOP3P.neg_lo.neg_hi' 8 0x18000000cc004000 op=16 literal=1 bus=2 vdst:v:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9 src2:x:50+9:-63:|10 neg_lo:list:61+1,62+1,x neg_hi:list:8+1,9+1,x
-class VOP3P.neg_lo.neg_hi'' 8 0x18000000cc004000 op=16 literal=1 bus=2 vdst:v:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9 src2:x:50+9:-63:|10 neg_lo:list:61+1,62+1,63+1 neg_hi:list:8+1,9+1,10+1
+class VOP3P.neg_lo.clamp 8 0x18000000cc004000 op=16 literal=1 bus=2 vdst:v:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9 src2:x:50+9:-63:|10 neg_lo:list:61+1,62+1,x,x clamp:flag:15+1
+class VOP3P.neg_lo.neg_hi 8 0x18000000cc004000 op=16 literal=1 bus=2 vdst:v:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9 src2:x:50+9:-63:|10 neg_lo:list:x,x,63+1,x neg_hi:list:x,x,10+1,x
+class VOP3P.neg_lo.neg_hi' 8 0x18000000cc004000 op=16 literal=1 bus=2 vdst:v:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9 src2:x:50+9:-63:|10 neg_lo:list:61+1,62+1,x,x neg_hi:list:8+1,9+1,x,x
+class VOP3P.neg_lo.neg_hi'' 8 0x18000000cc004000 op=16 literal=1 bus=2 vdst:v:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9 src2:x:50+9:-63:|10 neg_lo:list:61+1,62+1,63+1,x neg_hi:list:8+1,9+1,10+1,x
 class VOP3P.neg_lo.neg_hi.clamp 8 0x18000000cc004000 op=16 literal=1 bus=2 vdst:v:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9 src2:x:50+9:-63:|10 neg_lo:list:61+1,62+1,63+1,x neg_hi:list:8+1,9+1,10+1,x clamp:flag:15+1
 class VOP3P.op_sel.op_sel_hi.clamp 8 0xcc000000 op=16 literal=1 bus=2 vdst:v:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9 src2:x:50+9:-63:|10 op_sel:list:11+1,12+1,13+1,x op_sel_hi:list:59+1,60+1,14+1,x clamp:flag:15+1
 class VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp 8 0x18000000cc004000 op=16 literal=1 bus=2 vdst:v:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9 src2:x:50+9:-63:|10 op_sel:list:11+1,12+1,13+1,x op_sel_hi:list:59+1,60+1,14+1,x neg_lo:list:61+1,62+1,63+1,x neg_hi:list:8+1,9+1,10+1,x clamp:flag:15+1
@@ -1046,12 +1046,12 @@ op v_cvt_f16_i16 - valu,partial w:f16:v r:i16:vsck | VOP1:81:vdst,src0 VOP3.clam
 op v_cvt_f16_i16_dpp - valu,crosslane,partial,dpp w:f16:v r:i16:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl.fi:81:vdst,vsrc0 | reads=126+1
 op v_cvt_f16_u16 - valu,partial w:f16:v r:i16:vsck | VOP1:80:vdst,src0 VOP3.clamp:464:vdst,src0 | reads=126+1
 op v_cvt_f16_u16_dpp - valu,crosslane,partial,dpp w:f16:v r:i16:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl.fi:80:vdst,vsrc0 | reads=126+1
-op v_cvt_f32_bf8 - valu w:f32:v r:p8:vsc | VOP1:109:vdst,src0 VOP3.byte_sel:493:vdst,src0 | reads=126+1
+op v_cvt_f32_bf8 - valu w:f32:v r:p8:vsck | VOP1:109:vdst,src0 VOP3.byte_sel:493:vdst,src0 | reads=126+1
 op v_cvt_f32_bf8_dpp - valu,crosslane,partial,dpp w:f32:v r:p8:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl.fi:109:vdst,vsrc0 | reads=126+1
 op v_cvt_f32_f16 - valu w:f32:v r:f16:vscknm | VOP1:11:vdst,src0 VOP3.clamp:395:vdst,src0 | reads=126+1
 op v_cvt_f32_f16_dpp - valu,crosslane,partial,dpp w:f32:v r:f16:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl.fi:11:vdst,vsrc0 | reads=126+1
 op v_cvt_f32_f64 - valu w:f32:v r:f64:vscknm | VOP1:15:vdst,src0 VOP3.clamp:399:vdst,src0 | reads=126+1
-op v_cvt_f32_fp8 - valu w:f32:v r:p8:vsc | VOP1:108:vdst,src0 VOP3.byte_sel:492:vdst,src0 | reads=126+1
+op v_cvt_f32_fp8 - valu w:f32:v r:p8:vsck | VOP1:108:vdst,src0 VOP3.byte_sel:492:vdst,src0 | reads=126+1
 op v_cvt_f32_fp8_dpp - valu,crosslane,partial,dpp w:f32:v r:p8:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl.fi:108:vdst,vsrc0 | reads=126+1
 op v_cvt_f32_i32 - valu w:f32:v r:i32:vsck | VOP1:5:vdst,src0 VOP3.clamp:389:vdst,src0 | reads=126+1
 op v_cvt_f32_i32_dpp - valu,crosslane,partial,dpp w:f32:v r:i32:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl.fi:5:vdst,vsrc0 | reads=126+1
@@ -1086,8 +1086,8 @@ op v_cvt_norm_u16_f16_dpp - valu,crosslane,partial,dpp w:i16:v r:f16:vnm | VOP1_
 op v_cvt_off_f32_i4 - valu w:f32:v r:i32:vsck | VOP1:14:vdst,src0 VOP3.clamp:398:vdst,src0 | reads=126+1
 op v_cvt_off_f32_i4_dpp - valu,crosslane,partial,dpp w:f32:v r:i32:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl.fi:14:vdst,vsrc0 | reads=126+1
 op v_cvt_pk_bf8_f32 - valu,partial w:p16:v r:f32:vsck r:f32:vsck | VOP3.op_sel:874:vdst,src0,src1 | reads=126+1
-op v_cvt_pk_f32_bf8 - valu w:p64:v r:p16:vsc | VOP1:111:vdst,src0 VOP3.op_sel':495:vdst,src0 | reads=126+1
-op v_cvt_pk_f32_fp8 - valu w:p64:v r:p16:vsc | VOP1:110:vdst,src0 VOP3.op_sel':494:vdst,src0 | reads=126+1
+op v_cvt_pk_f32_bf8 - valu w:p64:v r:p16:vsck | VOP1:111:vdst,src0 VOP3.op_sel':495:vdst,src0 | reads=126+1
+op v_cvt_pk_f32_fp8 - valu w:p64:v r:p16:vsck | VOP1:110:vdst,src0 VOP3.op_sel':494:vdst,src0 | reads=126+1
 op v_cvt_pk_fp8_f32 - valu,partial w:p16:v r:f32:vsck r:f32:vsck | VOP3.op_sel:873:vdst,src0,src1 | reads=126+1
 op v_cvt_pk_i16_f32 - valu w:p32:v r:f32:vscknm r:f32:vscknm | VOP3.clamp:774:vdst,src0,src1 | reads=126+1
 op v_cvt_pk_i16_i32 - valu w:p32:v r:i32:vsck r:i32:vsck | VOP3:804:vdst,src0,src1 | reads=126+1
@@ -1116,18 +1116,18 @@ op v_div_fmas_f32 - valu,divfmas w:f32:v r:f32:vscknm r:f32:vscknm r:f32:vscknm 
 op v_div_fmas_f64 - valu,divfmas w:f64:v r:f64:vscknm r:f64:vscknm r:f64:vscknm | VOP3.clamp:568:vdst,src0,src1,src2 | reads=126+1,106+1
 op v_div_scale_f32 - valu w:f32:v w:u32:s r:f32:vscknm r:f32:vscknm r:f32:vscknm | VOP3SD.clamp:764:vdst,sdst,src0,src1,src2 | reads=126+1
 op v_div_scale_f64 - valu w:f64:v w:u32:s r:f64:vscknm r:f64:vscknm r:f64:vscknm | VOP3SD.clamp:765:vdst,sdst,src0,src1,src2 | reads=126+1
-op v_dot2_bf16_bf16 - valu,partial w:p16:v r:p32:vsc r:p32:vsc r:p16:vscn | VOP3:615:vdst,src0,src1,src2 | reads=126+1
-op v_dot2_f16_f16 - valu,partial w:f16:v r:p32:vsc r:p32:vsc r:f16:vsckn | VOP3:614:vdst,src0,src1,src2 | reads=126+1
-op v_dot2_f32_bf16 - valu w:f32:v r:p32:vsc r:p32:vsc r:f32:vsck | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp:26:vdst,src0,src1,src2 | reads=126+1
-op v_dot2_f32_f16 - valu w:f32:v r:p32:vsc r:p32:vsc r:f32:vsck | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp:19:vdst,src0,src1,src2 | reads=126+1
-op v_dot4_f32_bf8_bf8 - valu w:f32:v r:p32:vsc r:p32:vsc r:f32:vsck | VOP3P.neg_lo.neg_hi:39:vdst,src0,src1,src2 | reads=126+1
-op v_dot4_f32_bf8_fp8 - valu w:f32:v r:p32:vsc r:p32:vsc r:f32:vsck | VOP3P.neg_lo.neg_hi:37:vdst,src0,src1,src2 | reads=126+1
-op v_dot4_f32_fp8_bf8 - valu w:f32:v r:p32:vsc r:p32:vsc r:f32:vsck | VOP3P.neg_lo.neg_hi:36:vdst,src0,src1,src2 | reads=126+1
-op v_dot4_f32_fp8_fp8 - valu w:f32:v r:p32:vsc r:p32:vsc r:f32:vsck | VOP3P.neg_lo.neg_hi:38:vdst,src0,src1,src2 | reads=126+1
-op v_dot4_i32_iu8 - valu w:i32:v r:p32:vsc r:p32:vsc r:i32:vsck | VOP3P.neg_lo.neg_hi.clamp:22:vdst,src0,src1,src2 | reads=126+1
-op v_dot4_u32_u8 - valu w:i32:v r:p32:vsc r:p32:vsc r:i32:vsck | VOP3P.neg_lo.neg_hi.clamp:23:vdst,src0,src1,src2 | reads=126+1
-op v_dot8_i32_iu4 - valu w:i32:v r:p32:vsc r:p32:vsc r:i32:vsck | VOP3P.neg_lo.neg_hi.clamp:24:vdst,src0,src1,src2 | reads=126+1
-op v_dot8_u32_u4 - valu w:i32:v r:p32:vsc r:p32:vsc r:i32:vsck | VOP3P.neg_lo.neg_hi.clamp:25:vdst,src0,src1,src2 | reads=126+1
+op v_dot2_bf16_bf16 - valu,partial w:p16:v r:p32:vsck r:p32:vsck r:p16:vsckn | VOP3:615:vdst,src0,src1,src2 | reads=126+1
+op v_dot2_f16_f16 - valu,partial w:f16:v r:p32:vsck r:p32:vsck r:f16:vsckn | VOP3:614:vdst,src0,src1,src2 | reads=126+1
+op v_dot2_f32_bf16 - valu w:f32:v r:p32:vsck r:p32:vsck r:f32:vsck | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp:26:vdst,src0,src1,src2 | reads=126+1
+op v_dot2_f32_f16 - valu w:f32:v r:p32:vsck r:p32:vsck r:f32:vsck | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp:19:vdst,src0,src1,src2 | reads=126+1
+op v_dot4_f32_bf8_bf8 - valu w:f32:v r:p32:vsck r:p32:vsck r:f32:vsck | VOP3P.neg_lo.neg_hi:39:vdst,src0,src1,src2 | reads=126+1
+op v_dot4_f32_bf8_fp8 - valu w:f32:v r:p32:vsck r:p32:vsck r:f32:vsck | VOP3P.neg_lo.neg_hi:37:vdst,src0,src1,src2 | reads=126+1
+op v_dot4_f32_fp8_bf8 - valu w:f32:v r:p32:vsck r:p32:vsck r:f32:vsck | VOP3P.neg_lo.neg_hi:36:vdst,src0,src1,src2 | reads=126+1
+op v_dot4_f32_fp8_fp8 - valu w:f32:v r:p32:vsck r:p32:vsck r:f32:vsck | VOP3P.neg_lo.neg_hi:38:vdst,src0,src1,src2 | reads=126+1
+op v_dot4_i32_iu8 - valu w:i32:v r:p32:vsck r:p32:vsck r:i32:vsck | VOP3P.neg_lo.neg_hi.clamp:22:vdst,src0,src1,src2 | reads=126+1
+op v_dot4_u32_u8 - valu w:i32:v r:p32:vsck r:p32:vsck r:i32:vsck | VOP3P.neg_lo.neg_hi.clamp:23:vdst,src0,src1,src2 | reads=126+1
+op v_dot8_i32_iu4 - valu w:i32:v r:p32:vsck r:p32:vsck r:i32:vsck | VOP3P.neg_lo.neg_hi.clamp:24:vdst,src0,src1,src2 | reads=126+1
+op v_dot8_u32_u4 - valu w:i32:v r:p32:vsck r:p32:vsck r:i32:vsck | VOP3P.neg_lo.neg_hi.clamp:25:vdst,src0,src1,src2 | reads=126+1
 op v_exp_f16 - valu,trans,partial w:f16:v r:f16:vscknm | VOP1:88:vdst,src0 VOP3.clamp:472:vdst,src0 | reads=126+1
 op v_exp_f16_dpp - valu,crosslane,partial,dpp w:f16:v r:f16:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl.fi:88:vdst,vsrc0 | reads=126+1
 op v_exp_f32 - valu,trans w:f32:v r:f32:vscknm | VOP1:37:vdst,src0 VOP3.clamp:421:vdst,src0 | reads=126+1
@@ -1141,9 +1141,9 @@ op v_fma_dx9_zero_f32 - valu w:f32:v r:f32:vscknm r:f32:vscknm r:f32:vscknm | VO
 op v_fma_f16 - valu,partial w:f16:v r:f16:vscknm r:f16:vscknm r:f16:vscknm | VOP3.clamp:584:vdst,src0,src1,src2 | reads=126+1
 op v_fma_f32 - valu w:f32:v r:f32:vscknm r:f32:vscknm r:f32:vscknm | VOP3.clamp:531:vdst,src0,src1,src2 | reads=126+1
 op v_fma_f64 - valu,double w:f64:v r:f64:vscknm r:f64:vscknm r:f64:vscknm | VOP3.clamp:532:vdst,src0,src1,src2 | reads=126+1
-op v_fma_mix_f32 - valu w:f32:v r:i32:vscnm r:i32:vscnm r:i32:vscnm | VOP3P.op_sel.op_sel_hi.clamp:32:vdst,src0,src1,src2 | reads=126+1
-op v_fma_mixhi_f16 - valu,partial,half w:f16:v r:i32:vscnm r:i32:vscnm r:i32:vscnm | VOP3P.op_sel.op_sel_hi.clamp:34:vdst,src0,src1,src2 | reads=126+1
-op v_fma_mixlo_f16 - valu,partial,half w:f16:v r:i32:vscnm r:i32:vscnm r:i32:vscnm | VOP3P.op_sel.op_sel_hi.clamp:33:vdst,src0,src1,src2 | reads=126+1
+op v_fma_mix_f32 - valu w:p32:v r:p32:vscnm r:p32:vscnm r:p32:vscnm | VOP3P.op_sel.op_sel_hi.clamp:32:vdst,src0,src1,src2 | reads=126+1
+op v_fma_mixhi_f16 - valu,partial,half w:p16:v r:p32:vscnm r:p32:vscnm r:p32:vscnm | VOP3P.op_sel.op_sel_hi.clamp:34:vdst,src0,src1,src2 | reads=126+1
+op v_fma_mixlo_f16 - valu,partial,half w:p16:v r:p32:vscnm r:p32:vscnm r:p32:vscnm | VOP3P.op_sel.op_sel_hi.clamp:33:vdst,src0,src1,src2 | reads=126+1
 op v_fmaak_f16 - valu,partial w:f16:v r:f16:vscknm r:f16:vnm r:f32:k | VOP2_LIT:56:vdst,src0,vsrc1,literal | reads=126+1
 op v_fmaak_f32 - valu w:f32:v r:f32:vscknm r:f32:vnm r:f32:k | VOP2_LIT:45:vdst,src0,vsrc1,literal | reads=126+1
 op v_fmac_f16 - valu,partial rw:f16:v r:f16:vscknm r:f16:vscknm | VOP2:54:vdst,src0,vsrc1 VOP3.clamp:310:vdst,src0,src1 | reads=126+1
@@ -1301,28 +1301,28 @@ op v_permlane16_var_b32 - valu,crosslane,permlane w:i32:v r:i32:v r:i32:v | VOP3
 op v_permlane64_b32 - valu,crosslane,permlane w:i32:v r:i32:v | VOP1:103:vdst,src0 | reads=126+1
 op v_permlanex16_b32 - valu,crosslane,permlane w:i32:v r:i32:v r:i32:sck r:i32:sck | VOP3.op_sel'':604:vdst,src0,src1,src2 | reads=126+1
 op v_permlanex16_var_b32 - valu,crosslane,permlane w:i32:v r:i32:v r:i32:v | VOP3:784:vdst,src0,src1 | reads=126+1
-op v_pk_add_f16 - valu w:p32:v r:p32:vsc r:p32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':15:vdst,src0,src1 | reads=126+1
-op v_pk_add_i16 - valu w:p32:v r:p32:vsc r:p32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':2:vdst,src0,src1 | reads=126+1
-op v_pk_add_u16 - valu w:p32:v r:p32:vsc r:p32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':10:vdst,src0,src1 | reads=126+1
-op v_pk_ashrrev_i16 - valu w:p32:v r:p32:vsc r:p32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':6:vdst,src0,src1 | reads=126+1
-op v_pk_fma_f16 - valu w:p32:v r:p32:vsc r:p32:vsc r:p32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp:14:vdst,src0,src1,src2 | reads=126+1
-op v_pk_fmac_f16 - valu rw:p32:v r:p32:vsc r:p32:v | VOP2:60:vdst,src0,vsrc1 | reads=126+1
-op v_pk_lshlrev_b16 - valu w:p32:v r:p32:vsc r:p32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':4:vdst,src0,src1 | reads=126+1
-op v_pk_lshrrev_b16 - valu w:p32:v r:p32:vsc r:p32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':5:vdst,src0,src1 | reads=126+1
-op v_pk_mad_i16 - valu w:p32:v r:p32:vsc r:p32:vsc r:p32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp:0:vdst,src0,src1,src2 | reads=126+1
-op v_pk_mad_u16 - valu w:p32:v r:p32:vsc r:p32:vsc r:p32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp:9:vdst,src0,src1,src2 | reads=126+1
-op v_pk_max_i16 - valu w:p32:v r:p32:vsc r:p32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':7:vdst,src0,src1 | reads=126+1
-op v_pk_max_num_f16 v.pk.max.f16 valu w:p32:v r:p32:vsc r:p32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':28:vdst,src0,src1 | reads=126+1
-op v_pk_max_u16 - valu w:p32:v r:p32:vsc r:p32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':12:vdst,src0,src1 | reads=126+1
-op v_pk_maximum_f16 - valu w:p32:v r:p32:vsc r:p32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':30:vdst,src0,src1 | reads=126+1
-op v_pk_min_i16 - valu w:p32:v r:p32:vsc r:p32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':8:vdst,src0,src1 | reads=126+1
-op v_pk_min_num_f16 v.pk.min.f16 valu w:p32:v r:p32:vsc r:p32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':27:vdst,src0,src1 | reads=126+1
-op v_pk_min_u16 - valu w:p32:v r:p32:vsc r:p32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':13:vdst,src0,src1 | reads=126+1
-op v_pk_minimum_f16 - valu w:p32:v r:p32:vsc r:p32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':29:vdst,src0,src1 | reads=126+1
-op v_pk_mul_f16 - valu w:p32:v r:p32:vsc r:p32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':16:vdst,src0,src1 | reads=126+1
-op v_pk_mul_lo_u16 - valu w:p32:v r:p32:vsc r:p32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':1:vdst,src0,src1 | reads=126+1
-op v_pk_sub_i16 - valu w:p32:v r:p32:vsc r:p32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':3:vdst,src0,src1 | reads=126+1
-op v_pk_sub_u16 - valu w:p32:v r:p32:vsc r:p32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':11:vdst,src0,src1 | reads=126+1
+op v_pk_add_f16 - valu w:p32:v r:p32:vsck r:p32:vsck | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':15:vdst,src0,src1 | reads=126+1
+op v_pk_add_i16 - valu w:p32:v r:p32:vsck r:p32:vsck | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':2:vdst,src0,src1 | reads=126+1
+op v_pk_add_u16 - valu w:p32:v r:p32:vsck r:p32:vsck | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':10:vdst,src0,src1 | reads=126+1
+op v_pk_ashrrev_i16 - valu w:p32:v r:p32:vsck r:p32:vsck | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':6:vdst,src0,src1 | reads=126+1
+op v_pk_fma_f16 - valu w:p32:v r:p32:vsck r:p32:vsck r:p32:vsck | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp:14:vdst,src0,src1,src2 | reads=126+1
+op v_pk_fmac_f16 - valu rw:p32:v r:p32:vs r:p32:v | VOP2:60:vdst,src0,vsrc1 | reads=126+1
+op v_pk_lshlrev_b16 - valu w:p32:v r:p32:vsck r:p32:vsck | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':4:vdst,src0,src1 | reads=126+1
+op v_pk_lshrrev_b16 - valu w:p32:v r:p32:vsck r:p32:vsck | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':5:vdst,src0,src1 | reads=126+1
+op v_pk_mad_i16 - valu w:p32:v r:p32:vsck r:p32:vsck r:p32:vsck | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp:0:vdst,src0,src1,src2 | reads=126+1
+op v_pk_mad_u16 - valu w:p32:v r:p32:vsck r:p32:vsck r:p32:vsck | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp:9:vdst,src0,src1,src2 | reads=126+1
+op v_pk_max_i16 - valu w:p32:v r:p32:vsck r:p32:vsck | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':7:vdst,src0,src1 | reads=126+1
+op v_pk_max_num_f16 v.pk.max.f16 valu w:p32:v r:p32:vsck r:p32:vsck | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':28:vdst,src0,src1 | reads=126+1
+op v_pk_max_u16 - valu w:p32:v r:p32:vsck r:p32:vsck | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':12:vdst,src0,src1 | reads=126+1
+op v_pk_maximum_f16 - valu w:p32:v r:p32:vsck r:p32:vsck | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':30:vdst,src0,src1 | reads=126+1
+op v_pk_min_i16 - valu w:p32:v r:p32:vsck r:p32:vsck | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':8:vdst,src0,src1 | reads=126+1
+op v_pk_min_num_f16 v.pk.min.f16 valu w:p32:v r:p32:vsck r:p32:vsck | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':27:vdst,src0,src1 | reads=126+1
+op v_pk_min_u16 - valu w:p32:v r:p32:vsck r:p32:vsck | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':13:vdst,src0,src1 | reads=126+1
+op v_pk_minimum_f16 - valu w:p32:v r:p32:vsck r:p32:vsck | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':29:vdst,src0,src1 | reads=126+1
+op v_pk_mul_f16 - valu w:p32:v r:p32:vsck r:p32:vsck | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':16:vdst,src0,src1 | reads=126+1
+op v_pk_mul_lo_u16 - valu w:p32:v r:p32:vsck r:p32:vsck | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':1:vdst,src0,src1 | reads=126+1
+op v_pk_sub_i16 - valu w:p32:v r:p32:vsck r:p32:vsck | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':3:vdst,src0,src1 | reads=126+1
+op v_pk_sub_u16 - valu w:p32:v r:p32:vsck r:p32:vsck | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':11:vdst,src0,src1 | reads=126+1
 op v_qsad_pk_u16_u8 - valu w:u64:v r:u64:vsck r:i32:vsck r:u64:vsck | VOP3.clamp:570:vdst,src0,src1,src2 | reads=126+1
 op v_rcp_f16 - valu,trans,partial w:f16:v r:f16:vscknm | VOP1:84:vdst,src0 VOP3.clamp:468:vdst,src0 | reads=126+1
 op v_rcp_f16_dpp - valu,crosslane,partial,dpp w:f16:v r:f16:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl.fi:84:vdst,vsrc0 | reads=126+1
@@ -1353,11 +1353,11 @@ op v_s_rsq_f16 - valu w:p32:s r:f16:sknm | VOP3_SDST:647:vdst,src0 | reads=126+1
 op v_s_rsq_f32 - valu w:f32:s r:f32:scknm | VOP3_SDST:646:vdst,src0 | reads=126+1
 op v_s_sqrt_f16 - valu w:p32:s r:f16:sknm | VOP3_SDST:649:vdst,src0 | reads=126+1
 op v_s_sqrt_f32 - valu w:f32:s r:f32:scknm | VOP3_SDST:648:vdst,src0 | reads=126+1
-op v_sad_hi_u8 - valu w:i32:v r:p32:vsc r:p32:vsc r:i32:vsck | VOP3.clamp:547:vdst,src0,src1,src2 | reads=126+1
-op v_sad_u16 - valu w:i32:v r:p32:vsc r:p32:vsc r:i32:vsck | VOP3.clamp:548:vdst,src0,src1,src2 | reads=126+1
+op v_sad_hi_u8 - valu w:i32:v r:p32:vsck r:p32:vsck r:i32:vsck | VOP3.clamp:547:vdst,src0,src1,src2 | reads=126+1
+op v_sad_u16 - valu w:i32:v r:p32:vsck r:p32:vsck r:i32:vsck | VOP3.clamp:548:vdst,src0,src1,src2 | reads=126+1
 op v_sad_u32 - valu w:i32:v r:i32:vsck r:i32:vsck r:i32:vsck | VOP3.clamp:549:vdst,src0,src1,src2 | reads=126+1
-op v_sad_u8 - valu w:i32:v r:p32:vsc r:p32:vsc r:i32:vsck | VOP3.clamp:546:vdst,src0,src1,src2 | reads=126+1
-op v_sat_pk_u8_i16 - valu,partial w:p16:v r:p32:vsc | VOP1:98:vdst,src0 VOP3:482:vdst,src0 | reads=126+1
+op v_sad_u8 - valu w:i32:v r:p32:vsck r:p32:vsck r:i32:vsck | VOP3.clamp:546:vdst,src0,src1,src2 | reads=126+1
+op v_sat_pk_u8_i16 - valu,partial w:p16:v r:p32:vsck | VOP1:98:vdst,src0 VOP3:482:vdst,src0 | reads=126+1
 op v_sat_pk_u8_i16_dpp - valu,crosslane,partial,dpp w:p16:v r:p32:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl.fi:98:vdst,vsrc0 | reads=126+1
 op v_sin_f16 - valu,trans,partial w:f16:v r:f16:vscknm | VOP1:96:vdst,src0 VOP3.clamp:480:vdst,src0 | reads=126+1
 op v_sin_f16_dpp - valu,crosslane,partial,dpp w:f16:v r:f16:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl.fi:96:vdst,vsrc0 | reads=126+1

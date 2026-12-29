@@ -2,11 +2,10 @@
 //! must insert, so each program is checked with and without its waits.
 
 mod common;
-#[path = "common/target.rs"]
-mod target;
 
 use _core::flow::Cfg;
 use _core::hazards;
+use _core::table;
 
 fn check(name: &str, listing: &str) {
     let lines = listing.lines().map(str::trim).filter(|l| !l.is_empty());
@@ -14,7 +13,7 @@ fn check(name: &str, listing: &str) {
         lines.clone().collect(),
         lines.filter(|l| !l.starts_with('+')).collect(),
     );
-    let mut f = common::read(target::target(name), &source.join("\n"));
+    let mut f = common::read(table::target(name).expect("a target"), &source.join("\n"));
     let g = Cfg::new(&f, None).expect("labels");
     let mut new: Vec<(usize, String)> = hazards::place(&f, &g)
         .into_iter()

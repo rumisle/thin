@@ -475,7 +475,10 @@ impl Target {
             false => name.to_owned(),
         };
         let mnemonic = name.replace('.', "_");
-        let places = self.index.get(name.as_str()).or_else(|| self.index.get(mnemonic.as_str()));
+        let places = self
+            .index
+            .get(name.as_str())
+            .or_else(|| self.index.get(mnemonic.as_str()));
         let Some(places) = places else {
             return Err(NoOp::Name(self.nearest(&mnemonic)));
         };
@@ -503,7 +506,9 @@ impl Target {
             for (i, a) in name.bytes().enumerate() {
                 let mut diagonal = std::mem::replace(&mut row[0], i + 1);
                 for (j, b) in other.bytes().enumerate() {
-                    let new = (diagonal + usize::from(a != b)).min(row[j] + 1).min(row[j + 1] + 1);
+                    let new = (diagonal + usize::from(a != b))
+                        .min(row[j] + 1)
+                        .min(row[j + 1] + 1);
                     diagonal = std::mem::replace(&mut row[j + 1], new);
                 }
             }
@@ -518,7 +523,8 @@ impl Target {
         let width = f.width();
         let v = match (f.holds, value) {
             (Holds::List, Field::Bits(list)) => {
-                let fits = |(b, at): (&u8, &(Option<u32>, u32))| *b == 0 || *b == 1 && at.0.is_some();
+                let fits =
+                    |(b, at): (&u8, &(Option<u32>, u32))| *b == 0 || *b == 1 && at.0.is_some();
                 let ok = list.len() <= f.bits.len() && list.iter().zip(&f.bits).all(fits);
                 let bits = list.iter().rev().fold(0, |v, b| v << 1 | u64::from(*b));
                 return ok.then_some(bits);
@@ -531,14 +537,19 @@ impl Target {
                 let (name, lanes) = name.split_once(":[").unwrap_or((name, ""));
                 let code = self.enums[e].iter().find(|n| n.0 == name)?.1;
                 let lanes = lanes.split([',', ']']).filter(|l| !l.is_empty());
-                let lanes = lanes.map(|l| l.trim().parse().ok().filter(|l| *l < 4));
-                return lanes.rev().try_fold(0, |v, l| Some(v << 2 | l?)).map(|v| v | code);
+                let lanes = lanes.map(|l| l.trim().parse::<u64>().ok().filter(|l| *l < 4));
+                return lanes
+                    .rev()
+                    .try_fold(0, |v, l| Some(v << 2 | l?))
+                    .map(|v: u64| v | code);
             }
             (_, Field::Int(v)) => *v,
             _ => return None,
         };
         let (lo, hi) = f.range();
-        (lo..=hi).contains(&v).then_some(v as u64 & ((1 << width) - 1))
+        (lo..=hi)
+            .contains(&v)
+            .then_some(v as u64 & ((1 << width) - 1))
     }
 
     /// The named register `name`.
@@ -551,9 +562,21 @@ impl Target {
 /// The target `name`, read on first use.
 pub fn target(name: &str) -> Option<&'static Target> {
     static TARGETS: [(&str, &str, OnceLock<Target>); 3] = [
-        ("gfx1201", include_str!("../../tables/gfx1201.txt"), OnceLock::new()),
-        ("gfx942", include_str!("../../tables/gfx942.txt"), OnceLock::new()),
-        ("gfx950", include_str!("../../tables/gfx950.txt"), OnceLock::new()),
+        (
+            "gfx1201",
+            include_str!("../../tables/gfx1201.txt"),
+            OnceLock::new(),
+        ),
+        (
+            "gfx942",
+            include_str!("../../tables/gfx942.txt"),
+            OnceLock::new(),
+        ),
+        (
+            "gfx950",
+            include_str!("../../tables/gfx950.txt"),
+            OnceLock::new(),
+        ),
     ];
     let (_, text, cell) = TARGETS.iter().find(|t| t.0 == name)?;
     Some(cell.get_or_init(|| read(text)))
@@ -616,11 +639,14 @@ fn read(text: &'static str) -> Target {
                 field: Some(word()).filter(|f| *f != "-"),
                 max: number(word()) as u32,
             }),
-            "reg" => t.named.push((word(), number(word()) as u32, number(word()) as u32)),
+            "reg" => t
+                .named
+                .push((word(), number(word()) as u32, number(word()) as u32)),
             "hwreg" => t.hwregs.push((word(), number(word()) as u32)),
             "enum" => {
                 enums.push(word());
-                t.enums.push(w.map(pair).map(|(k, v)| (k, number(v) as u64)).collect());
+                t.enums
+                    .push(w.map(pair).map(|(k, v)| (k, number(v) as u64)).collect());
             }
             "desc" => t.object.descriptor = w.map(directive).collect(),
             "meta" => t.object.metadata = w.map(pair).collect(),
@@ -809,13 +835,21 @@ fn op(mut words: Words, t: &Target, classes: &HashMap<&str, usize>) -> Op {
         let class = classes[part()];
         let at = |p| {
             let mut fields = t.classes[class].fields.iter();
-            fields.position(|f| f.name == p).expect("a field of the class")
+            fields
+                .position(|f| f.name == p)
+                .expect("a field of the class")
         };
         Encoding {
             class,
             opcode: number(part()),
             places: (part().split(',').filter(|p| !p.is_empty()))
-                .map(|p| if p == "=vcc" { Place::Vcc } else { Place::Field(at(p)) })
+                .map(|p| {
+                    if p == "=vcc" {
+                        Place::Vcc
+                    } else {
+                        Place::Field(at(p))
+                    }
+                })
                 .collect(),
         }
     });
@@ -869,12 +903,4 @@ fn add(t: &mut Target, op: Op) {
     }
     let dotted = op.canon;
     put(op, dotted);
-}
-
-impl Target {
-    /// The op of that mnemonic and operand count.
-    pub fn op(&self, name: &str, arity: usize) -> Option<&Op> {
-        let key = |o: &Op| (o.name.as_str().cmp(name)).then(o.slots.len().cmp(&arity));
-        self.ops.binary_search_by(key).ok().map(|k| &self.ops[k])
-    }
 }

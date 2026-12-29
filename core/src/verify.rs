@@ -14,7 +14,12 @@ pub fn check(f: &Func) -> Vec<Diag> {
 /// A finding for each fault of `i`.
 pub fn explain(_f: &Func, i: &Inst, faults: &[Fault]) -> Vec<Diag> {
     let one = |fault: &Fault| {
-        Diag::new(Kind::Form, "no-encoding", i.loc, format!("`{}`: {fault:?}", i.op.name))
+        Diag::new(
+            Kind::Form,
+            "no-encoding",
+            i.loc,
+            format!("`{}`: {fault:?}", i.op.name),
+        )
     };
     faults.iter().map(one).collect()
 }

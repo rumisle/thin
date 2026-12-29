@@ -68,10 +68,10 @@ class FLAT.offset.sc1.nt 8 0xdc000000 op=18 addr:v:32+8 data:v:40+8:^55 offset:u
 class GLOBAL.offset.sc0.sc1.nt 8 0x7f0000dc008000 op=18 vdst:v:56+8:^55 addr:v:32+8 data:v:40+8:^55 saddr:s:48+7 offset:i:0+13 sc0!:flag:16+1 sc1:flag:25+1 nt:flag:17+1
 class GLOBAL.offset.sc0.sc1.nt' 8 0x7f0000dc008000 op=18 vdst:v:56+8:^55 addr:v:32+8 saddr:s:48+7 data:v:40+8:^55 offset:i:0+13 sc0:flag:16+1 sc1:flag:25+1 nt:flag:17+1
 class GLOBAL.offset.sc1.nt 8 0x7f0000dc008000 op=18 addr:v:32+8 data:v:40+8:^55 saddr:s:48+7 offset:i:0+13 sc1:flag:25+1 nt:flag:17+1
-class MUBUF.offset.offen.idxen.sc0.sc1.nt 8 0x80000000e0000000 op=18 vdata:v:40+8:^55 vaddr:v:32+8 srsrc:s:48+5:/4 soffset:s:56+8 offset:u:0+12 offen:flag:12+1 idxen:flag:13+1 sc0!:flag:14+1 sc1:flag:15+1 nt:flag:17+1
-class MUBUF.offset.offen.idxen.sc0.sc1.nt' 8 0x80000000e0010000 op=18 vaddr:v:32+8 srsrc:s:48+5:/4 soffset:s:56+8 offset:u:0+12 offen:flag:12+1 idxen:flag:13+1 sc0:flag:14+1 sc1:flag:15+1 nt:flag:17+1
-class MUBUF.offset.offen.idxen.sc0.sc1.nt'' 8 0x80000000e0000000 op=18 vdata:v:40+8:^55 vaddr:v:32+8 srsrc:s:48+5:/4 soffset:s:56+8 offset:u:0+12 offen:flag:12+1 idxen:flag:13+1 sc0:flag:14+1 sc1:flag:15+1 nt:flag:17+1
-class MUBUF.offset.offen.idxen.sc1.nt 8 0x80000000e0000000 op=18 vdata:v:40+8:^55 vaddr:v:32+8 srsrc:s:48+5:/4 soffset:s:56+8 offset:u:0+12 offen:flag:12+1 idxen:flag:13+1 sc1:flag:15+1 nt:flag:17+1
+class MUBUF.offen.idxen.offset.sc0.sc1.nt 8 0x80000000e0000000 op=18 vdata:v:40+8:^55 vaddr:v:32+8 srsrc:s:48+5:/4 soffset:s:56+8 offen:flag:12+1 idxen:flag:13+1 offset:u:0+12 sc0!:flag:14+1 sc1:flag:15+1 nt:flag:17+1
+class MUBUF.offen.idxen.offset.sc0.sc1.nt' 8 0x80000000e0010000 op=18 vaddr:v:32+8 srsrc:s:48+5:/4 soffset:s:56+8 offen:flag:12+1 idxen:flag:13+1 offset:u:0+12 sc0:flag:14+1 sc1:flag:15+1 nt:flag:17+1
+class MUBUF.offen.idxen.offset.sc0.sc1.nt'' 8 0x80000000e0000000 op=18 vdata:v:40+8:^55 vaddr:v:32+8 srsrc:s:48+5:/4 soffset:s:56+8 offen:flag:12+1 idxen:flag:13+1 offset:u:0+12 sc0:flag:14+1 sc1:flag:15+1 nt:flag:17+1
+class MUBUF.offen.idxen.offset.sc1.nt 8 0x80000000e0000000 op=18 vdata:v:40+8:^55 vaddr:v:32+8 srsrc:s:48+5:/4 soffset:s:56+8 offen:flag:12+1 idxen:flag:13+1 offset:u:0+12 sc1:flag:15+1 nt:flag:17+1
 class MUBUF.sc0.sc1.nt 8 0xe0000000 op=18 sc0:flag:14+1 sc1:flag:15+1 nt:flag:17+1
 class SCRATCH.offset.sc0.sc1.nt 8 0x7f0000dc004000 op=18 vdst:v:56+8:^55 addr:v:32+8:@13 saddr:s:48+7 data:v:40+8:^55 offset:i:0+13 sc0:flag:16+1 sc1:flag:25+1 nt:flag:17+1
 class SMEM 8 0xc0000000 op=18
@@ -115,115 +115,115 @@ class VOP3SD.clamp.omod 8 0xd0000000 op=16 bus=1 vdst:v:0+8 sdst:s:8+7 src0:x:32
 class VOP3_SDST 8 0xd0000000 op=16 bus=1 vdst:s:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9
 class VOP3_SDST.clamp 8 0xd0000000 op=16 bus=1 vdst:s:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9 clamp:flag:15+1
 class VOPC 4 0x7c000000 op=17 literal=1 bus=1 src0:x:0+9 vsrc1:v:9+8
-op buffer_atomic_add buffer.atomic.add.u32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:66:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_add buffer.atomic.add.u32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:66:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_add_f32 - vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:77:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_add_f32 - vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:77:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_add_f64 - vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:79:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_add_f64 - vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:79:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_add_x2 buffer.atomic.add.u64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:98:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_add_x2 buffer.atomic.add.u64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:98:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_and buffer.atomic.and.b32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:72:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_and buffer.atomic.and.b32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:72:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_and_x2 buffer.atomic.and.b64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:104:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_and_x2 buffer.atomic.and.b64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:104:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_cmpswap buffer.atomic.cmpswap.b32 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:65:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_cmpswap buffer.atomic.cmpswap.b32 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:65:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_cmpswap_x2 buffer.atomic.cmpswap.b64 vmem,atomic r:i128:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:97:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_cmpswap_x2 buffer.atomic.cmpswap.b64 vmem,atomic rw:i128:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:97:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_dec buffer.atomic.dec.u32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:76:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_dec buffer.atomic.dec.u32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:76:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_dec_x2 buffer.atomic.dec.u64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:108:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_dec_x2 buffer.atomic.dec.u64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:108:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_inc buffer.atomic.inc.u32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:75:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_inc buffer.atomic.inc.u32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:75:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_inc_x2 buffer.atomic.inc.u64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:107:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_inc_x2 buffer.atomic.inc.u64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:107:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_max_f64 - vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:81:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_max_f64 - vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:81:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_min_f64 - vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:80:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_min_f64 - vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:80:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_or buffer.atomic.or.b32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:73:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_or buffer.atomic.or.b32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:73:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_or_x2 buffer.atomic.or.b64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:105:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_or_x2 buffer.atomic.or.b64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:105:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_pk_add_f16 - vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:78:vdata,vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2
-op buffer_atomic_pk_add_f16 - vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:78:vdata,vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2
-op buffer_atomic_smax buffer.atomic.max.i32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:70:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_smax buffer.atomic.max.i32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:70:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_smax_x2 buffer.atomic.max.i64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:102:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_smax_x2 buffer.atomic.max.i64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:102:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_smin buffer.atomic.min.i32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:68:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_smin buffer.atomic.min.i32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:68:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_smin_x2 buffer.atomic.min.i64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:100:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_smin_x2 buffer.atomic.min.i64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:100:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_sub buffer.atomic.sub.u32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:67:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_sub buffer.atomic.sub.u32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:67:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_sub_x2 buffer.atomic.sub.u64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:99:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_sub_x2 buffer.atomic.sub.u64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:99:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_swap buffer.atomic.swap.b32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:64:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_swap buffer.atomic.swap.b32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:64:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_swap_x2 buffer.atomic.swap.b64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:96:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_swap_x2 buffer.atomic.swap.b64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:96:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_umax buffer.atomic.max.u32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:71:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_umax buffer.atomic.max.u32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:71:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_umax_x2 buffer.atomic.max.u64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:103:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_umax_x2 buffer.atomic.max.u64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:103:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_umin buffer.atomic.min.u32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:69:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_umin buffer.atomic.min.u32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:69:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_umin_x2 buffer.atomic.min.u64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:101:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_umin_x2 buffer.atomic.min.u64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:101:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_xor buffer.atomic.xor.b32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:74:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_xor buffer.atomic.xor.b32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:74:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_atomic_xor_x2 buffer.atomic.xor.b64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc1.nt:106:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_atomic_xor_x2 buffer.atomic.xor.b64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt:106:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_add buffer.atomic.add.u32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:66:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_add buffer.atomic.add.u32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:66:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_add_f32 - vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:77:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_add_f32 - vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:77:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_add_f64 - vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:79:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_add_f64 - vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:79:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_add_x2 buffer.atomic.add.u64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:98:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_add_x2 buffer.atomic.add.u64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:98:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_and buffer.atomic.and.b32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:72:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_and buffer.atomic.and.b32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:72:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_and_x2 buffer.atomic.and.b64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:104:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_and_x2 buffer.atomic.and.b64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:104:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_cmpswap buffer.atomic.cmpswap.b32 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:65:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_cmpswap buffer.atomic.cmpswap.b32 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:65:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_cmpswap_x2 buffer.atomic.cmpswap.b64 vmem,atomic r:i128:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:97:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_cmpswap_x2 buffer.atomic.cmpswap.b64 vmem,atomic rw:i128:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:97:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_dec buffer.atomic.dec.u32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:76:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_dec buffer.atomic.dec.u32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:76:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_dec_x2 buffer.atomic.dec.u64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:108:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_dec_x2 buffer.atomic.dec.u64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:108:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_inc buffer.atomic.inc.u32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:75:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_inc buffer.atomic.inc.u32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:75:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_inc_x2 buffer.atomic.inc.u64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:107:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_inc_x2 buffer.atomic.inc.u64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:107:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_max_f64 - vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:81:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_max_f64 - vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:81:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_min_f64 - vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:80:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_min_f64 - vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:80:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_or buffer.atomic.or.b32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:73:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_or buffer.atomic.or.b32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:73:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_or_x2 buffer.atomic.or.b64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:105:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_or_x2 buffer.atomic.or.b64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:105:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_pk_add_f16 - vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:78:vdata,vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2
+op buffer_atomic_pk_add_f16 - vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:78:vdata,vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2
+op buffer_atomic_smax buffer.atomic.max.i32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:70:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_smax buffer.atomic.max.i32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:70:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_smax_x2 buffer.atomic.max.i64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:102:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_smax_x2 buffer.atomic.max.i64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:102:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_smin buffer.atomic.min.i32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:68:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_smin buffer.atomic.min.i32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:68:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_smin_x2 buffer.atomic.min.i64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:100:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_smin_x2 buffer.atomic.min.i64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:100:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_sub buffer.atomic.sub.u32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:67:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_sub buffer.atomic.sub.u32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:67:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_sub_x2 buffer.atomic.sub.u64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:99:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_sub_x2 buffer.atomic.sub.u64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:99:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_swap buffer.atomic.swap.b32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:64:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_swap buffer.atomic.swap.b32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:64:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_swap_x2 buffer.atomic.swap.b64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:96:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_swap_x2 buffer.atomic.swap.b64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:96:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_umax buffer.atomic.max.u32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:71:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_umax buffer.atomic.max.u32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:71:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_umax_x2 buffer.atomic.max.u64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:103:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_umax_x2 buffer.atomic.max.u64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:103:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_umin buffer.atomic.min.u32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:69:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_umin buffer.atomic.min.u32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:69:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_umin_x2 buffer.atomic.min.u64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:101:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_umin_x2 buffer.atomic.min.u64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:101:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_xor buffer.atomic.xor.b32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:74:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_xor buffer.atomic.xor.b32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:74:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_xor_x2 buffer.atomic.xor.b64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:106:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_xor_x2 buffer.atomic.xor.b64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:106:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
 op buffer_inv global.inv vmem | MUBUF.sc0.sc1.nt:41: | counter=vm bytes=4
-op buffer_load_dword buffer.load.b32 vmem,load,lds r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt':20:vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2,125+1
-op buffer_load_dword buffer.load.b32 vmem,load w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':20:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_load_dwordx2 buffer.load.b64 vmem,load w:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':21:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_load_dwordx3 buffer.load.b96 vmem,load w:i96:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':22:vdata,vaddr,srsrc,soffset | counter=vm bytes=12 reads=126+2
-op buffer_load_dwordx4 buffer.load.b128 vmem,load w:i128:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':23:vdata,vaddr,srsrc,soffset | counter=vm bytes=16 reads=126+2
-op buffer_load_format_d16_hi_x - vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':38:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_load_format_d16_x - vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':8:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_load_format_d16_xy - vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':9:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_load_format_d16_xyz - vmem,load,partial w:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':10:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_load_format_d16_xyzw - vmem,load,partial w:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':11:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_load_format_x - vmem,load,lds r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt':0:vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2,125+1
-op buffer_load_format_x - vmem,load w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':0:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_load_format_xy - vmem,load w:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':1:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_load_format_xyz - vmem,load w:i96:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':2:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_load_format_xyzw - vmem,load w:i128:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':3:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_load_sbyte buffer.load.i8 vmem,load,lds r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt':17:vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2,125+1
-op buffer_load_sbyte buffer.load.i8 vmem,load w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':17:vdata,vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2
-op buffer_load_sbyte_d16 buffer.load.d16.i8 vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':34:vdata,vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2
-op buffer_load_sbyte_d16_hi buffer.load.d16.hi.i8 vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':35:vdata,vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2
-op buffer_load_short_d16 buffer.load.d16.b16 vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':36:vdata,vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2
-op buffer_load_short_d16_hi buffer.load.d16.hi.b16 vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':37:vdata,vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2
-op buffer_load_sshort buffer.load.i16 vmem,load,lds r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt':19:vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2,125+1
-op buffer_load_sshort buffer.load.i16 vmem,load w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':19:vdata,vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2
-op buffer_load_ubyte buffer.load.u8 vmem,load,lds r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt':16:vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2,125+1
-op buffer_load_ubyte buffer.load.u8 vmem,load w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':16:vdata,vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2
-op buffer_load_ubyte_d16 buffer.load.d16.u8 vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':32:vdata,vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2
-op buffer_load_ubyte_d16_hi buffer.load.d16.hi.u8 vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':33:vdata,vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2
-op buffer_load_ushort buffer.load.u16 vmem,load,lds r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt':18:vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2,125+1
-op buffer_load_ushort buffer.load.u16 vmem,load w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':18:vdata,vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2
-op buffer_store_byte buffer.store.b8 vmem,store r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':24:vdata,vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2
-op buffer_store_byte_d16_hi buffer.store.d16.hi.b8 vmem,store,partial r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':25:vdata,vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2
-op buffer_store_dword buffer.store.b32 vmem,store r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':28:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_store_dwordx2 buffer.store.b64 vmem,store r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':29:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
-op buffer_store_dwordx3 buffer.store.b96 vmem,store r:i96:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':30:vdata,vaddr,srsrc,soffset | counter=vm bytes=12 reads=126+2
-op buffer_store_dwordx4 buffer.store.b128 vmem,store r:i128:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':31:vdata,vaddr,srsrc,soffset | counter=vm bytes=16 reads=126+2
-op buffer_store_format_d16_hi_x - vmem,store,partial r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':39:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_store_format_d16_x - vmem,store,partial r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':12:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_store_format_d16_xy - vmem,store,partial r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':13:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_store_format_d16_xyz - vmem,store,partial r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':14:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_store_format_d16_xyzw - vmem,store,partial r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':15:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_store_format_x - vmem,store r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':4:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_store_format_xy - vmem,store r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':5:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_store_format_xyz - vmem,store r:i96:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':6:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_store_format_xyzw - vmem,store r:i128:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':7:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
-op buffer_store_short buffer.store.b16 vmem,store r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':26:vdata,vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2
-op buffer_store_short_d16_hi buffer.store.d16.hi.b16 vmem,store,partial r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offset.offen.idxen.sc0.sc1.nt'':27:vdata,vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2
+op buffer_load_dword buffer.load.b32 vmem,load,lds r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt':20:vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2,125+1
+op buffer_load_dword buffer.load.b32 vmem,load w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':20:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_load_dwordx2 buffer.load.b64 vmem,load w:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':21:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_load_dwordx3 buffer.load.b96 vmem,load w:i96:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':22:vdata,vaddr,srsrc,soffset | counter=vm bytes=12 reads=126+2
+op buffer_load_dwordx4 buffer.load.b128 vmem,load w:i128:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':23:vdata,vaddr,srsrc,soffset | counter=vm bytes=16 reads=126+2
+op buffer_load_format_d16_hi_x - vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':38:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_load_format_d16_x - vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':8:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_load_format_d16_xy - vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':9:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_load_format_d16_xyz - vmem,load,partial w:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':10:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_load_format_d16_xyzw - vmem,load,partial w:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':11:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_load_format_x - vmem,load,lds r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt':0:vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2,125+1
+op buffer_load_format_x - vmem,load w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':0:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_load_format_xy - vmem,load w:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':1:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_load_format_xyz - vmem,load w:i96:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':2:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_load_format_xyzw - vmem,load w:i128:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':3:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_load_sbyte buffer.load.i8 vmem,load,lds r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt':17:vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2,125+1
+op buffer_load_sbyte buffer.load.i8 vmem,load w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':17:vdata,vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2
+op buffer_load_sbyte_d16 buffer.load.d16.i8 vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':34:vdata,vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2
+op buffer_load_sbyte_d16_hi buffer.load.d16.hi.i8 vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':35:vdata,vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2
+op buffer_load_short_d16 buffer.load.d16.b16 vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':36:vdata,vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2
+op buffer_load_short_d16_hi buffer.load.d16.hi.b16 vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':37:vdata,vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2
+op buffer_load_sshort buffer.load.i16 vmem,load,lds r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt':19:vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2,125+1
+op buffer_load_sshort buffer.load.i16 vmem,load w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':19:vdata,vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2
+op buffer_load_ubyte buffer.load.u8 vmem,load,lds r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt':16:vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2,125+1
+op buffer_load_ubyte buffer.load.u8 vmem,load w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':16:vdata,vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2
+op buffer_load_ubyte_d16 buffer.load.d16.u8 vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':32:vdata,vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2
+op buffer_load_ubyte_d16_hi buffer.load.d16.hi.u8 vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':33:vdata,vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2
+op buffer_load_ushort buffer.load.u16 vmem,load,lds r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt':18:vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2,125+1
+op buffer_load_ushort buffer.load.u16 vmem,load w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':18:vdata,vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2
+op buffer_store_byte buffer.store.b8 vmem,store r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':24:vdata,vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2
+op buffer_store_byte_d16_hi buffer.store.d16.hi.b8 vmem,store,partial r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':25:vdata,vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2
+op buffer_store_dword buffer.store.b32 vmem,store r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':28:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_store_dwordx2 buffer.store.b64 vmem,store r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':29:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_store_dwordx3 buffer.store.b96 vmem,store r:i96:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':30:vdata,vaddr,srsrc,soffset | counter=vm bytes=12 reads=126+2
+op buffer_store_dwordx4 buffer.store.b128 vmem,store r:i128:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':31:vdata,vaddr,srsrc,soffset | counter=vm bytes=16 reads=126+2
+op buffer_store_format_d16_hi_x - vmem,store,partial r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':39:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_store_format_d16_x - vmem,store,partial r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':12:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_store_format_d16_xy - vmem,store,partial r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':13:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_store_format_d16_xyz - vmem,store,partial r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':14:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_store_format_d16_xyzw - vmem,store,partial r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':15:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_store_format_x - vmem,store r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':4:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_store_format_xy - vmem,store r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':5:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_store_format_xyz - vmem,store r:i96:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':6:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_store_format_xyzw - vmem,store r:i128:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':7:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_store_short buffer.store.b16 vmem,store r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':26:vdata,vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2
+op buffer_store_short_d16_hi buffer.store.d16.hi.b16 vmem,store,partial r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':27:vdata,vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2
 op buffer_wbl2 global.wb vmem | MUBUF.sc0.sc1.nt:40: | counter=vm bytes=4
 op ds_add_f32 - ds,atomic,lds r:i32:v r:f32:va | DS.offset:21:addr,data0 | counter=lgkm bytes=4 reads=126+2
 op ds_add_f64 - ds,atomic,lds r:i32:v r:f64:va | DS.offset:92:addr,data0 | counter=lgkm bytes=8 reads=126+2
@@ -1097,9 +1097,9 @@ op v_fma_f16 - valu,partial w:f16:v r:f16:vscnm r:f16:vscnm r:f16:vscnm | VOP3.o
 op v_fma_f32 - valu w:f32:v r:f32:vscnm r:f32:vscnm r:f32:vscnm | VOP3.clamp.omod:459:vdst,src0,src1,src2 | reads=126+2
 op v_fma_f64 - valu,double w:f64:v r:f64:vscnm r:f64:vscnm r:f64:vscnm | VOP3.clamp.omod:460:vdst,src0,src1,src2 | reads=126+2
 op v_fma_legacy_f16 - valu,partial w:f16:v r:f16:vscnm r:f16:vscnm r:f16:vscnm | VOP3.op_sel.clamp.omod:494:vdst,src0,src1,src2 | reads=126+2
-op v_fma_mix_f32 - valu w:f32:v r:i32:vscnm r:i32:vscnm r:i32:vscnm | VOP3P.op_sel.op_sel_hi.clamp:32:vdst,src0,src1,src2 | reads=126+2
-op v_fma_mixhi_f16 - valu,partial,half w:f16:v r:i32:vscnm r:i32:vscnm r:i32:vscnm | VOP3P.op_sel.op_sel_hi.clamp:34:vdst,src0,src1,src2 | reads=126+2
-op v_fma_mixlo_f16 - valu,partial,half w:f16:v r:i32:vscnm r:i32:vscnm r:i32:vscnm | VOP3P.op_sel.op_sel_hi.clamp:33:vdst,src0,src1,src2 | reads=126+2
+op v_fma_mix_f32 - valu w:p32:v r:p32:vscnm r:p32:vscnm r:p32:vscnm | VOP3P.op_sel.op_sel_hi.clamp:32:vdst,src0,src1,src2 | reads=126+2
+op v_fma_mixhi_f16 - valu,partial,half w:p16:v r:p32:vscnm r:p32:vscnm r:p32:vscnm | VOP3P.op_sel.op_sel_hi.clamp:34:vdst,src0,src1,src2 | reads=126+2
+op v_fma_mixlo_f16 - valu,partial,half w:p16:v r:p32:vscnm r:p32:vscnm r:p32:vscnm | VOP3P.op_sel.op_sel_hi.clamp:33:vdst,src0,src1,src2 | reads=126+2
 op v_fmaak_f32 - valu w:f32:v r:f32:vscknm r:f32:vnm r:f32:k | VOP2_LIT:24:vdst,src0,vsrc1,literal | reads=126+2
 op v_fmac_f32 - valu rw:f32:v r:f32:vscknm r:f32:vscnm | VOP2:59:vdst,src0,vsrc1 VOP3.clamp.omod:315:vdst,src0,src1 | reads=126+2
 op v_fmac_f32_dpp - valu,crosslane,partial,dpp rw:f32:v r:f32:vnm r:f32:vnm | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:59:vdst,vsrc0,vsrc1 | reads=126+2

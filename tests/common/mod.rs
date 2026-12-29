@@ -113,7 +113,7 @@ fn inst(f: &mut Func, name: &str, rest: &str, loc: u32) -> Inst {
     let mut words = pieces.pop().unwrap_or("").split_whitespace();
     pieces.extend(words.next());
     let (args, mut words): (Vec<&str>, Vec<&str>) = match pieces.last() {
-        Some(p) if p.contains(':') && !p.contains('[') => (Vec::new(), pieces),
+        Some(p) if p.contains([':', '(']) && !p.contains('[') => (Vec::new(), pieces),
         _ => (pieces, Vec::new()),
     };
     words.extend(
@@ -124,19 +124,26 @@ fn inst(f: &mut Func, name: &str, rest: &str, loc: u32) -> Inst {
             .skip(1),
     );
     let fields = words.iter().map(|w| {
-        let (key, value) = w.split_once(':').unwrap_or((w, "1"));
+        let (key, value) = w.split_once([':', '(']).unwrap_or((w, "1"));
+        let value = value.trim_end_matches(')');
         let bits = value.strip_prefix('[').and_then(|v| v.strip_suffix(']'));
-        let field = match (bits, value.parse()) {
+        // The controls LLVM writes with no key.
+        for (key, names) in [("dpp", "row_shl row_shr row_ror wave_ row_xmask row_share row_mirror row_half quad"), ("omod", "mul div")] {
+            if w != &"row_mask" && names.split(' ').any(|n| w.starts_with(n)) {
+                return (key.to_owned(), Field::Name((*w).to_owned()));
+            }
+        }
+        let field = match (bits, number(value)) {
             (Some(b), _) => Field::Bits(b.split(',').map(|b| b.parse().unwrap()).collect()),
-            (_, Ok(n)) => Field::Int(n),
+            (_, Some(Arg::Int(n))) => Field::Int(n),
             _ => Field::Name(value.into()),
         };
         (key.to_owned(), field)
     });
-    let fields = fields.collect();
+    let fields: Vec<(String, Field)> = fields.collect();
     let args: Vec<Operand> = args.into_iter().map(|t| operand(f, t)).collect();
-    let op = f.target.op(name, args.len());
-    let op = op.unwrap_or_else(|| panic!("no op {name} of {} operands", args.len()));
+    let op = f.target.op(name, args.len(), &fields);
+    let op = op.unwrap_or_else(|why| panic!("{name} of {} operands: {why:?}", args.len()));
     let What::Inst(mut i) = Item::inst(op, Vec::new(), loc, "").what else {
         unreachable!()
     };
@@ -144,14 +151,14 @@ fn inst(f: &mut Func, name: &str, rest: &str, loc: u32) -> Inst {
     *i
 }
 
+fn number(t: &str) -> Option<Arg> {
+    let (sign, digits) = t.strip_prefix('-').map_or((1, t), |t| (-1, t));
+    let hex = digits.strip_prefix("0x").and_then(|h| i64::from_str_radix(h, 16).ok());
+    let int = hex.map(|h| h * sign).or_else(|| t.parse().ok()).map(Arg::Int);
+    int.or_else(|| t.parse().ok().map(Arg::Float))
+}
+
 fn operand(f: &mut Func, token: &str) -> Operand {
-    let number = |t: &str| {
-        let hex = t
-            .strip_prefix("0x")
-            .and_then(|h| i64::from_str_radix(h, 16).ok());
-        let int = hex.or_else(|| t.parse().ok()).map(Arg::Int);
-        int.or_else(|| t.parse().ok().map(Arg::Float))
-    };
     if let Some(arg) = number(token) {
         return Operand {
             arg,
@@ -172,7 +179,8 @@ fn operand(f: &mut Func, token: &str) -> Operand {
         "exec" => Some((126, mask)),
         "exec_lo" => Some((126, 1)),
         "scc" => Some((253, 1)),
-        "null" | "off" => Some((124, 1)),
+        "null" => Some((124, 1)),
+        "off" => Some((124, 0)),
         _ => token
             .strip_prefix("ttmp")
             .map(|n| (108 + n.parse::<u32>().unwrap(), 1)),

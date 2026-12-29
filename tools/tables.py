@@ -262,8 +262,8 @@ def modifiers(t: str, cls: str, name: str, n: int, w: dict, dst: str) -> list[st
     if cls == "SMEM" and rdna:
         return ["th:=load:23+2", "scope:=scope:21+2"] if n else []
     if cls in ("GLOBAL", "SCRATCH", "FLAT", "MUBUF"):
-        out = ["offset:u:0+12"] if cls in ("FLAT", "MUBUF") else ["offset:i:0+13"]
-        out += ["offen:flag:12+1", "idxen:flag:13+1"] if cls == "MUBUF" else []
+        out = ["offen:flag:12+1", "idxen:flag:13+1"] if cls == "MUBUF" else []
+        out += ["offset:u:0+12"] if cls in ("FLAT", "MUBUF") else ["offset:i:0+13"]
         return (out if n else []) + [f"{f}:flag:{at(f)}" for f in ("sc0", "sc1", "nt")]
     if cls == "DS":
         two = re.search("2addr|(read|write|wrxchg)2|2st64", name)
@@ -302,13 +302,13 @@ def _packed(name: str, n: int) -> list[str]:
     if "fma_mix" in name:
         return sel + clamp
     if re.match(r"v_(wmma|swmmac)", name) and integer:
-        return ["neg_lo:list:" + bits(61, 62, None)] + clamp
+        return ["neg_lo:list:" + bits(61, 62, None, None)] + clamp
     neg = [low, high]
     if re.match(r"v_(wmma|swmmac|dot4_f32)", name):
         data8 = re.search(r"_b?fp?8", name)
         kept = {2} if data8 else {0, 1, 2}
         kept -= {2} if "swmmac" in name else set()
-        neg = [[x if i in kept else None for i, x in enumerate(p[:3])] for p in neg]
+        neg = [[x if i in kept else None for i, x in enumerate(p)] for p in neg]
         sel, clamp = [], []
     elif integer or name.startswith("v_dot") and "f32_" not in name:
         sel = []
@@ -482,9 +482,12 @@ class Table:
         short = fmt.removeprefix("FMT_NUM_")
         num = "f" if short in ("F16", "F32", "F64") else "p" if short.startswith("PK") else "i"
         num = {"U64": "u", "B64": "u", "M64": "u", "I64": "s"}.get(short, num)
-        num = "p" if short in ("BF8", "FP8", "BF16") or "f8f6f4" in name else num
-        if num == "p" and self.t == "gfx1201" or "fma_mix" in name:
+        if short in ("BF8", "FP8", "BF16") or "f8f6f4" in name or "fma_mix" in name:
+            num = "p"
+        if "fma_mix" in name:
             takes = takes.replace("k", "")
+        if name == "v_pk_fmac_f16" and self.t == "gfx1201":
+            takes = takes.replace("ck", "")  # its short form reads a constant as no other op does
         if cls.endswith("DPP16") and "v" in takes:
             takes = "v"
         signed = "fma_mix" in name or not cls.startswith("VOP3P")

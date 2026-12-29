@@ -18,10 +18,21 @@ const LITERAL: u32 = 255;
 /// The code of `null`, which reads as 0 and drops a write at any width.
 const NULL: Cell = 124;
 /// The floats with inline codes, from 240 up: 1/(2π) is the last.
-const FLOATS: [f64; 9] = [0.5, -0.5, 1.0, -1.0, 2.0, -2.0, 4.0, -4.0, 0.15915494309189532];
+const FLOATS: [f64; 9] = [
+    0.5,
+    -0.5,
+    1.0,
+    -1.0,
+    2.0,
+    -2.0,
+    4.0,
+    -4.0,
+    0.15915494309189532,
+];
 /// Their bits as f16.
-const HALVES: [i64; 9] =
-    [0x3800, 0xB800, 0x3C00, 0xBC00, 0x4000, 0xC000, 0x4400, 0xC400, 0x3118];
+const HALVES: [i64; 9] = [
+    0x3800, 0xB800, 0x3C00, 0xBC00, 0x4000, 0xC000, 0x4400, 0xC400, 0x3118,
+];
 
 /// An encoded instruction.
 #[derive(Clone, Debug)]
@@ -155,7 +166,13 @@ impl<'a> Fit<'a> {
         }
     }
 
-    fn operand(&mut self, k: usize, o: &Operand, slot: &Slot, field: &BitField) -> Result<(), Fault> {
+    fn operand(
+        &mut self,
+        k: usize,
+        o: &Operand,
+        slot: &Slot,
+        field: &BitField,
+    ) -> Result<(), Fault> {
         for (on, takes, bit) in [
             (o.neg, slot.takes.neg, field.neg),
             (o.abs, slot.takes.abs, field.abs),
@@ -172,7 +189,7 @@ impl<'a> Fit<'a> {
                 let file = self.f.values[r.val as usize].file;
                 self.register(k, file, self.f.cells(r).start, r.n, r.lo, slot, field)
             }
-            Arg::Named(_, 0) if slot.takes.off && self.dwords(slot).is_none_or(|n| n == 0) => Ok(()),
+            Arg::Named(_, 0) if slot.takes.off && (slot.by.is_none() || self.dwords(slot) == Some(0)) => Ok(()),
             Arg::Named(cell, n) => self.register(k, File::S, cell, n, 0, slot, field),
             Arg::Label(_) if slot.takes.label => Ok(()), // `encode` knows where it is.
             Arg::Label(_) => Err(Fault::Operand(k)),
@@ -197,14 +214,19 @@ impl<'a> Fit<'a> {
             let at = self.class.fields.iter().position(|f| f.name == *name)?;
             let field = &self.class.fields[at];
             if let Some(k) = self.e.places.iter().position(|p| *p == Place::Field(at)) {
-                return Some((1, u64::from(!matches!(self.i.args[k].arg, Arg::Named(_, 0)))));
+                return Some((
+                    1,
+                    u64::from(!matches!(self.i.args[k].arg, Arg::Named(_, 0))),
+                ));
             }
             let given = self.i.fields.iter().find(|(n, _)| n == name);
             let v = given.map_or(Some(0), |(_, v)| self.f.target.code(field, v))?;
             Some((field.width(), v))
         };
         let index = by.iter().map(value);
-        let index = index.into_iter().try_fold(0, |all, v| v.map(|(w, v)| all << w | v))?;
+        let index = index
+            .into_iter()
+            .try_fold(0, |all, v| v.map(|(w, v)| all << w | v))?;
         Some(bits[index as usize].div_ceil(32))
     }
 
@@ -271,8 +293,14 @@ impl<'a> Fit<'a> {
         Ok(())
     }
 
-    fn constant(&mut self, k: usize, arg: &Arg, slot: &Slot, field: &BitField) -> Result<(), Fault> {
-        if !slot.takes.inline && !slot.takes.literal {
+    fn constant(
+        &mut self,
+        k: usize,
+        arg: &Arg,
+        slot: &Slot,
+        field: &BitField,
+    ) -> Result<(), Fault> {
+        if !slot.takes.inline && !slot.takes.literal || field.holds == Holds::Vector {
             return Err(Fault::Operand(k));
         }
         if let Some(code) = inline(arg, slot).filter(|_| slot.takes.inline) {
@@ -357,8 +385,11 @@ fn literal(arg: &Arg, slot: &Slot) -> Result<u32, fn(usize) -> Fault> {
                 _ => (i32::MIN.into(), u32::MAX.into()),
             };
             match (lo..=hi).contains(&v) {
+                true if slot.bits == 16 => Ok(v as u32 & 0xFFFF),
                 true => Ok(v as u32),
-                false if slot.bits == 16 => Err(|k| Fault::Range(k, i16::MIN.into(), u16::MAX.into())),
+                false if slot.bits == 16 => {
+                    Err(|k| Fault::Range(k, i16::MIN.into(), u16::MAX.into()))
+                }
                 false if (slot.bits, slot.num) == (64, Num::Int) => {
                     Err(|k| Fault::Range(k, 0, u32::MAX.into()))
                 }
@@ -372,7 +403,8 @@ fn literal(arg: &Arg, slot: &Slot) -> Result<u32, fn(usize) -> Fault> {
         Arg::Float(x) if (slot.bits, slot.num) == (64, Num::Float) && x.to_bits() << 32 == 0 => {
             Ok((x.to_bits() >> 32) as u32)
         }
-        Arg::Float(x) if slot.bits > 16 && slot.bits != 64 && f64::from(x as f32) == x => {
+        Arg::Float(x)
+            if slot.bits == 32 && slot.num != Num::Packed && (f64::from(x as f32) == x || x.is_nan()) => {
             Ok((x as f32).to_bits())
         }
         _ => Err(Fault::Float),
@@ -404,17 +436,21 @@ pub fn encode(f: &Func) -> Result<(Vec<u8>, Vec<usize>), Vec<Diag>> {
     }
     let mut code = Vec::with_capacity(at);
     for (k, i, mut w) in words {
-        let field = (i.args.iter().zip(&i.op.encodings[0].places)).find_map(|(o, p)| match (&o.arg, p) {
-            (Arg::Label(l), Place::Field(p)) => Some((l, *p)),
-            _ => None,
-        });
+        let field =
+            (i.args.iter().zip(&i.op.encodings[0].places)).find_map(|(o, p)| match (&o.arg, p) {
+                (Arg::Label(l), Place::Field(p)) => Some((l, *p)),
+                _ => None,
+            });
         if let Some((label, p)) = field {
             // In dwords from the next instruction.
             let far = (labels[label] as i64 - (places[k] + w.len) as i64) / 4;
             let field = &f.target.classes[i.op.encodings[0].class].fields[p];
             let (lo, hi) = field.range();
             if !(lo..=hi).contains(&far) {
-                let what = format!("`{label}` is {far} dwords away, more than `{}` can jump", i.op.name);
+                let what = format!(
+                    "`{label}` is {far} dwords away, more than `{}` can jump",
+                    i.op.name
+                );
                 let note = format!("a branch reaches {lo} to {hi} dwords");
                 errors.push(Diag::new(Kind::Form, "far-branch", i.loc, what).note(note));
             }
