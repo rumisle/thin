@@ -336,6 +336,7 @@ class Table:
                 w = self.fields["VOP3" + dpp] | {"vdst": self.fields["VOP3_SDST"]["vdst"]}
                 self.fields["VOP3_SDST" + dpp], self.bytes["VOP3_SDST" + dpp] = w, 12
         self.classes: dict[str, str] = {}
+        self.lists: dict[str, str] = {}
         for half, lit in product("xy", ["", "_LIT"] if self.family == RDNA else []):
             w, cls = self.fields["VOPD" + lit], f"VOPD_{half.upper()}{lit}"
             own = {re.sub("[xy]", "", f): w[f] for f in w if re.search(f"{half}|^[^xy]+$", f)}
@@ -607,11 +608,23 @@ class Table:
             encodings = ", ".join(f"(&{cls}, {opcode})" for _, cls, opcode, _ in forms)
             head = f'op("{name}{suffix}", "{canon(name)}", {unit}, &[{", ".join(flags)}]'
             of = f'.of("{plain}")' * (name + suffix != plain)
-            return f"    {head}, &[{', '.join(text)}], &[{encodings}]){of}{facts},"
+            return f"    {head}, {self.slots(text)}, &[{encodings}]){of}{facts},"
 
         both = unit == "Valu" and len(forms) > 1 and "_dpp" not in name
         pair = [line("_e32", forms[:1]), line("_e64", forms[1:])]
         return [line("", forms), *(pair if both else [])]
+
+    def slots(self, text: list[str]) -> str:
+        """The name of a list of operands: a role, a number's kind and bits, and what it takes."""
+        if not text:
+            return "&[]"
+        short = [
+            re.sub(r"\.by\(By::(?:Fields\(&\[(.*?)\],.*|Base\((.*))", r"\1\2", t) for t in text
+        ]
+        name = "_".join(re.sub(r"(\w)\w*, (\d+), |\W", r"\1\2", t) for t in short).upper()
+        self.lists.setdefault(name, f"&[{', '.join(text)}]")
+        assert self.lists[name] == f"&[{', '.join(text)}]", name
+        return name
 
     def counter(self, name: str, unit: str, flags: list[str], returns: bool) -> str | None:
         """The counter an op counts on."""
@@ -638,6 +651,7 @@ class Table:
         out = [HEAD.format(exec=126 + wide, mask=106 + wide)]
         named = sorted((name, text) for text, name in self.classes.items())
         out += [f"static {name}: Class = {text};" for name, text in named]
+        out += [f"static {name}: &[Slot] = {text};" for name, text in sorted(self.lists.items())]
         out += ["", "pub static OPS: &[Op] = &[", *ops, "];", ""]
         names = {(re.search(r'"(.*?)"', o)[1], re.findall(r'"(.*?)"', o)[1]) for o in ops}
         dotted = {}
