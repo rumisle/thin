@@ -93,6 +93,20 @@ def test_operator(x, file, ty, want):
     assert [op for op in got if not op.startswith(("s_delay", "s_wait"))][:-1] == want
 
 
+@pytest.mark.parametrize(
+    ("c", "literal"),
+    [(64, True), (65, True), ((1 << 31) - 1, True), (1 << 31, False), (-17, False)],
+)
+def test_a_64_bit_constant(c, literal):
+    """Only one that 32 bits hold, signed or not, is an operand."""
+    b = dsl.Builder()
+    w = b.s.u64(name="w", at=4)
+    use = b.s.u64(dsl.select(w == c, w, 0), name="x")
+    b.emit(dsl.O.op("s_mov_b32", dsl.O.M0, use.lo))
+    asm = instructions(b)
+    assert re.search(r"s_cmp_eq_u64 (.*?) *(//|\n)", asm)[1].count("[") == (1 if literal else 2)
+
+
 def test_a_literal_like_the_number_of_a_value():
     with targeting("gfx942"):
         b = dsl.Builder()

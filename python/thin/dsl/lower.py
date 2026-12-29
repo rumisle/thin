@@ -163,9 +163,13 @@ class Lowering:
         signed = isinstance(x, Tree) and x.op in ("neg", "abs")
         return self.lower(x) if signed else self.operand(x, ty)
 
-    def whole(self, r, ty):
-        """An operand of ``ty``, in registers if it is 64 bits no literal holds."""
-        wide = type(r) is int and ty.dwords == 2 and not -16 <= r <= 64
+    def whole(self, r, ty, most=64):
+        """An operand of ``ty``, in registers if it is a 64-bit constant past ``most``.
+
+        A literal is 32 bits, the same signed or not up to 2^31 - 1. The emulator does not run one
+        in a vector instruction's 64-bit operand.
+        """
+        wide = type(r) is int and ty.dwords == 2 and not -16 <= r <= most
         return self.mov(self.temp("s", 2), r) if wide else r
 
     def copy(self, x, file: str):
@@ -396,7 +400,7 @@ class Lowering:
         srcs = [self.plain(b, x.type), self.plain(a, x.type)]
         two = x.type.dwords == 2
         if x.file == "s":
-            srcs = [self.whole(s, x.type) for s in srcs]
+            srcs = [self.whole(s, x.type, M32 >> 1) for s in srcs]
             self.scc(c)
             self.salu("s.cselect.b64" if two else "s.cselect.b32", d, srcs[::-1])
             return
@@ -619,5 +623,5 @@ class Lowering:
                 f"`{text(c)}`: 64 bits in SGPRs compare with == and != alone",
                 help=["order them in the lanes, V.u64(a) < b, and branch on any(..) of that"],
             )
-        srcs = [self.whole(self.operand(x, t), t) for x in (a, b)]
+        srcs = [self.whole(self.operand(x, t), t, M32 >> 1) for x in (a, b)]
         self.salu(f"s.cmp.{name}.{t}", None, srcs)
