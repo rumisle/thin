@@ -95,6 +95,8 @@ where
                 };
                 (NULL, Place::Constant(constant(&o.arg, &half, number)?))
             }
+            // (What the elements of a matrix are only its unit knows.)
+            Arg::Float(x) if i.op.unit == Unit::Matrix => (NULL, Place::Constant(x.to_bits())),
             _ => (NULL, Place::Constant(constant(&o.arg, slot, number)?)),
         };
         if slot.role.has(Role::W) {

@@ -6,7 +6,7 @@ target, `TARGETS[seed % 3]`, and gives the same program again while `tests/fuzz.
 ## More VGPRs than the old core (2026-12-29)
 
 Of 4,418,308 programs in two hours 4, then of 455,964 in half an hour 34, of which 31 take 3 more: the first of
-each number is below. Nothing else was found. All these are of gfx1201.
+each number is below. The half hour found nothing else. All these are of gfx1201.
 
 | Seed | More |
 |---|---|
