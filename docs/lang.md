@@ -1688,8 +1688,9 @@ error[unwritten]: `s_add_co_u32` reads `r`, which may hold nothing yet
 With a `max_grid` ([6.5](#65-grids)), compilation bounds every value
 from the arguments' ranges, the grid and the workgroup size, and refuses
 a memory address whose 32-bit offset may wrap, an LDS address outside
-its region, and a 24-bit multiply operand that may pass 24 bits. Without
-one, a wrap it cannot exclude is not refused.
+its region, and a 24-bit multiply operand that may pass 24 bits. What
+nothing bounds, such as a loaded index, is not refused; the kernel's
+summary counts it.
 
 ```python
 k = b.entry(Args(out=ptr), wgsize=64)
@@ -1717,10 +1718,11 @@ error[address-wrap]: the address of `global_store_b32` may pass 32 bits
 
 ## 7.6 LDS
 
-The LDS proof ([9.4](#94-what-is-proved-about-lds)) refuses regions that
-share bytes and are live together, an LDS op still in flight at a
-barrier whose bytes an op after it touches, and accesses of two waves to
-the same bytes, a write among them, with no barrier between:
+The LDS proof ([9.4](#94-what-is-proved-about-lds)) refuses accesses of
+two waves to the same bytes, a write among them, with no barrier
+between, a barrier that some waves may not come to, a read of a region
+whose bytes hold another's, and an LDS op still in flight at a barrier
+though another wave touches its bytes after it:
 
 ```python
 k = b.entry(Args(), wgsize=64)
@@ -1735,7 +1737,18 @@ b.wait(y)
 ```
 
 ```error
-(accepted: this check is not written yet)
+error[early-barrier]: `T + tid * 4` may be in flight at this barrier
+ --> kernel.py:6:1
+  |
+5 | b.emit(O.ds_write(T.at(k.tid), x))
+  | ---------------------------------- issued here
+6 | b.barrier()
+  | ^^^^^^^^^^^ lets the other waves go on
+7 | y = V.u32(name="y")
+8 | b.emit(O.ds_read(y, T.at(63 - k.tid)))
+  | -------------------------------------- another wave may touch its bytes first, by `T + (63 - tid) * 4`
+  |
+  = help: wait before the barrier: b.wait(T)
 ```
 
 ## 7.7 Placement
@@ -1950,21 +1963,21 @@ pointer moves only by multiples that keep the swizzle.
 
 ## 9.4 What is proved about LDS
 
-The LDS proof reads the stream's barriers as epochs (the code
-between two barriers) and proves, for every pair of accesses:
+The code between two barriers is an epoch: nothing orders the waves in
+it. The LDS proof reads the bytes each wave may touch (from `tid`, the
+workgroup size, the lane regions and the wave blocks) and refuses:
 
-- **Unions.** Two regions that share bytes are never live in one epoch:
-  each arm of a union is used in epochs of its own.
-- **Barriers.** A barrier orders the waves only for LDS ops that have
-  landed: an op in flight at a barrier, whose bytes an op after it
-  touches, is refused (`b.wait(R)` before the barrier).
-- **Races.** Within an epoch, two waves' accesses to the same bytes, a
-  write among them, are refused, where the per-wave bytes are known
-  (from `tid`, the workgroup size and the wave blocks); `ordered=why` on a
-  DS family exempts an access whose order the author guarantees.
-
-What the proof cannot bound, such as addresses from loaded data, the
-emulator checks at run time.
+- **Races.** In one epoch two waves may touch the same bytes, a write
+  among them. Where an address cannot be bounded, the whole region counts.
+  `ordered=why` on a DS family exempts an access whose order the author
+  guarantees, and atomics that commute with each other need no order.
+- **Barriers too early.** An op may be in flight at a barrier, and another
+  wave touches its bytes after it (`b.wait(R)` before the barrier).
+- **Barriers not for all.** A barrier in a branch or a loop whose condition
+  may differ between waves: the others would wait for a wave that never
+  comes. `b.uniform(x, why=)` says that every wave holds the same `x`.
+- **Unions.** A region is read where its bytes may hold what was stored to
+  another arm of its union.
 
 ```python
 k = b.entry(Args(), wgsize=64)
@@ -1981,7 +1994,17 @@ b.wait(y)
 ```
 
 ```error
-(accepted: this check is not written yet)
+error[union-overwritten]: `A` is read where its bytes may hold `B`
+  --> kernel.py:10:1
+   |
+ 8 | b.emit(O.ds_write(B.at(k.tid), x))
+   | ---------------------------------- `B + tid * 4` is stored over it
+ 9 | y = V.u32(name="y")
+10 | b.emit(O.ds_read(y, A.at(k.tid)))
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ reads `A + tid * 4`
+   |
+   = note: `A` and `B` share bytes
+   = help: read `A` before that, store it again, or take it out of the union
 ```
 
 ## 9.5 Global and buffer addresses

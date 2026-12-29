@@ -14,7 +14,7 @@ use crate::ir::{Arg, Cell, Claim, File, Func, Inst, Touch, What, EXEC, M0};
 use crate::table::{By, Calc, Flag, Role, Source, Unit, TOP};
 
 /// The least and the greatest of a set of integers.
-type Span = (i64, i64);
+pub type Span = (i64, i64);
 
 /// What may be any u32.
 const ANY: Span = (0, TOP);
@@ -418,7 +418,7 @@ impl<'a> Ranges<'a> {
         let side = |from| match from {
             Source::At(n) => {
                 let span = self.operand(known, i, n)?.hull()?;
-                Some((self.cell(i, n), span)).filter(|_| span.0 >= 0 && span.1 <= most)
+                (span.0 >= 0 && span.1 <= most).then(|| (self.cell(i, n), span))
             }
             Source::Just(_) => None,
         };
@@ -580,18 +580,14 @@ impl Ranges<'_> {
     /// The factors of a 24-bit multiply that may be larger.
     fn factors(&self, known: &Known, k: usize, i: &Inst) -> Vec<Diag> {
         let wide = |n: usize| {
-            let value = self.operand(known, i, n);
-            let span = value.as_ref().and_then(|v| v.hull());
-            if span.and_then(low).is_some_and(|s| s.1 < 1 << 24) {
+            let value = self.operand(known, i, n)?;
+            if low(value.hull()?).is_some_and(|s| s.1 < 1 << 24) {
                 return None;
             }
             let name = self.name(k, n);
             let message = format!("`{name}` may pass 24 bits, all that `{}` reads", i.op.name);
             let diag = Diag::new(Kind::Range, "past-24-bits", i.loc, message);
-            let diag = match value {
-                Some(v) => self.told(diag, &v),
-                None => diag.here("not bounded").help(assume(&name)),
-            };
+            let diag = self.told(diag, &value);
             Some(diag.help("or multiply in 32 bits: a * b"))
         };
         let multiplies = matches!(i.op.calc, Some((Calc::Mul24, _)));

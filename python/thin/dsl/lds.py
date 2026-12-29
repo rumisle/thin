@@ -75,6 +75,11 @@ class Region:
         self.layout.place()
         return self.start
 
+    @property
+    def whole(self) -> list[str]:
+        """The names of the regions it is part of, outermost first."""
+        return [*self.parent.whole, self.parent.name] if self.parent else []
+
     def parts(self, *names: str) -> list[Region]:
         """The entries of the first dimension as regions of their own."""
         x = self.swizzle

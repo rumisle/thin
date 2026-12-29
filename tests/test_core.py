@@ -100,3 +100,18 @@ def test_the_listing_says_what_is_encoded():
     asm = codegen.compile_kernel(b, "k").asm
     read = re.findall(r"v_(?:mul_f32|add_f16) v1, (\S+), v1", asm)
     assert read == ["0.5", "0x3dcccccd", "3.0", "0x3e22f983", "0x7f800000", "0x2e66"]
+
+
+def test_a_wait_may_end_a_lane_region():
+    """It stands before the instruction that turns the lanes on again."""
+
+    def body(b, k):
+        x, z = k.load("x", "z")
+        off, a = b.v.u32(k.tid * 4, name="off"), b.v.u32(0, name="a")
+        with b.lanes(k.tid < 32), b.lanes(k.tid > 3):
+            b.emit(O.global_load(a, off, x))
+            b.wait(a)
+        b.emit(O.global_store(off, a, z))
+
+    asm = codegen.build("k", Args(x=ptr, z=ptr), body, 64).asm
+    assert re.search(r"global_load_b32.*\n\ts_wait_loadcnt 0.*\n(.*\n)?\ts_mov_b32 exec_lo", asm)
