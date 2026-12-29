@@ -93,6 +93,84 @@ pub fn permuted(a: u32, b: u32, chosen: u32) -> u32 {
     p | q << 8 | r << 16 | s << 24
 }
 
+/// The sum with a carry, and whether it carries.
+#[inline(always)]
+pub fn add_with(a: u32, b: u32, carry: bool) -> (u32, bool) {
+    let sum = u64::from(a) + u64::from(b) + u64::from(carry);
+    (sum as u32, sum >> 32 != 0)
+}
+
+/// The difference less a borrow, and whether it borrows.
+#[inline(always)]
+pub fn sub_with(a: u32, b: u32, borrow: bool) -> (u32, bool) {
+    let left = u64::from(a)
+        .wrapping_sub(u64::from(b))
+        .wrapping_sub(u64::from(borrow));
+    (left as u32, left >> 32 != 0)
+}
+
+/// `(a << by) + b`, and whether bits are lost.
+pub fn shift_add(a: u32, by: u32, b: u32) -> (u32, bool) {
+    let sum = (u64::from(a) << by) + u64::from(b);
+    (sum as u32, sum >> 32 != 0)
+}
+
+/// A result and whether it is not 0.
+#[inline(always)]
+pub fn nonzero<T: PartialEq + Default + Copy>(x: T) -> (T, bool) {
+    (x, x != T::default())
+}
+
+/// A result for each of two registers.
+#[inline(always)]
+pub fn twice<T: Copy>(x: T) -> (T, T) {
+    (x, x)
+}
+
+/// `x`, or the end of the range it is past.
+#[inline(always)]
+pub fn clipped(x: i32, least: i32, most: i32) -> u32 {
+    x.clamp(least, most) as u32
+}
+
+/// `lo` in the low bits and `hi` above them.
+#[inline(always)]
+pub fn pair(lo: u32, hi: u32, bits: u32) -> u64 {
+    u64::from(lo) | u64::from(hi) << bits
+}
+
+/// The two halves of twice `bits` bits, the low one first.
+#[inline(always)]
+pub fn two(x: u16, bits: u32) -> [u32; 2] {
+    [x, x >> bits].map(|x| u32::from(x) & below(bits) as u32)
+}
+
+/// `f` on both halves.
+#[inline(always)]
+pub fn zip<A: Copy, B: Copy, R>(a: [A; 2], b: [B; 2], f: impl Fn(A, B) -> R) -> [R; 2] {
+    [f(a[0], b[0]), f(a[1], b[1])]
+}
+
+/// `f` on both halves.
+#[inline(always)]
+pub fn zip3<T: Copy, R>(a: [T; 2], b: [T; 2], c: [T; 2], f: impl Fn(T, T, T) -> R) -> [R; 2] {
+    [f(a[0], b[0], c[0]), f(a[1], b[1], c[1])]
+}
+
+/// A 32-bit integer.
+pub trait Word {
+    /// Of 16 bits with the same sign.
+    type Short;
+}
+
+impl Word for u32 {
+    type Short = u16;
+}
+
+impl Word for i32 {
+    type Short = i16;
+}
+
 /// How far the bytes of `a` are from those of `b`, all together; with `masked`, but for the zeros
 /// of `b`.
 #[inline(always)]

@@ -114,7 +114,7 @@ fn another_mode_reaches_the_ones_that_take_it() {
     let i = &d.expect("an instruction").insts[0];
     let add: Step<32> = step(t, i, &sem, 256).expect("known");
     let (mut w, mut work) = (Wave::new(1), Work::default());
-    assert_eq!(add.modes, 0);
+    assert_eq!(add.compute.modes, 0);
     (add.run)(&mut w, &add, &mut work);
     assert_eq!(w.vectors[0][5], 2f32.to_bits());
     w.mode = Mode(0);

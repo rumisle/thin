@@ -1,8 +1,12 @@
 //! What each instruction computes and how we know it: the rows of
 //! `tables/semantics.rs`, by name and target.
 
-use super::wave::Compute;
+use super::across;
+use super::wave::{self, Compute};
 use crate::table::Op;
+
+use std::collections::HashMap;
+use std::sync::LazyLock;
 
 #[path = "../../../tables/semantics.rs"]
 #[rustfmt::skip]
@@ -42,7 +46,7 @@ pub enum Sem {
 /// An instruction on some targets.
 #[derive(Debug)]
 pub struct Row {
-    /// Its name, without the suffix of an encoding, or dotted the one that several share.
+    /// Its names, without the suffixes of encodings, or dotted those that several share.
     pub name: &'static str,
     /// The targets.
     pub targets: &'static [&'static str],
@@ -72,8 +76,15 @@ const fn does(name: &'static str, targets: &'static [&'static str], sem: Sem, kn
 
 /// What `op` does on `target`.
 pub fn find(target: &str, op: &Op) -> Option<&'static Row> {
-    let named = |r: &&Row| r.name == op.base || r.name == op.canon;
-    rows::ROWS
-        .iter()
-        .find(|r| named(r) && r.targets.contains(&target))
+    static BY_NAME: LazyLock<HashMap<&str, Vec<&Row>>> = LazyLock::new(|| {
+        let mut all = HashMap::<_, Vec<_>>::new();
+        for row in rows::ROWS.iter().copied().flatten() {
+            let names = row.name.split_whitespace();
+            names.for_each(|name| all.entry(name).or_default().push(row));
+        }
+        all
+    });
+    let rows = |name| BY_NAME.get(name).into_iter().flatten();
+    let mut rows = rows(op.base).chain(rows(op.canon));
+    rows.find(|row| row.targets.contains(&target)).copied()
 }

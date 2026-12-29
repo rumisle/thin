@@ -38,7 +38,7 @@ impl<'a, const W: usize> Machine<'a, W> {
             self.counts[k] += 1;
             match &steps[k] {
                 Do::Compute(step) => {
-                    if (wave.mode.0 ^ Mode::DEFAULT.0) & step.modes != 0 {
+                    if (wave.mode.0 ^ Mode::DEFAULT.0) & step.compute.modes != 0 {
                         let why = "under a MODE that is not the default";
                         return Err((k, Fault::Unknown(why.into())));
                     }

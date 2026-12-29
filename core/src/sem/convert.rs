@@ -18,6 +18,16 @@ pub fn to<From: Float, To: Float>(m: Mode, x: From) -> To {
     }
 }
 
+/// An operand that is an f32, or if `half` the F16 in its low half, as an f32.
+#[inline(always)]
+pub fn mixed(m: Mode, x: [u16; 2], half: u32) -> f32 {
+    if half != 0 {
+        to(m, F16(x[0]))
+    } else {
+        f32::from_bits(u32::from(x[1]) << 16 | u32::from(x[0]))
+    }
+}
+
 /// `x` as the F16 toward zero.
 pub fn toward_zero(m: Mode, x: f32) -> F16 {
     let round = Round::ToZero;

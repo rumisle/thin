@@ -18,6 +18,8 @@ impl Mode {
     pub const DEFAULT: Mode = Mode(0xF0);
     /// The fields arithmetic reads: rounding, subnormals, and the one that keeps an f16 finite.
     pub const FIELDS: u32 = Mode::SATURATE | 0xFF;
+    /// The fields of subnormals.
+    pub const SUBNORMALS: u32 = 0xF0;
     /// An f16 that would be infinite, but of an infinity, is the largest number.
     pub const SATURATE: u32 = 1 << 23;
 
@@ -337,6 +339,26 @@ fn seen<T: Real>(a: T, b: T, c: T) -> T {
         T::of(zero)
     } else {
         c
+    }
+}
+
+/// [`fma`] rounded once to an F16.
+#[inline(always)]
+pub fn fma_half(a: f32, b: f32, c: f32) -> F16 {
+    // Exact, as for an F16's own; the bit that says the sum goes on is binary64's last.
+    let (product, more) = (a.wide() * b.wide(), c.wide());
+    let sum = product + more;
+    let there = sum - product;
+    let lost = (product - (sum - there)) + (more - there);
+    let (above, below) = (lost > 0.0, lost < 0.0);
+    let past = if sum > 0.0 { below } else { above };
+    let toward_zero = sum.to_bits() - u64::from(past);
+    let half = F16::nearest(f64::from_bits(toward_zero | u64::from(above || below)));
+    let single = fma(Mode::DEFAULT, a, b, c);
+    if is_nan(single) {
+        super::convert::to(Mode::DEFAULT, single)
+    } else {
+        half
     }
 }
 

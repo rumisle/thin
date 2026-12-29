@@ -41,15 +41,40 @@ pub type Rows<const W: usize> = [[u32; W]; DWORDS];
 pub struct Work<const W: usize> {
     /// Operands that are no row, spread out.
     from: [Rows<W>; SOURCES],
-    /// Results, before EXEC says which lanes take them.
-    to: [Rows<W>; RESULTS],
+    /// Results of the first and of the other 32 lanes, before EXEC says which lanes take them.
+    to: [Made; 2],
+}
+
+/// The rows of 32 lanes of every operand.
+pub type Given<'a> = [[&'a [u32; 32]; DWORDS]; SOURCES];
+/// Those of every result.
+pub type Made = [Rows<32>; RESULTS];
+
+/// What an instruction computes, apart from where its operands are.
+#[derive(Clone, Copy, Debug)]
+pub enum Kernel {
+    /// In 32 lanes.
+    Lanes(fn(Mode, &Given, &mut Made)),
+    /// Once.
+    Scalar(fn(Mode, &[[u32; DWORDS]; SOURCES]) -> [[u32; DWORDS]; RESULTS]),
+    /// Across lanes, all by itself.
+    Wave(Run<32>, Run<64>),
+}
+
+/// How an operand or a result is read or written.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Shape {
+    /// Its dwords.
+    pub dwords: usize,
+    /// Whether it is one bit of a mask of lanes, or SCC.
+    pub mask: bool,
 }
 
 impl<const W: usize> Default for Work<W> {
     fn default() -> Work<W> {
         Work {
             from: [[[0; W]; DWORDS]; SOURCES],
-            to: [[[0; W]; DWORDS]; RESULTS],
+            to: [[[[0; 32]; DWORDS]; RESULTS]; 2],
         }
     }
 }
@@ -134,7 +159,7 @@ pub struct To {
     /// The bits of the register that stay as they are.
     pub keep: u32,
     /// What is done to a float first.
-    pub output: Output,
+    pub output: Option<(Modify, Output)>,
 }
 
 /// The output modifiers of a float.
@@ -152,43 +177,58 @@ pub type Run<const W: usize> = fn(&mut Wave<W>, &Step<W>, &mut Work<W>);
 /// An instruction with its operands resolved.
 #[derive(Clone, Debug)]
 pub struct Step<const W: usize> {
-    /// What it computes.
+    /// Runs it.
     pub run: Run<W>,
-    /// The bits of MODE that make it wrong unless they are the default's.
-    pub modes: u32,
+    /// What it computes.
+    pub compute: Compute,
     /// What it reads: its operands in order, then what it implies.
     pub from: [From; SOURCES],
     /// What it writes, in the same order.
     pub to: [To; RESULTS],
 }
 
-/// What an instruction computes, for waves of either size.
+/// What an instruction computes, and what has to be known to run it.
 #[derive(Clone, Copy, Debug)]
 pub struct Compute {
-    /// On 32 lanes.
-    pub w32: Run<32>,
-    /// On 64.
-    pub w64: Run<64>,
+    /// The function.
+    pub kernel: Kernel,
+    /// What it takes; nothing for one across lanes.
+    pub takes: &'static [Shape],
+    /// What it gives.
+    pub gives: &'static [Shape],
     /// The bits of MODE that make it wrong unless they are the default's.
     pub modes: u32,
     /// Whether it leaves the other half of its register as it is on a target that clears it.
     pub keeps: bool,
-    /// Whether its first result is a float, with output modifiers.
-    pub output: bool,
+    /// The output modifiers of its first result, if that is a float.
+    pub output: Option<Modify>,
+    /// What it is instead if the field `clamp` is set.
+    pub clamped: Option<&'static Compute>,
     /// The fields it takes as numbers, after its other operands.
     pub fields: &'static [&'static str],
 }
 
+/// Applies output modifiers to a value.
+pub type Modify = fn([u32; DWORDS], Output) -> [u32; DWORDS];
+
 impl Compute {
     /// This, for one on floats that MODE does not change.
     pub const fn any_mode(self) -> Compute {
-        self.under(u32::MAX)
+        self.only(Mode::FIELDS)
     }
 
-    /// This, for one on floats that is right under any value of these bits of MODE.
-    pub const fn under(self, bits: u32) -> Compute {
+    /// This, for one on floats that is right under any value of these bits of MODE and no others.
+    pub const fn only(self, bits: u32) -> Compute {
         Compute {
-            modes: self.modes & !bits,
+            modes: Mode::FIELDS & !bits,
+            ..self
+        }
+    }
+
+    /// This, or on integers `other` if the result is to be clamped.
+    pub const fn clamped(self, other: &'static Compute) -> Compute {
+        Compute {
+            clamped: Some(other),
             ..self
         }
     }
@@ -213,29 +253,82 @@ pub trait Size: Sized {
     /// What runs a step of it.
     type Run;
     /// The function of this size.
-    fn of(sem: &Compute) -> Self::Run;
+    fn of(kernel: Kernel) -> Self::Run;
 }
 
 impl Size for Wave<32> {
     type Run = Run<32>;
-    fn of(sem: &Compute) -> Run<32> {
-        sem.w32
+    fn of(kernel: Kernel) -> Run<32> {
+        match kernel {
+            Kernel::Lanes(_) => run_lanes,
+            Kernel::Scalar(_) => run_scalar,
+            Kernel::Wave(run, _) => run,
+        }
     }
 }
 
 impl Size for Wave<64> {
     type Run = Run<64>;
-    fn of(sem: &Compute) -> Run<64> {
-        sem.w64
+    fn of(kernel: Kernel) -> Run<64> {
+        match kernel {
+            Kernel::Lanes(_) => run_lanes,
+            Kernel::Scalar(_) => run_scalar,
+            Kernel::Wave(_, run) => run,
+        }
+    }
+}
+
+/// Runs a step of lanes.
+fn run_lanes<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, work: &mut Work<W>) {
+    let Kernel::Lanes(kernel) = step.compute.kernel else {
+        return;
+    };
+    const NOTHING: [u32; 64] = [0; 64];
+    let mut given = [[NOTHING.as_slice(); DWORDS]; SOURCES];
+    let sources = step.from.iter().zip(step.compute.takes).zip(&mut work.from);
+    for (given, ((from, shape), spread)) in given.iter_mut().zip(sources) {
+        *given = from.rows(wave, spread, *shape).map(|row| &row[..]);
+    }
+    for (part, made) in work.to.iter_mut().enumerate().take(W / 32) {
+        let part: Given = given.map(|rows| rows.map(|row| lanes_of(row, part)));
+        kernel(wave.mode, &part, made);
+    }
+    for (n, (to, shape)) in step.to.iter().zip(step.compute.gives).enumerate() {
+        to.lanes(wave, &work.to, n, *shape);
+    }
+}
+
+/// Lanes 0 to 31 of a row, or for `part` 1 the others.
+#[inline(always)]
+fn lanes_of(row: &[u32], part: usize) -> &[u32; 32] {
+    row[32 * part..]
+        .first_chunk()
+        .expect("a row has 32 or 64 lanes")
+}
+
+/// Runs a step on scalars.
+fn run_scalar<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
+    let Kernel::Scalar(kernel) = step.compute.kernel else {
+        return;
+    };
+    let mut given = [[0; DWORDS]; SOURCES];
+    let sources = step.from.iter().zip(step.compute.takes);
+    for (given, (from, shape)) in given.iter_mut().zip(sources) {
+        *given = from.scalar(&wave.scalars, shape.dwords);
+    }
+    let made = kernel(wave.mode, &given);
+    for (made, (to, shape)) in made.iter().zip(step.to.iter().zip(step.compute.gives)) {
+        to.scalar(&mut wave.scalars, *made, shape.dwords);
     }
 }
 
 /// A type an operand is read as or a result given as.
 pub trait Value: Copy {
-    /// Its registers.
-    const DWORDS: usize = 1;
-    /// Whether it is one bit of a mask of lanes, or SCC.
-    const MASK: bool = false;
+    /// How it is read and written.
+    const SHAPE: Shape = Shape {
+        dwords: 1,
+        mask: false,
+    };
     /// Whether it is a float, so that MODE may matter.
     const FLOAT: bool = false;
     /// It after the output modifiers.
@@ -251,7 +344,7 @@ pub trait Value: Copy {
 macro_rules! values {
     ($($t:ty, $dwords:expr, |$lo:ident, $hi:ident| $get:expr, |$x:ident| $put:expr;)*) => {$(
         impl Value for $t {
-            const DWORDS: usize = $dwords;
+            const SHAPE: Shape = Shape { dwords: $dwords, mask: false };
             #[inline(always)]
             fn from_dwords($lo: u32, $hi: u32) -> $t { $get }
             #[inline(always)]
@@ -274,7 +367,7 @@ values! {
 macro_rules! floats {
     ($($t:ty: $dwords:expr),*) => {$(
         impl Value for $t {
-            const DWORDS: usize = $dwords;
+            const SHAPE: Shape = Shape { dwords: $dwords, mask: false };
             const FLOAT: bool = true;
             #[inline(always)]
             fn from_dwords(lo: u32, hi: u32) -> $t { Float::of(u64::from_dwords(lo, hi)) }
@@ -295,7 +388,7 @@ floats! { F16: 1, Bf16: 1, f32: 1, f64: 2 }
 macro_rules! pairs {
     ($($t:ty: $dwords:expr),*) => {$(
         impl Value for [$t; 2] {
-            const DWORDS: usize = $dwords;
+            const SHAPE: Shape = Shape { dwords: $dwords, mask: false };
             const FLOAT: bool = <$t as Value>::FLOAT;
             #[inline(always)]
             fn from_dwords(lo: u32, hi: u32) -> [$t; 2] {
@@ -319,7 +412,10 @@ macro_rules! pairs {
 pairs! { u16: 1, i16: 1, F16: 1, Bf16: 1, u32: 2, f32: 2 }
 
 impl Value for bool {
-    const MASK: bool = true;
+    const SHAPE: Shape = Shape {
+        dwords: 1,
+        mask: true,
+    };
     #[inline(always)]
     fn from_dwords(lo: u32, _hi: u32) -> bool {
         lo != 0
@@ -331,25 +427,39 @@ impl Value for bool {
 }
 
 impl From {
-    /// The rows of a `T` here; `spread` holds those it has to make.
+    /// The rows of a value here; `spread` holds those that have to be made.
     #[inline(always)]
-    pub fn rows<'a, T: Value, const W: usize>(
+    pub fn rows<'a, const W: usize>(
         &self,
         wave: &'a Wave<W>,
         spread: &'a mut Rows<W>,
+        shape: Shape,
     ) -> [&'a [u32; W]; DWORDS] {
-        let last = T::DWORDS - 1;
-        let plain = self.at == [0, 16] && self.keep == [!0; 2] && self.flip == [0; 2];
-        if let (Place::Row(first), true) = (self.place, plain) {
-            let first = first as usize;
-            return [&wave.vectors[first], &wave.vectors[first + last]];
+        let last = shape.dwords - 1;
+        match self.place {
+            Place::Row(first) if self.is_plain() => {
+                let first = first as usize;
+                [&wave.vectors[first], &wave.vectors[first + last]]
+            }
+            _ => {
+                self.spread(wave, spread, shape);
+                [&spread[0], &spread[last]]
+            }
         }
-        for (n, row) in spread.iter_mut().enumerate().take(T::DWORDS) {
+    }
+
+    fn is_plain(&self) -> bool {
+        self.at == [0, 16] && self.keep == [!0; 2] && self.flip == [0; 2]
+    }
+
+    fn spread<const W: usize>(&self, wave: &Wave<W>, rows: &mut Rows<W>, shape: Shape) {
+        let Shape { dwords, mask } = shape;
+        for (n, row) in rows.iter_mut().enumerate().take(dwords) {
             match self.place {
                 Place::Row(first) => *row = wave.vectors[first as usize + n],
                 Place::Constant(x) => *row = [(x >> (32 * n)) as u32; W],
                 Place::Nowhere => *row = [0; W],
-                Place::Scalar(cell) if T::MASK => {
+                Place::Scalar(cell) if mask => {
                     let mask = wave.mask(cell as usize);
                     for (part, row) in row.chunks_mut(32).enumerate() {
                         let mask = (mask >> (32 * part)) as u32;
@@ -359,33 +469,30 @@ impl From {
                 Place::Scalar(cell) => *row = [wave.scalars[cell as usize + n]; W],
             }
         }
-        if !plain {
+        if !self.is_plain() {
             for l in 0..W {
-                let [lo, hi] = self.modified::<T>([spread[0][l], spread[last][l]]);
-                spread[0][l] = lo;
-                spread[last][l] = hi;
+                let [lo, hi] = self.modified([rows[0][l], rows[dwords - 1][l]], dwords);
+                rows[0][l] = lo;
+                rows[dwords - 1][l] = hi;
             }
         }
-        [&spread[0], &spread[last]]
     }
 
-    /// The `T` here, a scalar.
-    #[inline(always)]
-    pub fn scalar<T: Value>(&self, scalars: &[u32; 256]) -> T {
+    /// The first and the last dword of a scalar here.
+    pub fn scalar(&self, scalars: &[u32; 256], dwords: usize) -> [u32; DWORDS] {
         let dword = |n: usize| match self.place {
             Place::Scalar(cell) => scalars[cell as usize + n],
             Place::Constant(x) => (x >> (32 * n)) as u32,
             Place::Row(_) | Place::Nowhere => 0,
         };
-        let [lo, hi] = self.modified::<T>([dword(0), dword(T::DWORDS - 1)]);
-        T::from_dwords(lo, hi)
+        self.modified([dword(0), dword(dwords - 1)], dwords)
     }
 
-    /// A `T`'s first and last dword, one where it has one, after the modifiers.
+    /// The first and the last of some dwords after the modifiers, twice the same if it is one.
     #[inline(always)]
-    fn modified<T: Value>(&self, x: [u32; 2]) -> [u32; 2] {
+    fn modified(&self, x: [u32; 2], dwords: usize) -> [u32; 2] {
         let ([lo, hi], [keep, keep_last], [flip, flip_last]) = (self.at, self.keep, self.flip);
-        if T::DWORDS == 1 {
+        if dwords == 1 {
             let x = x[0] >> lo & 0xFFFF | x[0] >> hi << 16;
             return [(x & keep_last) ^ flip_last; 2];
         }
@@ -395,165 +502,163 @@ impl From {
 }
 
 impl To {
-    /// Writes the lanes of a `T` that are on.
+    /// Writes result `n` in the lanes that are on.
     #[inline(always)]
-    pub fn lanes<T: Value, const W: usize>(&self, wave: &mut Wave<W>, rows: &Rows<W>) {
-        let exec = wave.exec();
-        let mut changed;
-        let mut rows = rows;
-        if self.output != Output::default() {
-            changed = *rows;
-            for l in 0..W {
-                let x = T::from_dwords(rows[0][l], rows[T::DWORDS - 1][l]);
-                let x = x.output(self.output).dwords();
-                (0..T::DWORDS).for_each(|n| changed[n][l] = x[n]);
-            }
-            rows = &changed;
-        }
+    fn lanes<const W: usize>(&self, wave: &mut Wave<W>, made: &[Made; 2], n: usize, shape: Shape) {
         match self.place {
-            Place::Row(first) => {
-                for (n, new) in rows.iter().enumerate().take(T::DWORDS) {
-                    let old = &mut wave.vectors[first as usize + n];
-                    if exec == Wave::<W>::ALL && self.keep == 0 {
-                        *old = *new;
-                        continue;
-                    }
-                    let halves = old.chunks_mut(32).zip(new.chunks(32)).enumerate();
-                    for (part, (old, new)) in halves {
-                        let on = (exec >> (32 * part)) as u32;
-                        for (l, (old, new)) in (0..).zip(old.iter_mut().zip(new)) {
-                            let write = (on >> l & 1).wrapping_neg() & !self.keep;
-                            *old = *old & !write | *new << self.at & write;
-                        }
-                    }
+            Place::Row(first)
+                if self.keep == 0 && self.output.is_none() && wave.exec() == Wave::<W>::ALL =>
+            {
+                for d in 0..shape.dwords {
+                    let row = wave.vectors[first as usize + d].chunks_exact_mut(32);
+                    row.zip(made)
+                        .for_each(|(row, made)| row.copy_from_slice(&made[n][d]));
                 }
             }
-            Place::Scalar(cell) => {
-                let mut mask = 0;
-                for (n, row) in rows[0].chunks_exact(8).enumerate() {
-                    let eight: [bool; 8] = std::array::from_fn(|l| row[l] != 0);
-                    mask |= u64::from(pack(&eight)) << (8 * n);
-                }
-                wave.set_mask(cell as usize, mask & exec);
-            }
-            Place::Constant(_) | Place::Nowhere => {}
+            _ => self.write(wave, made, n, shape),
         }
     }
 
-    /// Writes a `T` that is a scalar.
-    #[inline(always)]
-    pub fn scalar<T: Value>(&self, scalars: &mut [u32; 256], value: T) {
+    fn write<const W: usize>(&self, wave: &mut Wave<W>, made: &[Made; 2], n: usize, shape: Shape) {
+        let exec = wave.exec();
+        let mut mask = 0;
+        for (part, made) in made.iter().enumerate().take(W / 32) {
+            let mut new = made[n];
+            if let Some((modify, output)) = self.output {
+                for l in 0..32 {
+                    let x = modify([new[0][l], new[shape.dwords - 1][l]], output);
+                    (0..shape.dwords).for_each(|d| new[d][l] = x[d]);
+                }
+            }
+            if shape.mask {
+                for (k, eight) in new[0].chunks_exact(8).enumerate() {
+                    let eight: [bool; 8] = std::array::from_fn(|l| eight[l] != 0);
+                    mask |= u64::from(pack(&eight)) << (32 * part + 8 * k);
+                }
+                continue;
+            }
+            let Place::Row(first) = self.place else {
+                return;
+            };
+            let on = (exec >> (32 * part)) as u32;
+            for (d, new) in new.iter().enumerate().take(shape.dwords) {
+                let old = &mut wave.vectors[first as usize + d][32 * part..][..32];
+                for (l, (old, new)) in (0..).zip(old.iter_mut().zip(new)) {
+                    let write = (on >> l & 1).wrapping_neg() & !self.keep;
+                    *old = *old & !write | *new << self.at & write;
+                }
+            }
+        }
+        if let (true, Place::Scalar(cell)) = (shape.mask, self.place) {
+            wave.set_mask(cell as usize, mask & exec);
+        }
+    }
+
+    /// Writes one row.
+    pub fn row<const W: usize>(&self, wave: &mut Wave<W>, row: &[u32; W]) {
+        let mut made = [[[[0; 32]; DWORDS]; RESULTS]; 2];
+        for (part, row) in row.chunks_exact(32).enumerate() {
+            made[part][0][0].copy_from_slice(row);
+        }
+        let shape = Shape {
+            dwords: 1,
+            mask: false,
+        };
+        self.lanes(wave, &made, 0, shape);
+    }
+
+    /// Writes a scalar.
+    pub fn scalar(&self, scalars: &mut [u32; 256], x: [u32; DWORDS], dwords: usize) {
         if let Place::Scalar(cell) = self.place {
-            let cells = &mut scalars[cell as usize..][..T::DWORDS];
-            cells.copy_from_slice(&value.output(self.output).dwords()[..T::DWORDS]);
+            let x = self.output.map_or(x, |(modify, output)| modify(x, output));
+            scalars[cell as usize..][..dwords].copy_from_slice(&x[..dwords]);
         }
     }
 }
 
 /// What a function gives: one value, or several as a tuple.
 pub trait Results: Copy {
-    /// The dwords of each.
-    const SHAPE: [usize; RESULTS];
-    /// Whether one is a float.
+    /// Each.
+    const SHAPES: &'static [Shape];
+    /// Whether the first is a float.
     const FLOAT: bool;
     /// Their dwords.
     fn put(self) -> [[u32; DWORDS]; RESULTS];
-    /// Writes what each lane was given.
-    fn lanes<const W: usize>(wave: &mut Wave<W>, to: &[To; RESULTS], rows: &[Rows<W>; RESULTS]);
-    /// Writes them as scalars.
-    fn scalars(self, scalars: &mut [u32; 256], to: &[To; RESULTS]);
+    /// The first's dwords after output modifiers.
+    fn modify(x: [u32; DWORDS], output: Output) -> [u32; DWORDS];
 }
 
 macro_rules! results {
-    ($(($($t:ident $n:tt),*))*) => {$(
-        impl<$($t: Value),*> Results for ($($t,)*) {
-            const SHAPE: [usize; RESULTS] = {
-                let mut shape = [0; RESULTS];
-                $(shape[$n] = $t::DWORDS;)*
-                shape
-            };
-            const FLOAT: bool = false $(|| $t::FLOAT)*;
+    ($(($first:ident $($t:ident $n:tt),*))*) => {$(
+        impl<$first: Value, $($t: Value),*> Results for ($first, $($t,)*) {
+            const SHAPES: &'static [Shape] = &[$first::SHAPE $(, $t::SHAPE)*];
+            const FLOAT: bool = $first::FLOAT;
             #[inline(always)]
             fn put(self) -> [[u32; DWORDS]; RESULTS] {
                 let mut all = [[0; DWORDS]; RESULTS];
+                all[0] = self.0.dwords();
                 $(all[$n] = self.$n.dwords();)*
                 all
             }
-            #[inline(always)]
-            fn lanes<const W: usize>(w: &mut Wave<W>, to: &[To; RESULTS], rows: &[Rows<W>; RESULTS]) {
-                $(to[$n].lanes::<$t, W>(w, &rows[$n]);)*
-            }
-            #[inline(always)]
-            fn scalars(self, scalars: &mut [u32; 256], to: &[To; RESULTS]) {
-                $(to[$n].scalar(scalars, self.$n);)*
+            fn modify(x: [u32; DWORDS], output: Output) -> [u32; DWORDS] {
+                $first::from_dwords(x[0], x[1]).output(output).dwords()
             }
         }
     )*};
 }
 
-results! { (A 0) (A 0, B 1) (A 0, B 1, C 2) }
+results! { (A) (A B 1) (A B 1, C 2) }
 
 impl<T: Value> Results for T {
-    const SHAPE: [usize; RESULTS] = <(T,)>::SHAPE;
+    const SHAPES: &'static [Shape] = <(T,)>::SHAPES;
     const FLOAT: bool = T::FLOAT;
     #[inline(always)]
     fn put(self) -> [[u32; DWORDS]; RESULTS] {
         (self,).put()
     }
-    #[inline(always)]
-    fn lanes<const W: usize>(w: &mut Wave<W>, to: &[To; RESULTS], rows: &[Rows<W>; RESULTS]) {
-        <(T,)>::lanes(w, to, rows);
-    }
-    #[inline(always)]
-    fn scalars(self, scalars: &mut [u32; 256], to: &[To; RESULTS]) {
-        (self,).scalars(scalars, to);
+    fn modify(x: [u32; DWORDS], output: Output) -> [u32; DWORDS] {
+        <(T,)>::modify(x, output)
     }
 }
 
-/// A function of `Args`, on any wave.
+/// A function of `Args`.
 pub trait Function<Args, R> {
+    /// What it takes.
+    const TAKES: &'static [Shape];
+    /// What it gives.
+    const GIVES: &'static [Shape];
     /// Whether it takes or gives a float.
     const FLOAT: bool;
-    /// Whether it gives one.
-    const GIVES_FLOAT: bool;
-    /// Computes every lane.
-    fn lanes<const W: usize>(self, wave: &mut Wave<W>, step: &Step<W>, work: &mut Work<W>);
-    /// Computes once, on scalars.
-    fn scalar<const W: usize>(self, wave: &mut Wave<W>, step: &Step<W>);
+    /// The output modifiers of what it gives.
+    const OUTPUT: Option<Modify>;
+    /// Computes 32 lanes.
+    fn lanes(self, given: &Given, made: &mut Made);
+    /// Computes once.
+    fn scalar(self, given: &[[u32; DWORDS]; SOURCES]) -> [[u32; DWORDS]; RESULTS];
 }
 
 macro_rules! functions {
     ($(($($t:ident $lo:ident $hi:ident $n:tt),*))*) => {$(
         impl<F: Fn($($t),*) -> R, R: Results, $($t: Value),*> Function<($($t,)*), R> for F {
+            const TAKES: &'static [Shape] = &[$($t::SHAPE),*];
+            const GIVES: &'static [Shape] = R::SHAPES;
             const FLOAT: bool = R::FLOAT $(|| $t::FLOAT)*;
-            const GIVES_FLOAT: bool = R::FLOAT;
+            const OUTPUT: Option<Modify> = if R::FLOAT { Some(R::modify) } else { None };
             #[inline(always)]
-            fn lanes<const W: usize>(self, wave: &mut Wave<W>, step: &Step<W>, work: &mut Work<W>) {
-                // (Rows that are arguments of their own do not overlap, by which the loop is
-                // made of vectors.)
-                #[inline(always)]
-                #[allow(clippy::too_many_arguments)]
-                fn each<const W: usize, F: Fn($($t),*) -> R, R: Results, $($t: Value),*>(
-                    f: F, to: &mut [Rows<W>; RESULTS], $($lo: &[u32; W], $hi: &[u32; W]),*
-                ) {
-                    for l in 0..W {
-                        let given = f($($t::from_dwords($lo[l], $hi[l])),*).put();
-                        for n in 0..RESULTS {
-                            for d in 0..R::SHAPE[n] {
-                                to[n][d][l] = given[n][d];
-                            }
+            fn lanes(self, given: &Given, made: &mut Made) {
+                $(let [$lo, $hi] = given[$n];)*
+                for l in 0..32 {
+                    let given = self($($t::from_dwords($lo[l], $hi[l])),*).put();
+                    for n in 0..R::SHAPES.len() {
+                        for d in 0..R::SHAPES[n].dwords {
+                            made[n][d][l] = given[n][d];
                         }
                     }
                 }
-                let [$($lo,)* ..] = &mut work.from;
-                $(let [$lo, $hi] = step.from[$n].rows::<$t, W>(wave, $lo);)*
-                each(self, &mut work.to, $($lo, $hi),*);
-                R::lanes(wave, &step.to, &work.to);
             }
             #[inline(always)]
-            fn scalar<const W: usize>(self, wave: &mut Wave<W>, step: &Step<W>) {
-                let given = self($(step.from[$n].scalar::<$t>(&wave.scalars)),*);
-                given.scalars(&mut wave.scalars, &step.to);
+            fn scalar(self, given: &[[u32; DWORDS]; SOURCES]) -> [[u32; DWORDS]; RESULTS] {
+                self($($t::from_dwords(given[$n][0], given[$n][1])),*).put()
             }
         }
     )*};
@@ -567,62 +672,63 @@ functions! {
     (A a a2 0, B b b2 1, C c c2 2, D d d2 3, E e e2 4)
 }
 
-/// The bits of MODE that `f` does not know of, if it takes or gives a float.
-pub const fn modes<Args, R, F: Function<Args, R> + Copy>(_f: &F) -> u32 {
-    if F::FLOAT {
-        Mode::FIELDS
-    } else {
-        0
+/// An instruction that computes `f` as `kernel` does; `modes`: the bits of MODE it does not know.
+pub const fn compute<Args, R, F>(_f: &F, kernel: Kernel, modes: u32) -> Compute
+where
+    F: Function<Args, R>,
+{
+    Compute {
+        kernel,
+        takes: F::TAKES,
+        gives: F::GIVES,
+        modes: if F::FLOAT { modes } else { 0 },
+        keeps: false,
+        output: F::OUTPUT,
+        clamped: None,
+        fields: &[],
     }
 }
 
-/// Whether `f` gives a float, one the output modifiers are for.
-pub const fn gives_float<Args, R, F: Function<Args, R> + Copy>(_f: &F) -> bool {
-    F::GIVES_FLOAT
-}
-
-/// What an instruction computes in each lane, on its own.
+/// What an instruction computes in each lane, on its own. With MODE its loop is made twice, once for
+/// the default, a constant there.
 #[macro_export]
 macro_rules! lanes {
-    ($($f:tt)*) => { $crate::sem!(lanes(work) $($f)*) };
+    (|$m:ident, $($x:ident: $t:ty),+| $f:expr) => {{
+        use $crate::emu::wave::{compute, Function, Given, Kernel, Made, Mode};
+        fn run(mode: Mode, given: &Given, made: &mut Made) {
+            if mode.is_default() {
+                let $m = Mode::DEFAULT;
+                Function::lanes(|$($x: $t),+| $f, given, made);
+            } else {
+                let $m = mode;
+                Function::lanes(|$($x: $t),+| $f, given, made);
+            }
+        }
+        let $m = Mode::DEFAULT;
+        compute(&|$($x: $t),+| $f, Kernel::Lanes(run), 0)
+    }};
+    ($f:expr) => {{
+        use $crate::emu::wave::{compute, Function, Given, Kernel, Made, Mode};
+        fn run(_: Mode, given: &Given, made: &mut Made) {
+            Function::lanes($f, given, made);
+        }
+        compute(&$f, Kernel::Lanes(run), Mode::FIELDS)
+    }};
 }
 
 /// What an instruction computes once for the wave, on scalars.
 #[macro_export]
 macro_rules! scalar {
-    ($($f:tt)*) => { $crate::sem!(scalar() $($f)*) };
-}
-
-/// [`lanes!`] and [`scalar!`]: with MODE, once for the default, a constant there, and
-/// once for any other.
-#[macro_export]
-macro_rules! sem {
-    ($how:ident($($work:ident)?) |$m:ident, $($x:ident: $t:ty),+| $f:expr) => {{
-        use $crate::emu::wave::{gives_float, Compute, Function, Mode, Step, Wave, Work};
-        fn run<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _work: &mut Work<W>) {
-            $(let $work = _work;)?
-            if wave.mode.is_default() {
-                let $m = Mode::DEFAULT;
-                Function::$how(|$($x: $t),+| $f, wave, step $(, $work)?);
-            } else {
-                let $m = wave.mode;
-                Function::$how(|$($x: $t),+| $f, wave, step $(, $work)?);
-            }
-        }
-        let output = gives_float(&|$($x: $t),+| {
-            let $m = Mode::DEFAULT;
-            $f
-        });
-        Compute { w32: run::<32>, w64: run::<64>, modes: 0, keeps: false, output, fields: &[] }
+    (|$m:ident, $($x:ident: $t:ty),+| $f:expr) => {{
+        use $crate::emu::wave::{compute, Function, Kernel, Mode};
+        let $m = Mode::DEFAULT;
+        let kernel = Kernel::Scalar(|$m, given| Function::scalar(|$($x: $t),+| $f, given));
+        compute(&|$($x: $t),+| $f, kernel, 0)
     }};
-    ($how:ident($($work:ident)?) $f:expr) => {{
-        use $crate::emu::wave::{gives_float, modes, Compute, Function, Step, Wave, Work};
-        fn run<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _work: &mut Work<W>) {
-            $(let $work = _work;)?
-            Function::$how($f, wave, step $(, $work)?);
-        }
-        let (modes, output) = (modes(&$f), gives_float(&$f));
-        Compute { w32: run::<32>, w64: run::<64>, modes, keeps: false, output, fields: &[] }
+    ($f:expr) => {{
+        use $crate::emu::wave::{compute, Function, Kernel, Mode};
+        let kernel = Kernel::Scalar(|_, given| Function::scalar($f, given));
+        compute(&$f, kernel, Mode::FIELDS)
     }};
 }
 
@@ -630,13 +736,15 @@ macro_rules! sem {
 /// the thread's [`Work`], generic in the wave's size.
 #[macro_export]
 macro_rules! wave {
-    ($f:ident) => {
+    ($($f:ident)::+) => {
         $crate::emu::wave::Compute {
-            w32: $f::<32>,
-            w64: $f::<64>,
+            kernel: $crate::emu::wave::Kernel::Wave($($f)::+::<32>, $($f)::+::<64>),
+            takes: &[],
+            gives: &[],
             modes: 0,
             keeps: false,
-            output: false,
+            output: None,
+            clamped: None,
             fields: &[],
         }
     };
@@ -664,6 +772,10 @@ where
         .iter()
         .map(|name| take(name).unwrap_or(0))
         .collect();
+    let sem = match sem.clamped {
+        Some(clamped) if take("clamp").is_some() => clamped,
+        _ => sem,
+    };
     let modifiers = i.op.modifiers();
     let has = |name: &str| modifiers.iter().any(|f| f.name == name);
     let op_sel = take("op_sel").unwrap_or(0);
@@ -674,10 +786,13 @@ where
     let high = take("op_sel_hi").unwrap_or(!0);
     let [neg_lo, neg_hi] = ["neg_lo", "neg_hi"].map(|name| take(name).unwrap_or(0));
     let byte = take("byte_sel").unwrap_or(op_sel & 3) as u8;
-    let mut output = Output::default();
-    if sem.output {
-        output.scale = take("omod").unwrap_or(0) as u8;
-        output.clamp = take("clamp").is_some();
+    let mut output = None;
+    if let Some(modify) = sem.output {
+        let asked = Output {
+            scale: take("omod").unwrap_or(0) as u8,
+            clamp: take("clamp").is_some(),
+        };
+        output = (asked != Output::default()).then_some((modify, asked));
     }
     if let Some((name, _)) = left.first() {
         return Err(format!("its field `{name}`"));
@@ -721,7 +836,7 @@ where
                 place: if cell == NULL { Place::Nowhere } else { place },
                 at,
                 keep: if clears { 0 } else { !written },
-                output: if k == 0 { output } else { Output::default() },
+                output: output.filter(|_| k == 0),
             });
         }
         if slot.role.has(Role::R) {
@@ -774,20 +889,22 @@ where
         place: place(cells.start, agprs),
         at: 0,
         keep: 0,
-        output: Output::default(),
+        output: None,
     }));
-    if from.len() > SOURCES || to.len() > RESULTS {
+    let across = matches!(sem.kernel, Kernel::Wave(..));
+    let fits = |n: usize, shapes: &[Shape], most: usize| n <= most && (across || n == shapes.len());
+    if !fits(from.len(), sem.takes, SOURCES) || !fits(to.len(), sem.gives, RESULTS) {
         return Err(format!("{} operands and {} results", from.len(), to.len()));
     }
     let mut step = Step {
-        run: Wave::<W>::of(sem),
-        modes: sem.modes,
+        run: Wave::<W>::of(sem.kernel),
+        compute: *sem,
         from: [nowhere; SOURCES],
         to: [To {
             place: Place::Nowhere,
             at: 0,
             keep: 0,
-            output: Output::default(),
+            output: None,
         }; RESULTS],
     };
     step.from[..from.len()].copy_from_slice(&from);
