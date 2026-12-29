@@ -21,7 +21,8 @@ use crate::waits::Flight;
 pub fn place(f: &mut Func, graphs: &[Cfg]) -> Result<(), Vec<Diag>> {
     let rows = Rows::new(f, graphs);
     let mut order = storages(f, &rows);
-    order.sort_by_key(|s| (s.pin.is_none(), s.first));
+    // The wide ones first: single registers fit in the gaps they leave.
+    order.sort_by_key(|s| (s.pin.is_none(), Reverse(s.n), s.first));
     let mut taken = vec![Bits::new(rows.len as usize); VIRTUAL as usize];
     let mut placed = HashMap::new();
     for s in &order {

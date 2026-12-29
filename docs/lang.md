@@ -1482,10 +1482,10 @@ w = V.u32(k.lane + k.wave, name="w")
 ```
 
 ```asm
-	s_mov_b32 s2, ttmp9                                          // wgid
-	s_load_b64 s[4:5], s[0:1], 0                                 // x
-	s_load_b32 s3, s[0:1], 8                                     // n
-	v_lshl_add_u32 v1, s2, 8, v0                                 // i = (wgid * 256) + tid
+	s_mov_b32 s4, ttmp9                                          // wgid
+	s_load_b64 s[2:3], s[0:1], 0                                 // x
+	s_load_b32 s5, s[0:1], 8                                     // n
+	v_lshl_add_u32 v1, s4, 8, v0                                 // i = (wgid * 256) + tid
 	v_and_b32 v1, 31, v0                                         // lane = tid & 31
 	v_readfirstlane_b32 s0, v0                                   // wave = first_lane(tid) >> 5
 	s_lshr_b32 s0, s0, 5
@@ -1785,20 +1785,20 @@ with b.lanes(i < n):
 ```
 
 ```asm
-	s_mov_b32 s2, ttmp9                                          // wgid
+	s_mov_b32 s8, ttmp9                                          // wgid
 	s_load_b128 s[4:7], s[0:1], 0                                // x, y
-	s_load_b64 s[8:9], s[0:1], 16                                // z
-	s_load_b32 s3, s[0:1], 24                                    // n
-	v_lshl_add_u32 v0, s2, 8, v0                                 // i = (wgid * 256) + tid
+	s_load_b64 s[2:3], s[0:1], 16                                // z
+	s_load_b32 s9, s[0:1], 24                                    // n
+	v_lshl_add_u32 v0, s8, 8, v0                                 // i = (wgid * 256) + tid
 	s_wait_kmcnt 0                                               // n
-	v_cmp_gt_u32 vcc_lo, s3, v0                                  // i < n
+	v_cmp_gt_u32 vcc_lo, s9, v0                                  // i < n
 	s_mov_b32 exec_lo, vcc_lo
 	v_lshlrev_b32 v0, 2, v0                                      // off = i * 4
 	global_load_b32 v1, v0, s[4:5]
 	global_load_b32 v2, v0, s[6:7]
 	s_wait_loadcnt 0                                             // x, y landed
 	v_add_f32 v1, v1, v2                                         // a = a + c
-	global_store_b32 v0, v1, s[8:9]
+	global_store_b32 v0, v1, s[2:3]
 ```
 
 Line by line:
@@ -1905,20 +1905,20 @@ b.emit(O.ds_write(cur.at(1, 1), tot))
 ; assume: v3 in [0, 29] (the tile has 32 rows, and cur.at moves by 2)
 	v_mul_u32_u24 v0, 400, v3                                    // cur = mul24(r, 400) + (c * 4)
 	s_delay_alu 1                                                // instid0(VALU_DEP_1)
-	v_lshl_add_u32 v0, v5, 2, v0
-	ds_load_b32 v6, v0 offset:12                                 // Tile: cur + 12
-	ds_load_b32 v7, v0 offset:796                                // Tile: cur + 796
-	v_or_b32 v1, 1, v3                                           // adr = mul24(r | 1, 400) + (c * 4)
+	v_lshl_add_u32 v4, v5, 2, v0
+	ds_load_b32 v0, v4 offset:12                                 // Tile: cur + 12
+	ds_load_b32 v1, v4 offset:796                                // Tile: cur + 796
+	v_or_b32 v2, 1, v3                                           // adr = mul24(r | 1, 400) + (c * 4)
 	s_delay_alu 1                                                // instid0(VALU_DEP_1)
-	v_mul_u32_u24 v1, 400, v1
+	v_mul_u32_u24 v2, 400, v2
 	s_delay_alu 1                                                // instid0(VALU_DEP_1)
-	v_lshl_add_u32 v1, v5, 2, v1
-	ds_load_b32 v8, v1 offset:8                                  // Tile + (mul24(r | 1, 400) + (c * 4)) + 8
+	v_lshl_add_u32 v3, v5, 2, v2
+	ds_load_b32 v2, v3 offset:8                                  // Tile + (mul24(r | 1, 400) + (c * 4)) + 8
 	s_wait_dscnt 0
-	v_xor_b32 v1, v6, v7                                         // tot = (acc[0] ^ acc[1]) ^ acc[2]
+	v_xor_b32 v0, v0, v1                                         // tot = (acc[0] ^ acc[1]) ^ acc[2]
 	s_delay_alu 1                                                // instid0(VALU_DEP_1)
-	v_xor_b32 v1, v1, v8
-	ds_store_b32 v0, v1 offset:404                               // Tile: cur + 404
+	v_xor_b32 v0, v0, v2
+	ds_store_b32 v4, v0 offset:404                               // Tile: cur + 404
 ```
 
 In a kernel with a layout, an LDS access by a bare register is refused:
@@ -1954,8 +1954,8 @@ b.emit(O.ds_read(quad, Sw.at(ln >> 2, ln & 3)))
 	s_delay_alu 1                                                // instid0(VALU_DEP_1)
 	v_lshlrev_b32 v1, 6, v1
 	s_delay_alu 1                                                // instid0(VALU_DEP_1)
-	v_lshl_add_u32 v0, v0, 4, v1
-	ds_load_b128 v[4:7], v0                                      // Sw + ((ln >> 2) * 64) + (((ln & 3) ^ ((ln >> 2) & 3)) * 16)
+	v_lshl_add_u32 v4, v0, 4, v1
+	ds_load_b128 v[0:3], v4                                      // Sw + ((ln >> 2) * 64) + (((ln & 3) ^ ((ln >> 2) & 3)) * 16)
 ```
 
 The mask is one less than a power of two that divides the dimension; a

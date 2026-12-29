@@ -204,3 +204,20 @@ fn no_room_names_what_is_live_where_the_most_is() {
     let want: Vec<&str> = want.trim().lines().map(str::trim).collect();
     assert_eq!(error.err().unwrap_or_default(), want.join("\n"));
 }
+
+#[test]
+fn a_single_register_leaves_room_for_a_wide_value() {
+    // `b`, beside `a`, would part the registers `w` needs.
+    let text = "
+        let a b: v
+        let w: v[4]
+        v_mov_b32 a, 1
+        v_mov_b32 b, 2
+        global_store_b32 a, a, s[0:1]
+        global_load_b128 w, b, s[0:1]
+        s_wait_loadcnt 0
+        global_store_b128 b, w, s[0:1]
+        s_endpgm";
+    let placed = place([5, 102], text);
+    assert!(placed.is_ok(), "{:?}", placed.err());
+}

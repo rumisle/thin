@@ -42,20 +42,20 @@ print(art.asm.partition("vadd:\n")[2].partition("\t.section")[0], end="")
 ```
 
 ```text
-	s_mov_b32 s2, ttmp9                                          // wgid
+	s_mov_b32 s8, ttmp9                                          // wgid
 	s_load_b128 s[4:7], s[0:1], 0                                // x, y
-	s_load_b64 s[8:9], s[0:1], 16                                // z
-	s_load_b32 s3, s[0:1], 24                                    // n
-	v_lshl_add_u32 v0, s2, 8, v0                                 // i = (wgid * 256) + tid
+	s_load_b64 s[2:3], s[0:1], 16                                // z
+	s_load_b32 s9, s[0:1], 24                                    // n
+	v_lshl_add_u32 v0, s8, 8, v0                                 // i = (wgid * 256) + tid
 	s_wait_kmcnt 0                                               // n
-	v_cmp_gt_u32 vcc_lo, s3, v0                                  // i < n
+	v_cmp_gt_u32 vcc_lo, s9, v0                                  // i < n
 	s_mov_b32 exec_lo, vcc_lo
 	v_lshlrev_b32 v0, 2, v0                                      // off = i * 4
 	global_load_b32 v1, v0, s[4:5]
 	global_load_b32 v2, v0, s[6:7]
 	s_wait_loadcnt 0
 	v_add_f32 v1, v1, v2                                         // a = a + c
-	global_store_b32 v0, v1, s[8:9]
+	global_store_b32 v0, v1, s[2:3]
 	s_endpgm
 ```
 
