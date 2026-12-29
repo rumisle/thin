@@ -133,10 +133,7 @@ pub fn dot<U: Unit, const W: usize>(
     if const { W != U::LANES } {
         unreachable!("a unit of the other wave size");
     }
-    let one = Shape {
-        dwords: 1,
-        mask: false,
-    };
+    let one = Shape::new(1);
     let mut spread = [[[0; W]; 2]; 3];
     let [of_a, of_b, of_c] = &mut spread;
     let a = step.from[a].rows(wave, of_a, one)[0];

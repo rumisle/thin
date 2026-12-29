@@ -149,3 +149,35 @@ fn a_whole_operand_has_no_halves_to_negate() {
     let one = step::<32>(t, &code[&0].insts[0], f, 256);
     assert!(one.unwrap_err().contains("source 2, which has no halves"));
 }
+
+/// Measured for f16 on gfx1201: an inline float is in the low half alone.
+#[test]
+fn constants_of_pairs() {
+    let mut w = Wave::<64>::new(8);
+    (w.vectors[4], w.vectors[5]) = ([0x3F80_0000; 64], [0x3F80_0000; 64]);
+    let text = "
+        v_pk_add_f16 v0, 0.5, v1
+        v_pk_add_u16 v3, -16, v1
+        v_pk_mul_f32 v[6:7], -4.0, v[4:5]";
+    run("gfx950", &mut w, text).expect("known");
+    let first = [0, 3, 6, 7].map(|n: usize| w.vectors[n][0]);
+    assert_eq!(first, [0x3800, 0xFFFF_FFF0, 0xC080_0000, 0]);
+}
+
+#[test]
+fn a_sign_of_an_integer_is_refused() {
+    let mut w = Wave::<32>::new(8);
+    let found = run("gfx1201", &mut w, "v_pk_add_u16 v0, v1, v2 neg_lo:[1,0]");
+    assert!(found.expect_err("refused").contains("a sign"));
+}
+
+#[test]
+fn a_mixed_fma_reads_what_op_sel_hi_says() {
+    let mut w = Wave::<32>::new(8);
+    // 2.0 as an f32, 3.0 as an f16 in the high half, and 0.5 in the low.
+    (w.vectors[1], w.vectors[2]) = ([0x4000_0000; 32], [0x4200_0000; 32]);
+    (w.vectors[3], w.vectors[4]) = ([0x3800; 32], [0x1234_5678; 32]);
+    let text = "v_fma_mixhi_f16 v4, v1, v2, v3 op_sel:[0,1,0] op_sel_hi:[0,1,1]";
+    run("gfx1201", &mut w, text).expect("known");
+    assert_eq!(w.vectors[4][0], 0x4680_5678);
+}

@@ -259,7 +259,7 @@ where
 
     /// Binds an instruction that computes, in whatever form.
     fn compute(&mut self, i: &Inst, f: &Compute) -> Result<(), String> {
-        let mut step = wave::step(self.target, &forms::plain(i), f, self.agprs)?;
+        let mut step = wave::step(self.target, &forms::plain(i, f.fields), f, self.agprs)?;
         if self.indexes {
             step = step.indexed();
         }
@@ -344,7 +344,7 @@ where
             _ => None,
         };
         if op.unit == Unit::Smem {
-            if op.slots.len() != 3 || op.slots[1].bits != 64 {
+            if !op.is(Flag::Load) || op.slots.len() != 3 || op.slots[1].bits != 64 {
                 return Err("the way its address is made is not modelled".into());
             }
             address.scalar = scalar(1).map(|cell| (cell, true));
@@ -419,6 +419,13 @@ where
             let does = match (&data[..], result) {
                 ([], Some(to)) => Does::Load(row(to)? + op.bytes.div_ceil(4) as u16),
                 ([_, from], None) => Does::Store(row(*from)?),
+                ([_, from], Some(to)) => {
+                    let Sem::Atomic(f) = sem else {
+                        return Err("its operands are not modelled".into());
+                    };
+                    let to = row(to)? + op.bytes.div_ceil(4) as u16;
+                    Does::Atomic(f, [row(*from)?; 2], Some(to))
+                }
                 _ => return Err("its operands are not modelled".into()),
             };
             twin = Some((second - first, does));

@@ -243,3 +243,12 @@ fn rows_become_columns() {
     let want: Vec<u32> = (0..8).map(|l| half(2, l) | half(3, l) << 16).collect();
     assert_eq!(made("gfx1201", 32, text)[..8], want);
 }
+
+#[test]
+fn lanes_without_a_partner_get_zero_if_asked() {
+    let mut w = numbered::<64>();
+    w.set_mask(126, 0xFFFF);
+    let text = "v_permlane16_swap_b32 v0, v1 bound_ctrl:1";
+    run("gfx950", &mut w, text).expect("known");
+    assert_eq!(w.vectors[1][..16], [0; 16]);
+}

@@ -1,27 +1,13 @@
 What the emulator gets wrong: a test, then a name and why a line. `known.py` reads it.
 
 == captures
-probes_prod_gfx1201/V_FMA_MIX_F32_HI110 # an f32 source of a mixed fma is taken as an f16
-probes_prod_gfx1201/V_FMA_MIX_F32_SEL110 # an f32 source of a mixed fma is taken as an f16
-probes_prod_ext_gfx1201/V_FMA_MIX_F32_HI110_M2E # an f32 source of a mixed fma is taken as an f16
-probes_prod_ext_gfx1201/V_FMA_MIX_F32_HI110_MC3 # an f32 source of a mixed fma is taken as an f16
-probes_prod_ext_gfx1201/V_FMA_MIX_F32_HI110_MD1 # an f32 source of a mixed fma is taken as an f16
 probes_scale_r2_gfx1201/S_BUFFER_LOAD_B128 # `s_buffer_load_b128`: it has no row in `tables/semantics/`
 probes_scale_r2_gfx1201/S_BUFFER_LOAD_B256 # `s_buffer_load_b256`: it has no row in `tables/semantics/`
 probes_scale_r2_gfx1201/S_BUFFER_LOAD_B32 # `s_buffer_load_b32`: it has no row in `tables/semantics/`
 probes_scale_r2_gfx1201/S_BUFFER_LOAD_B64 # `s_buffer_load_b64`: it has no row in `tables/semantics/`
-probes_scale_r2_gfx1201/V_FMA_MIXHI_F16 # an f32 source of a mixed fma is taken as an f16
-probes_scale_r2_gfx1201/V_FMA_MIXHI_F16_SEL # an f32 source of a mixed fma is taken as an f16
-probes_scale_r2_gfx1201/V_FMA_MIXLO_F16 # an f32 source of a mixed fma is taken as an f16
-probes_scale_r2_gfx1201/V_FMA_MIXLO_F16_SEL # an f32 source of a mixed fma is taken as an f16
-probes_scale_r3_gfx1201/BUFFER_ATOMIC_PK_ADD_F16 # it stores its data
-probes_scale_r3_gfx1201/V_FMA_MIX_F32_NEG0 # an f32 source of a mixed fma is taken as an f16
-probes_scale_r3_gfx1201/V_RCP_F64 # `v_rcp_f64_e32`: it has no row in `tables/semantics/`
-probes_scale_r3_gfx1201/V_SQRT_F64 # `v_sqrt_f64_e32`: it has no row in `tables/semantics/`
-probes_scale_r4_gfx1201/GLOBAL_LOAD_TR_B128 # EXEC does not matter to it
+probes_scale_r3_gfx1201/V_RCP_F64 # an approximation whose bits nobody knows
+probes_scale_r3_gfx1201/V_SQRT_F64 # an approximation whose bits nobody knows
 probes_scale_r4_gfx1201/S_GETPC_B64_VCC # `s_getpc_b64`: it has no row in `tables/semantics/`
-probes_scale_r5_gfx1201/GLOBAL_LOAD_TR_B128_EXEC0 # EXEC does not matter to it
-modes/fma_mix_f32/fma_mix_f32 # an f32 source of a mixed fma is taken as an f16
 gfx950/c0r2/c0r2 # the rounding of f8f6f4 sums
 gfx950/c1r0/c1r0 # the rounding of f8f6f4 sums
 gfx950/c2r0/c2r0 # the rounding of f8f6f4 sums
@@ -36,10 +22,9 @@ gfx950/c3r3/c3r3 # the rounding of f8f6f4 sums
 scan # no way to launch with LDS that no argument has
 lookup # `s_getpc_b64`: it has no row in `tables/semantics/`
 scratch # src_private_base reads as 0
-half_math # a mixed fma
 tt_softmax # no way to launch with LDS that no argument has
 tt_layernorm # no way to launch with LDS that no argument has
-tt_matmul # `v_mov_b16_e32`: its field `op_sel` is not modelled
+tt_matmul # no way to launch with LDS that no argument has
 
 == bugs
 gfx1201, All waves count in one word, without `barrier` # a plain access and an atomic one, in the LDS

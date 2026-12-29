@@ -85,6 +85,35 @@ pub struct Shape {
     pub dwords: usize,
     /// Whether it is one bit of a mask of lanes, or SCC.
     pub mask: bool,
+    /// What it or each half of it is.
+    pub number: Number,
+}
+
+/// What the bits of a value are.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Number {
+    /// An integer, or no number.
+    #[default]
+    Int,
+    /// An f16.
+    F16,
+    /// A bf16.
+    Bf16,
+    /// An f32.
+    F32,
+    /// An f64.
+    F64,
+}
+
+impl Shape {
+    /// `dwords` of an integer.
+    pub const fn new(dwords: usize) -> Shape {
+        Shape {
+            dwords,
+            mask: false,
+            number: Number::Int,
+        }
+    }
 }
 
 impl<const W: usize> Default for Work<W> {
@@ -451,12 +480,9 @@ fn run_scalar<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W
 /// A type an operand is read as or a result given as.
 pub trait Value: Copy {
     /// How it is read and written.
-    const SHAPE: Shape = Shape {
-        dwords: 1,
-        mask: false,
-    };
+    const SHAPE: Shape;
     /// Whether it is a float, so that MODE may matter.
-    const FLOAT: bool = false;
+    const FLOAT: bool = !matches!(Self::SHAPE.number, Number::Int);
     /// It after the output modifiers.
     fn output(self, _: Output) -> Self {
         self
@@ -470,7 +496,7 @@ pub trait Value: Copy {
 macro_rules! values {
     ($($t:ty, $dwords:expr, |$lo:ident, $hi:ident| $get:expr, |$x:ident| $put:expr;)*) => {$(
         impl Value for $t {
-            const SHAPE: Shape = Shape { dwords: $dwords, mask: false };
+            const SHAPE: Shape = Shape::new($dwords);
             #[inline(always)]
             fn from_dwords($lo: u32, $hi: u32) -> $t { $get }
             #[inline(always)]
@@ -491,10 +517,9 @@ values! {
 }
 
 macro_rules! floats {
-    ($($t:ty: $dwords:expr),*) => {$(
+    ($($t:ty: $dwords:expr, $number:ident;)*) => {$(
         impl Value for $t {
-            const SHAPE: Shape = Shape { dwords: $dwords, mask: false };
-            const FLOAT: bool = true;
+            const SHAPE: Shape = Shape { number: Number::$number, ..Shape::new($dwords) };
             #[inline(always)]
             fn from_dwords(lo: u32, hi: u32) -> $t { Float::of(u64::from_dwords(lo, hi)) }
             #[inline(always)]
@@ -509,13 +534,12 @@ macro_rules! floats {
     )*};
 }
 
-floats! { F16: 1, Bf16: 1, f32: 1, f64: 2 }
+floats! { F16: 1, F16; Bf16: 1, Bf16; f32: 1, F32; f64: 2, F64; }
 
 macro_rules! pairs {
     ($($t:ty: $dwords:expr),*) => {$(
         impl Value for [$t; 2] {
-            const SHAPE: Shape = Shape { dwords: $dwords, mask: false };
-            const FLOAT: bool = <$t as Value>::FLOAT;
+            const SHAPE: Shape = Shape { dwords: $dwords, ..<$t as Value>::SHAPE };
             #[inline(always)]
             fn from_dwords(lo: u32, hi: u32) -> [$t; 2] {
                 if $dwords == 1 {
@@ -539,8 +563,8 @@ pairs! { u16: 1, i16: 1, F16: 1, Bf16: 1, u32: 2, f32: 2 }
 
 impl Value for bool {
     const SHAPE: Shape = Shape {
-        dwords: 1,
         mask: true,
+        ..Shape::new(1)
     };
     #[inline(always)]
     fn from_dwords(lo: u32, _hi: u32) -> bool {
@@ -574,7 +598,7 @@ impl From {
     }
 
     fn spread<const W: usize>(&self, wave: &Wave<W>, rows: &mut Rows<W>, shape: Shape) {
-        let Shape { dwords, mask } = shape;
+        let Shape { dwords, mask, .. } = shape;
         for (n, row) in rows.iter_mut().enumerate().take(dwords) {
             match self.place {
                 Place::Row(first) => *row = wave.vectors[first as usize + n],
@@ -687,11 +711,7 @@ impl To {
         for (part, row) in row.chunks_exact(32).enumerate() {
             made[part][0][0].copy_from_slice(row);
         }
-        let shape = Shape {
-            dwords: 1,
-            mask: false,
-        };
-        self.lanes(wave, &made, 0, shape);
+        self.lanes(wave, &made, 0, Shape::new(1));
     }
 
     /// Writes a scalar.

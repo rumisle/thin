@@ -124,7 +124,9 @@ pub static ROWS: &[&[Row]] = &[
         row("v_div_fixup_f16", ALL, lanes!(|a: F16, den: F16, num: F16| fixup_half(a, den, num)), Manual),
     ],
     // (How they round under another MODE is not known.)
-    rows![ALL, Copied("gfx942"), lanes!(|m, a: T, den: T, num: T| scale(m, a, den, num)).only(Mode::SUBNORMALS); "v_div_scale_f32" f32, "v_div_scale_f64" f64],
+    rows![GFX1201, Manual, lanes!(|m, a: T, den: T, num: T| scale(m, a, den, num, true)).only(Mode::SUBNORMALS); "v_div_scale_f32" f32, "v_div_scale_f64" f64],
+    // A signaling NaN is handed on as it is (measured on gfx942 for f32).
+    rows![CDNA, Copied("gfx942"), lanes!(|m, a: T, den: T, num: T| scale(m, a, den, num, false)).only(Mode::SUBNORMALS); "v_div_scale_f32" f32, "v_div_scale_f64" f64],
     rows![ALL, Copied("gfx942"), lanes!(|m, a: T, b: T, c: T, back: bool| fmas(m, a, b, c, back)).only(Mode::SUBNORMALS); "v_div_fmas_f32" f32, "v_div_fmas_f64" f64],
     rows![ALL, Copied("gfx942"), lanes!(|m, a: T, den: T, num: T| fixup(m, a, den, num)).only(Mode::SUBNORMALS); "v_div_fixup_f32" f32, "v_div_fixup_f64" f64],
 

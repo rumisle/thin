@@ -276,6 +276,16 @@ pub fn read<T: Float>(m: Mode, x: T) -> T {
     }
 }
 
+/// `x` as an op that hands it on writes it: under some MODEs a subnormal is a zero.
+#[inline(always)]
+pub fn write<T: Float>(m: Mode, x: T) -> T {
+    if m.is_default() {
+        x
+    } else {
+        T::of(T::FORMAT.flushed(x.code(), m.env(T::FORMAT).flush_out))
+    }
+}
+
 /// An op's result under any MODE, from the exact values of its operands.
 fn exact<T: Float, const N: usize>(
     m: Mode,
@@ -383,7 +393,7 @@ pub fn ldexp<T: Real>(m: Mode, x: T, by: i32) -> T {
         let scale = f64::from_bits(((by.clamp(-400, 400) + 1023) as u64) << 52);
         settle(T::nearest(x.wide() * scale), [x])
     } else {
-        exact(m, [x], |[x], _| x.scaled(by))
+        exact(m, [x], |[x], _| x.scaled(by.clamp(-5000, 5000)))
     }
 }
 

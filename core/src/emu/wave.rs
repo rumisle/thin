@@ -5,6 +5,7 @@ pub use ops::wave::*;
 use crate::encode;
 use crate::ir::{Arg, Cell, Field, File, Inst, NULL};
 use crate::table::{Num, Role, Slot, Target, Unit};
+use ops::sem::float::{Bf16, Float, F16};
 
 /// Resolves the operands of a decoded instruction for the function of `sem`. `agprs`: the row of
 /// the first AGPR. If there is something in it that this does not know, says what.
@@ -74,6 +75,9 @@ where
     let mut from = Vec::new();
     let mut to = Vec::new();
     for (k, (o, slot)) in i.args.iter().zip(i.op.slots).enumerate() {
+        // Its place among the sources; the bits of a list are in their order, then the result's.
+        let source = from.len();
+        let number = sem.takes.get(source).map(|shape| shape.number);
         let (cell, place) = match o.arg {
             Arg::Named(_, 0) => (NULL, place(NULL, agprs)),
             Arg::Named(cell, _) => (cell, place(cell, agprs)),
@@ -83,12 +87,10 @@ where
                     num: Num::Float,
                     ..*slot
                 };
-                (NULL, Place::Constant(constant(&o.arg, &half)?))
+                (NULL, Place::Constant(constant(&o.arg, &half, number)?))
             }
-            _ => (NULL, Place::Constant(constant(&o.arg, slot)?)),
+            _ => (NULL, Place::Constant(constant(&o.arg, slot, number)?)),
         };
-        // Its place among the sources; the bits of a list are in their order, then the result's.
-        let source = from.len();
         if slot.role.has(Role::W) {
             let at = match slot.bits {
                 8 => 8 * (op_sel >> 2 & 3) as u8,
@@ -114,6 +116,9 @@ where
                 let what =
                     format!("`neg_lo` or `neg_hi` of its source {source}, which has no halves,");
                 return Err(format!("{what} is not modelled"));
+            }
+            if number == Some(Number::Int) && bit(neg_lo | neg_hi, source) == 1 {
+                return Err("nobody says what a sign does to an integer".into());
             }
             const SIGN: u32 = 1 << 31;
             let (at, signs) = match (slot.num, slot.bits) {
@@ -208,10 +213,14 @@ pub fn place(cell: Cell, agprs: usize) -> Place {
     }
 }
 
-/// The bits a constant operand holds.
-fn constant(arg: &Arg, slot: &Slot) -> Result<u64, String> {
+/// The bits a constant operand holds, for a function that takes `number` there. A float is in the
+/// low half of a pair, and the other is 0 (measured for f16 on gfx1201).
+fn constant(arg: &Arg, slot: &Slot, number: Option<Number>) -> Result<u64, String> {
     match *arg {
         Arg::Int(x) => Ok(x as u64),
+        Arg::Float(x) if number == Some(Number::F16) => Ok(F16::nearest(x).code()),
+        Arg::Float(x) if number == Some(Number::Bf16) => Ok(Bf16::nearest(x).code()),
+        Arg::Float(x) if slot.num == Num::Packed => Ok((x as f32).to_bits().into()),
         Arg::Float(x) => encode::round(x, slot)
             .map(|(bits, _)| bits as u64)
             .ok_or_else(|| format!("the constant {x}")),

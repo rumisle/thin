@@ -1,7 +1,7 @@
 //! The steps of a division: LLVM scales, estimates, corrects with fused steps and repairs.
 
 use super::float::{
-    abs, fma, fma_scaled, invalid, is_nan, ldexp, neg, quiet, read, Float, Mode, Real,
+    abs, fma, fma_scaled, invalid, is_nan, ldexp, neg, quiet, read, write, Float, Mode, Real,
 };
 
 /// A type divided in steps.
@@ -32,8 +32,9 @@ fn is_infinite<T: Float>(x: T) -> bool {
 }
 
 /// `x`, which is `den` or `num`, scaled so that `num / den` can be computed in steps, and whether
-/// the last step has to scale back. It looks at exponents alone.
-pub fn scale<T: Scaled>(m: Mode, x: T, den: T, num: T) -> (T, bool) {
+/// the last step has to scale back. It looks at exponents alone. A signaling NaN stays one if it
+/// `quiets` is not set.
+pub fn scale<T: Scaled>(m: Mode, x: T, den: T, num: T, quiets: bool) -> (T, bool) {
     let f = T::FORMAT;
     let [x, den, num] = [x, den, num].map(|x| read(m, x));
     let is_den = x.code() == den.code();
@@ -59,11 +60,15 @@ pub fn scale<T: Scaled>(m: Mode, x: T, den: T, num: T) -> (T, bool) {
     let scaled = if is_zero(den) || is_zero(num) {
         invalid()
     } else if is_nan(x) {
-        quiet(x)
+        if quiets {
+            quiet(x)
+        } else {
+            x
+        }
     } else if by < 0 && stored(x) <= -by && !is_zero(x) {
         T::of(x.code() & f.zero(true) | f.inf(false))
     } else if by == 0 {
-        x
+        write(m, x)
     } else {
         ldexp(m, x, by)
     };
@@ -126,7 +131,7 @@ pub fn fixup<T: Scaled>(m: Mode, quotient: T, den: T, num: T) -> T {
         } else {
             quotient
         };
-        with_sign(size, den, num)
+        write(m, with_sign(size, den, num))
     })
 }
 
@@ -148,8 +153,8 @@ mod tests {
         let mut codes = Codes::new();
         for _ in 0..300_000 {
             let [num, den]: [f32; 2] = std::array::from_fn(|_| codes.one());
-            let (d, _) = scale(m, den, den, num);
-            let (n, back) = scale(m, num, den, num);
+            let (d, _) = scale(m, den, den, num, true);
+            let (n, back) = scale(m, num, den, num, true);
             let r = rcp(d);
             let e = fma(m, neg(d), r, 1.0);
             let r = fma(m, e, r, r);
@@ -170,10 +175,10 @@ mod tests {
     fn what_scales_what() {
         let m = Mode::DEFAULT;
         let up = 2f32.powi(64);
-        assert_eq!(scale(m, 3.0f32, 3.0, 4.0), (3.0, false));
-        assert_eq!(scale(m, 1e-10f32, 1e-10, 1e30), (1e-10 * up, true));
-        assert_eq!(scale(m, 1e30f32, 1e-10, 1e30), (1e30, true));
-        assert_eq!(scale(m, 1e-20f32, 1e20, 1e-20), (1e-20 * up, true));
-        assert!(scale(m, 1f32, 0.0, 1.0).0.is_nan());
+        assert_eq!(scale(m, 3.0f32, 3.0, 4.0, true), (3.0, false));
+        assert_eq!(scale(m, 1e-10f32, 1e-10, 1e30, true), (1e-10 * up, true));
+        assert_eq!(scale(m, 1e30f32, 1e-10, 1e30, true), (1e30, true));
+        assert_eq!(scale(m, 1e-20f32, 1e20, 1e-20, true), (1e-20 * up, true));
+        assert!(scale(m, 1f32, 0.0, 1.0, true).0.is_nan());
     }
 }
