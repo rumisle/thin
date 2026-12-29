@@ -1,6 +1,5 @@
 //! The machine: workgroups, their waves, and the threads they run on.
 
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
@@ -89,7 +88,11 @@ struct Runner<const W: usize> {
     barrier: Barrier,
     /// How many barriers it passed.
     passed: u32,
-    /// How often it jumped back, and how it was the last time that was looked at.
+    /// Whether it loaded what other workgroups may tell it since it last jumped back, and how often
+    /// memory had changed then.
+    asked: bool,
+    heard: u64,
+    /// How often it jumped back in this turn, and how it was the last time that was looked at.
     laps: u32,
     was: Was,
 }
@@ -100,40 +103,46 @@ struct Was {
     at: usize,
     news: u64,
     scalars: Vec<u32>,
-    vectors: u64,
+    vectors: Vec<u32>,
 }
 
 /// How many times a wave jumps back before others get a turn.
 const LAPS: u32 = 64;
 
 impl<const W: usize> Runner<W> {
-    /// Whether its turn ends at a jump back. Every so often two laps are compared: if nothing is
-    /// different after the second, and nobody changed memory, it polls.
+    /// Whether its turn ends at a jump back: it asked what others tell, and memory is as it was a
+    /// lap before; or it had enough. If its registers are as they were too, it polls.
     fn laps(&mut self, news: u64) -> bool {
         self.laps += 1;
-        let left = LAPS - 1 - self.laps % LAPS;
-        if left > 1 {
+        let asks = std::mem::take(&mut self.asked) && self.heard == news;
+        self.heard = news;
+        if !asks && self.laps < LAPS - 1 {
             return false;
         }
-        let mut now = Was {
+        let now = Was {
             at: self.at,
             news,
             scalars: self.wave.scalars.to_vec(),
-            vectors: 0,
+            vectors: digest(&self.wave.vectors),
         };
-        // (A loop that counts differs in its scalars.)
-        if left == 1 || now.scalars == self.was.scalars {
-            let mut hash = DefaultHasher::new();
-            self.wave.vectors.hash(&mut hash);
-            now.vectors = hash.finish();
-        }
-        let same = now == self.was;
+        let polls = now == self.was;
         self.was = now;
-        if left == 0 && same {
+        if polls {
             self.state = State::Polls(news);
         }
-        left == 0
+        polls || asks || self.laps == LAPS
     }
+}
+
+/// A number a lane that is another one if a register is.
+fn digest<const W: usize>(rows: &[[u32; W]]) -> Vec<u32> {
+    let mut all = [0u32; W];
+    for row in rows {
+        for (all, x) in all.iter_mut().zip(row) {
+            *all = (all.rotate_left(5) ^ x).wrapping_mul(0x9E37_79B1);
+        }
+    }
+    all.to_vec()
 }
 
 /// Where a wave is with its workgroup's barrier.
@@ -406,6 +415,8 @@ where
                 state: State::Ready,
                 barrier: Barrier::None,
                 passed: 0,
+                asked: false,
+                heard: 0,
                 laps: 0,
                 was: Was::default(),
             };
@@ -454,7 +465,7 @@ where
                 State::Polls(news) if news != self.order.news => {}
                 _ => continue,
             }
-            group.waves[n].state = State::Ready;
+            (group.waves[n].state, group.waves[n].laps) = (State::Ready, 0);
             moved = true;
             let done = self.wave(group, n);
             if let Err(why) = done {
@@ -558,6 +569,8 @@ where
                 Do::Part(part) => part.run(&mut w.wave),
                 Do::Put(put) => put.run(&mut w.wave),
                 Do::Access(access, makes) => {
+                    let kind = program.kinds[at];
+                    w.asked |= kind.load && kind.scope >= Reach::Agent;
                     let stores = matches!(access.does, Does::Store(_));
                     let mut make = |now: bool, wave: &mut Wave<W>| {
                         let make = makes.iter().filter(|_| now);

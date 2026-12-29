@@ -15,8 +15,8 @@ use crate::object::{Directive, Meta};
 #[rustfmt::skip]
 mod targets;
 pub use targets::{
-    lds_load_apart, APERTURES, HIDDEN, LANE_IDS, LDS_LOAD_FROM, MODE, PACKET, PRIVATE_BASE,
-    SHARED_BASE, USER,
+    lds_load_apart, APERTURES, HIDDEN, LANE_IDS, LDS_LOAD_FROM, PACKET, PRIVATE_BASE, SHARED_BASE,
+    USER,
 };
 
 /// The unit that runs an op.

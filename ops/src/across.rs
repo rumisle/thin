@@ -3,7 +3,8 @@
 use crate::sem::convert;
 use crate::sem::float::{Float, Mode};
 use crate::sem::format::Format;
-use crate::wave::{From, Place, Run, Shape, Size, Step, To, Wave, Work, M0};
+use crate::table::codes;
+use crate::wave::{From, Place, Run, Shape, Size, Step, To, Wave, Work, M0, SPARE};
 
 type Row<const W: usize> = [u32; W];
 
@@ -30,7 +31,7 @@ fn row<const W: usize>(wave: &Wave<W>, place: Place, n: usize) -> Option<&Row<W>
 }
 
 /// One lane into a scalar: that of the second source, or the first that is on.
-pub fn read_lane<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
+pub fn read_lane<const W: usize>(wave: &mut Wave<W>, step: &Step<W>) {
     let lane = match step.from[1].place {
         // (With none on, the first of all.)
         Place::Nowhere if wave.exec() == 0 => 0,
@@ -42,7 +43,7 @@ pub fn read_lane<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Wor
 }
 
 /// A scalar into one lane, on or off.
-pub fn write_lane<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
+pub fn write_lane<const W: usize>(wave: &mut Wave<W>, step: &Step<W>) {
     let (x, lane) = (scalar(wave, step, 0), scalar(wave, step, 1) as usize);
     if let Place::Row(to) = step.to[0].place {
         wave.vectors[to as usize][lane % W] = x;
@@ -50,23 +51,13 @@ pub fn write_lane<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Wo
 }
 
 /// The set bits below each lane of 32, from lane `first` on, and what the second source has.
-fn count_below<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, first: usize) {
+pub fn count_below<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, first: usize) {
     let (x, mut to) = (source(wave, step, 0), source(wave, step, 1));
     for l in first + 1..W {
         let below = u32::MAX >> (32 - (l - first).min(32));
         to[l] = to[l].wrapping_add((x[l] & below).count_ones());
     }
     step.to[0].row(wave, &to);
-}
-
-/// [`count_below`] of the first 32 lanes.
-pub fn count_low<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
-    count_below(wave, step, 0);
-}
-
-/// [`count_below`] of the others.
-pub fn count_high<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
-    count_below(wave, step, 32);
 }
 
 /// How a lane reads another that is off.
@@ -98,9 +89,9 @@ fn gather<const W: usize>(
     })
 }
 
-/// Each lane reads one of a row of 16, by its four bits of a scalar pair: its own row, or with
-/// `other` its neighbour.
-fn permute<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, other: usize) {
+/// Each lane reads one of a row of 16, by its four bits of a scalar pair: of its own row, or with
+/// `other` 16 of the one beside. `how`: 1 reads a lane that is off, else 2 has it give 0.
+pub fn permute<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, other: usize) {
     let x = source(wave, step, 0);
     let [lo, hi, how] = [1, 2, 3].map(|n| scalar(wave, step, n));
     let lanes = u64::from(hi) << 32 | u64::from(lo);
@@ -115,19 +106,9 @@ fn permute<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, other: usize) {
     step.to[0].row(wave, &new);
 }
 
-/// [`permute`] in a lane's own row.
-pub fn permute_row<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
-    permute(wave, step, 0);
-}
-
-/// [`permute`] from the row beside.
-pub fn permute_across<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
-    permute(wave, step, 16);
-}
-
 /// The upper `half` of each `2 * half` lanes of the first operand and the lower half of the second
 /// change places.
-fn swap_halves<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, half: usize) {
+pub fn swap_halves<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, half: usize) {
     let (upper, lower) = (source(wave, step, 0), source(wave, step, 1));
     let [fetched, zero] = [2, 3].map(|n| scalar(wave, step, n) == 1);
     let (exec, off) = (wave.exec(), Off { fetched, zero });
@@ -142,20 +123,10 @@ fn swap_halves<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, half: usize) 
     step.to[1].row(wave, &new);
 }
 
-/// [`swap_halves`] of 32 lanes.
-pub fn swap_16<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
-    swap_halves(wave, step, 16);
-}
-
-/// [`swap_halves`] of 64.
-pub fn swap_32<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
-    swap_halves(wave, step, 32);
-}
-
-/// Moves with M0 added to the number of a register: the first source's by `from` of it, the
-/// result's by `to`.
-fn move_relative<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, by: [u32; 2]) {
-    let [from, to] = by.map(|by| by as usize);
+/// Moves a row with something added to the numbers of its registers, the source's and the result's:
+/// what `by` makes of M0.
+pub fn move_row<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, by: fn(u32) -> [u32; 2]) {
+    let [from, to] = by(scalar(wave, step, 1)).map(|by| by as usize);
     let x = match step.from[0].place {
         // (Past the last register it is the first.)
         place @ Place::Row(_) => *row(wave, place, from).unwrap_or(&wave.vectors[0]),
@@ -171,28 +142,6 @@ fn move_relative<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, by: [u32; 2
             .row(wave, &x);
         }
     }
-}
-
-/// [`move_relative`], the source.
-pub fn move_from<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
-    move_relative(wave, step, [scalar(wave, step, 1), 0]);
-}
-
-/// [`move_relative`], the result.
-pub fn move_to<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
-    move_relative(wave, step, [0, scalar(wave, step, 1)]);
-}
-
-/// [`move_relative`], both.
-pub fn move_both<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
-    let by = scalar(wave, step, 1);
-    move_relative(wave, step, [by, by]);
-}
-
-/// [`move_relative`], each by its own ten bits.
-pub fn move_apart<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
-    let by = scalar(wave, step, 1);
-    move_relative(wave, step, [by & 0x3FF, by >> 16 & 0x3FF]);
 }
 
 /// How 32 numbers of a lane become codes of six bits.
@@ -311,7 +260,7 @@ pub fn transpose<const W: usize>(
 }
 
 /// Each lane reads the lane its address is four times of; one that is off gives 0.
-pub fn fetch_lane<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
+pub fn fetch_lane<const W: usize>(wave: &mut Wave<W>, step: &Step<W>) {
     let (at, x) = (source(wave, step, 0), source(wave, step, 1));
     let (offset, exec) = (scalar(wave, step, 2), wave.exec());
     let of = |l: usize| at[l].wrapping_add(offset) as usize / 4 % W;
@@ -320,7 +269,7 @@ pub fn fetch_lane<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Wo
 
 /// Each lane writes the lane its address is four times of, the last of several stays; one that
 /// nobody writes gets 0.
-pub fn send_lane<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
+pub fn send_lane<const W: usize>(wave: &mut Wave<W>, step: &Step<W>) {
     let (at, x) = (source(wave, step, 0), source(wave, step, 1));
     let (offset, exec) = (scalar(wave, step, 2), wave.exec());
     let mut new = [0; W];
@@ -331,9 +280,9 @@ pub fn send_lane<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Wor
 }
 
 /// Each lane reads another of its 32, by the pattern in the offset.
-pub fn swizzle<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
+pub fn swizzle<const W: usize>(wave: &mut Wave<W>, step: &Step<W>) {
     let (x, how, exec) = (source(wave, step, 0), scalar(wave, step, 1), wave.exec());
-    let of = |l: usize| l & !31 | swizzled(how, l as u32 % 32) as usize;
+    let of = |l: usize| l & !31 | codes::swizzled(how, l as u32 % 32) as usize;
     step.to[0].row(wave, &gather(exec, &x, &[0; W], ZERO, of));
 }
 
@@ -342,72 +291,30 @@ const ZERO: Off = Off {
     zero: true,
 };
 
-/// Which of 32 lanes lane `l` reads.
-fn swizzled(how: u32, l: u32) -> u32 {
-    let [low, middle, high] = [0, 5, 10].map(|at| how >> at & 31);
-    match how {
-        // Bits reversed, but those of the mask.
-        0xE000.. => l.reverse_bits() >> 27 >> low.count_ones() | l & low,
-        // Turned round, but the bits of the mask.
-        0xC000.. => {
-            let by = if how >> 10 & 1 == 1 {
-                32 - middle
-            } else {
-                middle
-            };
-            (l + by) & 31 & !low | l & low
-        }
-        // In fours, two bits for each.
-        0x8000.. => l & !3 | how >> (2 * (l & 3)) & 3,
-        _ => (l & low | middle) ^ high,
+/// Writes the bits of MODE that `hwreg(..)` means.
+pub fn write_register<const W: usize>(wave: &mut Wave<W>, step: &Step<W>) {
+    if let Place::Constant(code) = step.to[0].place {
+        let (_, at, bits) = codes::register(code as u32);
+        wave.mode.0 = wave.mode.0 & !bits | scalar(wave, step, 0) << at & bits;
     }
 }
 
-/// The two halves of what `hwreg(..)` is packed as, besides the register: the bits it means.
-fn register_bits(code: u32) -> (u32, u32) {
-    let (at, width) = (code >> 6 & 31, (code >> 11 & 31) + 1);
-    (at, (u64::from(u32::MAX >> (32 - width)) << at) as u32)
+/// Writes these bits of MODE.
+pub fn write_mode<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, bits: u32) {
+    let x = scalar(wave, step, 0) << bits.trailing_zeros();
+    wave.mode.0 = wave.mode.0 & !bits | x & bits;
 }
 
-/// Whether we know the register that `code` means bits of, to write them: MODE, and of that the
-/// fields of floats, of prefetching, which no result shows, and of indexed registers.
-pub fn may_write(code: u64) -> bool {
-    let known = Mode::FIELDS | Mode::NANS | 1 << 24 | INDEXED;
-    code & 63 == 1 && register_bits(code as u32).1 & !known == 0
-}
-
-/// The bit of MODE that adds to the numbers of vector registers.
-const INDEXED: u32 = 1 << 27;
-
-/// Writes bits of MODE.
-pub fn write_mode<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
-    let Place::Constant(code) = step.to[0].place else {
-        return;
+/// Reads bits of MODE, but not of the ones this target has `not`, or a half of the clock.
+pub fn read_register<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, not: u32) {
+    let (register, at, bits) = codes::register(scalar(wave, step, 0));
+    let x = if register == codes::MODE {
+        wave.mode.0 & !not
+    } else if register == codes::CYCLES[0] {
+        tick(wave) as u32
+    } else {
+        (wave.clock >> 32) as u32
     };
-    let (at, bits) = register_bits(code as u32);
-    wave.mode.0 = wave.mode.0 & !bits | scalar(wave, step, 0) << at & bits;
-}
-
-/// Writes MODE's rounding.
-pub fn write_rounding<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
-    wave.mode.0 = wave.mode.0 & !0xF | scalar(wave, step, 0) & 0xF;
-}
-
-/// Writes how MODE treats subnormals.
-pub fn write_subnormals<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
-    wave.mode.0 = wave.mode.0 & !0xF0 | (scalar(wave, step, 0) & 0xF) << 4;
-}
-
-/// Reads bits of MODE, or a half of the clock.
-pub fn read_register<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
-    let code = scalar(wave, step, 0);
-    let x = match code & 63 {
-        1 if W == 32 => wave.mode.0 & !Mode::NANS, // gfx1201 has no such bits
-        1 => wave.mode.0,
-        30 => (wave.clock >> 32) as u32,
-        _ => tick(wave) as u32,
-    };
-    let (at, bits) = register_bits(code);
     step.to[0].scalar(&mut wave.scalars, [(x & bits) >> at, 0], 1);
 }
 
@@ -417,31 +324,31 @@ fn tick<const W: usize>(wave: &mut Wave<W>) -> u64 {
     wave.clock
 }
 
-/// Reads the clock that counts cycles.
-pub fn read_cycles<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
-    let now = tick(wave);
-    step.to[0].scalar(&mut wave.scalars, [now as u32, (now >> 32) as u32], 2);
-}
-
-/// Reads the clock that goes on at one rate, slower.
-pub fn read_time<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, dwords: usize) {
-    let now = tick(wave) / 20;
+/// Reads a clock that goes on once in so many cycles.
+pub fn read_clock<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, cycles: u64, dwords: usize) {
+    let now = tick(wave) / cycles;
     step.to[0].scalar(&mut wave.scalars, [now as u32, (now >> 32) as u32], dwords);
 }
 
-/// Moves `dwords` scalars with parts of M0 added to the numbers of the registers.
-fn move_scalar<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, by: [u32; 2], dwords: usize) {
+/// Moves `dwords` scalars as [`move_row`] does a row.
+pub fn move_scalar<const W: usize>(
+    wave: &mut Wave<W>,
+    step: &Step<W>,
+    dwords: usize,
+    by: fn(u32) -> [u32; 2],
+) {
     let moved = |place: Place, by: u32| match place {
         Place::Scalar(cell) => Place::Scalar(cell.wrapping_add(by as u8)),
         place => place,
     };
-    let place = moved(step.from[0].place, by[0]);
+    let [from, to] = by(scalar(wave, step, 1));
+    let place = moved(step.from[0].place, from);
     let x = From {
         place,
         ..step.from[0]
     }
     .scalar(&wave.scalars, dwords);
-    let place = moved(step.to[0].place, by[1]);
+    let place = moved(step.to[0].place, to);
     To {
         place,
         ..step.to[0]
@@ -449,55 +356,35 @@ fn move_scalar<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, by: [u32; 2],
     .scalar(&mut wave.scalars, x, dwords);
 }
 
-/// [`move_scalar`], the source.
-pub fn move_scalar_from<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, dwords: usize) {
-    move_scalar(wave, step, [scalar(wave, step, 1), 0], dwords);
-}
-
-/// [`move_scalar`], the result.
-pub fn move_scalar_to<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, dwords: usize) {
-    move_scalar(wave, step, [0, scalar(wave, step, 1)], dwords);
-}
-
-/// [`move_scalar`], both, each by its own ten bits.
-pub fn move_scalar_apart<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, dwords: usize) {
-    let by = scalar(wave, step, 1);
-    move_scalar(wave, step, [by & 0x3FF, by >> 16 & 0x3FF], dwords);
-}
-
-/// Sets bits of M0.
-fn set_m0<const W: usize>(wave: &mut Wave<W>, bits: u32, x: u32) {
+/// Writes a source into these bits of M0.
+fn write_m0<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, n: usize, bits: u32) {
+    let x = scalar(wave, step, n) << bits.trailing_zeros();
     let m0 = &mut wave.scalars[M0 as usize];
     *m0 = *m0 & !bits | x & bits;
 }
 
-/// From here on vector instructions do nothing, or something again: as a bit says.
-pub fn skip<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
+/// Has vector instructions passed over from here on, or no longer: as a bit says.
+pub fn skip<const W: usize>(wave: &mut Wave<W>, step: &Step<W>) {
     let [bits, nth] = [0, 1].map(|n| scalar(wave, step, n));
     wave.mode.0 &= !Mode::SKIPS;
     wave.mode.0 |= (bits >> (nth & 31) & 1) * Mode::SKIPS;
 }
 
-/// From here on a number is added to the vector registers that a mask says.
-pub fn index_on<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
-    let [by, which] = [0, 1].map(|n| scalar(wave, step, n));
-    set_m0(wave, 0xF0FF, by & 0xFF | which << 12);
-    wave.mode.0 |= INDEXED;
+/// Writes the number that is added to those of vector registers, or which ones.
+pub fn write_index<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, bits: u32) {
+    write_m0(wave, step, 0, bits);
+}
+
+/// Has a number added to those of vector registers from here on.
+pub fn index_on<const W: usize>(wave: &mut Wave<W>, step: &Step<W>) {
+    write_m0(wave, step, 0, codes::INDEX);
+    write_m0(wave, step, 1, codes::INDEXED);
+    wave.mode.0 |= Mode::INDEXES;
 }
 
 /// No longer.
-pub fn index_off<const W: usize>(wave: &mut Wave<W>, _: &Step<W>, _: &mut Work<W>) {
-    wave.mode.0 &= !INDEXED;
-}
-
-/// The number.
-pub fn index_by<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
-    set_m0(wave, 0xFF, scalar(wave, step, 0));
-}
-
-/// The mask.
-pub fn index_which<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
-    set_m0(wave, 0xF000, scalar(wave, step, 0) << 12);
+pub fn index_off<const W: usize>(wave: &mut Wave<W>, _: &Step<W>) {
+    wave.mode.0 &= !Mode::INDEXES;
 }
 
 /// Runs a step of a program that may add to the numbers of vector registers.
@@ -506,11 +393,13 @@ where
     Wave<W>: Size<Run = Run<W>>,
 {
     let run = Wave::<W>::of(step.compute.kernel, step.compute.takes.len());
-    if wave.mode.0 & INDEXED == 0 {
+    if wave.mode.0 & Mode::INDEXES == 0 {
         return run(wave, step, work);
     }
     let m0 = wave.scalars[M0 as usize];
-    let (by, last) = ((m0 & 0xFF) as u16, wave.vectors.len() as u16 - 2);
+    let by = (m0 & codes::INDEX) as u16;
+    let last = (wave.vectors.len() - SPARE - 1) as u16;
+    let indexed = |n: usize| (m0 & codes::INDEXED) >> codes::INDEXED.trailing_zeros() >> n & 1 == 1;
     let (held, mut moved) = (step.held, step.clone());
     // (Past the last register it is the first.)
     let add = |row: u16| if row + by > last { 0 } else { row + by };
@@ -523,12 +412,12 @@ where
         } else {
             4
         };
-        if let (true, Place::Row(row)) = (bit < 4 && m0 >> (12 + bit) & 1 == 1, from.place) {
+        if let (true, Place::Row(row)) = (indexed(bit), from.place) {
             from.place = Place::Row(add(row));
             from.rows = from.rows.map(|rows| rows.map(add));
         }
     }
-    if let (true, Place::Row(row)) = (m0 >> 15 & 1 == 1, step.to[0].place) {
+    if let (true, Place::Row(row)) = (indexed(3), step.to[0].place) {
         moved.to[0].place = if row + by > last {
             Place::Nowhere
         } else {
@@ -539,4 +428,4 @@ where
 }
 
 /// What no program sees.
-pub fn nothing<const W: usize>(_: &mut Wave<W>, _: &Step<W>, _: &mut Work<W>) {}
+pub fn nothing<const W: usize>(_: &mut Wave<W>, _: &Step<W>) {}

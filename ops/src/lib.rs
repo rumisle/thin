@@ -14,13 +14,15 @@ use wave::Compute;
 
 #[path = "../../tables/semantics/mod.rs"]
 #[rustfmt::skip]
-#[allow(clippy::double_comparisons, clippy::neg_cmp_op_on_partial_ord)] // `!(a < b)` of a NaN
+// (`!(a < b)` of a NaN; and a row is for several types, one of which may need no cast.)
+#[allow(clippy::double_comparisons, clippy::neg_cmp_op_on_partial_ord)]
+#[allow(clippy::useless_conversion, clippy::unnecessary_cast)]
 mod table;
 #[path = "../../tables/matrix.rs"]
 #[rustfmt::skip]
 mod matrix_table;
 
-pub use table::{lane_of, part_of};
+pub use table::codes::{lane_of, part_of};
 
 /// How we know what an instruction computes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -95,26 +97,65 @@ pub struct Row {
     pub known: Known,
 }
 
-const fn row(
-    name: &'static str,
-    targets: &'static [&'static str],
-    sem: Compute,
-    known: Known,
-) -> Row {
-    does(name, targets, Sem::Compute(sem), known)
-}
-
-const fn does(name: &'static str, targets: &'static [&'static str], sem: Sem, known: Known) -> Row {
+const fn row(name: &'static str, sem: Sem) -> Row {
     Row {
         name,
-        targets,
+        targets: &["gfx1201", "gfx942", "gfx950"],
         sem,
-        known,
+        known: Known::Manual,
     }
 }
 
+impl Row {
+    /// This, on some targets only.
+    const fn on(self, targets: &'static [&'static str]) -> Row {
+        Row { targets, ..self }
+    }
+
+    /// This, known of another target.
+    const fn copied(self, target: &'static str) -> Row {
+        Row {
+            known: Known::Copied(target),
+            ..self
+        }
+    }
+
+    /// This, known from nobody.
+    const fn assumed(self, what: &'static str) -> Row {
+        Row {
+            known: Known::Assumed(what),
+            ..self
+        }
+    }
+}
+
+/// What a [`Compute`] can be told, for the row it is in.
+macro_rules! told {
+    ($($name:ident($($x:ident: $t:ty),*)),+) => {
+        impl Row {$(
+            const fn $name(mut self, $($x: $t),*) -> Row {
+                if let Sem::Compute(f) | Sem::Load(f) | Sem::Store(f) | Sem::Atomic(f) = &mut self.sem {
+                    *f = (*f).$name($($x),*);
+                }
+                self
+            }
+        )+}
+    };
+}
+
+told!(
+    any_mode(),
+    guessing(bits: u32, what: &'static str),
+    clamped(other: &'static Compute),
+    about(known: fn(u64) -> bool),
+    keeps(),
+    high(),
+    exec(exec: wave::Exec),
+    fields(names: &'static [&'static str])
+);
+
 /// The instructions of a target that were compared with the chip.
-pub const MEASURED: &[(&str, &str)] = table::MEASURED;
+pub use table::measured::MEASURED;
 
 /// Every row.
 pub fn rows() -> impl Iterator<Item = &'static Row> {

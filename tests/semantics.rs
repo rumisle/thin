@@ -13,7 +13,8 @@ fn ops() -> impl Iterator<Item = (&'static Target, &'static _core::table::Op)> {
         .flat_map(|t| t.ops.iter().map(move |op| (*t, op)))
 }
 
-/// A function takes as many operands as the instruction reads, each as wide, and gives as many.
+/// A function takes as many operands as the instruction reads, each as wide, and gives as many; or
+/// one mask, for all that the instruction writes.
 #[test]
 fn a_function_has_the_shape_of_its_instruction() {
     let mut wrong = BTreeSet::new();
@@ -41,7 +42,10 @@ fn a_function_has_the_shape_of_its_instruction() {
             .filter(|c| op.unit == Unit::Salu || c.start != EXEC);
         let mut takes: Vec<_> = dwords(Role::R).chain(reads.map(cells)).collect();
         takes.extend(f.fields.iter().map(|_| (1, false)));
-        let gives: Vec<_> = dwords(Role::W).chain(op.writes.iter().map(cells)).collect();
+        let mut gives: Vec<_> = dwords(Role::W).chain(op.writes.iter().map(cells)).collect();
+        if f.gives.len() == 1 && gives.iter().all(|slot| slot.1) {
+            gives.truncate(1);
+        }
         let fits = |shapes: &[_core::emu::wave::Shape], slots: &[(usize, bool)]| {
             let each = |(shape, slot): (&_core::emu::wave::Shape, &(usize, bool))| {
                 shape.mask && (slot.1 || slot.0 == 1) || shape.dwords == slot.0
