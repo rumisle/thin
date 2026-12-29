@@ -19,7 +19,7 @@ fn said(groups: u32, text: &str) -> String {
     let x: Vec<AtomicU32> = (0..16).map(|_| AtomicU32::new(0)).collect();
     let text = format!("{head}\n{text}");
     let ran = common::ran(t, &text, &[&x], [groups, 64], &|n| n, 1);
-    common::report(&ran.found)
+    common::said(&ran)
 }
 
 #[track_caller]
@@ -71,8 +71,8 @@ fn an_address_outside_its_array() {
     );
     check(
         1,
-        "v_mov_b32 v1, 0x1000\n ds_load_b32 v3, v1",
-        "out-of-bounds: `ds_load_b32` reads past the end of the LDS, which has 1024 bytes
+        "v_mov_b32 v1, 0x1000\n ds_store_b32 v1, v0",
+        "out-of-bounds: `ds_store_b32` writes past the end of the LDS, which has 1024 bytes
          5412: byte 4096: 4 bytes
          note: lane 0 of wave 0, workgroup (0, 0, 0): `v1` is 4096",
     );

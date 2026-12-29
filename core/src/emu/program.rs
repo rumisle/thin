@@ -4,12 +4,14 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use super::access::{Access, Address, Descriptor, Does, Scalar, Space};
+use super::claims::Claimed;
 use super::forms::{self, Form, Lanes, Part, Put};
 use super::order::{self, Kind, Registers};
 use super::semantics::{find, Cache, Sem};
 use super::wave::{self, Compute, Exec, Place, Run, Size, Step, Wave};
 use crate::decode::Decoded;
 use crate::ir::{Arg, Cell, File, Inst, EXEC, M0, NULL, VCC, VIRTUAL};
+use crate::listing::Listing;
 use crate::table::{
     lds_load_apart, By, Flag, Op, Reach, Role, Target, Unit, APERTURES, COUNTERS, LDS_LOAD_FROM,
 };
@@ -41,10 +43,10 @@ pub enum Do<const W: usize> {
     Cache(Cache),
     /// Leaves on the lanes that this access finds room for in LDS.
     Clip(Access),
-    /// Puts the address of the code that is this far into the image in the scalars from a cell on.
-    Pc(u8, u32),
+    /// Puts this address in the scalars from a cell on.
+    Pc(u8, u64),
     /// Goes to the address in the scalars from the first cell on, having done [`Do::Pc`].
-    Jump(u8, Option<(u8, u32)>),
+    Jump(u8, Option<(u8, u64)>),
     /// Goes to a step, always or where the condition holds.
     Go(Option<When>, usize),
     /// Goes to a step where MODE passes over vector instructions, as the next is.
@@ -55,6 +57,8 @@ pub enum Do<const W: usize> {
     Signal,
     /// Waits for it.
     Pass,
+    /// Checks a claim.
+    Claim(Claimed),
     /// Takes time.
     Nothing,
     /// Ends the wave.
@@ -63,7 +67,7 @@ pub enum Do<const W: usize> {
     Unknown(String),
 }
 
-/// A kernel bound for waves of `W` lanes.
+/// The code of launches, bound for waves of `W` lanes.
 #[derive(Debug)]
 pub struct Program<const W: usize> {
     /// Its target.
@@ -75,72 +79,102 @@ pub struct Program<const W: usize> {
     /// Of an instruction's first step, the registers it uses but for those it loads; and of each,
     /// those.
     pub uses: Vec<[Registers; 2]>,
-    /// Of each step, the address of its instruction in the code.
-    pub at: Vec<u32>,
-    /// Rows of its waves: VGPRs, then AGPRs.
-    pub rows: usize,
-    /// The row of the first AGPR.
-    pub agprs: usize,
+    /// Of each step, the address of its instruction in memory.
+    pub at: Vec<u64>,
+}
+
+/// Binds one kernel's code.
+struct Bind<'a, const W: usize> {
+    to: &'a mut Program<W>,
     /// The address its code is at in memory.
-    pub base: u64,
+    base: u64,
+    /// Rows of its waves: VGPRs, then AGPRs; and the row of the first of those.
+    rows: usize,
+    agprs: usize,
     /// Whether it may add to the numbers of vector registers.
-    pub indexes: bool,
+    indexes: bool,
 }
 
 impl<const W: usize> Program<W>
 where
     Wave<W>: Size<Run = Run<W>>,
 {
-    /// Binds `code`. `rows` are the VGPRs and the AGPRs.
-    pub fn new(
-        target: &'static Target,
-        code: &BTreeMap<usize, Decoded>,
-        rows: [usize; 2],
-    ) -> Program<W> {
-        let mut p = Program {
+    /// One without code.
+    pub fn new(target: &'static Target) -> Program<W> {
+        Program {
             target,
             steps: Vec::new(),
             kinds: Vec::new(),
             uses: Vec::new(),
             at: Vec::new(),
+        }
+    }
+
+    /// Adds a kernel's code, which is at `base` in memory, after all there is. `rows` are its VGPRs
+    /// and AGPRs, and `listing` what its author claims.
+    pub fn add(
+        &mut self,
+        code: &BTreeMap<usize, Decoded>,
+        base: u64,
+        rows: [usize; 2],
+        listing: Option<&Listing>,
+    ) {
+        let claims = listing.map(Listing::claims).unwrap_or_default();
+        let mut bind = Bind {
+            to: self,
+            base,
             rows: rows[0] + rows[1],
             agprs: rows[0],
-            base: 0,
             indexes: code.values().any(|d| d.insts[0].op.is(Flag::Indexes)),
         };
         let skips = code.values().any(|d| d.insts[0].op.is(Flag::Skips));
         let vector = |op: &Op| !matches!(op.unit, Unit::Salu | Unit::Smem);
-        let mut first = BTreeMap::new();
+        let (mut first, mut end) = (BTreeMap::new(), base);
+        let from = bind.to.steps.len();
         for (&at, d) in code {
-            first.insert(at, p.steps.len());
-            if skips && vector(d.insts[0].op) {
-                p.steps.push(Do::Skip(at + d.size));
-                p.kinds.push(Kind::default());
-                p.uses.push([Registers::default(); 2]);
+            for (n, claims) in claims.get(&(at as u32)).into_iter().flatten().enumerate() {
+                for (item, claim, cells) in claims {
+                    let claim = Claimed::new(*item as u32, claim, cells, rows[0]);
+                    bind.to.steps.push(Do::Claim(claim));
+                    bind.to.kinds.push(Kind::default());
+                    bind.to.uses.push(Default::default());
+                }
+                if n == 0 {
+                    first.insert(at, bind.to.steps.len());
+                }
             }
-            let k = p.steps.len();
-            p.bind(d, at)
-                .unwrap_or_else(|why| p.steps.push(Do::Unknown(why)));
-            p.at.resize(p.steps.len(), at as u32);
-            p.check(k, d);
+            first.entry(at).or_insert(bind.to.steps.len());
+            if skips && vector(d.insts[0].op) {
+                bind.to.steps.push(Do::Skip(at + d.size));
+                bind.to.kinds.push(Kind::default());
+                bind.to.uses.push(Default::default());
+            }
+            let k = bind.to.steps.len();
+            if let Err(why) = bind.bind(d, at) {
+                bind.to.steps.push(Do::Unknown(why));
+            }
+            bind.to.at.resize(bind.to.steps.len(), base + at as u64);
+            bind.check(k, d);
+            end = base + (at + d.size) as u64;
         }
         // A branch was given the address it goes to.
-        let nowhere = p.steps.len();
-        for step in &mut p.steps {
+        let nowhere = self.steps.len();
+        for step in &mut self.steps[from..] {
             if let Do::Go(_, to) | Do::Skip(to) = step {
                 *to = first.get(to).copied().unwrap_or(nowhere);
             }
         }
-        p.steps.push(Do::Unknown("there is no instruction".into()));
-        p.at.push(u32::MAX);
-        p.kinds.push(Kind::default());
-        p.uses.push([Registers::default(); 2]);
-        p
+        self.steps
+            .push(Do::Unknown("there is no instruction".into()));
+        self.at.push(end);
+        self.kinds.push(Kind::default());
+        self.uses.push([Registers::default(); 2]);
     }
 
-    /// What the registers that step `k` uses hold in lane `lane` of `wave`.
-    pub fn holds(&self, k: usize, wave: &Wave<W>, lane: u32) -> Vec<(Cell, u32)> {
-        let value = |cell| match wave::place(cell, self.agprs) {
+    /// What the registers that step `k` uses hold in lane `lane` of `wave`, whose AGPRs start at row
+    /// `agprs`.
+    pub fn holds(&self, k: usize, wave: &Wave<W>, agprs: usize, lane: u32) -> Vec<(Cell, u32)> {
+        let value = |cell| match wave::place(cell, agprs) {
             Place::Scalar(cell) => wave.scalars[cell as usize],
             Place::Row(row) => wave.vectors[row as usize][lane as usize],
             _ => 0,
@@ -149,15 +183,13 @@ where
         cells.map(|cell| (cell, value(cell))).collect()
     }
 
-    /// The first step of the instruction that is at `at` in the code; past the last step if there
-    /// is none.
-    pub fn step_at(&self, at: usize) -> usize {
-        let k = self.at.partition_point(|x| (*x as usize) < at);
-        let there = self.at[k] as usize == at;
-        if there {
-            k
-        } else {
-            self.steps.len() - 1
+    /// The first step of the instruction at `address`; the last of all, which is none, if there is
+    /// no instruction.
+    pub fn step_at(&self, address: u64) -> usize {
+        let k = self.at.partition_point(|x| *x < address);
+        match self.at.get(k) {
+            Some(at) if *at == address => k,
+            _ => self.steps.len() - 1,
         }
     }
 
@@ -175,7 +207,12 @@ where
             _ => array(s) && far(k),
         })
     }
+}
 
+impl<const W: usize> Bind<'_, W>
+where
+    Wave<W>: Size<Run = Run<W>>,
+{
     /// Notes what the checks ask of the steps from `k` on, which are those of `d`.
     fn check(&mut self, k: usize, d: &Decoded) {
         let mut all = [Registers::default(); 2];
@@ -198,21 +235,22 @@ where
             }
         }
         let [uses, loads] = all;
-        for (n, step) in self.steps[k..].iter().enumerate() {
+        for n in k..self.to.steps.len() {
+            let step = &self.to.steps[n];
             let mut kind = self.kind(step, d.insts[0].op, &d.insts[0]);
             let access = |step: &Do<W>| matches!(step, Do::Access(..));
-            kind.rides = access(step) && self.steps[k..k + n].iter().any(access);
-            self.kinds.push(kind);
-            let uses = if n == 0 { uses } else { Registers::default() };
+            kind.rides = access(step) && self.to.steps[k..n].iter().any(access);
+            self.to.kinds.push(kind);
+            let uses = if n == k { uses } else { Registers::default() };
             let around = matches!(step, Do::Whole(_) | Do::Restore);
             let loads = if around { Registers::default() } else { loads };
-            self.uses.push([uses, loads]);
+            self.to.uses.push([uses, loads]);
         }
     }
 
     fn kind(&self, step: &Do<W>, op: &Op, i: &Inst) -> Kind {
         let bit = |c: Option<usize>| c.map_or(0, |c| 1 << c);
-        let scopes = &self.target.scopes;
+        let scopes = &self.to.target.scopes;
         let (mut code, mut shift) = (0, 0);
         for (field, width) in scopes.fields {
             code |= i.bits(field).unwrap_or(0) << shift;
@@ -240,7 +278,7 @@ where
             rides: false,
             scalar: op.unit == Unit::Smem,
             in_order: matches!(op.unit, Unit::Vmem | Unit::Ds)
-                && (self.target.loads_in_order || op.is(Flag::Partial)),
+                && (self.to.target.loads_in_order || op.is(Flag::Partial)),
             unordered: op.is(Flag::Unordered),
             counters: bit(op.counter) | bit(op.also),
             bytes: op.bytes,
@@ -255,7 +293,7 @@ where
                 continue;
             };
             let named = |c: Cell| {
-                let mut all = self.target.registers.iter();
+                let mut all = self.to.target.registers.iter();
                 all.any(|(name, first, _)| *first == c && !["vccz", "execz"].contains(name))
             };
             let aperture = APERTURES.iter().any(|(first, _)| *first == cell);
@@ -265,7 +303,7 @@ where
                 false => (cell..cell + n).all(|c| plain(c) || named(c)),
             };
             if !known {
-                let name = self.target.register_name(cell, n);
+                let name = self.to.target.register_name(cell, n);
                 return Err(format!("nobody says what `{name}` holds there"));
             }
         }
@@ -279,25 +317,25 @@ where
         };
         let op = i.op;
         if op.is(Flag::End) {
-            self.steps.push(Do::End);
+            self.to.steps.push(Do::End);
         } else if op.is(Flag::Wait) {
-            let most = self.target.leaves(i);
+            let most = self.to.target.leaves(i);
             let most = most.map(|n| n.map_or(u8::MAX, |n| n as u8));
             // (Exports, images and rays count on others, and no instruction of theirs is known.)
-            self.steps.push(match most {
+            self.to.steps.push(match most {
                 [u8::MAX, u8::MAX, u8::MAX, u8::MAX] => Do::Nothing,
                 _ => Do::Land(most),
             });
         } else if let (true, true, Some(to)) = (op.is(Flag::Branch), op.is(Flag::Always), d.to) {
-            self.steps.push(Do::Go(None, to));
+            self.to.steps.push(Do::Go(None, to));
         } else {
-            let row = find(self.target.name, op);
+            let row = find(self.to.target.name, op);
             let row = row.ok_or("it has no row in `tables/semantics/`")?;
             match (&row.sem, op.reads) {
                 (Sem::Compute(f), _) => self.compute(i, f)?,
                 (Sem::Go(when), [Range { start, .. }]) => {
                     let to = d.to.ok_or("where does it go?")?;
-                    self.steps.push(Do::Go(Some((*when, *start as u8)), to));
+                    self.to.steps.push(Do::Go(Some((*when, *start as u8)), to));
                 }
                 (Sem::Far, _) => {
                     let args = || i.args.iter().zip(op.slots);
@@ -307,27 +345,27 @@ where
                             _ => None,
                         })
                     };
-                    let next = (at + d.size) as u32;
+                    let next = self.base + (at + d.size) as u64;
                     let keep = cell(Role::W).map(|cell| (cell, next));
                     match (cell(Role::R), keep, d.to) {
-                        (Some(from), keep, _) => self.steps.push(Do::Jump(from, keep)),
+                        (Some(from), keep, _) => self.to.steps.push(Do::Jump(from, keep)),
                         (None, Some((cell, next)), to) => {
-                            self.steps.push(Do::Pc(cell, next));
-                            self.steps.extend(to.map(|to| Do::Go(None, to)));
+                            self.to.steps.push(Do::Pc(cell, next));
+                            self.to.steps.extend(to.map(|to| Do::Go(None, to)));
                         }
                         _ => return Err("where does it go?".into()),
                     }
                 }
-                (Sem::Cache(cache), _) => self.steps.push(Do::Cache(*cache)),
+                (Sem::Cache(cache), _) => self.to.steps.push(Do::Cache(*cache)),
                 (Sem::Barrier([signals, waits]), _) => {
                     let whole = |o: &crate::ir::Operand| matches!(o.arg, Arg::Int(-1 | 0xFFFF));
                     if !i.args.iter().all(whole) {
                         return Err("only the workgroup's barrier is modelled".into());
                     }
-                    self.steps.extend(signals.then_some(Do::Signal));
-                    self.steps.extend(waits.then_some(Do::Pass));
+                    self.to.steps.extend(signals.then_some(Do::Signal));
+                    self.to.steps.extend(waits.then_some(Do::Pass));
                 }
-                (Sem::Nothing, _) => self.steps.push(Do::Nothing),
+                (Sem::Nothing, _) => self.to.steps.push(Do::Nothing),
                 (Sem::Copy | Sem::Load(_) | Sem::Store(_) | Sem::Atomic(_), _) => {
                     self.memory(i, &row.sem)?
                 }
@@ -339,22 +377,22 @@ where
 
     /// Binds an instruction that computes, in whatever form.
     fn compute(&mut self, i: &Inst, f: &Compute) -> Result<(), String> {
-        let mut step = wave::step(self.target, &forms::plain(i, f.fields), f, self.agprs)?;
+        let mut step = wave::step(self.to.target, &forms::plain(i, f.fields), f, self.agprs)?;
         if self.indexes {
             step = step.indexed();
         }
         match forms::form(i, &mut step, self.rows)? {
-            None => self.steps.push(Do::Compute(step)),
+            None => self.to.steps.push(Do::Compute(step)),
             Some(Form::Lanes(lanes)) => {
-                self.steps.extend([Do::Lanes(lanes), Do::Compute(step)]);
+                self.to.steps.extend([Do::Lanes(lanes), Do::Compute(step)]);
                 if !i.op.writes.iter().any(|cells| cells.start == EXEC) {
-                    self.steps.push(Do::Restore);
+                    self.to.steps.push(Do::Restore);
                 }
             }
             Some(Form::Parts(parts, put)) => {
-                self.steps.extend(parts.into_iter().map(Do::Part));
-                self.steps.push(Do::Compute(step));
-                self.steps.extend(put.map(Do::Put));
+                self.to.steps.extend(parts.into_iter().map(Do::Part));
+                self.to.steps.push(Do::Compute(step));
+                self.to.steps.extend(put.map(Do::Put));
             }
         }
         Ok(())
@@ -363,17 +401,18 @@ where
     /// Binds two instructions of which both read before either writes: the first one's result goes
     /// where it belongs once the second one ran.
     fn pair(&mut self, insts: &[Inst]) -> Result<(), String> {
-        let first = self.steps.len();
+        let first = self.to.steps.len();
         for i in insts {
-            let row = find(self.target.name, i.op).ok_or("it has no row in `tables/semantics/`")?;
+            let row =
+                find(self.to.target.name, i.op).ok_or("it has no row in `tables/semantics/`")?;
             let Sem::Compute(f) = &row.sem else {
                 return Err("its row does not fit it".into());
             };
             self.compute(i, f)?;
         }
-        if let Do::Compute(step) = &mut self.steps[first] {
+        if let Do::Compute(step) = &mut self.to.steps[first] {
             let put = forms::later(step, self.rows).ok_or("its result is no vector register")?;
-            self.steps.push(Do::Put(put));
+            self.to.steps.push(Do::Put(put));
         }
         Ok(())
     }
@@ -419,7 +458,7 @@ where
             }
             let table = op.slots[1].bits == 128;
             address.scalar = scalar(1).filter(|_| !table).map(|cell| (cell, true));
-            self.steps.push(Do::Scalar(Scalar {
+            self.to.steps.push(Do::Scalar(Scalar {
                 address,
                 more: scalar(2),
                 descriptor: scalar(1).filter(|_| table),
@@ -547,9 +586,9 @@ where
         if !lds {
             let exec = makes.as_ref().map_or(Exec::Lanes, |step| step.compute.exec);
             let own = exec != Exec::Lanes;
-            self.steps.extend(own.then_some(Do::Whole(exec)));
-            self.steps.push(Do::Access(access, makes));
-            self.steps.extend(own.then_some(Do::Restore));
+            self.to.steps.extend(own.then_some(Do::Whole(exec)));
+            self.to.steps.push(Do::Access(access, makes));
+            self.to.steps.extend(own.then_some(Do::Restore));
             return Ok(());
         }
         // Each lane's bytes go to a place of its own from M0 on, as far as the offset says for both
@@ -568,7 +607,7 @@ where
             twin: None,
             bytes: op.bytes.max(4),
         };
-        self.steps.extend([
+        self.to.steps.extend([
             Do::Clip(to),
             Do::Access(access, makes),
             Do::Access(to, None),

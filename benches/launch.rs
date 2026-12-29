@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::Instant;
 
 use _core::emu::entry::Given;
-use _core::emu::launch::Call;
+use _core::emu::launch::{self, Call};
 use _core::emu::memory;
 use _core::emu::memory::Array;
 use _core::image::Image;
@@ -171,22 +171,22 @@ impl Saved {
         let image = Image::read(&self.file, None).expect("an image");
         let kernel = image.kernel(None).expect("a kernel");
         let call = Call {
+            rank: 0,
             image: &image,
             kernel: &kernel,
             listing: &Listing::of(image.target, &image.program(&kernel)),
-            arrays: &arrays,
             args: &[Given::Bytes(&block)],
             groups: self.groups,
             lanes: self.lanes,
-            threads,
             lds: 0,
             count: self.groups.iter().map(|n| u64::from(*n)).product(),
             nth: &|n| n,
         };
-        let ran = call.run().map_err(|found| common::report(&found))?;
+        let ran =
+            launch::run(&[call], &arrays, threads, None).map_err(|found| common::report(&found))?;
         let (time, more) = (start.elapsed(), peak() - before);
         if !ran.found.is_empty() {
-            return Err(common::report(&ran.found));
+            return Err(common::said(&ran));
         }
         let wrong = |(x, words): (&Held, &Vec<AtomicU32>)| {
             let pairs = x.after.iter().zip(words);

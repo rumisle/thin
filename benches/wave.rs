@@ -32,7 +32,8 @@ fn main() {
             "v_wmma_f32_16x16x16_f16 v[8:15], v[0:3], v[4:7], v[8:15]",
             "v_wmma_i32_16x16x16_iu8 v[8:15], v[0:1], v[4:5], v[8:15]",
         ] {
-            let program: Program<32> = Program::new(t, &common::program(t, text), [16, 0]);
+            let mut program: Program<32> = Program::new(t);
+            program.add(&common::program(t, text), 0, [16, 0], None);
             let Do::Compute(step) = &program.steps[0] else {
                 panic!("{:?}", program.steps[0]);
             };

@@ -546,9 +546,16 @@ impl Func {
     pub fn name(&self, k: usize, cells: &Cells) -> String {
         let args = self.inst(k).into_iter().flat_map(|i| &i.args);
         let regs = args.filter_map(|o| match o.arg {
-            Arg::Reg(r) => Some((r, self.cells(r))),
+            Arg::Reg(r) => Some(r),
             _ => None,
         });
+        let claimed = match self.items.get(k).map(|item| &item.what) {
+            Some(What::Claim(_, regs)) => &regs[..],
+            _ => &[],
+        };
+        let regs = regs
+            .chain(claimed.iter().copied())
+            .map(|r| (r, self.cells(r)));
         let named = regs.filter(|(_, all)| meet(all, cells)).map(|(r, all)| {
             let first = all.start.max(cells.start);
             let n = all.end.min(cells.end) - first;
