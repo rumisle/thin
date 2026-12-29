@@ -91,6 +91,10 @@ impl<const W: usize> Default for Work<W> {
     }
 }
 
+/// What registers, the LDS and scratch hold before anything is written: not a number as an f32 and
+/// as two f16, and a large integer.
+pub const POISON: u32 = 0x7FC1_7FC1;
+
 impl<const W: usize> Wave<W> {
     /// A wave with every lane on and `rows` VGPRs and AGPRs, all 0.
     pub fn new(rows: usize) -> Wave<W> {

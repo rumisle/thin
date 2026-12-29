@@ -9,7 +9,7 @@ use super::entry::{Entry, Place};
 use super::memory::Memory;
 use super::order::Order;
 use super::program::{Do, Program};
-use super::wave::{Mode, Run, Size, Wave, Work};
+use super::wave::{Mode, Run, Size, Wave, Work, POISON};
 use super::{Awaited, Fault, Waiting};
 use crate::ir::{Cell, EXEC};
 use crate::table::{Reach, COUNTERS};
@@ -151,6 +151,8 @@ enum State {
 
 /// A workgroup in the machine.
 struct Group<const W: usize> {
+    /// Its number among those of its thread.
+    place: u32,
     number: u32,
     /// The number of its first wave for [`Order`].
     first: u32,
@@ -168,6 +170,8 @@ struct Machine<'a, const W: usize> {
     found: Outcome,
     /// Workgroups that ended, to be used again.
     spare: Vec<Group<W>>,
+    /// How many it made.
+    places: u32,
     /// Steps since something last changed for somebody.
     idle: u64,
 }
@@ -262,6 +266,7 @@ where
                 ..Outcome::default()
             },
             spare: Vec::new(),
+            places: 0,
             idle: 0,
         }
     }
@@ -321,7 +326,9 @@ where
                 laps: 0,
                 was: Was::default(),
             };
+            self.places += 1;
             Group {
+                place: self.places - 1,
                 number: 0,
                 first: 0,
                 waves: (0..launch.waves).map(runner).collect(),
@@ -331,13 +338,14 @@ where
             }
         });
         group.number = number;
-        group.first = self.order.enter(0, number, group.waves.len());
-        group.lds.iter_mut().for_each(|x| *x.get_mut() = 0);
+        let waves = group.waves.len();
+        group.first = self.order.enter(0, number, waves, group.place);
+        group.lds.iter_mut().for_each(|x| *x.get_mut() = POISON);
         let [x, y, _] = launch.groups;
         let place = [number % x, number / x % y, number / x / y];
         for (n, w) in (0..).zip(&mut group.waves) {
-            w.wave.vectors.fill([0; W]);
-            w.scratch.iter_mut().for_each(|x| *x.get_mut() = 0);
+            w.wave.vectors.fill([POISON; W]);
+            w.scratch.iter_mut().for_each(|x| *x.get_mut() = POISON);
             let at = Place {
                 group: place,
                 wave: n,
@@ -469,7 +477,7 @@ where
                     }
                 }
                 Do::Go(when, to) => {
-                    let holds = when.is_none_or(|(holds, cell)| holds(pair(&w.wave.scalars, cell)));
+                    let holds = when.is_none_or(|(holds, cell)| holds(w.wave.mask(cell.into())));
                     self.found.counts[at] += 1;
                     w.at = if holds { *to } else { at + 1 };
                     if w.at <= at && w.laps(order.news) {

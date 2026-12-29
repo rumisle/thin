@@ -289,8 +289,15 @@ fn a_flat_address_says_which_memory_it_is_in() {
         s_wait_loadcnt_dscnt 0
         v_lshlrev_b32 v6, 8, v6
         v_or_b32 v1, v1, v6";
-    // Lane 16 + l reads what lane l put in LDS, and its own from scratch.
-    let want = |l: u32| if l < 16 { l } else { (l - 16) | (l << 8) };
+    // Lane 16 + l reads what lane l put in LDS, and its own from scratch, which lanes 0 to 15 did
+    // not write.
+    let want = |l: u32| {
+        if l < 16 {
+            l | 0x7FC1_7FC1 << 8
+        } else {
+            (l - 16) | (l << 8)
+        }
+    };
     assert_eq!(
         lanes("gfx1201", text),
         (0..32).map(want).collect::<Vec<_>>()

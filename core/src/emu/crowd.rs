@@ -195,8 +195,8 @@ impl Crowd {
 
 /// Adds what workgroup `group` read to the arrays' visitors, but for what it had stored before.
 pub fn gather(crowds: &[Crowd], order: &Order, group: u32) {
-    order.outside(|ground, page, shift, runs| {
-        let Some(crowd) = (ground as usize).checked_sub(1).map(|k| &crowds[k]) else {
+    order.outside(|array, page, shift, runs| {
+        let Some(crowd) = crowds.get(array) else {
             return;
         };
         if runs.is_empty() {
