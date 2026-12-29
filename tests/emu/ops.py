@@ -270,10 +270,11 @@ def reason(text: str) -> str:
     """Why a form is refused, without what is of that form only."""
     parts = text.split(": ")
     if "does not decode" in text:
-        why = "undecoded, " + ": ".join(parts[4:])
+        why = "undecoded, " + parts[-1]
     else:
         why = parts[0] if "not emulated" in parts[0] else parts[-1]
     why = re.sub(r"`[^`]*`|\b[vs](\.\w+)+", "it", why)
+    why = re.sub(r"\b(src|code)\w*\b.*", r"\1", why) if "undecoded" in why else why
     return re.sub(r"\b0x[0-9a-f]+\b|\b\d+\b", "#", why)
 
 

@@ -22,7 +22,7 @@ use _core::flow::Cfg;
 use _core::hazards;
 use _core::ir::What;
 use _core::object::{elf, Placed};
-use _core::table::{self, By, Flag, Holds, Num, Op, Role, Slot, Take, Target, Unit};
+use _core::table::{self, By, Dual, Flag, Holds, Num, Op, Role, Slot, Take, Target, Unit};
 
 /// The first VGPR of what the instructions write. Below v128, so 16-bit ops reach it.
 const TO: u32 = 8;
@@ -70,6 +70,8 @@ struct Form {
     op: &'static Op,
     args: Vec<String>,
     fields: BTreeMap<&'static str, String>,
+    /// The second half of a dual instruction.
+    pair: Option<(&'static Op, Vec<String>)>,
     /// MODE's round and denormal bits.
     mode: u32,
     /// How a memory op's addresses are.
@@ -100,7 +102,12 @@ impl Form {
     fn text(&self) -> String {
         let fields = self.fields.values().map(|f| format!(" {f}"));
         let args = self.args.join(", ");
-        format!("{} {args}{}", self.op.name, fields.collect::<String>())
+        let pair = self
+            .pair
+            .iter()
+            .map(|(op, args)| format!(" :: {} {}", op.name, args.join(", ")));
+        let (fields, pair) = (fields.collect::<String>(), pair.collect::<String>());
+        format!("{} {args}{fields}{pair}", self.op.name)
     }
 
     /// The number a field holds, 0 where it is not given.
@@ -214,12 +221,19 @@ fn sources(op: &Op) -> usize {
     op.slots.iter().take_while(|s| s.role == Role::W).count()
 }
 
-/// What `form` is as the compiler sees it; the bytes, if it can be.
+/// The bytes of `form`, if it can be.
 fn bytes(t: &'static Target, form: &Form) -> Result<Vec<u8>, Vec<Fault>> {
-    let f = common::read(t, &form.text());
-    let w = word(&f, f.inst(0).expect("an instruction"))?;
-    let mut out = w.bits.to_le_bytes()[..w.len].to_vec();
-    out.extend(w.literal.iter().flat_map(|l| l.to_le_bytes()));
+    let mut words = Vec::new();
+    for half in form.text().split(" :: ") {
+        let f = common::read(t, half);
+        words.push(word(&f, f.inst(0).expect("an instruction"))?);
+    }
+    // The halves of a pair have bits of their own, and may share a literal.
+    let bits = words.iter().fold(0, |bits, w| bits | w.bits);
+    let size = words.iter().map(|w| w.len).max().expect("a word");
+    let mut out = bits.to_le_bytes()[..size].to_vec();
+    let literal = words.iter().find_map(|w| w.literal);
+    out.extend(literal.iter().flat_map(|l| l.to_le_bytes()));
     Ok(out)
 }
 
@@ -403,6 +417,7 @@ fn forms(t: &'static Target, op: &'static Op, seen: &mut Seen) -> Option<Vec<For
         op,
         args: first,
         fields: BTreeMap::new(),
+        pair: None,
         mode: DEFAULT,
         reach: Reach::Apart,
     };
@@ -535,6 +550,68 @@ fn forms(t: &'static Target, op: &'static Op, seen: &mut Seen) -> Option<Vec<For
     Some(out)
 }
 
+/// The dual instructions: every two halves there are, each half with whatever its first source may
+/// be, and two that read what the other writes.
+fn pairs(t: &'static Target) -> Vec<Form> {
+    let halves = |dual: Dual| {
+        let ops = t
+            .ops
+            .iter()
+            .filter(move |o| o.encodings[0].0.dual == Some(dual));
+        // (The rows by each half's name; the others have both halves' encodings.)
+        ops.filter(|o| o.encodings.len() == 1).collect::<Vec<_>>()
+    };
+    // Its registers are of one bank of four in the first half, of the next one in the second.
+    let plain = |op: &'static Op, second: u32| {
+        let args = op
+            .slots
+            .iter()
+            .enumerate()
+            .map(|(k, slot)| match (k, slot.takes(Take::V)) {
+                (0, _) => format!("v{}", TO + 5 * second),
+                (_, true) => format!("v{}", bank(slot, k - 1, 1, 'v') + second),
+                _ if slot.takes(Take::Literal) => "0x40490fdb".into(),
+                _ => "vcc".into(),
+            });
+        args.collect::<Vec<String>>()
+    };
+    let (first, second) = (halves(Dual::X), halves(Dual::Y));
+    let pair = |x: &'static Op, y: &'static Op, mode| Form {
+        op: x,
+        args: plain(x, 0),
+        fields: BTreeMap::new(),
+        pair: Some((y, plain(y, 1))),
+        mode,
+        reach: Reach::Apart,
+    };
+    let mut out = Vec::new();
+    for (n, x) in first.iter().enumerate() {
+        out.extend(second.iter().map(|y| pair(x, y, DEFAULT)));
+        out.extend(MODES.map(|mode| pair(x, second[n % second.len()], mode)));
+        let mut crossed = pair(x, second[(n + 1) % second.len()], DEFAULT);
+        crossed.args[1] = format!("v{}", TO + 5);
+        crossed.pair.as_mut().expect("a pair").1[1] = format!("v{TO}");
+        out.push(crossed);
+    }
+    let copy = |all: &[&'static Op]| *all.iter().find(|o| o.slots.len() == 2).expect("a move");
+    for x in &first {
+        for source in choices(t, x, 1, 1).split_off(1) {
+            let mut form = pair(x, copy(&second), DEFAULT);
+            form.args[1] = source;
+            out.push(form);
+        }
+    }
+    for y in &second {
+        for source in choices(t, y, 1, 1).split_off(1) {
+            let mut form = pair(copy(&first), y, DEFAULT);
+            form.pair.as_mut().expect("a pair").1[1] = source;
+            out.push(form);
+        }
+    }
+    out.retain(|form| bytes(t, form).is_ok());
+    out
+}
+
 /// Where in the LDS and in a lane's scratch what the cases reach begins.
 const LOCAL: i64 = 0x8000;
 /// The LDS bytes a kernel takes, and a lane's of scratch.
@@ -602,6 +679,8 @@ struct Kernel<'a> {
     cases: Vec<[u32; 3]>,
     /// The line of each case's instruction.
     lines: Vec<usize>,
+    /// The bytes of the pairs, by the line of what holds their place: the compiler makes none.
+    pairs: Vec<(usize, Vec<u8>)>,
 }
 
 impl Kernel<'_> {
@@ -652,8 +731,15 @@ impl Kernel<'_> {
     /// The registers it writes, by file.
     fn destinations(&mut self, form: &Form) -> (Vec<String>, u32) {
         let (mut vectors, mut scalars) = (Vec::new(), 0);
-        let written = form.op.slots.iter().zip(&form.args);
-        for (slot, arg) in written.filter(|(s, _)| s.role != Role::R) {
+        let first = form.op.slots.iter().zip(&form.args);
+        let second = form
+            .pair
+            .iter()
+            .flat_map(|(op, args)| op.slots.iter().zip(args));
+        for (slot, arg) in first.chain(second).filter(|(s, _)| s.role != Role::R) {
+            if arg == &format!("v{}", TO + 5) {
+                vectors.push(String::new()); // the second half writes an odd one
+            }
             let n = dwords(slot.bits);
             let file = arg.chars().next().expect("an operand");
             let named = self.t.register(arg).is_some();
@@ -838,7 +924,14 @@ impl Kernel<'_> {
             self.mask(50)
         ));
         self.lines.push(self.text.len() + 1);
-        self.line(&form.text());
+        if form.pair.is_some() {
+            let bytes = bytes(self.t, form).expect("legal");
+            let nops = "s_nop 0\n".repeat(bytes.len() / 4);
+            self.pairs.push((self.text.len() + 1, bytes));
+            self.lines(&nops);
+        } else {
+            self.line(&form.text());
+        }
         if op.counter.is_some() {
             self.lines(self.w.wait);
         }
@@ -887,7 +980,7 @@ impl Kernel<'_> {
         f.launch.lds = LOCAL_BYTES;
         let graph = Cfg::new(&f, None).expect("a graph");
         f.insert(hazards::place(&f, &graph));
-        let code = encode(&f).unwrap_or_else(|d| panic!("{}", common::report(&d)));
+        let mut code = encode(&f).unwrap_or_else(|d| panic!("{}", common::report(&d)));
         // Where the cases' lines went.
         let (mut at, mut places) = (0, BTreeMap::new());
         for item in &f.items {
@@ -896,6 +989,11 @@ impl Kernel<'_> {
                 places.insert(item.loc as usize, (at, size));
                 at += size;
             }
+        }
+        for (line, bytes) in &self.pairs {
+            let at = places[line].0;
+            code[at..at + bytes.len()].copy_from_slice(bytes);
+            places.insert(*line, (at, bytes.len()));
         }
         let mut object = elf(&Placed::new(&f), &code);
         private(&mut object);
@@ -968,6 +1066,9 @@ fn main() {
             },
         }
     }
+    if t.ops.iter().any(|o| o.encodings[0].0.dual.is_some()) && "v_dual".contains(only) {
+        all.extend(pairs(t));
+    }
     // Scalar ops, which run in more waves, those of memory, and the others.
     let kind = |f: &Form| (f.op.unit != Unit::Salu, memory(f.op));
     all.sort_by_key(kind);
@@ -982,6 +1083,7 @@ fn main() {
             rows: 0,
             cases: vec![],
             lines: vec![],
+            pairs: vec![],
         };
         k.start();
         forms.iter().for_each(|f| k.case(f));
