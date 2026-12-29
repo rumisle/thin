@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from tests.emu.emulators import Emulator, Finding, Launch, Run, block
+from tests.emu.emulators import Emulator, Finding, Launch, Run, block, read
 
 LOCK = "/tmp/thin-gpu.lock"
 """Whoever launches on this machine's GPU holds it (flock) as long as the launch runs."""
@@ -107,6 +107,10 @@ class Chip:
         self._chip.__exit__()
         return self._over
 
+    def emulate(self, launch: Launch) -> Run:
+        """What the emulator makes of it."""
+        return self._first.launch(launch)
+
     def both(self, launch: Launch) -> tuple[Run, Run | None]:
         """What the emulator makes of it, and the chip, if it is clean."""
         run = self._first.launch(launch)
@@ -182,13 +186,14 @@ class Hip:
 
         return call
 
-    def function(self, image: bytes, kernel: str) -> ctypes.c_void_p:
+    def function(self, image: bytes | Path, kernel: str) -> ctypes.c_void_p:
         """A kernel, of the last code object or a new one."""
         if image != self._image:
             if self._image:
                 self.hipModuleUnload(self._module)
             self._image, self._module = None, ctypes.c_void_p()
-            self.hipModuleLoadData(ctypes.byref(self._module), image)
+            code = image if isinstance(image, bytes) else image.read_bytes()
+            self.hipModuleLoadData(ctypes.byref(self._module), code)
             self._image = image
         out = ctypes.c_void_p()
         self.hipModuleGetFunction(ctypes.byref(out), self._module, kernel.encode())
@@ -211,9 +216,7 @@ def _hip() -> Hip:
 
 def run(launch: Launch) -> Run:
     """The launch on the chip."""
-    from thin import emu
-
-    co, hip = emu.CodeObject(launch.image), _hip()
+    co, hip = read(launch.image), _hip()
     kernel = co.kernel(launch.kernel)
     out = Run([a for a in launch.args if isinstance(a, np.ndarray)])
     if co.target != "gfx1201" or launch.ranks > 1:
@@ -228,7 +231,8 @@ def run(launch: Launch) -> Run:
     for a, at in zip(out.memory, places, strict=True):
         here[at : at + a.nbytes] = a.reshape(-1).view(np.uint8)
     base = hip.room(end)
-    there = iter(base + at for at in places)
+    out.places = [base + at for at in places]
+    there = iter(out.places)
     given = [np.uint64(next(there)) if isinstance(a, np.ndarray) else a for a in launch.args]
     args = _arguments(kernel, given)
     size, held = ctypes.c_size_t(len(args)), ctypes.create_string_buffer(args, len(args) or 1)
