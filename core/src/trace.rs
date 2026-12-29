@@ -14,18 +14,21 @@ use crate::emu::py::PyKernel;
 use crate::ir::{Arg, Inst, What as Of};
 use crate::listing::Listing;
 use crate::print;
-use crate::profile::{Profile, Token, What};
+use crate::profile::gfx12::{JUMP, LAYOUT, NO_JUMP, OTHERS, SILENT, SLOT, TOKENS};
+use crate::profile::{Token, What};
 use crate::py::refused;
-use crate::table::{Flag, COUNTERS};
+use crate::table::{Flag, Op, COUNTERS};
 
 /// What an instruction cost the traced waves.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Cost {
+    /// Its item in the listing.
+    pub item: usize,
     /// How often they issued it.
     pub times: u64,
     /// The clocks before it did.
     pub clocks: u64,
-    /// Those of a wait, by the instruction it waited for.
+    /// Those of a wait, by the place among the costs of what it waited for.
     pub waits: BTreeMap<usize, u64>,
 }
 
@@ -34,18 +37,13 @@ struct Step {
     /// Its item in the listing, and its address.
     item: usize,
     at: u32,
+    op: &'static Op,
     /// It has no token.
     silent: bool,
-    /// It is part of a barrier.
-    barrier: bool,
-    ends: bool,
-    branch: bool,
     /// Where a branch goes.
     to: Option<usize>,
     /// How many operations it leaves in flight, by counter.
     leaves: [Option<u32>; COUNTERS],
-    /// The counters it is on.
-    on: [Option<usize>; 2],
 }
 
 /// A wave on its way.
@@ -65,36 +63,27 @@ pub struct Costs {
     pub waves: u64,
     /// The clocks before their first instruction, and those after the last.
     pub around: [u64; 2],
-    /// The cost of each instruction, by its item in the listing.
-    pub each: BTreeMap<usize, Cost>,
+    /// The cost of each instruction, by address.
+    pub each: Vec<Cost>,
 }
 
 /// Follows the waves of `traces` through `listing`; with each trace comes the number of its WGP.
-pub fn follow(
-    listing: &Listing,
-    profile: &Profile,
-    traces: &[(u32, &[u8])],
-) -> Result<Costs, Diag> {
-    let steps = steps(listing, profile);
-    let mut costs = Costs {
-        each: steps.iter().map(|s| (s.item, Cost::default())).collect(),
-        ..Costs::default()
-    };
+pub fn follow(listing: &Listing, traces: &[(u32, Vec<u8>)]) -> Result<Costs, Diag> {
+    let steps = steps(listing);
+    let mut costs = Costs::default();
+    costs.each.extend(steps.iter().map(|s| Cost {
+        item: s.item,
+        ..Cost::default()
+    }));
     for (wgp, data) in traces {
-        engine(&steps, profile, u64::from(*wgp), data, &mut costs)
+        engine(&steps, u64::from(*wgp), data, &mut costs)
             .map_err(|why| Diag::new(Kind::Launch, "profile", 0, format!("the trace {why}")))?;
     }
     Ok(costs)
 }
 
 /// Adds what the waves of one shader engine cost.
-fn engine(
-    steps: &[Step],
-    profile: &Profile,
-    wgp: u64,
-    data: &[u8],
-    costs: &mut Costs,
-) -> Result<(), String> {
+fn engine(steps: &[Step], wgp: u64, data: &[u8], costs: &mut Costs) -> Result<(), String> {
     let mut waves: BTreeMap<u64, Wave> = BTreeMap::new();
     let mut simd = 0;
     let (mut at, mut clock) = (0, 0);
@@ -102,7 +91,7 @@ fn engine(
         let near = &data[at / 2..data.len().min(at / 2 + 9)];
         let bits = near.iter().rev().fold(0, |v, b| v << 8 | u128::from(*b));
         let bits = (bits >> (4 * (at % 2))) as u64;
-        let token = profile.token(bits).ok_or("has a token of no known kind")?;
+        let token = token(bits).ok_or("has a token of no known kind")?;
         at += token.nibbles as usize;
         if at > 2 * data.len() {
             break;
@@ -118,31 +107,27 @@ fn engine(
         // (A trace has the starts and ends of other units' waves too: array, SIMD and WGP.)
         let here = field(0, 1) == 0 && field(1, 2) == simd && field(3, 4) == wgp;
         match token.what {
-            What::Layout if field(0, 6) != profile.layout => {
-                return Err(format!(
-                    "has layout {}, not {}",
-                    field(0, 6),
-                    profile.layout
-                ));
+            What::Layout if field(0, 6) != LAYOUT => {
+                return Err(format!("has layout {}, not {}", field(0, 6), LAYOUT));
             }
             What::Layout => simd = field(6, 2),
             What::Start if here => {
-                waves.insert(part(profile.slot, 5), Wave::new(clock));
+                waves.insert(part(SLOT, 5), Wave::new(clock));
             }
             What::End if here => {
-                if let Some(mut wave) = waves.remove(&part(profile.slot, 5)) {
+                if let Some(mut wave) = waves.remove(&part(SLOT, 5)) {
                     wave.issue(steps, clock, None, true)?;
-                    costs.add(steps, wave);
+                    costs.add(wave);
                 }
             }
             What::Issue | What::IssueOp => {
                 let op = field(5, 8);
                 let known = token.what == What::IssueOp;
-                let elsewhere = known && profile.others.iter().any(|o| o.contains(&op));
-                let jumps = known && [profile.jump, profile.no_jump].contains(&op);
+                let elsewhere = known && OTHERS.iter().any(|o| o.contains(&op));
+                let jumps = known && [JUMP, NO_JUMP].contains(&op);
                 // (A wave that ran before the trace did is none of ours.)
                 if let Some(wave) = waves.get_mut(&field(0, 5)).filter(|_| !elsewhere) {
-                    wave.issue(steps, clock, jumps.then_some(op == profile.jump), false)?;
+                    wave.issue(steps, clock, jumps.then_some(op == JUMP), false)?;
                 }
             }
             What::IssueEach => {
@@ -156,15 +141,13 @@ fn engine(
     Ok(())
 }
 
-impl Profile {
-    /// The kind of the token that starts with `bits`.
-    fn token(&self, bits: u64) -> Option<&Token> {
-        let has = |t: &&Token| {
-            let code = u64::from_str_radix(t.code, 2).expect("bits");
-            bits & ((1 << t.code.len()) - 1) == code
-        };
-        self.tokens.iter().find(has)
-    }
+/// The kind of the token that starts with `bits`.
+fn token(bits: u64) -> Option<&'static Token> {
+    let has = |t: &&Token| {
+        let code = u64::from_str_radix(t.code, 2).expect("bits");
+        bits & ((1 << t.code.len()) - 1) == code
+    };
+    TOKENS.iter().find(has)
 }
 
 impl Wave {
@@ -188,20 +171,24 @@ impl Wave {
         let mut barrier = None;
         while let Some(step) = steps.get(self.next).filter(|s| s.silent) {
             self.did.push((self.next, 0, None));
-            barrier = step.barrier.then_some(self.did.len() - 1).or(barrier);
+            barrier = step
+                .op
+                .is(Flag::Barrier)
+                .then_some(self.did.len() - 1)
+                .or(barrier);
             self.next += 1;
         }
         let Some(step) = steps.get(self.next) else {
             return Err("goes on after the kernel's last instruction".into());
         };
-        if step.ends != ends || step.branch != taken.is_some() {
+        if step.op.is(Flag::End) != ends || step.op.is(Flag::Branch) != taken.is_some() {
             return Err(format!("does not fit the kernel at {:#x}", step.at));
         }
         let left = step.leaves.iter().zip(&self.issued);
         let mut waited = left.filter_map(|(n, all)| all.iter().rev().nth((*n)? as usize));
         let waited = waited.next().copied();
-        for counter in step.on.into_iter().flatten() {
-            self.issued[counter].push(step.item);
+        for counter in step.op.counter.into_iter().chain(step.op.also) {
+            self.issued[counter].push(self.next);
         }
         let clocks = clock - std::mem::replace(&mut self.clock, clock);
         self.did.push((self.next, clocks, waited));
@@ -219,7 +206,7 @@ impl Wave {
 }
 
 impl Costs {
-    fn add(&mut self, steps: &[Step], wave: Wave) {
+    fn add(&mut self, wave: Wave) {
         self.waves += 1;
         let (first, last) = (0, wave.did.len() - 1);
         for (k, (step, mut clocks, waited)) in wave.did.into_iter().enumerate() {
@@ -230,18 +217,18 @@ impl Costs {
                     0
                 };
             }
-            let cost = self.each.entry(steps[step].item).or_default();
+            let cost = &mut self.each[step];
             cost.times += 1;
             cost.clocks += clocks;
-            if let Some(item) = waited {
-                *cost.waits.entry(item).or_default() += clocks;
+            if let Some(on) = waited {
+                *cost.waits.entry(on).or_default() += clocks;
             }
         }
     }
 }
 
 /// The instructions of `listing`, by address.
-fn steps(listing: &Listing, profile: &Profile) -> Vec<Step> {
+fn steps(listing: &Listing) -> Vec<Step> {
     let f = &listing.f;
     let mut insts: Vec<_> = f.insts().collect();
     // (Two of a pair issue as one.)
@@ -257,16 +244,13 @@ fn steps(listing: &Listing, profile: &Profile) -> Vec<Step> {
     let step = |(item, i): &(usize, &Inst)| Step {
         item: *item,
         at: listing.at[*item],
-        silent: profile.silent.contains(&i.op.name),
-        barrier: i.op.is(Flag::Barrier),
-        ends: i.op.is(Flag::End),
-        branch: i.op.is(Flag::Branch),
+        silent: SILENT.contains(&i.op.name),
+        op: i.op,
         to: i.args.iter().find_map(|o| match &o.arg {
             Arg::Label(name) => labels.get(name).copied(),
             _ => None,
         }),
         leaves: f.target.leaves(i),
-        on: [i.op.counter, i.op.also],
     };
     insts.iter().map(step).collect()
 }
@@ -283,17 +267,13 @@ pub fn costs(
     traces: Vec<(u32, Vec<u8>)>,
 ) -> PyResult<(u64, [u64; 2], Vec<Row>)> {
     let listing = &*kernel.listing;
-    let profile = listing.f.target.profile.expect("a target that is profiled");
-    let traces: Vec<_> = traces.iter().map(|(wgp, data)| (*wgp, &**data)).collect();
-    let costs = follow(listing, profile, &traces).map_err(|d| refused(vec![d]))?;
-    let place = |item: &usize| costs.each.range(..item).count();
-    let row = |(item, cost): (&usize, &Cost)| {
-        let i = listing.f.inst(*item).expect("an instruction");
-        let waits = cost.waits.iter().map(|(on, clocks)| (place(on), *clocks));
+    let costs = follow(listing, &traces).map_err(|d| refused(vec![d]))?;
+    let row = |c: Cost| {
+        let i = listing.f.inst(c.item).expect("an instruction");
         let text = print::inst(&listing.f, i);
-        let at = listing.at[*item];
-        (i.loc, at, text, cost.times, cost.clocks, waits.collect())
+        let waits = c.waits.into_iter().collect();
+        (i.loc, listing.at[c.item], text, c.times, c.clocks, waits)
     };
-    let rows = costs.each.iter().map(row).collect();
+    let rows = costs.each.into_iter().map(row).collect();
     Ok((costs.waves, costs.around, rows))
 }

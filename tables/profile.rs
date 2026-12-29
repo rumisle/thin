@@ -5,7 +5,7 @@
 //! `gc_12_0_0_sh_mask.h`, `nvd.h`, `soc24_enum.h`), what is written to them as Mesa does it
 //! (`ac_perfcounter.c`, `ac_sqtt.c`), counters as rocprofiler-sdk's `config.yaml`.
 
-use super::{Block, Count, Profile, Spread, Token, What};
+use super::{Block, Count, Each, Spread, Token, What};
 
 /// A register, by the address of its dword.
 #[derive(Clone, Copy, Debug)]
@@ -132,24 +132,24 @@ const SQ: Block = Block {
     name: "SQ",
     most: 8,
     spread: Spread::Wgps,
-    select: (Reg(0xD9C0), 2),
-    low: (Reg(0xD1C0), 2),
+    select: Each(0xD9C0, 2),
+    low: Each(0xD1C0, 2),
     wide: false,
 };
 const GL2C: Block = Block {
     name: "GL2C",
     most: 4,
     spread: Spread::L2,
-    select: (Reg(0xDB80), 2),
-    low: (Reg(0xD380), 2),
+    select: Each(0xDB80, 2),
+    low: Each(0xD380, 2),
     wide: true,
 };
 const GRBM: Block = Block {
     name: "GRBM",
     most: 2,
     spread: Spread::Once,
-    select: (Reg(0xD840), 1),
-    low: (Reg(0xD040), 3),
+    select: Each(0xD840, 1),
+    low: Each(0xD040, 3),
     wide: true,
 };
 
@@ -161,63 +161,68 @@ const fn token(what: What, code: &'static str, nibbles: u32, delta: (u32, u32), 
     Token { what, code, nibbles, delta, at }
 }
 
-pub static GFX12: Profile = Profile {
-    counters: &[
-        count("SQ_WAVES", &SQ, 4, "waves"),
-        count("SQ_WAVE_CYCLES", &SQ, 24, "clocks of each wave, added"),
-        count("SQ_BUSY_CYCLES", &SQ, 3, "clocks of each WGP that had a wave"),
-        count("SQ_WAIT_ANY", &SQ, 27, "wave clocks spent waiting"),
-        count("SQ_WAIT_INST_ANY", &SQ, 26, "wave clocks spent waiting to issue"),
-        count("SQ_INSTS_VALU", &SQ, 50, "VALU instructions"),
-        count("SQ_INSTS_SALU", &SQ, 46, "SALU instructions, but for waits, branches and barriers"),
-        count("SQ_INSTS_SMEM", &SQ, 47, "scalar loads"),
-        count("SQ_INSTS_LDS", &SQ, 45, "LDS instructions"),
-        count("SQ_INSTS_FLAT", &SQ, 44, "flat instructions"),
-        count("SQ_INSTS_TEX_LOAD", &SQ, 54, "loads of global memory"),
-        count("SQ_INSTS_TEX_STORE", &SQ, 55, "stores to global memory"),
-        count("SQ_INST_CYCLES_VALU", &SQ, 99, "clocks that VALU instructions took"),
-        count("SQ_INST_CYCLES_VMEM", &SQ, 102, "clocks that instructions of global memory took to issue"),
-        count("SQ_INST_LEVEL_LDS", &SQ, 75, "LDS instructions in flight, added every clock"),
-        count("GL2C_HIT", &GL2C, 41, "requests that the L2 had"),
-        count("GL2C_MISS", &GL2C, 42, "requests that it had not"),
-        count("GL2C_EA_RDREQ", &GL2C, 140, "reads of the L2 from memory"),
-        count("GL2C_EA_WRREQ", &GL2C, 108, "writes of the L2 to memory"),
-        count("GL2C_EA_WRREQ_64B", &GL2C, 114, "those of 64 bytes"),
-        count("GL2C_EA_WRREQ_STALL", &GL2C, 122, "clocks that such a write waited"),
-        count("GRBM_COUNT", &GRBM, 0, "clocks"),
-        count("GRBM_GUI_ACTIVE", &GRBM, 2, "clocks in which the GPU did anything"),
-    ],
-    // (Ported from tinygrad's renderer/amd/sqtt.py, Copyright (c) 2024, the tiny corp, MIT license.)
-    layout: 4,
-    tokens: &[
-        token(What::Issue, "011", 3, (3, 3), 7),              // VALUINST
-        token(What::Pass, "1111", 2, (4, 2), 0),              // VMEMEXEC
-        token(What::Pass, "1110", 2, (4, 2), 0),              // ALUEXEC
-        token(What::Issue, "1101", 3, (4, 3), 7),             // IMMEDIATE
-        token(What::IssueEach, "00100", 6, (5, 3), 8),        // IMMEDIATE_MASK
-        token(What::Pass, "10100", 6, (5, 3), 0),             // WAVERDY
-        token(What::Pass, "0100001", 18, (8, 3), 0),          // TS_DELTA_S8_W3
-        token(What::End, "10101", 5, (5, 3), 8),              // WAVEEND
-        token(What::Start, "01100", 8, (5, 2), 7),            // WAVESTART
-        token(What::Pass, "11100", 10, (5, 2), 0),            // TS_DELTA_S5_W2
-        token(What::Pass, "00101", 6, (5, 3), 0),             // WAVEALLOC
-        token(What::Pass, "00110", 14, (7, 3), 0),            // TS_DELTA_S5_W3
-        token(What::Pass, "10110", 8, (7, 3), 0),             // PERF
-        token(What::Pass, "0110001", 12, (7, 2), 0),          // UTILCTR
-        token(What::Later(4), "1000", 2, (4, 4), 0),          // TS_DELTA_SHORT
-        token(What::Pass, "0000", 1, (0, 0), 0),              // NOP
-        token(What::Pass, "1010001", 6, (7, 9), 0),           // TS_WAVE_STATE
-        token(What::Pass, "01100001", 6, (8, 3), 0),          // EVENT
-        token(What::Pass, "11100001", 8, (8, 3), 0),          // EVENT_BIG
-        token(What::Pass, "1001", 16, (4, 3), 0),             // REG
-        token(What::Pass, "1110001", 16, (7, 3), 0),          // SNAPSHOT
-        token(What::Mark, "0000001", 16, (12, 52), 7),        // TS_DELTA_OR_MARK
-        token(What::Layout, "0010001", 16, (0, 0), 7),        // LAYOUT_HEADER
-        token(What::IssueOp, "010", 5, (3, 3), 7),            // INST
-    ],
-    slot: 15,
-    jump: 3,
-    no_jump: 4,
-    others: &[0x50..0x5A, 0x77..0x79, 0xBC..0xDE],
-    silent: &["s_delay_alu", "s_wait_alu", "s_barrier_wait"],
-};
+/// The counters that are read.
+pub const COUNTERS: &[Count] = &[
+    count("SQ_WAVES", &SQ, 4, "waves"),
+    count("SQ_WAVE_CYCLES", &SQ, 24, "clocks of each wave, added"),
+    count("SQ_BUSY_CYCLES", &SQ, 3, "clocks of each WGP that had a wave"),
+    count("SQ_WAIT_ANY", &SQ, 27, "wave clocks spent waiting"),
+    count("SQ_WAIT_INST_ANY", &SQ, 26, "wave clocks spent waiting to issue"),
+    count("SQ_INSTS_VALU", &SQ, 50, "VALU instructions"),
+    count("SQ_INSTS_SALU", &SQ, 46, "SALU instructions, but for waits, branches and barriers"),
+    count("SQ_INSTS_SMEM", &SQ, 47, "scalar loads"),
+    count("SQ_INSTS_LDS", &SQ, 45, "LDS instructions"),
+    count("SQ_INSTS_FLAT", &SQ, 44, "flat instructions"),
+    count("SQ_INSTS_TEX_LOAD", &SQ, 54, "loads of global memory"),
+    count("SQ_INSTS_TEX_STORE", &SQ, 55, "stores to global memory"),
+    count("SQ_INST_CYCLES_VALU", &SQ, 99, "clocks that VALU instructions took"),
+    count("SQ_INST_CYCLES_VMEM", &SQ, 102, "clocks that instructions of global memory took to issue"),
+    count("SQ_INST_LEVEL_LDS", &SQ, 75, "LDS instructions in flight, added every clock"),
+    count("GL2C_HIT", &GL2C, 41, "requests that the L2 had"),
+    count("GL2C_MISS", &GL2C, 42, "requests that it had not"),
+    count("GL2C_EA_RDREQ", &GL2C, 140, "reads of the L2 from memory"),
+    count("GL2C_EA_WRREQ", &GL2C, 108, "writes of the L2 to memory"),
+    count("GL2C_EA_WRREQ_64B", &GL2C, 114, "those of 64 bytes"),
+    count("GL2C_EA_WRREQ_STALL", &GL2C, 122, "clocks that such a write waited"),
+    count("GRBM_COUNT", &GRBM, 0, "clocks"),
+    count("GRBM_GUI_ACTIVE", &GRBM, 2, "clocks in which the GPU did anything"),
+];
+
+/// The kinds of tokens in a trace of layout 4: the name that others give each is beside it.
+/// (Ported from tinygrad's renderer/amd/sqtt.py, Copyright (c) 2024, the tiny corp, MIT license.)
+pub const TOKENS: &[Token] = &[
+    token(What::Issue, "011", 3, (3, 3), 7),              // VALUINST
+    token(What::Pass, "1111", 2, (4, 2), 0),              // VMEMEXEC
+    token(What::Pass, "1110", 2, (4, 2), 0),              // ALUEXEC
+    token(What::Issue, "1101", 3, (4, 3), 7),             // IMMEDIATE
+    token(What::IssueEach, "00100", 6, (5, 3), 8),        // IMMEDIATE_MASK
+    token(What::Pass, "10100", 6, (5, 3), 0),             // WAVERDY
+    token(What::Pass, "0100001", 18, (8, 3), 0),          // TS_DELTA_S8_W3
+    token(What::End, "10101", 5, (5, 3), 8),              // WAVEEND
+    token(What::Start, "01100", 8, (5, 2), 7),            // WAVESTART
+    token(What::Pass, "11100", 10, (5, 2), 0),            // TS_DELTA_S5_W2
+    token(What::Pass, "00101", 6, (5, 3), 0),             // WAVEALLOC
+    token(What::Pass, "00110", 14, (7, 3), 0),            // TS_DELTA_S5_W3
+    token(What::Pass, "10110", 8, (7, 3), 0),             // PERF
+    token(What::Pass, "0110001", 12, (7, 2), 0),          // UTILCTR
+    token(What::Later(4), "1000", 2, (4, 4), 0),          // TS_DELTA_SHORT
+    token(What::Pass, "0000", 1, (0, 0), 0),              // NOP
+    token(What::Pass, "1010001", 6, (7, 9), 0),           // TS_WAVE_STATE
+    token(What::Pass, "01100001", 6, (8, 3), 0),          // EVENT
+    token(What::Pass, "11100001", 8, (8, 3), 0),          // EVENT_BIG
+    token(What::Pass, "1001", 16, (4, 3), 0),             // REG
+    token(What::Pass, "1110001", 16, (7, 3), 0),          // SNAPSHOT
+    token(What::Mark, "0000001", 16, (12, 52), 7),        // TS_DELTA_OR_MARK
+    token(What::Layout, "0010001", 16, (0, 0), 7),        // LAYOUT_HEADER
+    token(What::IssueOp, "010", 5, (3, 3), 7),            // INST
+];
+pub const LAYOUT: u64 = 4;
+/// The lowest bit of a wave's slot where one starts or ends.
+pub const SLOT: u32 = 15;
+/// The kinds of instructions, as a token has them: a branch taken, one that is not, and those of
+/// instructions that another SIMD issued.
+pub const JUMP: u64 = 3;
+pub const NO_JUMP: u64 = 4;
+pub const OTHERS: [std::ops::Range<u64>; 3] = [0x50..0x5A, 0x77..0x79, 0xBC..0xDE];
+/// The instructions that have no token.
+pub const SILENT: [&str; 3] = ["s_delay_alu", "s_wait_alu", "s_barrier_wait"];

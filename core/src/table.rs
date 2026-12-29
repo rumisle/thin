@@ -10,7 +10,6 @@ use std::ops::Range;
 
 use crate::ir::{Arg, Cell, Field, File, Inst};
 use crate::object::{Directive, Meta};
-use crate::profile::Profile;
 use ops::{Buffers, CDNA_BUFFERS, RDNA4_BUFFERS};
 
 #[path = "../../tables/targets.rs"]
@@ -626,8 +625,8 @@ pub struct Target {
     pub pairs: Option<Pairs>,
     /// Its instruction prefetch.
     pub prefetch: Option<Prefetch>,
-    /// How its runs are measured, if they can be.
-    pub profile: Option<&'static Profile>,
+    /// Whether its runs can be measured, as `tables/profile.rs` has it.
+    pub measured: bool,
     /// Its chip.
     pub chip: Chip,
     /// Its scopes.

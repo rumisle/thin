@@ -4,7 +4,6 @@
 use super::*;
 use super::Fill::*;
 use crate::object::Fact;
-use crate::profile::GFX12;
 
 #[path = "gfx1201.rs"]
 mod gfx1201;
@@ -53,7 +52,7 @@ pub static GFX1201: Target = Target {
         lines: 32,
         margin: 256,
     }),
-    profile: Some(&GFX12),
+    measured: true,
     // (Two waves of a workgroup may sit on the two units of a WGP, a cache each.)
     scopes: Scopes {
         fields: &[("scope", 2)],
@@ -241,7 +240,7 @@ const CDNA: Target = Target {
     barrier: &[("s_barrier", &[])],
     pairs: None,
     prefetch: None,
-    profile: None,
+    measured: false,
     // (`sc0` on an atomic gives the old value back.)
     scopes: Scopes {
         fields: &[("sc0", 1), ("sc1", 1)],
