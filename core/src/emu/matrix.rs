@@ -110,6 +110,13 @@ pub fn multiply<U: Unit, const W: usize>(form: &Form, wave: &mut Wave<W>, step: 
     wave.vectors[row(step.to[0].place)..][..d.len()].copy_from_slice(d);
 }
 
+/// Element `n` of four dwords.
+#[inline(always)]
+fn nth(elem: Elem, from: [u64; 4], n: usize) -> Factor {
+    let bits = elem.bits();
+    elem.decode(from.map(|x| x >> (n as u32 * bits) & ((1 << bits) - 1)))
+}
+
 /// One step of `U` in every lane that is on.
 #[inline(always)]
 pub fn dot<U: Unit, const W: usize>(
@@ -134,12 +141,8 @@ pub fn dot<U: Unit, const W: usize>(
     for first in (0..W).step_by(4) {
         let four = |from: &[u32; W]| [0, 1, 2, 3].map(|l| u64::from(from[first + l]));
         let [a, b, c] = [a, b, c].map(four);
-        let bits = elems[0].bits();
-        let nth = |elem: Elem, from: [u64; 4], k: usize| {
-            elem.decode(from.map(|x| x >> (k as u32 * bits) & ((1 << bits) - 1)))
-        };
         let mut factors = [(Factor::ZERO, Factor::ZERO); 4];
-        let count = (32 / bits) as usize;
+        let count = 32 / elems[0].bits() as usize;
         for (k, to) in factors.iter_mut().enumerate().take(count) {
             *to = (nth(elems[0], a, k), nth(elems[1], b, k));
         }
