@@ -1,14 +1,15 @@
 //! The one door from Python: a record in, a compiled kernel out. DESIGN.md describes the record.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{IntoPyDict, PyBytes, PyDict, PyString, PyTuple};
 
-use crate::diag::{Diag, Kind};
-use crate::emu::bare::bare_launch;
+use crate::diag::{Diag, Kind, Loc};
+use crate::emu::py::{place, Object, PyKernel, PyListing};
 use crate::facts::facts;
 use crate::ir::{
     Arg, Cell, Claim, Field, File, Func, Inst, Item, Launch, Operand, Value, What, VIRTUAL,
@@ -25,6 +26,15 @@ create_exception!(
 
 type Any<'py> = Bound<'py, PyAny>;
 
+/// The assembly, the code object, its facts, a summary, and what stands where in the code.
+type Compiled<'py> = (
+    String,
+    Bound<'py, PyBytes>,
+    Bound<'py, PyDict>,
+    String,
+    PyListing,
+);
+
 /// Compiles a record.
 #[pyfunction]
 #[pyo3(name = "compile")]
@@ -35,7 +45,7 @@ fn compile_record<'py>(
     values: Vec<Bound<'py, PyTuple>>,
     items: Vec<Bound<'py, PyTuple>>,
     launch: Launch,
-) -> PyResult<(String, Bound<'py, PyBytes>, Bound<'py, PyDict>, String)> {
+) -> PyResult<Compiled<'py>> {
     let mut f = Func {
         target: known(target)?,
         symbol,
@@ -55,20 +65,32 @@ fn compile_record<'py>(
         f.items.extend(item);
     }
     let done = match found.is_empty() {
-        true => py.detach(|| compile::compile(&mut f)),
+        true => py.detach(|| compile::compile(f)),
         false => Err(found),
     };
     let o = done.map_err(refused)?;
     let facts = o.facts.into_py_dict(py)?;
     facts.set_item("lds_epochs", o.epochs)?;
-    Ok((o.assembly, PyBytes::new(py, &o.object), facts, o.summary))
+    let object = PyBytes::new(py, &o.object);
+    let listing = PyListing(Arc::new(o.listing));
+    Ok((o.assembly, object, facts, o.summary, listing))
 }
 
 fn known(target: &str) -> PyResult<&'static Target> {
     table::target(target).ok_or_else(|| PyValueError::new_err(format!("no target {target:?}")))
 }
 
-fn refused(found: Vec<Diag>) -> PyErr {
+/// A finding as Python has it: kind, code, message, labels, notes, help.
+pub type Row = (
+    &'static str,
+    &'static str,
+    String,
+    Vec<(Loc, String)>,
+    Vec<String>,
+    Vec<String>,
+);
+
+pub fn rows(found: Vec<Diag>) -> Vec<Row> {
     let row = |d: Diag| {
         let kind = match d.kind {
             Kind::Form => "form",
@@ -77,11 +99,16 @@ fn refused(found: Vec<Diag>) -> PyErr {
             Kind::Range => "range",
             Kind::Mem => "mem",
             Kind::Launch => "launch",
+            Kind::Run => "run",
         };
-        let labels: Vec<_> = d.labels.into_iter().map(|l| (l.loc, l.text)).collect();
+        let labels = d.labels.into_iter().map(|l| (l.loc, l.text)).collect();
         (kind, d.code, d.message, labels, d.notes, d.help)
     };
-    Refused::new_err((found.into_iter().map(row).collect::<Vec<_>>(),))
+    found.into_iter().map(row).collect()
+}
+
+pub fn refused(found: Vec<Diag>) -> PyErr {
+    Refused::new_err((rows(found),))
 }
 
 /// A value; `next` is the first cell no value has.
@@ -200,12 +227,15 @@ fn operand(f: &Func, v: &Any<'_>) -> PyResult<Operand> {
     })
 }
 
-/// The compiler.
+/// The compiler and the emulator.
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(compile_record, m)?)?;
     m.add_function(wrap_pyfunction!(facts, m)?)?;
-    m.add_function(wrap_pyfunction!(bare_launch, m)?)?;
+    m.add_function(wrap_pyfunction!(place, m)?)?;
+    m.add_class::<Object>()?;
+    m.add_class::<PyKernel>()?;
+    m.add_class::<PyListing>()?;
     m.add("TARGETS", table::TARGETS.map(|t| t.name).to_vec())?;
     m.add("Refused", m.py().get_type::<Refused>())
 }

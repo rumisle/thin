@@ -310,7 +310,8 @@ pub struct Entry<'a> {
     scalars: [u32; 256],
     /// That: which scalar, what it is, its lowest bit there and its width.
     differs: Vec<(usize, Fill, u32, u32)>,
-    mode: Mode,
+    /// Its MODE.
+    pub mode: Mode,
     /// How many numbers of a lane's place `v0` has.
     dimensions: usize,
 }

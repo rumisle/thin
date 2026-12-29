@@ -232,7 +232,7 @@ class Bug:
         image = assemble(self.target, body, lds=self.lds, **fields)
         return Launch(image, [out], self.groups, group)
 
-    def judge(self, run: Run) -> str:
+    def judge(self, run: Run, old: bool = False) -> str:
         """What is wrong with what an emulator says; nothing if it is right."""
         if run.refused:
             return f"not run: {run.refused.text}"
@@ -241,7 +241,9 @@ class Bug:
         if self.codes == {SPOILED}:
             return "" if wrong and not run.findings else f"it must compute rubbish; found {found}"
         if self.codes:
-            right = self.codes & {f.code for f in run.findings}
+            # (The old one calls a stale read a race.)
+            also = {"global-race"} if old and "stale-read" in self.codes else set()
+            right = (self.codes | also) & {f.code for f in run.findings}
             return "" if right else f"{' or '.join(sorted(self.codes))} is there, found {found}"
         if run.findings:
             return f"it is right, found {found}"
@@ -304,7 +306,7 @@ def main() -> int:
     wrong = 0
     with Emulator(given.emulator) as emulator:
         for bug, run in zip(bugs, emulator.launches([b.launch() for b in bugs]), strict=True):
-            why = bug.judge(run)
+            why = bug.judge(run, given.emulator == "old")
             wrong += bool(why)
             if why or given.show:
                 print(f"{bug}\n    {why or 'as it must be'}")

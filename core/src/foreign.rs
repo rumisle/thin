@@ -10,7 +10,7 @@ use crate::encode::constant;
 use crate::flow::Cfg;
 use crate::hazards;
 use crate::image::{Image, Kernel};
-use crate::ir::{Arg, File, Func, Inst, Item, Launch, What};
+use crate::ir::{meet, Arg, Cells, File, Func, Inst, Item, Launch, What};
 use crate::table::{Flag, Pairs, Role, Target};
 use crate::waits::Flight;
 
@@ -41,18 +41,31 @@ pub fn from(t: &'static Target, program: &BTreeMap<usize, Decoded>, start: usize
     found
 }
 
+/// Where a wave goes on after the instruction at `at`, if it does not always jump.
+fn next(at: usize, d: &Decoded) -> Option<usize> {
+    let falls = !d.insts[0].op.is(Flag::Always);
+    falls.then_some(at + d.size)
+}
+
 /// The code reached from `start` as a stream, that first.
 pub fn func(target: &'static Target, program: &BTreeMap<usize, Decoded>, start: usize) -> Func {
-    let next = |at: usize, d: &Decoded| {
-        let falls = !d.insts[0].op.is(Flag::Always);
-        falls.then_some(at + d.size)
-    };
     let (mut reached, mut todo) = (BTreeSet::new(), vec![start]);
     while let Some(at) = todo.pop() {
         if let Some(d) = program.get(&at).filter(|_| reached.insert(at)) {
             todo.extend(d.to.into_iter().chain(next(at, d)));
         }
     }
+    let order = reached.range(start..).chain(reached.range(..start));
+    stream(target, program, order.copied())
+}
+
+/// The instructions at `order` as a stream of physical registers.
+pub fn stream(
+    target: &'static Target,
+    program: &BTreeMap<usize, Decoded>,
+    order: impl Iterator<Item = usize> + Clone,
+) -> Func {
+    let reached: BTreeSet<usize> = order.clone().collect();
     let targets: BTreeSet<usize> = reached.iter().filter_map(|at| program[at].to).collect();
     let mut items = Vec::new();
     let label = |at: usize| What::Label {
@@ -65,7 +78,7 @@ pub fn func(target: &'static Target, program: &BTreeMap<usize, Decoded>, start: 
             ..Item::from(what)
         });
     };
-    for &at in reached.range(start..).chain(reached.range(..start)) {
+    for at in order {
         if targets.contains(&at) {
             push(at, label(at));
         }
@@ -90,42 +103,40 @@ pub fn func(target: &'static Target, program: &BTreeMap<usize, Decoded>, start: 
     }
 }
 
+/// That item `k` uses `cells` before item `load` has written them.
+pub fn in_flight(f: &Func, k: usize, load: usize, cells: &Cells) -> Diag {
+    let name = |k: usize| f.inst(k).map_or("", |i| i.op.name);
+    let reads = f.inst(k).into_iter().flat_map(|i| f.uses(i));
+    let (verb, done) = match reads.map(|t| t.cells).any(|c| meet(&c, cells)) {
+        true => ("reads", "read"),
+        false => ("writes", "written"),
+    };
+    let what = format!(
+        "`{}` {verb} `{}` while its load is in flight",
+        name(k),
+        f.name(k, cells)
+    );
+    let load_op = f.inst(load).into_iter().map(|i| i.op);
+    let counters = load_op.flat_map(|op| op.counter.into_iter().chain(op.also));
+    let waits = counters.map(|c| match &f.target.counters[c] {
+        c if c.field.is_some() => format!("`{} {}(0)`", c.wait, c.field.unwrap_or_default()),
+        c => format!("`{} 0`", c.wait),
+    });
+    Diag::new(Kind::Schedule, "missing-wait", f.items[k].loc, what)
+        .here(format!("{done} here"))
+        .label(f.items[load].loc, format!("`{}` loads it here", name(load)))
+        .help(format!(
+            "wait before it: {}",
+            waits.collect::<Vec<_>>().join(", ")
+        ))
+}
+
 /// The waits and wait states missing in a stream that has its own.
 fn missing(f: &Func, g: &Cfg) -> Vec<Diag> {
     let name = |k: usize| f.inst(k).map_or("", |i| i.op.name);
     let loc = |k: usize| f.items[k].loc;
-    let waits = Flight::new(f)
-        .missing(g)
-        .into_iter()
-        .map(|(k, load, cells)| {
-            let reg = f.name(k, &cells);
-            let reads = f
-                .inst(k)
-                .is_some_and(|i| f.uses(i).any(|t| t.cells == cells));
-            let (verb, done) = if reads {
-                ("reads", "read")
-            } else {
-                ("writes", "written")
-            };
-            let what = format!("`{}` {verb} `{reg}` while its load is in flight", name(k));
-            let counters = f
-                .inst(load)
-                .into_iter()
-                .flat_map(|i| i.op.counter.into_iter().chain(i.op.also));
-            let waits = counters.map(|c| match &f.target.counters[c] {
-                c if c.field.is_some() => {
-                    format!("`{} {}(0)`", c.wait, c.field.unwrap_or_default())
-                }
-                c => format!("`{} 0`", c.wait),
-            });
-            Diag::new(Kind::Schedule, "missing-wait", loc(k), what)
-                .here(format!("{done} here"))
-                .label(loc(load), format!("`{}` loads it here", name(load)))
-                .help(format!(
-                    "wait before it: {}",
-                    waits.collect::<Vec<_>>().join(", ")
-                ))
-        });
+    let waits = Flight::new(f).missing(g).into_iter();
+    let waits = waits.map(|(k, load, cells)| in_flight(f, k, load, &cells));
     let hazards = hazards::missing(f, g).into_iter().map(|early| {
         let what = format!(
             "`{}` comes too early: it needs {} before it",

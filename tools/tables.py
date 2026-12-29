@@ -449,6 +449,8 @@ class Table:
         # What AMD's list says for some targets only.
         if re.match("v_pk_", op) or (op.startswith("v_dot") and field[-1] in "01"):
             num = "Packed"
+        if re.match("v_pk_", op) and size == 16:
+            size = 32  # an element's bits, not the operand's
         if re.match(r"v_(cmpx?_class|ldexp)_.*src1", f"{op} {source}"):
             num = "Int"
         if field == "SIMM32" and "_f16" in op:

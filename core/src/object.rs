@@ -212,7 +212,7 @@ fn le(widths: &str, values: &[u64]) -> Vec<u8> {
 }
 
 /// The code object of `k`, whose code is `code`.
-pub fn elf(k: &Placed, code: &[u8]) -> Vec<u8> {
+pub fn elf(k: &Placed, code: &[u8]) -> (Vec<u8>, u32) {
     const PAGE: u64 = 4096;
     let (name, object) = (&k.f.symbol, &k.f.target.object);
     let mut note = Vec::new();
@@ -325,5 +325,5 @@ pub fn elf(k: &Placed, code: &[u8]) -> Vec<u8> {
         ];
         file.extend(le("4488884488", &fields));
     }
-    file
+    (file, address[5] as u32)
 }

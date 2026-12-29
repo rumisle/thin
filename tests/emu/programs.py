@@ -17,7 +17,7 @@ import time
 import numpy as np
 
 from tests import fuzz, old
-from tests.emu.emulators import HAS_NEW, Emulator, Launch, Run
+from tests.emu.emulators import Emulator, Launch, Run
 
 
 def launch(seed: int) -> tuple[str, Launch | None]:
@@ -62,7 +62,7 @@ def main(seconds: float = 30, first: int = 0, processes: int = 4) -> int:
 
     def work(_):
         with Emulator("old", threads=1) as a, Emulator("new", threads=1) as b:
-            emulators = [a, b] if HAS_NEW else [a]
+            emulators = [a, b]
             while time.time() < end:
                 seed = next(seeds)
                 code, one = launch(seed)

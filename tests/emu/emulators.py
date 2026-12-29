@@ -27,8 +27,6 @@ ROOT = HERE.parents[2]
 OLD = Path(os.environ.get("THIN_OLD", Path.home() / "work" / "thin-public"))
 PYTHON = {"old": OLD / ".venv/bin/python", "new": ROOT / ".venv/bin/python"}
 
-HAS_NEW = (ROOT / "core/src/emu/bare.rs").exists()
-
 # What the old calls what the compiler has a code for, or would.
 CODES = {
     "missing_wait": "missing-wait",
@@ -63,7 +61,7 @@ class Launch:
     dynamic_lds: int = 0
     """Bytes of LDS beside those the kernel says."""
     trusted: bool = False
-    """Only what it computes is asked for: the old one leaves out the checks it can."""
+    """Only what it computes is asked for: hazards are not."""
 
 
 @dataclasses.dataclass
@@ -147,7 +145,7 @@ class Emulator:
 # What runs in the process.
 
 
-def memory(what: str) -> int:
+def vm(what: str) -> int:
     """The bytes this process has (``VmRSS``), or the most it had since ``forget`` (``VmHWM``)."""
     return int(re.search(rf"{what}:\s+(\d+)", Path("/proc/self/status").read_text())[1]) * 1024
 
@@ -155,7 +153,7 @@ def memory(what: str) -> int:
 def forget() -> int:
     """Starts the count of the most memory anew, from what the process has now."""
     Path("/proc/self/clear_refs").write_text("5")
-    return memory("VmRSS")
+    return vm("VmRSS")
 
 
 def block(args) -> bytes:
@@ -220,32 +218,44 @@ def old(launch: Launch) -> Run:
                 run.refused.offset = finding(e.finding).offset
     except ValueError as e:
         run.refused = refusal(str(e))
-    run.seconds, run.added = time.perf_counter() - start, memory("VmHWM") - before
+    run.seconds, run.added = time.perf_counter() - start, vm("VmHWM") - before
     return run
 
 
 def new(launch: Launch) -> Run:
-    """The launch on the new emulator, which yet checks nothing."""
-    from thin._core import bare_launch
+    """The launch on the new emulator."""
+    from thin import emu
+    from thin.errors import Diag
+
+    def finding(f) -> Finding:
+        # (A place is a disassembly and an address in it.)
+        at = next((place[0][1] for place, _ in f.labels), None)
+        at = at and at - entry(launch.image, kernel.name)
+        return Finding(f.code, " ".join([f.message, *(t for _, t in f.labels), *f.notes]), at)
+
+    def three(n) -> tuple:
+        return (n, 1, 1) if isinstance(n, int) else (*n, 1, 1)[:3]
 
     run, before = Run([a for a in launch.args if isinstance(a, np.ndarray)]), forget()
     start = time.perf_counter()
-    threads = int(os.environ.get("RAYON_NUM_THREADS", os.cpu_count()))
-    count = iter(range(len(run.memory)))
-    args = [next(count) if isinstance(a, np.ndarray) else a.tobytes() for a in launch.args]
-    buffers = [a.tobytes() for a in run.memory]
-    grid, group = [
-        [n, 1, 1] if isinstance(n, int) else [*n, 1, 1][:3] for n in (launch.grid, launch.group)
-    ]
-    found, after = bare_launch(
-        launch.image, launch.kernel, buffers, args, grid, group, launch.dynamic_lds, threads
-    )
-    for a, b in zip(run.memory, after, strict=True):
-        a.reshape(-1).view(np.uint8)[:] = np.frombuffer(b, np.uint8)
-    refused = [Finding(*f) for f in found if f[0] == "refused"]
-    run.refused = next(iter(refused), None)
-    run.findings = [Finding(*f) for f in found if f[0] != "refused"]
-    run.seconds, run.added = time.perf_counter() - start, memory("VmHWM") - before
+    try:
+        kernel, args = emu.CodeObject(launch.image).kernel(launch.kernel), launch.args
+        memory = emu.Memory()
+        if len(args) > 1 and len(kernel._core.args) == 1:
+            named = enumerate(args)
+            args = [memory.add(a, f"argument {k}") if a.ndim else a for k, a in named]
+            args = [block(args).ljust(kernel._core.args[0][3], b"\0")]
+        group = three(launch.group)
+        grid = [n * g for n, g in zip(three(launch.grid), group, strict=True)]
+        threads = int(os.environ.get("RAYON_NUM_THREADS", 0)) or None
+        kernel.launch(*args, grid=grid, group=group, memory=memory, threads=threads)
+        if not launch.trusted:
+            kernel.check()
+    except Diag as e:
+        run.findings = [finding(f) for f in e.findings]
+        no = "not-modelled", "bad-code-object", "bad-launch", "bad-argument"
+        run.refused = next((f for f in run.findings if f.code in no), None)
+    run.seconds, run.added = time.perf_counter() - start, vm("VmHWM") - before
     return run
 
 
@@ -258,8 +268,8 @@ def serve(name: str) -> None:
             what, given = pickle.load(sys.stdin.buffer)
             try:
                 answer = does[what](given)
-            except Exception as e:
-                answer = e
+            except BaseException as e:  # (what a panic is)
+                answer = e if isinstance(e, Exception) else RuntimeError(str(e))
             pickle.dump(answer, answers)
             answers.flush()
 

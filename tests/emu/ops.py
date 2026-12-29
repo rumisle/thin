@@ -27,7 +27,7 @@ from pathlib import Path
 import numpy as np
 
 from tests.emu import values
-from tests.emu.emulators import HAS_NEW, ROOT, Emulator, Launch
+from tests.emu.emulators import ROOT, Emulator, Launch
 
 TARGETS = "gfx1201", "gfx942", "gfx950"
 STATE = "scc", "exec_lo", "vcc_lo", "m0", "exec_hi", "vcc_hi"
@@ -222,9 +222,6 @@ def digest(results: np.ndarray, c: Case) -> str:
 def judge(forms: Forms, file: File, given: np.ndarray, emulator) -> list[Verdict]:
     """Compares the two, case by case."""
     kept, out = before(emulator("old"), forms, file, given), []
-    if not HAS_NEW:
-        hows = [("new only", x[1:]) if x[0] == " " else ("agrees", "") for x in kept]
-        return [Verdict(forms.target, c, *how) for c, how in zip(file.cases, hows, strict=True)]
     new, old = run(emulator("new"), forms, file, given), None
     for k, (c, was) in enumerate(zip(file.cases, kept, strict=True)):
         no = [was[0] == " " and was[1:], new.refused.get(k)]

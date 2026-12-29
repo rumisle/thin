@@ -1,12 +1,9 @@
 """The emulator finds what is wrong with a kernel, and nothing where nothing is."""
 
-import pytest
-
 from tests.emu.bugs import read
-from tests.emu.emulators import HAS_NEW, Emulator
+from tests.emu.emulators import Emulator
 
 
-@pytest.mark.skipif(not HAS_NEW, reason="there is no thin.emu yet")
 def test_a_wrong_kernel_gives_its_finding_and_the_right_one_none():
     bugs = read()
     with Emulator("new") as emulator:

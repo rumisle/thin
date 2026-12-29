@@ -11,7 +11,7 @@ use super::order::Order;
 use super::program::{Do, Program};
 use super::wave::{Mode, Run, Size, Wave, Work};
 use super::{Awaited, Fault, Waiting};
-use crate::ir::EXEC;
+use crate::ir::{Cell, EXEC};
 use crate::table::{Reach, COUNTERS};
 
 /// A launch, ready to run.
@@ -55,6 +55,8 @@ pub struct Stopped {
     pub step: u32,
     /// Why.
     pub why: Fault,
+    /// What the registers its instruction uses hold in the lane it is about.
+    pub holds: Vec<(Cell, u32)>,
 }
 
 /// What a run found.
@@ -355,10 +357,12 @@ where
             let done = self.wave(group, n);
             if let Err(why) = done {
                 group.waves.iter_mut().for_each(|w| w.state = State::Done);
+                let w = &group.waves[n];
                 return Err(Stopped {
                     group: group.number,
                     wave: n as u32,
-                    step: group.waves[n].at as u32,
+                    step: w.at as u32,
+                    holds: self.launch.program.holds(w.at, &w.wave, why.lane()),
                     why,
                 });
             }
@@ -403,11 +407,6 @@ where
                         return Err(Fault::Unknown(why.into()));
                     }
                     (step.run)(&mut w.wave, step, &mut self.work);
-                }
-                Do::Mode(from, at, bits) => {
-                    let value = from.map_or_else(|n| n, |cell| w.wave.scalars[cell as usize]);
-                    let mask = (u32::MAX >> (32 - bits)) << at;
-                    w.wave.mode.0 = w.wave.mode.0 & !mask | value << at & mask;
                 }
                 Do::Lanes(lanes) => {
                     w.exec = w.wave.exec();
@@ -522,5 +521,6 @@ fn stuck<const W: usize>(groups: &mut [Group<W>]) -> Option<Stopped> {
         wave: first.first[1],
         step: first.step,
         why: Fault::Stuck(all),
+        holds: Vec::new(),
     })
 }

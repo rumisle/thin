@@ -288,7 +288,7 @@ release group                   ! global-race
 end
 barrier                         ! global-race
 when wave 1
-acquire group                   ! global-race gfx1201
+acquire group                   ! stale-read gfx1201
 one
 load v2, v10
 wait load
@@ -314,7 +314,7 @@ release group                   ! global-race
 end
 barrier                         ! global-race
 when wave 1
-s_dcache_inv                    ! global-race
+s_dcache_inv                    ! stale-read
 sload s8, 0
 wait scalar
 v_mov_b32 v2, s8
@@ -332,8 +332,8 @@ store v1, v2, 1024
 : waves=1 out[1]=9
 one
 store v10, v12
-release group                   ! global-race
-s_dcache_inv                    ! global-race
+release group                   ! stale-read
+s_dcache_inv                    ! stale-read
 sload s8, 0
 wait scalar
 v_mov_b32 v2, s8
@@ -410,7 +410,7 @@ release dev                     ! global-race
 add v10, v11, 8, dev            ! deadlock
 else
 spin 8
-acquire dev                     ! global-race
+acquire dev                     ! stale-read
 load v2, v10
 wait load
 store v10, v2, 4
@@ -425,7 +425,7 @@ release dev
 add v10, v11, 8, dev            ! global-race -> add v10, v11, 8, group
 else
 spin 8
-acquire dev                     ! global-race -> acquire group
+acquire dev                     ! stale-read -> acquire group
 load v2, v10
 wait load
 store v10, v2, 4
@@ -440,7 +440,7 @@ release dev                     ! global-race -> release group
 add v10, v11, 8, dev
 else
 spin 8
-acquire dev                     ! global-race -> buffer_inv sc0
+acquire dev                     ! stale-read -> buffer_inv sc0
 load v2, v10
 wait load
 store v10, v2, 4
@@ -455,7 +455,7 @@ release dev                     ! global-race
 store v10, v11, 8, dev
 else
 spin_load 8, dev
-acquire dev                     ! global-race
+acquire dev                     ! stale-read
 load v2, v10
 wait load
 store v10, v2, 4
@@ -470,7 +470,7 @@ release group                   ! global-race
 store v10, v11, 8, group
 else
 spin_load 8, group
-acquire group                   ! global-race gfx1201
+acquire group                   ! stale-read gfx1201
 load v2, v10
 wait load
 store v10, v2, 4
@@ -505,7 +505,7 @@ end
 else
 when wave 0
 spin 8
-acquire dev                     ! global-race
+acquire dev                     ! stale-read
 load v2, v10
 wait load
 store v10, v2, 4
@@ -567,7 +567,7 @@ release dev                     ! global-race
 fetch_add v2, v10, v11, 0, dev
 wait load
 when v2 3
-acquire dev                     ! global-race
+acquire dev                     ! stale-read
 load v20, v10, 1024
 load v21, v10, 1028
 load v22, v10, 1032
@@ -593,7 +593,7 @@ one
 v_mov_b32 v20, 1
 v_mov_b32 v21, 0
 take 0
-acquire dev                     ! global-race
+acquire dev                     ! stale-read
 load v2, v10, 4
 wait load
 v_add_u32 v2, 1, v2
@@ -605,7 +605,7 @@ store v10, v10, 0, dev
 : groups=5 waves=1 out[1]=5
 one
 turn 0
-acquire dev                     ! global-race
+acquire dev                     ! stale-read
 load v2, v10, 4
 wait load
 v_add_u32 v2, 1, v2
@@ -734,7 +734,7 @@ store v1, v20
 s_mov_b32 s8, 5
 v_mov_b32 v2, s8
 v_cmp_gt_u32 s8, 5, v0
-s_wait_alu 0xf1ff               ! hazard
+s_wait_alu depctr_va_sdst(0)    ! hazard
 v_cndmask_b32_e64 v2, 0, 1, s8
 store v1, v2
 
@@ -743,7 +743,7 @@ store v1, v2
 s_mov_b32 s8, 5
 v_mov_b32 v2, s8
 s_mov_b32 s8, 6
-s_wait_alu 0xfffe               ! hazard
+s_wait_alu depctr_sa_sdst(0)    ! hazard
 v_mov_b32 v5, s8
 v_add_u32 v2, v2, v5
 store v1, v2
@@ -875,7 +875,7 @@ end
 fetch_max v5, v10, v0, 0, group
 release group                   ! global-race
 barrier                         ! global-race
-acquire group                   ! global-race gfx1201
+acquire group                   ! stale-read gfx1201
 one
 load v2, v10
 wait load
@@ -902,7 +902,7 @@ release group                   ! global-race
 end
 barrier                         ! global-race
 when wave 2
-acquire group                   ! global-race gfx1201
+acquire group                   ! stale-read gfx1201
 load v2, v10
 wait load
 v_add_u32 v2, 1, v2
@@ -935,7 +935,7 @@ wait load
 v_readfirstlane_b32 s20, v30
 s_cmp_eq_u32 s20, 0
 s_cbranch_scc1 .Lflag
-acquire dev                     ! global-race
+acquire dev                     ! stale-read
 load v20, v8, 32
 wait load
 store v5, v20, 32

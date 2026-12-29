@@ -15,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
-from tests.emu.emulators import HAS_NEW, Emulator, Launch
+from tests.emu.emulators import Emulator, Launch
 
 KERNELS = Path(__file__).resolve().parents[1] / "data/emu/bench"
 
@@ -62,7 +62,7 @@ def measure(name: str, launch: Launch, times: int):
 
 def main() -> None:
     """Prints it."""
-    names = sys.argv[1:] or ["old", *["new"] * HAS_NEW]
+    names = sys.argv[1:] or ["old", "new"]
     head = [f"{n} ms" for n in names] + [f"{n} MB" for n in names] + ["buffers MB", "goal ms"]
     print(f"{'':30}", *(f"{h:>11}" for h in head))
     for title, (launch, goal, times) in ROWS.items():
