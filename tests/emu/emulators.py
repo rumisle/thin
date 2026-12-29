@@ -1,0 +1,205 @@
+"""The old emulator and the new one behind one door, each in a process of its own.
+
+    with Emulator("old") as emu:
+        run = emu.launch(Launch(code_object, args=[x, y, z, n], grid=4, group=256))
+
+A process each, as both packages are called ``thin``, and one that dies takes nothing with it.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import os
+import pickle
+import resource
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+
+HERE = Path(__file__).resolve()
+ROOT = HERE.parents[2]
+OLD = Path(os.environ.get("THIN_OLD", Path.home() / "work" / "thin-public"))
+PYTHON = {"old": OLD / ".venv/bin/python", "new": ROOT / ".venv/bin/python"}
+
+HAS_NEW = (ROOT / "python/thin/emu.py").exists()
+
+# What the old calls what the compiler has a code for, or would.
+CODES = {
+    "missing_wait": "missing-wait",
+    "out_of_bounds": "out-of-bounds",
+    "lds_race": "lds-race",
+    "global_race": "global-race",
+    "uninitialized_read": "uninitialized-read",
+    "deadlock": "deadlock",
+    "hazard": "hazard",
+    "hazard_hw": "hazard",
+}
+# What it says that is about itself, or about the launch.
+QUIET = "launch", "unverified_semantics", "global_race_unverified", "same_address_store"
+
+
+@dataclasses.dataclass
+class Launch:
+    """A kernel, its explicit arguments in order (an array is a buffer) and how many run it.
+
+    A kernel whose metadata has one argument is given them as a struct.
+    """
+
+    image: bytes
+    args: list
+    """Arrays and numpy scalars."""
+    grid: int | tuple = 1
+    """Workgroups."""
+    group: int | tuple = 64
+    """Work-items of one."""
+    kernel: str | None = None
+
+
+@dataclasses.dataclass
+class Finding:
+    """What an emulator says of a kernel."""
+
+    code: str
+    text: str
+    offset: int | None = None
+    """Of the instruction, from the start of the code."""
+
+
+@dataclasses.dataclass
+class Run:
+    """What came of a launch."""
+
+    memory: list
+    """The launch's arrays, in order, after it."""
+    findings: list[Finding] = dataclasses.field(default_factory=list)
+    refused: str = ""
+    """What the emulator cannot do; the memory is then of no use."""
+    seconds: float = 0
+    added: int = 0
+    """Bytes by which the process grew to its most."""
+
+
+class Emulator:
+    """An emulator's process: ``old`` or ``new``."""
+
+    def __init__(self, name: str, threads: int | None = None, timeout: float = 600):
+        self.name, self.timeout, self.process = name, timeout, None
+        self.env = os.environ | {"PYTHONDONTWRITEBYTECODE": "1", "THIN_STORE": "off"}
+        if threads:
+            self.env["RAYON_NUM_THREADS"] = str(threads)
+
+    def __enter__(self) -> Emulator:
+        return self
+
+    def __exit__(self, *_) -> None:
+        if self.process:
+            self.process.kill()
+            self.process.communicate()
+        self.process = None
+
+    def launch(self, launch: Launch) -> Run:
+        """Runs one launch."""
+        return self.launches([launch])[0]
+
+    def launches(self, launches: list[Launch]) -> list[Run]:
+        """Runs them one after another, each on memory of its own."""
+        return self.ask("run", launches)
+
+    def ask(self, what: str, given):
+        """What ``Server.<what>(given)`` gives in the process."""
+        if not self.process:
+            pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE}
+            command = [PYTHON[self.name], HERE, self.name]
+            self.process = subprocess.Popen(command, **pipes, env=self.env, cwd="/")
+        late = threading.Timer(self.timeout, self.process.kill)
+        late.start()
+        try:
+            pickle.dump((what, given), self.process.stdin)
+            self.process.stdin.flush()
+            answer = pickle.load(self.process.stdout)
+        except (EOFError, BrokenPipeError):
+            self.__exit__()
+            raise RuntimeError(f"the {self.name} emulator died, or took {self.timeout} s") from None
+        finally:
+            late.cancel()
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+# What runs in the process.
+
+
+def peak() -> int:
+    """The most memory the process had."""
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+
+
+def block(args) -> bytes:
+    """Arguments as one C struct, a buffer by its address."""
+    out = b""
+    for a in args:
+        raw = a.to_bytes(8, "little") if isinstance(a, int) else a.tobytes()
+        out += bytes(-len(out) % len(raw)) + raw
+    return out
+
+
+def old(launch: Launch) -> Run:
+    """The launch on the old emulator, every check on."""
+    from thin.emu import EmuError, codeobject, hunting
+
+    def finding(f) -> Finding:
+        return Finding(CODES.get(f.kind, f.kind), f.message, f.site and f.site.offset)
+
+    run, before = Run([a for a in launch.args if isinstance(a, np.ndarray)]), peak()
+    start = time.perf_counter()
+    try:
+        co = codeobject.CodeObject.read(launch.image)
+        kernel, args, buffers = co.kernel(launch.kernel), launch.args, []
+        if len(args) > 1 and sum(not a["kind"].startswith("hidden") for a in kernel.args) == 1:
+            for k, a in enumerate(run.memory):
+                buffers.append(co.memory.alloc(f"argument {k}", max(a.nbytes, 16)))
+                buffers[k].write(0, a)
+            bases = iter(b.base for b in buffers)
+            args = [block(next(bases) if isinstance(a, np.ndarray) else a for a in args)]
+        done = kernel.launch(launch.grid, launch.group, args, checks=hunting.CHECKS)
+        for a, b in zip(run.memory, buffers, strict=False):  # none, or one each
+            a.reshape(-1).view(np.uint8)[:] = np.frombuffer(b.read(0, a.nbytes), np.uint8)
+        run.findings = [finding(f) for f in done.findings if f.kind not in QUIET]
+    except EmuError as e:
+        if e.finding and e.finding.kind in CODES:
+            run.findings = [finding(e.finding)]
+        else:
+            run.refused = str(e)
+    except ValueError as e:
+        run.refused = str(e)
+    run.seconds, run.added = time.perf_counter() - start, peak() - before
+    return run
+
+
+def serve(name: str) -> None:
+    """Answers what comes in, until nothing does."""
+    answers, sys.stdout = sys.stdout.buffer, sys.stderr
+    does = {"run": lambda launches: [{"old": old}[name](x) for x in launches]}
+    with contextlib.suppress(EOFError):
+        while True:
+            what, given = pickle.load(sys.stdin.buffer)
+            try:
+                answer = does[what](given)
+            except Exception as e:
+                answer = e
+            pickle.dump(answer, answers)
+            answers.flush()
+
+
+if __name__ == "__main__":
+    # The parent knows these classes as this module's.
+    sys.path[0] = str(ROOT)
+    from tests.emu.emulators import serve
+
+    serve(sys.argv[1])
