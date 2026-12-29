@@ -14,7 +14,7 @@ pub struct Cfg {
     pub blocks: Vec<Range<usize>>,
     /// Each block's successors.
     pub succ: Vec<Vec<usize>>,
-    /// Each block's predecessors.
+    /// Each block's predecessors, of those reached from the entry.
     pub pred: Vec<Vec<usize>>,
     /// The blocks reached from the entry, in reverse postorder.
     pub order: Vec<usize>,
@@ -88,11 +88,11 @@ impl Cfg {
         if !errors.is_empty() {
             return Err(errors);
         }
-        let mut pred = vec![Vec::new(); blocks.len()];
-        for (b, ss) in succ.iter().enumerate() {
-            ss.iter().for_each(|&s| pred[s].push(b));
-        }
         let order = reverse_postorder(&succ);
+        let mut pred = vec![Vec::new(); blocks.len()];
+        for &b in &order {
+            succ[b].iter().for_each(|&s| pred[s].push(b));
+        }
         Ok(Cfg {
             blocks,
             succ,
@@ -105,7 +105,7 @@ impl Cfg {
     pub fn loops(&self) -> Vec<Loop> {
         let of = |&head: &usize| {
             let back = self.pred[head].iter();
-            let back = back.filter(|&&p| self.closes(p, head) && self.order.contains(&p));
+            let back = back.filter(|&&p| self.closes(p, head));
             let back: Vec<usize> = back.map(|&p| self.blocks[p].end - 1).collect();
             let items = self.blocks[head].start..*back.iter().max()? + 1;
             Some(Loop { items, back })

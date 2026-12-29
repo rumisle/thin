@@ -180,3 +180,19 @@ fn a_region_that_replaces_exec_starts_with_every_lane_on() {
         help: keep the mask from before: b.lanes(..., save=True)",
     );
 }
+
+#[test]
+fn a_block_no_path_reaches_stops_nothing() {
+    accept(
+        "
+        let n x: s
+        s_mov_b32 n, 1
+        s_cmp_eq_u32 n, 0
+        s_cbranch_scc0 .L
+        s_endpgm
+        s_branch .L
+        .L:
+        s_mov_b32 x, n
+        s_cmp_eq_u32 x, 1",
+    );
+}
