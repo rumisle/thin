@@ -411,7 +411,9 @@ impl<'a> Lds<'a> {
                     .into_iter()
                     .flatten()
                     .map(|&b| &self.ops[b]);
-                let flying = flying.keys().filter_map(|&k| Some(&self.ops[self.of[k]?]));
+                let flying = flying
+                    .keys()
+                    .filter_map(|&k| Some(&self.ops[self.of[flight.item(k)]?]));
                 let clash = |a: &&Op| after.clone().find(|b| a.clash(b).is_some());
                 let mut clashes = flying.filter_map(|a| Some((a, clash(&a)?)));
                 let Some((a, b)) = clashes.next() else { return };

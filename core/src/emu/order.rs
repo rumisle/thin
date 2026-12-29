@@ -15,8 +15,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 
-use super::program::COUNTERS;
-use crate::table::{Counter, Reach, Scopes};
+use crate::table::{Counter, Reach, Scopes, COUNTERS};
 
 /// An access; 0 is none.
 pub type Id = u32;
@@ -34,6 +33,8 @@ pub struct Kind {
     pub store: bool,
     /// Goes through the scalar cache.
     pub scalar: bool,
+    /// Writes its registers after older ones of its kind, or other halves of them.
+    pub in_order: bool,
     /// May land before older ones on its counter.
     pub unordered: bool,
     /// The counters it is on, a bit each.
@@ -117,7 +118,10 @@ struct Flight {
 /// A wave's side of the model.
 #[derive(Debug, Default)]
 struct Wave {
+    /// Its workgroup as it entered, that one's number in its launch, and its place there.
     group: u32,
+    number: u32,
+    at: u32,
     rank: u32,
     clock: Clock,
     /// What it knows of others, and what of it its vector and its scalar loads see.
@@ -145,8 +149,8 @@ pub struct Race {
     pub lane: u32,
     /// Where.
     pub place: Place,
-    /// The step and the wave of the earlier access.
-    pub other: (u32, u32),
+    /// The step of the earlier access, its workgroup and its wave there.
+    pub other: [u32; 3],
     /// Whether the earlier one is ordered, but a cache of this wave may still hold what was
     /// before it.
     pub stale: bool,
@@ -586,8 +590,8 @@ impl<'a> Order<'a> {
         *used = 0;
     }
 
-    /// A workgroup of `rank` enters: the number of the first of its waves.
-    pub fn enter(&mut self, rank: u32, waves: usize) -> u32 {
+    /// Workgroup `number` of `rank`'s launch enters: the number of the first of its waves.
+    pub fn enter(&mut self, rank: u32, number: u32, waves: usize) -> u32 {
         let group = self.book.barriers.len() as u32;
         let nobody = &self.book.nobody;
         let gathered = [nobody.clone(), nobody.clone()];
@@ -598,13 +602,15 @@ impl<'a> Order<'a> {
         if book.waves.len() < book.entered {
             book.waves.resize_with(book.entered, Wave::default);
         }
-        for w in &mut book.waves[first..book.entered] {
+        for (at, w) in (0..).zip(&mut book.waves[first..book.entered]) {
             w.flights.clear();
             w.moments.clear();
             w.flags.clear();
             let nobody = || book.nobody.clone();
             *w = Wave {
                 group,
+                number,
+                at,
                 rank,
                 clock: Clock::default(),
                 knows: nobody(),
@@ -658,13 +664,19 @@ impl<'a> Order<'a> {
 
     /// The step whose load into a register that step `step` uses has not landed.
     pub fn in_flight(&self, wave: u32, step: usize) -> Option<u32> {
-        let w = &self.book.waves[wave as usize];
-        let used = &self.book.uses[step][0];
-        if w.flights.is_empty() || !meet(&w.flying, used) {
+        let (book, w) = (&self.book, &self.book.waves[wave as usize]);
+        let [uses, loads] = &book.uses[step];
+        if w.flights.is_empty() || !meet(&w.flying, uses) && !meet(&w.flying, loads) {
             return None;
         }
-        let mut steps = w.flights.iter().map(|f| self.book.steps[f.id as usize]);
-        steps.find(|step| meet(&self.book.uses[*step as usize][1], used))
+        let in_order = book.kinds[step].in_order;
+        let early = |old: &u32| {
+            let to = &book.uses[*old as usize][1];
+            let after = in_order && book.kinds[*old as usize].in_order;
+            meet(to, uses) || !after && meet(to, loads)
+        };
+        let mut steps = w.flights.iter().map(|f| book.steps[f.id as usize]);
+        steps.find(early)
     }
 
     /// Waits until at most `most` are in flight, by counter.
@@ -856,10 +868,11 @@ impl<'a> Order<'a> {
 
 impl Book<'_> {
     fn race(&self, span: &Span, at: usize, other: Id, stale: bool) -> Race {
+        let wave = &self.waves[self.owner(other) as usize];
         Race {
             lane: span.lane(at).0 as u32,
             place: (span.ground, at as u64),
-            other: (self.steps[other as usize], self.owner(other)),
+            other: [self.steps[other as usize], wave.number, wave.at],
             stale,
         }
     }

@@ -195,10 +195,14 @@ impl Access {
         left: u64,
     ) -> Result<Piece<'a, W>, Fault> {
         let lane = left.trailing_zeros();
+        let nowhere = || Fault::Unmapped {
+            lane,
+            address: to[lane as usize],
+        };
         let (words, ground, base, len, skew, apart) = match self.space {
             Space::Global => {
                 let found = reached.arrays.below(to[lane as usize]);
-                let k = found.ok_or(Fault::Unmapped(lane))?;
+                let k = found.ok_or_else(nowhere)?;
                 let b = &reached.arrays.buffers[k];
                 (b.words(), Some(k as u32 + 1), b.base, b.len, b.skew, 0)
             }
@@ -219,7 +223,7 @@ impl Access {
         let eights = fits.chunks_exact(8).enumerate();
         let on = eights.fold(0, |on, (n, eight)| on | u64::from(pack(eight)) << (8 * n)) & left;
         if on == 0 {
-            return Err(Fault::Unmapped(lane));
+            return Err(nowhere());
         }
         Ok(Piece {
             words,
@@ -326,10 +330,16 @@ impl Scalar {
     ) -> Result<(), Fault> {
         let to = self.address.common(scalars) & !3;
         let n = usize::from(self.dwords);
-        let k = arrays.below(to).ok_or(Fault::Unmapped(0))?;
+        let nowhere = || Fault::Unmapped {
+            lane: 0,
+            address: to,
+        };
+        let Some(k) = arrays.below(to) else {
+            return Err(nowhere());
+        };
         let b = &arrays.buffers[k];
         if to - b.base + 4 * n as u64 > b.len {
-            return Err(Fault::Unmapped(0));
+            return Err(nowhere());
         }
         let span = Span {
             ground: k as u32 + 1,

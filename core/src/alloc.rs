@@ -187,9 +187,11 @@ impl Rows {
     /// The rows where a load may still write its registers.
     fn flying(&mut self, f: &Func, g: &Cfg, effects: &[Effect], from: u32) {
         let mut runs: HashMap<usize, Vec<Range<u32>>> = HashMap::new();
-        visit(g, &Flight::new(f), |k, state| {
+        let flight = Flight::new(f);
+        visit(g, &flight, |k, state| {
             let row = from + 2 * k as u32;
-            for &op in state.keys().filter(|&&op| !effects[op].writes.is_empty()) {
+            let ops = state.keys().map(|&op| flight.item(op));
+            for op in ops.filter(|&op| !effects[op].writes.is_empty()) {
                 let runs = runs.entry(op).or_default();
                 match runs.last_mut() {
                     Some(r) if r.end == row => r.end = row + 2,

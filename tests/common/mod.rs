@@ -14,6 +14,7 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU32;
 
 use _core::decode::{self, Decoded};
@@ -31,6 +32,21 @@ use _core::ir::{
 };
 use _core::object::{self, Placed};
 use _core::table::Target;
+
+/// The code objects below a directory.
+pub fn files(dir: &Path) -> Vec<PathBuf> {
+    let mut all = Vec::new();
+    for entry in std::fs::read_dir(dir).expect("a directory").flatten() {
+        match entry.path() {
+            path if path.is_dir() => all.extend(files(&path)),
+            path => all.push(path),
+        }
+    }
+    let ends = ["co", "hsaco", "o", "hipfb"];
+    all.retain(|p| p.extension().is_some_and(|e| ends.iter().any(|x| e == *x)));
+    all.sort();
+    all
+}
 
 /// The kernel `text` writes.
 pub fn read(target: &'static Target, text: &str) -> Func {

@@ -18,6 +18,7 @@ pub static GFX1201: Target = Target {
     files: [256, 106, 0],
     vector_align: 1,
     m0: 125,
+    loads_in_order: false,
     half_clears: false,
     lds_max: 65536,
     counters: &[
@@ -25,6 +26,11 @@ pub static GFX1201: Target = Target {
         counter("store", "s_wait_storecnt", None, 63),
         counter("ds", "s_wait_dscnt", None, 63),
         counter("km", "s_wait_kmcnt", None, 31),
+    ],
+    joint: &[
+        ("s_wait_loadcnt_dscnt", &[(LOAD, 8, 6), (DS, 0, 6)]),
+        ("s_wait_storecnt_dscnt", &[(STORE, 8, 6), (DS, 0, 6)]),
+        ("s_wait_idle", &[(LOAD, 0, 0), (STORE, 0, 0), (DS, 0, 0), (KM, 0, 0)]),
     ],
     groups: &[
         ("load", &[0]),
@@ -37,6 +43,7 @@ pub static GFX1201: Target = Target {
     ],
     wgids: &["ttmp9", "ttmp7"],
     barrier: &[("s_barrier_signal", &[-1]), ("s_barrier_wait", &[0xFFFF])],
+    pairs: Some(Pairs { banks: [4, 4, 2], scalars: 2 }),
     prefetch: Some(Prefetch {
         enable: ("s_setreg_imm32_b32", [1 | 24 << 6, 1]), // MODE.SCALAR_PREFETCH_EN
         op: "s_prefetch_inst_pc_rel",
@@ -208,15 +215,18 @@ const CDNA: Target = Target {
     files: [256, 102, 256],
     vector_align: 2,
     m0: 124,
+    loads_in_order: true,
     half_clears: true, // measured on gfx950
     lds_max: 0,
     counters: &[
         counter("vm", "s_waitcnt", Some("vmcnt"), 63),
         counter("lgkm", "s_waitcnt", Some("lgkmcnt"), 15),
     ],
+    joint: &[],
     groups: &[("vm", &[0]), ("lgkm", &[1]), ("smem", &[1])],
     wgids: &[],
     barrier: &[("s_barrier", &[])],
+    pairs: None,
     prefetch: None,
     // (`sc0` on an atomic gives the old value back.)
     scopes: Scopes {

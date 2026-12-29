@@ -5,7 +5,7 @@
 //! no row of it has is a thing we do not model, and refuses the kernel, as a
 //! row does with a value other than those in [`crate::table::Object::models`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use crate::decode::{self, Decoded};
@@ -108,6 +108,9 @@ pub enum Passed {
     Hidden(Fill),
 }
 
+/// The greatest address and the most bytes there can be.
+const MOST: u64 = 1 << 32;
+
 type Result<T> = std::result::Result<T, Diag>;
 
 fn refuse(what: impl Into<String>) -> Diag {
@@ -125,10 +128,20 @@ impl<'a> File<'a> {
             .ok_or_else(|| refuse("the file is cut short"))
     }
 
-    fn int(self, at: usize, n: usize) -> Result<usize> {
+    fn number(self, at: usize, n: usize) -> Result<u64> {
         let mut all = [0; 8];
         all[..n].copy_from_slice(self.bytes(at, n)?);
-        Ok(u64::from_le_bytes(all) as usize)
+        Ok(u64::from_le_bytes(all))
+    }
+
+    /// A number that is a place or a size.
+    fn int(self, at: usize, n: usize) -> Result<usize> {
+        match self.number(at, n)? {
+            v if v <= MOST => Ok(v as usize),
+            v => Err(refuse(format!(
+                "the code object has a size or an address of {v:#x}"
+            ))),
+        }
     }
 
     /// The text at `at`, up to a 0.
@@ -174,8 +187,10 @@ impl Image {
         {
             let (from, to) = (elf.int(row + 8, 8)?, elf.int(row + 16, 8)?);
             let (size, room) = (elf.int(row + 32, 8)?, elf.int(row + 40, 8)?);
-            let end = to.checked_add(room).filter(|end| *end < 1 << 32);
-            let end = end.ok_or_else(|| refuse("a segment has no sensible address"))?;
+            let end = to + room;
+            if end > 1 << 30 || size > room {
+                return Err(refuse("a segment of the code object has no sensible size"));
+            }
             bytes.resize(bytes.len().max(end), 0);
             bytes[to..to + size].copy_from_slice(elf.bytes(from, size)?);
             if elf.int(row + 4, 4)? & 2 != 0 {
@@ -214,7 +229,7 @@ impl Image {
     pub fn at(&self, base: u64) -> Vec<u8> {
         let mut bytes = self.bytes.clone();
         for f in &self.fixups {
-            let address = (base + f.address) >> f.shift;
+            let address = base.wrapping_add(f.address) >> f.shift;
             bytes[f.at..f.at + f.bytes].copy_from_slice(&address.to_le_bytes()[..f.bytes]);
         }
         bytes
@@ -245,12 +260,17 @@ impl Image {
         self.describe(found.map_err(|what| refuse(what).note(format!("it has {}", named())))?)
     }
 
+    /// Its functions that are no kernels: what a register may jump to.
+    pub fn functions(&self) -> impl Iterator<Item = &Symbol> {
+        let kernels: BTreeSet<&str> = self.kernels().collect();
+        let code = self.symbols.iter().filter(|s| s.code);
+        code.filter(move |s| !kernels.contains(&*s.name))
+    }
+
     /// The code kernel `k` can reach, by address.
     pub fn program(&self, k: &Kernel) -> BTreeMap<usize, Decoded> {
-        // What a register jumps to is a function that is no kernel.
-        let kernel = |s: &Symbol| self.kernels().any(|k| k == s.name);
-        let others = self.symbols.iter().filter(|s| s.code && !kernel(s));
-        let parts = others.map(|s| s.at.clone()).chain([k.code.clone()]);
+        let functions = self.functions().map(|s| s.at.clone());
+        let parts = functions.chain([k.code.clone()]);
         decode::program(self.target, &self.bytes, parts)
     }
 
@@ -281,7 +301,7 @@ impl Image {
             let Some(&(_, bytes, shift, symbolic)) = known else {
                 return Err(refuse(format!("relocation type {kind} is not modelled")));
             };
-            let mut address = elf.int(row + 16, 8)? as u64;
+            let mut address = elf.number(row + 16, 8)?;
             if symbolic {
                 let symbol = symbols + 24 * elf.int(row + 12, 4)?;
                 if elf.int(symbol + 6, 2)? == 0 {
@@ -307,7 +327,7 @@ impl Image {
             let (name, size, kind) = (head(0)?, head(1)?, head(2)?);
             let at = section.start + 12 + name.next_multiple_of(4);
             if kind == 32 {
-                let all = Pack(elf.bytes(at, size)?).value()?;
+                let all = Pack(elf.bytes(at, size)?).value(0)?;
                 self.kernels
                     .extend_from_slice(all.get("amdhsa.kernels").list());
             }
@@ -333,10 +353,10 @@ impl Image {
             descriptor,
             code: 0..0,
             args: Vec::new(),
-            kernarg: meta.get(".kernarg_segment_size").int() as u32,
-            lanes: meta.get(".max_flat_workgroup_size").int() as u32,
+            kernarg: meta.get(".kernarg_segment_size").int(),
+            lanes: meta.get(".max_flat_workgroup_size").int(),
             group: match meta.get(".reqd_workgroup_size").list() {
-                [x, y, z] => Some([x, y, z].map(|n| n.int() as u32)),
+                [x, y, z] => Some([x, y, z].map(|n| n.int())),
                 _ => None,
             },
             says,
@@ -357,13 +377,22 @@ impl Image {
             (".private_segment_fixed_size", "private_segment_fixed_size"),
             (".kernarg_segment_size", "kernarg_size"),
         ] {
-            let (theirs, ours) = (meta.get(key).int(), i64::from(k.says(field)));
+            let (theirs, ours) = (meta.get(key).int(), k.says(field));
             // Older compilers leave the last one out.
             if theirs != ours && !(field == "kernarg_size" && ours == 0) {
                 return Err(refuse(format!(
                     "its descriptor says {field} {ours}, its metadata {theirs}"
                 )));
             }
+        }
+        let [from, dwords] =
+            ["offset", "length"].map(|what| k.says(&format!("user_sgpr_kernarg_preload_{what}")));
+        if k.kernarg > 1 << 20 {
+            return Err(refuse(format!("it has {} bytes of arguments", k.kernarg)));
+        }
+        if 4 * (from + dwords) > k.kernarg && dwords > 0 {
+            let what = format!("{dwords} dwords from {from} on of {} bytes", k.kernarg);
+            return Err(refuse(format!("it has arguments in SGPRs, {what}")));
         }
         for arg in meta.get(".args").list() {
             k.args.push(argument(arg).map_err(refuse)?);
@@ -412,9 +441,9 @@ fn argument(meta: &Value) -> std::result::Result<Argument, String> {
         "global_buffer" => Passed::Buffer {
             readonly: access.contains(&"read_only"),
         },
-        "dynamic_shared_pointer" => Passed::Lds(meta.get(".pointee_align").int().max(1) as u32),
+        "dynamic_shared_pointer" => Passed::Lds(meta.get(".pointee_align").int().max(1)),
         _ => match HIDDEN.iter().find(|h| h.0 == kind) {
-            Some(&(_, bytes, fill)) if i64::from(bytes) == size => Passed::Hidden(fill),
+            Some(&(_, bytes, fill)) if bytes == size => Passed::Hidden(fill),
             _ => {
                 return Err(format!(
                     "an argument of {size} bytes, `{kind}`, is not modelled"
@@ -425,7 +454,7 @@ fn argument(meta: &Value) -> std::result::Result<Argument, String> {
     Ok(Argument {
         name: meta.get(".name").text().into(),
         ctype: meta.get(".type_name").text().into(),
-        at: at as usize..(at + size) as usize,
+        at: at as usize..at as usize + size as usize,
         kind,
     })
 }
@@ -486,11 +515,11 @@ impl Value {
         }
     }
 
-    fn int(&self) -> i64 {
-        if let Value::Int(v) = self {
-            *v
-        } else {
-            0
+    /// It as a size: 0 if it is none, the greatest if it is none that can be.
+    fn int(&self) -> u32 {
+        match self {
+            Value::Int(v) => u32::try_from(*v).unwrap_or(u32::MAX),
+            _ => 0,
         }
     }
 
@@ -533,24 +562,28 @@ impl<'a> Pack<'a> {
         Ok(Value::Text(String::from_utf8_lossy(self.take(n)?).into()))
     }
 
-    fn list(&mut self, n: usize) -> Result<Value> {
-        Ok(Value::List(
-            (0..n).map(|_| self.value()).collect::<Result<_>>()?,
-        ))
+    fn list(&mut self, n: usize, depth: usize) -> Result<Value> {
+        let all = (0..n).map(|_| self.value(depth + 1));
+        Ok(Value::List(all.collect::<Result<_>>()?))
     }
 
-    fn map(&mut self, n: usize) -> Result<Value> {
-        let entry = |_| Ok((self.value()?.text().to_owned(), self.value()?));
+    fn map(&mut self, n: usize, depth: usize) -> Result<Value> {
+        let d = depth + 1;
+        let entry = |_| Ok((self.value(d)?.text().to_owned(), self.value(d)?));
         Ok(Value::Map((0..n).map(entry).collect::<Result<_>>()?))
     }
 
-    fn value(&mut self) -> Result<Value> {
+    /// The next value, inside of `depth` others.
+    fn value(&mut self, depth: usize) -> Result<Value> {
+        if depth > 16 {
+            return Err(refuse("the metadata is nested too deep"));
+        }
         let tag = self.number(1)?;
         let width = |first: usize| 1 << (tag - first);
         Ok(match tag {
             0x00..=0x7F => Value::Int(tag as i64),
-            0x80..=0x8F => self.map(tag & 15)?,
-            0x90..=0x9F => self.list(tag & 15)?,
+            0x80..=0x8F => self.map(tag & 15, depth)?,
+            0x90..=0x9F => self.list(tag & 15, depth)?,
             0xA0..=0xBF => self.text(tag & 31)?,
             0xC2 | 0xC3 => Value::Int((tag & 1) as i64),
             0xCC..=0xCF => Value::Int(self.number(width(0xCC))? as i64),
@@ -564,11 +597,11 @@ impl<'a> Pack<'a> {
             }
             0xDC | 0xDD => {
                 let n = self.number(2 * width(0xDC))?;
-                self.list(n)?
+                self.list(n, depth)?
             }
             0xDE | 0xDF => {
                 let n = self.number(2 * width(0xDE))?;
-                self.map(n)?
+                self.map(n, depth)?
             }
             0xE0..=0xFF => Value::Int(tag as i64 - 256),
             _ => Value::None,
