@@ -251,7 +251,7 @@ def run() -> int:
                     for apart in (x - y, (x >> 32) - (y >> 32)):
                         wrong = wrong[a[wrong] - b[wrong] != np.uint32(apart & 0xFFFFFFFF)]
                 for seed in range(1, 4) if wrong.size else ():
-                    c = chip.emulate(dataclasses.replace(one, seed=seed)).memory[1]
+                    c = chip.first.launch(dataclasses.replace(one, seed=seed)).memory[1]
                     wrong = wrong[a[wrong] == c[wrong]]
                 counts["other bytes" if wrong.size else "alike"] += 1
                 if wrong.size and counts["other bytes"] < 30:

@@ -143,7 +143,7 @@ class Emulator:
             pickle.dump((what, given), self.process.stdin)
             self.process.stdin.flush()
             answer = pickle.load(self.process.stdout)
-        except (EOFError, BrokenPipeError):
+        except (EOFError, BrokenPipeError, pickle.UnpicklingError):
             self.__exit__()
             raise RuntimeError(f"the {self.name} emulator died, or took {self.timeout} s") from None
         finally:

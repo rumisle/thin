@@ -70,7 +70,7 @@ def _look(samples: int) -> None:
     for _ in range(samples):
         busy.append(int((_chip()[1] / "gpu_busy_percent").read_text()))
         time.sleep(0.1)
-    if np.mean(busy) > BUSY:
+    if min(busy) > BUSY:
         raise NoChipError(f"the GPU is busy: {busy} percent")
 
 
@@ -89,7 +89,8 @@ class Chip:
         with alone():
             _look(10)
         self._resets, self._looked = _resets(), time.time()
-        self._first = Emulator("new")
+        self.first = Emulator("new")
+        """The emulator that runs all first."""
         self._chip = Emulator("chip", timeout=seconds)
         self._chip.env["ROCR_VISIBLE_DEVICES"] = str(_chip()[0])
 
@@ -98,7 +99,7 @@ class Chip:
 
     def __exit__(self, *_) -> None:
         self._chip.__exit__()
-        self._first.__exit__()
+        self.first.__exit__()
         if not self._over and _resets() > self._resets:
             raise self._end("the GPU was reset")
 
@@ -107,28 +108,48 @@ class Chip:
         self._chip.__exit__()
         return self._over
 
-    def emulate(self, launch: Launch) -> Run:
-        """What the emulator makes of it."""
-        return self._first.launch(launch)
-
     def both(self, launch: Launch) -> tuple[Run, Run | None]:
-        """What the emulator makes of it, and the chip, if it is clean."""
-        run = self._first.launch(launch)
+        """What the emulator makes of it, and the chip, if it is clean. A `RuntimeError`: the chip
+        stopped it."""
+        run = self.first.launch(launch)
+        clean = not run.refused and not run.findings
+        return run, self._launch(launch) if clean else None
+
+    def races(self, launch: Launch) -> Run:
+        """What the chip makes of a kernel in which workgroups race, and nothing else is wrong."""
+        run = self.first.launch(launch)
+        others = [f.text for f in [run.refused, *run.findings] if f and f.code != "global-race"]
+        if others:
+            raise ValueError(others[0])
+        return self._launch(launch)
+
+    def unknown(self, launch: Launch, known: Launch) -> Run:
+        """What the chip makes of a kernel that has an instruction the emulator does not know.
+        ``known`` is the same one with another in its place, which must run clean."""
+        run = self.first.launch(known)
         if run.refused or run.findings:
-            return run, None
+            raise ValueError((run.refused or run.findings[0]).text)
+        return self._launch(launch)
+
+    def _launch(self, launch: Launch) -> Run:
         if self._over:
             raise self._over
         try:
             with alone():
                 if time.time() - self._looked > 2:
-                    _look(2)
+                    _look(3)
                     self._looked = time.time()
-                return run, self._chip.launch(launch)
+                start = time.time()
+                return self._chip.launch(launch)
         except NoChipError as e:
             raise self._end(str(e)) from None
         except RuntimeError as e:
-            resets = _resets() - self._resets
-            raise self._end(f"`{launch.kernel}`: {e}; {resets} resets of the GPU") from None
+            # A queue that the chip ends for what a kernel did takes its process along, no more.
+            late, resets = time.time() - start > self._chip.timeout, _resets() - self._resets
+            if late or resets:
+                why = f"`{launch.kernel}`: {e}; {resets} resets of the GPU"
+                raise self._end(why) from None
+            raise
 
     def differ(self, launches: list[Launch]) -> list[str]:
         """What each gives on the chip that it does not on the emulator. (An array whose bytes other
@@ -140,7 +161,7 @@ class Chip:
         why = _differ(run, chip)
         if not why.startswith("array"):
             return why
-        others = [self._first.launch(dataclasses.replace(launch, seed=n)) for n in range(1, 5)]
+        others = [self.first.launch(dataclasses.replace(launch, seed=n)) for n in range(1, 5)]
         for k, a in enumerate(run.memory):
             if any(a.tobytes() != other.memory[k].tobytes() for other in others):
                 a[...] = chip.memory[k]
