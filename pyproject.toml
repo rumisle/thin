@@ -21,7 +21,7 @@ cache-keys = [
     { file = "core/**/*.rs" },
     { file = "ops/**/*.rs" },
     { file = "ops/Cargo.toml" },
-    { file = "tables/*.rs" },
+    { file = "tables/**/*.rs" },
 ]
 
 [tool.maturin]
