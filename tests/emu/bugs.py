@@ -74,6 +74,14 @@ WORD = {
         "v_mov_b32 v9, s5\nv_add_u32 v8, {2}, {1}\nv_add_co_u32 v8, vcc, s4, v8\n"
         "s_nop 1\nv_addc_co_u32 v9, vcc, 0, v9, vcc",
     ),
+    "describe": tuple(
+        f"s_mov_b32 s8, s4\ns_and_b32 s9, s5, 0xffff\ns_mov_b32 s10, {{}}\ns_mov_b32 s11, {word}"
+        for word in ("0x31004000", "0x20000")
+    ),
+    "buffer_load": (
+        "buffer_load_b32 {}, {}, s[8:11], null offen",
+        "buffer_load_dword {}, {}, s[8:11], 0 offen",
+    ),
     # In lane 0 alone, whatever is on.
     "store_one": ("one\nstore {}, {}{more}\nall",) * 2,
     # Until the word there is not 0, or is this workgroup's number.
@@ -150,8 +158,8 @@ class Assembler:
             what, value = rest.split()
             self.labels += 1
             self.open.append((self.labels, self.labels))
-            register = {"wave": "s6", "group": "s7"}.get(what)
-            if not register:
+            register = {"wave": "s6", "group": "s7"}.get(what, what)
+            if register.startswith("v"):
                 register = "s20"
                 self.out.append(f"v_readfirstlane_b32 s20, {what}")
             self.out += [f"s_cmp_eq_u32 {register}, {value}", f"s_cbranch_scc0 .L{self.labels}"]

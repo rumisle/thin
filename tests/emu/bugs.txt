@@ -479,7 +479,7 @@ end
 one
 when group 0
 load v2, v10, 1024
-wait load                       ! global-race
+release dev                     ! global-race
 add v10, v11, 8, dev
 else
 spin 8
@@ -724,14 +724,13 @@ all
 one
 store v1, v20
 
-== A mask the VALU read and wrote is read by the SALU
+== A mask the VALU read, wrote and reads again
 : gfx1201
 s_mov_b32 s8, 5
 v_mov_b32 v2, s8
 v_cmp_gt_u32 s8, 5, v0
 s_wait_alu 0xf1ff               ! hazard
-s_mov_b32 s12, s8
-v_mov_b32 v2, s12
+v_cndmask_b32_e64 v2, 0, 1, s8
 store v1, v2
 
 == A scalar the VALU read is written, then read again
@@ -787,3 +786,152 @@ s_nop 1
 v_mfma_f32_4x4x1_16b_f32 v[20:23], v12, v12, 0
 s_nop 4                         ! hazard
 store v1, v20
+
+== An LDS copy lands before the barrier
+: gfx942 gfx950 lds=512 out[0]={lanes}
+s_lshl_b32 m0, s6, 8
+v_add_u32 v5, 0x400, v1
+global_load_lds_dword v5, s[4:5]
+wait load                       ! lds-race
+barrier                         ! lds-race
+lds_load v2, v4
+wait lds
+store v1, v2
+
+== An LDS copy over what another wave has read (library 9653)
+: gfx942 gfx950 lds=512 out[0]={lanes}
+lds_store v1, v0
+wait lds
+barrier
+lds_load v2, v4
+wait lds                        ! lds-race
+barrier                         ! lds-race
+s_lshl_b32 m0, s6, 8
+v_add_u32 v5, 0x500, v1
+global_load_lds_dword v5, s[4:5]
+wait load
+store v1, v2
+
+== A count as large as what is in flight (library 9655)
+: lds=512
+lds_store v1, v0
+wait lds
+repeat 4 lds_load v{20+n}, v1
+repeat 4 lds_load v{24+n}, v1
+wait lds 4                      ! missing-wait -> wait lds 8
+v_add_u32 v20, v20, v23
+store v1, v20
+
+== The oldest of many loads (library 7631)
+load v2, v1, 1024
+repeat 18 load v{20+n}, v1, 1024
+wait load 18                    ! missing-wait -> wait load 19
+store v1, v2
+
+== A matrix op reads what a load gives (library 9661)
+: gfx942 gfx950 lds=512
+lds_store v1, v0
+wait lds
+lds_load v20, v1
+wait lds                        ! missing-wait
+v_mfma_f32_4x4x1_16b_f32 v[24:27], v20, v20, 0
+s_nop 9
+store v1, v24
+
+== A buffer is as long as its descriptor says (library 9647)
+: out[0]=0x2e8 out[63]=0
+describe 4096                   ! out-of-bounds -> describe 8192
+v_add_u32 v5, 0xfa0, v1
+buffer_load v2, v5
+wait load
+store v1, v2
+
+== A workgroup waits for a flag that all others set
+: groups=8 waves=1 out[1]=1
+one
+when group 0
+spin_load 0, dev
+store v10, v30, 4
+else
+store v10, v11, 0, dev
+end
+
+== A word is written as it is while others read it
+: groups=4 waves=1
+one
+when group 0
+store v10, v10, 1024            ! global-race -> store v10, v12, 1024
+else
+load v2, v10, 1024
+end
+
+== The greatest of all lanes, read after the barrier
+: waves=4 out[1]={4*lanes-1}
+fetch_max v5, v10, v0, 0, group
+release group                   ! global-race
+barrier                         ! global-race
+acquire group                   ! global-race gfx1201
+one
+load v2, v10
+wait load
+when wave 2
+store v10, v2, 4
+end
+
+== Four waves hand a word around in as many phases
+: waves=4 out[0]=4
+one
+v_mov_b32 v20, 1
+when wave 0
+store v10, v20
+release group
+end
+barrier
+when wave 1
+acquire group
+load v2, v10
+wait load
+v_add_u32 v2, 1, v2
+store v10, v2
+release group                   ! global-race
+end
+barrier                         ! global-race
+when wave 2
+acquire group                   ! global-race gfx1201
+load v2, v10
+wait load
+v_add_u32 v2, 1, v2
+store v10, v2
+release group
+end
+barrier
+when wave 3
+acquire group
+load v2, v10
+wait load
+v_add_u32 v2, 1, v2
+store v10, v2
+end
+
+== Workgroups in pairs, each with a flag of its own
+: groups=8 waves=1 out[8]=0 out[9]=0 out[15]=6
+one
+v_lshlrev_b32 v5, 2, v6
+v_and_b32 v8, {-8}, v5
+s_and_b32 s8, s7, 1
+when s8 0
+store v8, v6, 32
+release dev                     ! global-race
+add v8, v11, 128, dev
+else
+.Lflag:
+fetch_add v30, v8, v10, 128, dev
+wait load
+v_readfirstlane_b32 s20, v30
+s_cmp_eq_u32 s20, 0
+s_cbranch_scc1 .Lflag
+acquire dev                     ! global-race
+load v20, v8, 32
+wait load
+store v5, v20, 32
+end
