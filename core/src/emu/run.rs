@@ -81,8 +81,8 @@ struct Runner<const W: usize> {
     /// The lanes that were on before a step turned some off for one instruction.
     exec: u64,
     state: State,
-    barrier: Barrier,
-    /// How many barriers it passed.
+    /// How many times it signalled its workgroup's barrier, and passed it.
+    signalled: u32,
     passed: u32,
     /// How often it jumped back, and how it was the last time that was looked at, as a hash.
     laps: u32,
@@ -113,17 +113,6 @@ impl<const W: usize> Runner<W> {
     }
 }
 
-/// Where a wave is with its workgroup's barrier.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Barrier {
-    /// It has nothing to do with one.
-    None,
-    /// It signalled, but not every wave has.
-    Signalled,
-    /// Every wave has, and it may pass.
-    Open,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum State {
     Ready,
@@ -144,6 +133,8 @@ struct Group<const W: usize> {
     /// The number of its first wave for [`Order`].
     first: u32,
     waves: Vec<Runner<W>>,
+    /// How many times all of them had signalled the barrier.
+    opened: u32,
     lds: Vec<AtomicU32>,
     said: Said<W>,
 }
@@ -387,7 +378,7 @@ where
                     .collect(),
                 exec: 0,
                 state: State::Ready,
-                barrier: Barrier::None,
+                signalled: 0,
                 passed: 0,
                 laps: 0,
                 was: 0,
@@ -399,13 +390,14 @@ where
                 place: self.places - 1,
                 first: 0,
                 waves: (0..launch.waves).map(runner).collect(),
+                opened: 0,
                 lds: (0..launch.lds.div_ceil(4))
                     .map(|_| AtomicU32::new(0))
                     .collect(),
                 said: Said::default(),
             }
         });
-        group.number = number;
+        (group.number, group.opened) = (number, 0);
         group.said.clear();
         let waves = group.waves.len();
         group.first = self.order.enter(launch.rank, number, waves, group.place);
@@ -420,8 +412,8 @@ where
                 wave: n,
             };
             launch.entry.enter(&mut w.wave, at);
-            (w.at, w.state, w.barrier) = (launch.start, State::Ready, Barrier::None);
-            w.passed = 0;
+            (w.at, w.state) = (launch.start, State::Ready);
+            (w.signalled, w.passed) = (0, 0);
         }
         group
     }
@@ -456,13 +448,18 @@ where
                     why,
                 });
             }
-            // The barrier is complete when every wave that is left has signalled.
-            let left = || group.waves.iter().filter(|w| w.state != State::Done);
-            if left().count() > 0 && left().all(|w| w.barrier == Barrier::Signalled) {
+            // The barrier opens when every wave that is left has signalled.
+            let mut left = group
+                .waves
+                .iter()
+                .filter(|w| w.state != State::Done)
+                .peekable();
+            if left.peek().is_some() && left.all(|w| w.signalled > group.opened) {
                 self.idle = 0;
                 self.order.complete(group.first);
-                for w in group.waves.iter_mut().filter(|w| w.state != State::Done) {
-                    (w.state, w.barrier) = (State::Ready, Barrier::Open);
+                group.opened += 1;
+                for w in group.waves.iter_mut().filter(|w| w.state == State::Waits) {
+                    w.state = State::Ready;
                 }
             }
         }
@@ -571,25 +568,22 @@ where
                     }
                 }
                 Do::Land(most) => order.land(me, most),
-                Do::Signal => {
-                    if w.barrier != Barrier::None {
-                        return Err(Fault::Unknown("it signals twice before it waits".into()));
-                    }
-                    order.signal(me);
-                    w.barrier = Barrier::Signalled;
+                Do::Signal if w.signalled > w.passed => {
+                    return Err(Fault::Unknown("it signals twice before it waits".into()));
                 }
-                Do::Pass => match w.barrier {
-                    Barrier::None => return Err(Fault::Unsignalled),
-                    Barrier::Signalled => {
-                        w.state = State::Waits;
-                        return Ok(());
-                    }
-                    Barrier::Open => {
-                        order.pass(me);
-                        w.passed += 1;
-                        w.barrier = Barrier::None;
-                    }
-                },
+                Do::Signal => {
+                    order.signal(me);
+                    w.signalled += 1;
+                }
+                Do::Pass if w.signalled == w.passed => return Err(Fault::Unsignalled),
+                Do::Pass if w.passed == group.opened => {
+                    w.state = State::Waits;
+                    return Ok(());
+                }
+                Do::Pass => {
+                    order.pass(me);
+                    w.passed += 1;
+                }
                 Do::Claim(claim) => {
                     let who = [n as u32, w.passed];
                     let true_ = claim.check(&w.wave, who, &mut group.said);

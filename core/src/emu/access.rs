@@ -343,14 +343,10 @@ impl Access {
             address: to[lane as usize],
         };
         // (A flat address says by its high dword which memory it is in.)
-        let [shared, private] = [SHARED_BASE, PRIVATE_BASE].map(|base| {
-            let flat = self.space == Space::Flat && to[lane as usize] >> 32 == base >> 32;
-            flat.then_some(base)
-        });
-        let (space, base) = match (shared, private, self.space) {
-            (Some(base), ..) => (Space::Lds, base),
-            (_, Some(base), _) => (Space::Scratch, base),
-            (_, _, space) => (space, 0),
+        let (space, base) = match (self.space, to[lane as usize] >> 32 << 32) {
+            (Space::Flat, SHARED_BASE) => (Space::Lds, SHARED_BASE),
+            (Space::Flat, PRIVATE_BASE) => (Space::Scratch, PRIVATE_BASE),
+            (space, _) => (space, 0),
         };
         let (words, ground, base, len, skew, apart) = match space {
             Space::Global | Space::Flat => {
