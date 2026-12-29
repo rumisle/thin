@@ -33,4 +33,59 @@ gfx950, Five workgroups read, a sixth writes when all have, with `when_group_loa
 gfx950, Five workgroups read, a sixth writes when all have, with `when_group_loads 4` # a word remembers three loads
 
 == time
-gfx1201, 1,000 workgroups of 4 waves count in one word # the time grows with the cube of the waves
+
+== silent
+gfx1201, ttmp6 is read # says nothing
+gfx1201, ttmp7 is read, where no workgroup id in it was asked for # says nothing
+gfx950, ttmp7 is read # says nothing
+gfx950, ttmp9 is read # says nothing
+gfx1201, ttmp9 is written # 0x5 in lane 0, not 0x0
+gfx1201, SCC is read first # says nothing
+gfx950, SCC is read first # says nothing
+gfx1201, a VGPR it did not ask for # says nothing
+gfx1201, a VGPR far past those # dies
+gfx950, a VGPR past `accum_offset` # says nothing
+gfx950, an AGPR it did not ask for # says nothing
+gfx950, an SGPR it did not ask for # says nothing
+gfx1201, s_movrels past the last SGPR # 0x79 in lane 0, not 0x3
+gfx1201, s_movreld past the last SGPR # 0x1001 in lane 1, not 0x7
+gfx950, MODE's bit turns register indexes on # 0x7 in lane 0, not 0x9
+gfx950, omod where denormals are kept # 0x40000000 in lane 0, not 0x3f800000
+gfx950, omod in IEEE mode # 0x40000000 in lane 0, not 0x3f800000
+gfx1201, omod of a denormal # 0x2 in lane 0, not 0x0
+gfx1201, omod of -0 # 0x80000000 in lane 0, not 0x0
+gfx950, a carry, SDWA, to a byte # 0x1235 in lane 0, not 0x35
+gfx1201, an atomic at an odd address # says nothing
+gfx1201, an atomic at an odd address of LDS # says nothing
+gfx1201, a buffer that adds the lane # 0x1000 in lane 1, not 0x1001
+gfx950, a buffer that adds the lane # 0x1000 in lane 1, not 0x1001
+gfx1201, a buffer whose stride is times 4 # 0x1001 in lane 1, not 0x1004
+gfx1201, a buffer of no format # 0x1000 in lane 0, not 0x0
+gfx1201, a descriptor that is no buffer's # says nothing
+gfx950, a descriptor that is no buffer's # says nothing
+gfx1201, a swizzled buffer without an index # says nothing
+gfx950, a swizzled buffer without an index # says nothing
+gfx1201, a buffer that checks no bounds # 0x0 in lane 2, not 0x1002
+gfx1201, a buffer that checks its stride # 0x1002 in lane 0, not 0x0
+gfx1201, scratch that is not on # says nothing
+gfx950, scratch that is not on # says nothing
+gfx950, half a register is loaded, without ECC # 0x1000 in lane 0, not 0xffff1000
+gfx1201, a sleep without end # says nothing
+gfx1201, VGPRs are used after they were given back # says nothing
+gfx1201, arguments that no metadata has # says nothing
+gfx1201, arguments past the block's end # says nothing
+gfx1201, a lane's y, which it did not ask for # says nothing
+gfx1201, loads out of order # says nothing
+gfx1201, no promise of progress # says nothing
+gfx1201, a register past v255 # dies
+gfx950, a register past a255 # dies
+gfx950, a register this target has not # says nothing
+gfx950, 64 bits into M0 # 0x1000 in lane 0, not 0x7
+gfx950, a pair from an odd VGPR # says nothing
+gfx1201, a pair from an odd SGPR # says nothing
+gfx950, a pair from an odd SGPR # says nothing
+gfx950, two SGPRs # says nothing
+gfx1201, three SGPRs # says nothing
+gfx950, DPP on 64 bits # says nothing
+gfx950, a matrix over a part of its own sum # says nothing
+gfx950, how often the clock ticks is a guess # says nothing

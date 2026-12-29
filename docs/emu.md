@@ -178,5 +178,8 @@ is quick; what fails and is known to is in `tests/emu/known.txt`, and a fix take
 6. `programs`: the fuzzer's, on both. The old suite runs through `tests/old.py`.
 7. `real`: other libraries' kernels as the old scan launched them, on both; `scan` runs that scan itself.
 8. `bench`: the table of goals.
+9. `silent`: what is not modelled, which must be refused and not ignored: registers, bits of the descriptor, of MODE
+   and of a buffer's. `encodings` turns over every bit of every instruction, and prints those that change nothing and
+   those that LLVM says are no instruction.
 
 Where two differ a capture decides, else the guide, and it is written down which was wrong.
