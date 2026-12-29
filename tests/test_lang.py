@@ -107,6 +107,53 @@ def test_a_64_bit_constant(c, literal):
     assert re.search(r"s_cmp_eq_u64 (.*?) *(//|\n)", asm)[1].count("[") == (1 if literal else 2)
 
 
+ATOMICS = """
+gfx1201 ds_atomic add u32 ds_add_rtn_u32
+gfx1201 ds_atomic min i32 ds_min_rtn_i32
+gfx1201 ds_atomic swap f32 ds_storexchg_rtn_b32
+gfx1201 ds_atomic cmpswap u64 ds_cmpstore_rtn_b64
+gfx942 ds_atomic cmpswap u32 ds_cmpst_rtn_b32
+gfx942 ds_atomic swap u32 ds_wrxchg_rtn_b32
+gfx1201 global_atomic max f32 global_atomic_max_num_f32
+gfx1201 global_atomic cmpswap i32 global_atomic_cmpswap_b32
+gfx942 global_atomic min i32 global_atomic_smin
+gfx942 global_atomic cmpswap u64 global_atomic_cmpswap_x2
+"""
+
+
+@pytest.mark.parametrize("row", ATOMICS.split("\n")[1:-1])
+def test_atomic(row):
+    """Named by what it does, whatever a target calls it; ``O.x`` makes what ``b.x`` emits."""
+    name, family, op, ty, mnemonic = row.split()
+    with targeting(name):
+        asm = []
+        for emit in (True, False):
+            b = dsl.Builder()
+            x, was = getattr(b.v, ty)(name="x", at=2), getattr(b.v, ty)(name="was")
+            to = b.lds().region("r", (4, 1, 2), "u32").at(0, 0, 0)
+            to = to if family == "ds_atomic" else b.s.ptr(name="p", at=4) + 8
+            args, more = (op, to, x), {"ret": was, "cmp": x if op == "cmpswap" else None}
+            if emit:
+                getattr(b, family)(*args, **more)
+            else:
+                b.emit(getattr(dsl.O, family)(*args, **more))
+            asm.append(instructions(b))
+    assert asm[0] == asm[1]
+    assert re.search(rf"^\t{mnemonic} ", asm[0], re.M)
+
+
+def test_waves_on_every_path():
+    """Each block reads the wave's number where it was made on its own path."""
+    b = dsl.Builder()
+    k = b.entry(wgsize=64)
+    s = b.s.u32(k.wgid, name="s")
+    x = b.v.u32(0, name="x")
+    for c, w in ((s == 3, 0), (s == 4, 1)):
+        with b.when(c), b.waves([w]):
+            x[...] = x + 1
+    assert instructions(b).count("v_readfirstlane_b32") == 2
+
+
 def test_a_literal_like_the_number_of_a_value():
     with targeting("gfx942"):
         b = dsl.Builder()

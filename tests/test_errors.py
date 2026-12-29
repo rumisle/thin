@@ -120,3 +120,22 @@ def test_64_bits_in_order(condition, code):
     scope = {"w": b.s.u64(name="w"), "x": b.s.u32(name="x"), "V": b.v}
     with pytest.raises(Diag, match=re.escape(f"error[{code}]")), b.when(eval(condition, scope)):
         pass
+
+
+@pytest.mark.parametrize(
+    ("call", "code"),
+    [
+        ("b.ds_atomic('nand', r.at(0), v)", "no-such-atomic"),
+        ("b.ds_atomic('cmpswap', r.at(0), v)", "bad-atomic"),
+        ("b.ds_atomic('add', r.at(0), v, cmp=v)", "bad-atomic"),
+        ("b.ds_atomic('sub', r.at(0), dsl.f32(v))", "formula-operand"),
+        ("b.ds_write(r.at(0), 1)", "not-registers"),
+        ("b.waves([0]).__enter__()", "no-wave-index"),
+        ("dsl.u64(b.s.mask(name='m', at=0))", "bad-cast"),
+    ],
+)
+def test_memory_and_masks(call, code):
+    b = dsl.Builder()
+    scope = {"b": b, "dsl": dsl, "r": b.lds().region("r", (4,), "u32"), "v": b.v.u32(name="v")}
+    with pytest.raises(Diag, match=re.escape(f"error[{code}]")):
+        eval(call, scope)

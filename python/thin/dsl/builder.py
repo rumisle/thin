@@ -13,13 +13,11 @@ from thin.dsl.address import ADDRESSES, place, plus
 from thin.dsl.expr import Expr, Named, Tree, file_of, first_lane, text, type_of
 from thin.dsl.lds import Layout, Pointer, Region
 from thin.dsl.lower import EXEC, VCC, Lowering
-from thin.dsl.ops import Ins, O
+from thin.dsl.ops import COUNTERS, Ins, Memory, O
 from thin.dsl.types import Args, f32, i32, mask, mask32, ptr, u32, u64
 from thin.dsl.values import RegFile, TypedValue
 from thin.errors import ExprError, FlowError, FormError, MemError, ScheduleError, Sites, fail
 from thin.target import target
-
-COUNTERS = {"load", "store", "ds", "km", "vm", "lgkm", "smem"}
 
 
 def _statement(method):
@@ -508,9 +506,17 @@ class Builder(Lowering):
     @contextlib.contextmanager
     def waves(self, waves):
         """Runs the block in these waves of the workgroup, one after another in number."""
-        waves, n = list(waves), self.nwaves
+        waves, k = list(waves), self.entered
+        if self.wave_reg is not None:
+            at, n = self.wave_reg, self.nwaves
+        elif k and k.wgsize:
+            at, n = k.wave, -(-k.wgsize // self.target.wave)
+        else:
+            how = ["give the entry the size of the workgroup: b.entry(args, wgsize=256)"]
+            how.append("or say which SGPR holds the wave's number: b.wave_index(reg, nwaves)")
+            fail(FlowError, "no-wave-index", "nothing says how many waves there are", help=how)
         if not waves or waves != list(range(max(waves[0], 0), min(waves[-1] + 1, n))):
-            why = ["waves of one range, of the number b.wave_index(..) said"]
+            why = [f"waves of one range, of the {n} in the workgroup"]
             fail(FlowError, "bad-waves", f"waves {waves} of {n}", notes=why)
         first, last = waves[0], waves[-1]
         others = (
@@ -520,7 +526,7 @@ class Builder(Lowering):
         for how, name, w in others:
             gone = sum(1 << k for k in range(n) if getattr(operator, how)(k, w))
             if gone:
-                self.salu(f"s.cmp.{name}.u32", None, [self.wave_reg.reg, w])
+                self.salu(f"s.cmp.{name}.u32", None, [at.reg, w])
                 self.ins("s.cbranch.scc1", ((over, 0),), None, {"waves": gone})
         with self._around():
             yield
@@ -723,10 +729,7 @@ class Entry:
             return 0
 
         def make():
-            w = b.s.u32(first_lane(self.tid) >> (wave.bit_length() - 1), name="wave")
-            if b.wave_reg is None and self.wgsize:
-                b.wave_index(w, self.wgsize // wave)
-            return w
+            return b.s.u32(first_lane(self.tid) >> (wave.bit_length() - 1), name="wave")
 
         return self._once("the wave", make)
 
@@ -806,3 +809,18 @@ def _together(args: list) -> list:
         if end - start in (4, 8, 16, 32, 64):
             n = k + 1
     return args[:n]
+
+
+def _emitted(make):
+    """The Builder's method for an instruction ``O`` makes."""
+
+    @functools.wraps(make)
+    def method(self, *args, **more) -> None:
+        self.emit(make(O, *args, **more))
+
+    return method
+
+
+for _name, _make in vars(Memory).items():
+    if not _name.startswith("_"):
+        setattr(Builder, _name, _emitted(_make))

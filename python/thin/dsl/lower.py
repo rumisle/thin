@@ -154,6 +154,8 @@ class Lowering:
                 return -r if x.op == "neg" else abs(r)
             return (*r[:3], r[3] ^ 1 if x.op == "neg" else 2)
         if x.op == "cast":
+            if type_of(x.args[0]).sort == "lanes":
+                return self.lane_mask(x.args[0])
             return self.plain(x.args[0], type_of(x.args[0]) or x.type)
         kept = unchanged(x)
         return self.lower(x) if kept is None else self.operand(kept, x.type)
@@ -259,9 +261,10 @@ class Lowering:
 
     def lower(self, x, d=None, ty=None):
         """Computes a formula into ``d``, or a temporary; returns where it is."""
-        if isinstance(x, Tree) and x.op == "cast" and d and isinstance(x.args[0], Tree):
+        cast = isinstance(x, Tree) and x.op == "cast"
+        if cast and d and self.in_file(d) == x.file and isinstance(x.args[0], Tree):
             return self.lower(x.args[0], d)
-        if not isinstance(x, Tree) or x.op == "cast":
+        if cast or not isinstance(x, Tree):
             r = self.operand(x, ty)
             return r if d is None else self.mov(d, r)
         if d is None:

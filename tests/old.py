@@ -44,7 +44,6 @@ def install() -> None:
     sys.modules["thin.ir"] = thin.errors
     thin.errors.LdsAccess = lambda region, text: (region.number, text, "")
     thin.dsl.ops.Ins.put = lambda ins, access: setattr(ins, "extra", {"access": access})
-    thin.dsl.ops.Counter = str
     thin.dsl.VM, thin.dsl.LGKM = thin.dsl.O.VM, thin.dsl.O.LGKM
     sys.modules["thin.dsl._maker"] = thin.dsl.ops
     thin.dsl.Builder._n = property(lambda b: b)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from thin.dsl.expr import Expr, Tree, binary, file_of, mul24, text
+from thin.dsl.expr import Expr, Tree, binary, file_of, mul24, text, type_of
 from thin.dsl.lower import M0
 from thin.dsl.types import i32, u32
 from thin.errors import ExprError, MemError, fail
@@ -107,7 +107,22 @@ class Offset:
         self.space, self.x, self.base = space, x, base
 
 
-ADDRESSES = {Address, Offset}
+class Pair:
+    """What a global cmpswap reads: its data and what it compares with, side by side."""
+
+    __slots__ = ("cmp", "data")
+
+    def __init__(self, data, cmp):
+        self.data, self.cmp = data, cmp
+
+    def held(self, b):
+        """The registers they are written into."""
+        both = b.v.make(type_of(self.data) or u32, 2, "pair")
+        both[0], both[1] = self.data, self.cmp
+        return both.reg
+
+
+ADDRESSES = {Address, Offset, Pair}
 
 
 def _held(b, space: str, x, c: int):
@@ -145,7 +160,10 @@ def place(b, ins) -> tuple:
     A load into the LDS is of two addresses: M0 is where in the LDS, and the instruction's offset
     field moves both, so M0 holds the LDS address less that.
     """
-    args, fields, extra = list(ins.args), dict(ins.fields or {}), ins.extra
+    args = [a.held(b) if type(a) is Pair else a for a in ins.args]
+    fields, extra = dict(ins.fields or {}), ins.extra
+    if ADDRESSES.isdisjoint(map(type, args)):
+        return args, ins.fields, ins.comment, extra
     c, ordered = fields.pop("offset", 0), fields.pop("ordered", "")
     at = {type(a): k for k, a in enumerate(args)}
     k, m = at.get(Address), at.get(Offset)

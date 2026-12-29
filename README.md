@@ -29,11 +29,11 @@ def vadd(b, k):
     with b.lanes(i < n):
         off = V.u32(i * 4, name="off")
         a, c = V.f32(name="a"), V.f32(name="c")
-        b.emit(O.global_load(a, off, x))
-        b.emit(O.global_load(c, off, y))
+        b.global_load(a, off, x)
+        b.global_load(c, off, y)
         b.wait(a, c)
         a += c
-        b.emit(O.global_store(off, a, z))
+        b.global_store(off, a, z)
 
 
 args = Args(x=ptr, y=ptr, z=ptr, n=u32.within(1, 1 << 24))
@@ -74,8 +74,8 @@ b = Builder()
 x, y = b.s.ptr(name="x", at=2), b.s.ptr(name="y", at=4)
 off = b.v.u32(name="off", at=0)
 a, c = b.v.f32(name="a"), b.v.f32(name="c")
-b.emit(O.global_load(a, off, x))
-b.emit(O.global_load(c, off, y))
+b.global_load(a, off, x)
+b.global_load(c, off, y)
 a += c
 ```
 
@@ -83,9 +83,9 @@ a += c
 error[missing-wait]: `v_add_f32` reads `a` while its load is in flight
  --> kernel.py:9:1
   |
-7 | b.emit(O.global_load(a, off, x))
-  | -------------------------------- `a` is loaded here
-8 | b.emit(O.global_load(c, off, y))
+7 | b.global_load(a, off, x)
+  | ------------------------ `a` is loaded here
+8 | b.global_load(c, off, y)
 9 | a += c
   | ^^^^^^ read here
   |
@@ -94,8 +94,8 @@ error[missing-wait]: `v_add_f32` reads `a` while its load is in flight
 error[missing-wait]: `v_add_f32` reads `c` while its load is in flight
  --> kernel.py:9:1
   |
-8 | b.emit(O.global_load(c, off, y))
-  | -------------------------------- `c` is loaded here
+8 | b.global_load(c, off, y)
+  | ------------------------ `c` is loaded here
 9 | a += c
   | ^^^^^^ read here
   |

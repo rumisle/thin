@@ -380,21 +380,24 @@ ablation classes, [10.3](#103-ablation)).
 `O.op` makes any memory instruction by its mnemonic. The families below
 pick the mnemonic from the data's width, take an address as a formula
 ([9.5](#95-global-and-buffer-addresses)), and put what an offset field
-cannot hold into a register:
+cannot hold into a register. `b.ds_read(..)` emits the instruction,
+`O.ds_read(..)` makes it, for `b.emit` later:
 
 | Family | Makes |
 |---|---|
-| `O.s_load(dst, base, offset=0)` | `s_load_b32` .. `s_load_b512` (1, 2, 4, 8 or 16 dwords) |
-| `O.s_store(data, base, offset=0)` | `s_store_b32` |
-| `O.global_load(dst, addr, base=None, *, offset=0, bytes=None, signed=False)` | `global_load_b32` .. `_b128`, `_u8`, `_i8`, `_u16`, `_i16` |
-| `O.global_store(addr, data, base=None, *, offset=0, bytes=None)` | `global_store_b32` .. `_b128`, `_b8`, `_b16` |
-| `O.buffer_load(dst, voffset, desc, soffset=0, *, offset=0, bytes=None, signed=False)` | `buffer_load_b32` .. |
-| `O.buffer_store(data, voffset, desc, soffset=0, *, offset=0, bytes=None)` | `buffer_store_b32` .. |
-| `O.ds_read(dst, addr, offset=0, *, bytes=None, signed=False, ordered="")` | `ds_load_b32` .. `_b128`, `_u8`, `_i8`, `_u16`, `_i16` |
-| `O.ds_write(addr, data, offset=0, *, bytes=None, ordered="")` | `ds_store_b32` .. `_b128`, `_b8`, `_b16` |
-| `O.ds_read_tr(dst, addr, bits=16, offset=0)` | gfx950: `ds_read_b64_tr_b16`, a lane's row of elements transposed |
+| `b.s_load(dst, base, offset=0)` | `s_load_b32` .. `s_load_b512` (1, 2, 4, 8 or 16 dwords) |
+| `b.s_store(data, base, offset=0)` | `s_store_b32` |
+| `b.global_load(dst, addr, base=None, *, offset=0, bytes=None, signed=False)` | `global_load_b32` .. `_b128`, `_u8`, `_i8`, `_u16`, `_i16` |
+| `b.global_store(addr, data, base=None, *, offset=0, bytes=None)` | `global_store_b32` .. `_b128`, `_b8`, `_b16` |
+| `b.buffer_load(dst, voffset, desc, soffset=0, *, offset=0, bytes=None, signed=False)` | `buffer_load_b32` .. |
+| `b.buffer_store(data, voffset, desc, soffset=0, *, offset=0, bytes=None)` | `buffer_store_b32` .. |
+| `b.ds_read(dst, addr, offset=0, *, bytes=None, signed=False, ordered="")` | `ds_load_b32` .. `_b128`, `_u8`, `_i8`, `_u16`, `_i16` |
+| `b.ds_write(addr, data, offset=0, *, bytes=None, ordered="")` | `ds_store_b32` .. `_b128`, `_b8`, `_b16` |
+| `b.ds_read_tr(dst, addr, bits=16, offset=0)` | gfx950: `ds_read_b64_tr_b16`, a lane's row of elements transposed |
+| `b.ds_atomic(op, addr, data, *, ret=None, cmp=None, offset=0, ordered="")` | `ds_add_u32`, `ds_max_rtn_i32`, `ds_cmpstore_rtn_b32` .. |
+| `b.global_atomic(op, addr, data, base=None, *, ret=None, cmp=None, offset=0)` | `global_atomic_add_u32`, `global_atomic_cmpswap_b32` .. |
 
-On gfx942 and gfx950, `O.global_load` and `O.buffer_load` take a region or
+On gfx942 and gfx950, `global_load` and `buffer_load` take a region or
 an address of the LDS as `dst`: the memory goes into the LDS, each lane's
 data after that of the lane before it, and M0 is set to where.
 
@@ -408,10 +411,10 @@ gp = S.ptr(name="gp", at=6)
 i = V.u32(name="i", at=1)
 d = V.u32(n=4, name="d", at=4)
 h = V.u32(name="h", at=8)
-b.emit(O.global_load(d, i, gp, offset=16))
-b.emit(O.global_load(h, i, gp, bytes=2, signed=True))
+b.global_load(d, i, gp, offset=16)
+b.global_load(h, i, gp, bytes=2, signed=True)
 b.wait(d, h)
-b.emit(O.global_store(i, d[1:3], gp, th="TH_STORE_NT", scope="SCOPE_DEV"))
+b.global_store(i, d[1:3], gp, th="TH_STORE_NT", scope="SCOPE_DEV")
 ```
 
 ```asm
@@ -419,6 +422,64 @@ b.emit(O.global_store(i, d[1:3], gp, th="TH_STORE_NT", scope="SCOPE_DEV"))
 	global_load_i16 v8, v1, s[6:7]
 	s_wait_loadcnt 0
 	global_store_b64 v1, v[5:6], s[6:7] th:TH_STORE_NT scope:SCOPE_DEV
+```
+
+An atomic's operation is `"add"`, `"sub"`, `"inc"`, `"dec"`, `"min"`,
+`"max"`, `"and"`, `"or"`, `"xor"`, `"swap"` or `"cmpswap"`, and what it
+computes in is the type of `data`: a `min` of an i32 is signed. `ret=` is
+the value that gets what was there before. A `cmpswap` takes `cmp=`, what
+it compares with; the global one reads `data` and `cmp` side by side, so
+they are copied into a pair first. An LDS `swap` exists with `ret=` only.
+
+```python
+k = b.entry(Args(out=ptr), wgsize=64)
+(out,) = k.load()
+count = b.lds().region("count", (2,), "u32")
+one, old = V.u32(1, name="one"), V.u32(name="old")
+b.ds_atomic("add", count.at(k.wave), one, ret=old)
+b.wait(old)
+b.global_atomic("max", out + (old & 7) * 4, old)
+b.global_atomic("cmpswap", out + 32, k.tid, cmp=0, ret=old)
+```
+
+```asm
+; lds: 8 B
+;   offset    size  region
+;        0       8  count [2] u32, strides 4
+	s_load_b64 s[2:3], s[0:1], 0                                 // out
+	v_mov_b32 v1, 1                                              // one = 1
+	v_readfirstlane_b32 s0, v0                                   // wave = first_lane(tid) >> 5
+	s_lshr_b32 s0, s0, 5
+	s_lshl_b32 s0, s0, 2                                         // adr = wave * 4
+	v_mov_b32 v2, s0
+	ds_add_rtn_u32 v3, v2, v1                                    // count + wave * 4
+	s_wait_dscnt 0
+	v_and_b32 v1, 7, v3                                          // adr = (old & 7) * 4
+	s_delay_alu 1                                                // instid0(VALU_DEP_1)
+	v_lshlrev_b32 v1, 2, v1
+	s_wait_kmcnt 0                                               // out
+	global_atomic_max_u32 v1, v3, s[2:3]                         // out + (old & 7) * 4
+	v_mov_b32 v0, v0                                             // pair[0] = tid
+	v_mov_b32 v1, 0                                              // pair[1] = 0
+	v_mov_b32 v2, 0                                              // adr = 0
+	global_atomic_cmpswap_b32 v3, v2, v[0:1], s[2:3] offset:32 th:TH_ATOMIC_RETURN // out + 32
+```
+
+An operation that is none of these is refused with their list:
+
+```python
+u, w = V.u32(name="u", at=3), S.ptr(name="w", at=4)
+b.global_atomic("nand", w + 4, u)
+```
+
+```error
+error[no-such-atomic]: 'nand' is no atomic operation
+ --> kernel.py:2:1
+  |
+2 | b.global_atomic("nand", w + 4, u)
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: they are add, sub, inc, dec, min, max, and, cmpswap, or, swap, xor
 ```
 
 ## 2.4 Control and special instructions
@@ -877,12 +938,14 @@ holds and `b` elsewhere; of scalar operands and a scalar compare it is
 `s_cselect_b32` (`_b64` for a u64). `popcount(m)` counts a mask's lanes,
 `first(m)` is the lowest lane in it (`s_ctz_i32_b32`), `rank(m, base=0)`
 is, in each lane, `base` plus the lanes of `m` below it (`v_mbcnt_lo`).
-`popcount(x)` of a u32 counts its bits.
+`popcount(x)` of a u32 counts its bits. `u32(m)`, and `u64(m)` where a
+wave has 64 lanes, reads a mask as a number, a bit a lane:
 
 ```python
 m = S.mask(name="m", at=4)
 r = V.u32(popcount(m) + rank(m), name="r")
 f = S.u32(first(m), name="f")
+low = S.u32(u32(m) & 0xFF, name="low")
 ```
 
 ```asm
@@ -891,6 +954,7 @@ f = S.u32(first(m), name="f")
 	s_delay_alu 1                                                // instid0(VALU_DEP_1)
 	v_add_nc_u32 v0, s0, v0
 	s_ctz_i32_b32 s0, s4                                         // f = first(m)
+	s_and_b32 s0, s4, 255                                        // low = u32(m) & 255
 ```
 
 `any(c)` and `all(c)` of a lane condition are wave-uniform conditions,
@@ -1219,25 +1283,29 @@ error[exec-write]: `s_or_b32` writes EXEC outside `b.raw_exec`
 
 ## 4.5 Wave blocks
 
-`b.wave_index(reg, nwaves, by_wave=False)` names the SGPR that holds the
-wave's index in its workgroup (of `nwaves`). `with b.waves(ws):` runs its
-block in the waves of the contiguous list `ws` only, by a branch on that
-register. With `by_wave=True` the checks treat each class of waves apart
-(each takes its own path through the wave blocks), which the LDS race
-check needs to prove that waves running apart touch their own bytes.
+`with b.waves(ws):` runs its block in the waves of the contiguous list
+`ws` only, by a branch on the wave's index in its workgroup: `k.wave`
+([6.3](#63-the-entry)), where the entry was given its `wgsize`.
+`b.wave_index(reg, nwaves, by_wave=False)` names another SGPR that holds
+it, and the number of waves. With `by_wave=True` the checks treat each
+class of waves apart (each takes its own path through the wave blocks),
+which the LDS race check needs to prove that waves running apart touch
+their own bytes.
 
 ```python
-widx = S.u32(name="widx", at=1)
-b.wave_index(widx, 8)
-acc = V.u32(name="acc", at=0)
+k = b.entry(wgsize=256)
+acc = V.u32(0, name="acc")
 with b.waves([4, 5, 6, 7]):
     acc[...] = acc + 9
 ```
 
 ```asm
-	s_cmp_lt_u32 s1, 4
+	v_mov_b32 v1, 0                                              // acc = 0
+	v_readfirstlane_b32 s0, v0                                   // wave = first_lane(tid) >> 5
+	s_lshr_b32 s0, s0, 5
+	s_cmp_lt_u32 s0, 4
 	s_cbranch_scc1 .Lwaves_1
-	v_add_nc_u32 v0, 9, v0                                       // acc = acc + 9
+	v_add_nc_u32 v1, 9, v1                                       // acc = acc + 9
 .Lwaves_1:
 ```
 
@@ -1259,7 +1327,7 @@ asks, at that point, for what it names to have landed:
 |---|---|
 | a value or view | every load that writes it |
 | an LDS region | every LDS op on it ([9.1](#91-layouts)) |
-| `O.VM`, `O.LGKM`, or a counter's name (`"load"`, `"store"`, `"ds"`, `"km"`, `"vm"`, `"lgkm"`, `"smem"`) | everything on those counters; `left=n`: all but `n` |
+| a counter or a group of them: `O.LOAD`, `O.STORE`, `O.DS`, `O.KM`, `O.VM`, `O.LGKM`, `O.SMEM`, or its name (`"load"`) | everything on those counters; `left=n`: all but `n` |
 | `tags=[t, ...]` | the memory ops emitted with `tag=t` |
 | a trailing string | nothing: it is the wait's comment |
 
@@ -1267,8 +1335,8 @@ asks, at that point, for what it names to have landed:
 src = S.ptr(name="src", at=2)
 idx = V.u32(name="idx", at=1)
 lo, hi = V.f32(name="lo"), V.f32(name="hi")
-b.emit(O.global_load(hi, idx, src, offset=32))
-b.emit(O.global_load(lo, idx, src))
+b.global_load(hi, idx, src, offset=32)
+b.global_load(lo, idx, src)
 b.wait(hi, "hi landed")
 hi[...] = hi + 0.5
 b.wait(lo)
@@ -1296,11 +1364,11 @@ idx = V.u32(name="idx", at=1)
 trips = S.u32(name="trips", at=5)
 acc = V.f32(0.0, name="acc")
 x = V.f32(name="x")
-b.emit(O.global_load(x, idx, src))
+b.global_load(x, idx, src)
 for it in b.loop(trips):
     b.wait(x, "this trip's x")
     acc += x
-    b.emit(O.global_load(x, idx, src, offset=4))
+    b.global_load(x, idx, src, offset=4)
 ```
 
 ```asm
@@ -1355,7 +1423,7 @@ still be writing, on any path.
 src = S.ptr(name="src", at=2)
 idx = V.u32(name="idx", at=1)
 lo = V.f32(name="lo")
-b.emit(O.global_load(lo, idx, src))
+b.global_load(lo, idx, src)
 lo[...] = lo * 2.0
 ```
 
@@ -1363,8 +1431,8 @@ lo[...] = lo * 2.0
 error[missing-wait]: `v_mul_f32` reads `lo` while its load is in flight
  --> kernel.py:5:1
   |
-4 | b.emit(O.global_load(lo, idx, src))
-  | ----------------------------------- `lo` is loaded here
+4 | b.global_load(lo, idx, src)
+  | --------------------------- `lo` is loaded here
 5 | lo[...] = lo * 2.0
   | ^^^^^^^ read here
   |
@@ -1697,7 +1765,7 @@ k = b.entry(Args(out=ptr), wgsize=64)
 (out,) = k.load()
 i = V.u32(k.wgid * 64 + k.tid, name="i")
 o = V.u32(i * 4, name="o")
-b.emit(O.global_store(o, i, out))
+b.global_store(o, i, out)
 compile_kernel(b, "k", max_grid=(1 << 26,))
 ```
 
@@ -1707,8 +1775,8 @@ error[address-wrap]: the address of `global_store_b32` may pass 32 bits
   |
 4 | o = V.u32(i * 4, name="o")
   |     ---------------------- `o` may come to 17179869180 here
-5 | b.emit(O.global_store(o, i, out))
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `o` is its offset
+5 | b.global_store(o, i, out)
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^ `o` is its offset
   |
   = help: bound what it comes from: a smaller max_grid, or a range of an argument
   = help: say what is known of it: b.assume(i, hi=.., why=..)
@@ -1729,10 +1797,10 @@ k = b.entry(Args(), wgsize=64)
 L = b.lds()
 T = L.region("T", (64,), "u32")
 x = V.u32(k.tid * 3, name="x")
-b.emit(O.ds_write(T.at(k.tid), x))
+b.ds_write(T.at(k.tid), x)
 b.barrier()
 y = V.u32(name="y")
-b.emit(O.ds_read(y, T.at(63 - k.tid)))
+b.ds_read(y, T.at(63 - k.tid))
 b.wait(y)
 ```
 
@@ -1740,13 +1808,13 @@ b.wait(y)
 error[early-barrier]: `T + tid * 4` may be in flight at this barrier
  --> kernel.py:6:1
   |
-5 | b.emit(O.ds_write(T.at(k.tid), x))
-  | ---------------------------------- issued here
+5 | b.ds_write(T.at(k.tid), x)
+  | -------------------------- issued here
 6 | b.barrier()
   | ^^^^^^^^^^^ lets the other waves go on
 7 | y = V.u32(name="y")
-8 | b.emit(O.ds_read(y, T.at(63 - k.tid)))
-  | -------------------------------------- another wave may touch its bytes first, by `T + (63 - tid) * 4`
+8 | b.ds_read(y, T.at(63 - k.tid))
+  | ------------------------------ another wave may touch its bytes first, by `T + (63 - tid) * 4`
   |
   = help: wait before the barrier: b.wait(T)
 ```
@@ -1777,11 +1845,11 @@ i = V.u32(k.wgid * 256 + k.tid, name="i")
 with b.lanes(i < n):
     off = V.u32(i * 4, name="off")
     a, c = V.f32(name="a"), V.f32(name="c")
-    b.emit(O.global_load(a, off, x))
-    b.emit(O.global_load(c, off, y))
+    b.global_load(a, off, x)
+    b.global_load(c, off, y)
     b.wait(a, c, "x, y landed")
     a += c
-    b.emit(O.global_store(off, a, z))
+    b.global_store(off, a, z)
 ```
 
 ```asm
@@ -1890,12 +1958,12 @@ r, c = V.u32(name="r", at=3), V.u32(name="c", at=5)
 b.assume(r, hi=29, why="the tile has 32 rows, and cur.at moves by 2")
 acc = V.u32(n=3, name="acc")
 cur = Tile.pointer(r, c, name="cur")
-b.emit(O.ds_read(acc[0], cur.at(0, 3)))
-b.emit(O.ds_read(acc[1], cur.at(2, -1)))
-b.emit(O.ds_read(acc[2], Tile.at(r | 1, c + 2)))
+b.ds_read(acc[0], cur.at(0, 3))
+b.ds_read(acc[1], cur.at(2, -1))
+b.ds_read(acc[2], Tile.at(r | 1, c + 2))
 b.wait(acc)
 tot = V.u32(acc[0] ^ acc[1] ^ acc[2], name="tot")
-b.emit(O.ds_write(cur.at(1, 1), tot))
+b.ds_write(cur.at(1, 1), tot)
 ```
 
 ```asm
@@ -1939,7 +2007,7 @@ L = b.lds()
 Sw = L.region("Sw", (64, 4), "b128", swizzle=Xor(by=0, into=1, mask=3))
 ln = V.u32(name="ln", at=7)
 quad = V.u32(n=4, name="quad")
-b.emit(O.ds_read(quad, Sw.at(ln >> 2, ln & 3)))
+b.ds_read(quad, Sw.at(ln >> 2, ln & 3))
 ```
 
 ```asm
@@ -1986,10 +2054,10 @@ with L.union():
     A = L.region("A", (64,), "u32")
     B = L.region("B", (64,), "u32")
 x = V.u32(k.tid * 3, name="x")
-b.emit(O.ds_write(A.at(k.tid), x))
-b.emit(O.ds_write(B.at(k.tid), x))
+b.ds_write(A.at(k.tid), x)
+b.ds_write(B.at(k.tid), x)
 y = V.u32(name="y")
-b.emit(O.ds_read(y, A.at(k.tid)))
+b.ds_read(y, A.at(k.tid))
 b.wait(y)
 ```
 
@@ -1997,11 +2065,11 @@ b.wait(y)
 error[union-overwritten]: `A` is read where its bytes may hold `B`
   --> kernel.py:10:1
    |
- 8 | b.emit(O.ds_write(B.at(k.tid), x))
-   | ---------------------------------- `B + tid * 4` is stored over it
+ 8 | b.ds_write(B.at(k.tid), x)
+   | -------------------------- `B + tid * 4` is stored over it
  9 | y = V.u32(name="y")
-10 | b.emit(O.ds_read(y, A.at(k.tid)))
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ reads `A + tid * 4`
+10 | b.ds_read(y, A.at(k.tid))
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^ reads `A + tid * 4`
    |
    = note: `A` and `B` share bytes
    = help: read `A` before that, store it again, or take it out of the union
@@ -2020,9 +2088,9 @@ src = S.ptr(name="src", at=2)
 i, j = V.u32(name="i", at=4), V.u32(name="j", at=5)
 b.assume(j, hi=4095, why="the matrix has 4096 rows")
 x = V.u32(name="x")
-b.emit(O.global_load(x, src + mul24(j, 768) + i * 8 + 4))
+b.global_load(x, src + mul24(j, 768) + i * 8 + 4)
 b.wait(x)
-b.emit(O.global_store(src + i * 8 + 4096, x))
+b.global_store(src + i * 8 + 4096, x)
 ```
 
 ```asm
@@ -2193,11 +2261,11 @@ def vadd(b, k):
     with b.lanes(i < n):
         off = V.u32(i * 4, name="off")
         a, c = V.f32(name="a"), V.f32(name="c")
-        b.emit(O.global_load(a, off, x))
-        b.emit(O.global_load(c, off, y))
+        b.global_load(a, off, x)
+        b.global_load(c, off, y)
         b.wait(a, c, "x, y landed")
         a += c
-        b.emit(O.global_store(off, a, z))
+        b.global_store(off, a, z)
 
 
 args = Args(x=ptr, y=ptr, z=ptr, n=u32.within(1, 1 << 24))

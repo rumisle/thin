@@ -6,6 +6,7 @@ import builtins
 
 from thin.dsl.types import DslType, cond, f32, f32x2, i32, ptr, u32, u64
 from thin.errors import ExprError, fail
+from thin.target import target
 
 __all__ = """
     Tree across all any bf16 bf16_hi bf16_lo cvt_f32 cvt_i32 cvt_u32 exp2 first first_lane fma
@@ -255,9 +256,14 @@ def cast(t: DslType, x):
     was = type_of(x)
     if was is t:
         return x
+    if was and was.sort == "lanes" and t in (u32, u64) and 32 * t.dwords == target().wave:
+        return Tree("cast", t, "s", (x,))
     if (was and (was.dwords != t.dwords or "lanes" in (was.sort, t.sort))) or t is f32x2:
         what = f"`{t}({text(x)})`: {_a(was) if was else 'a constant'} has not {_a(t)}'s bits"
         how = ["two elements of a VGPR value: f32x2(x[2:4])"] if t is f32x2 else []
+        if was and was.sort == "lanes":
+            how = [f"a number of a bit a lane: u{target().wave}({text(x)})"]
+            how.append(f"a 1 or a 0 in each lane: select({text(x)}, 1, 0)")
         fail(ExprError, "bad-cast", what, help=how)
     return Tree("cast", t, file_of(x), (x,))
 
