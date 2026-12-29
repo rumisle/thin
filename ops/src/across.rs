@@ -8,10 +8,7 @@ use crate::wave::{From, Place, Run, Shape, Size, Step, To, Wave, Work, M0};
 type Row<const W: usize> = [u32; W];
 
 /// A dword a lane.
-const ONE: Shape = Shape {
-    dwords: 1,
-    mask: false,
-};
+const ONE: Shape = Shape::new(1);
 
 /// Source `n`, a row.
 fn source<const W: usize>(wave: &Wave<W>, step: &Step<W>, n: usize) -> Row<W> {

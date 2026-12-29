@@ -15,7 +15,8 @@ use crate::object::{Directive, Meta};
 #[rustfmt::skip]
 mod targets;
 pub use targets::{
-    lds_load_apart, HIDDEN, LANE_IDS, LDS_LOAD_FROM, MODE, PACKET, PRIVATE_BASE, SHARED_BASE, USER,
+    lds_load_apart, APERTURES, HIDDEN, LANE_IDS, LDS_LOAD_FROM, MODE, PACKET, PRIVATE_BASE,
+    SHARED_BASE, USER,
 };
 
 /// The unit that runs an op.
@@ -68,6 +69,8 @@ pub enum Flag {
     Flat,
     /// Lands in no order: only a count of 0 waits for it.
     Unordered,
+    /// From here on, numbers are added to those of the vector registers instructions name.
+    Indexes,
     /// Reads lanes besides the active ones.
     CrossLane,
     /// Writes part of each destination dword, or some lanes: the rest stays.
@@ -450,6 +453,8 @@ pub struct Scopes {
     pub near: Reach,
     /// The widest circle whose stores need no write-back.
     pub shared: Reach,
+    /// The most bytes a lane moves that nobody sees a part of.
+    pub whole: u32,
 }
 
 /// A counter by index, and the lowest bit and the width of its count in a wait on several.

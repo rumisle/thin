@@ -9,7 +9,7 @@ use super::entry::{Entry, Place};
 use super::memory::Memory;
 use super::order::Order;
 use super::program::{Do, Program};
-use super::wave::{Mode, Run, Size, Wave, Work, POISON};
+use super::wave::{Exec, Mode, Run, Size, Wave, Work, POISON};
 use super::{Awaited, Fault, Waiting};
 use crate::ir::{Cell, EXEC};
 use crate::table::{Reach, COUNTERS};
@@ -66,6 +66,8 @@ pub struct Stopped {
 pub struct Outcome {
     /// How often each step was taken.
     pub counts: Vec<u64>,
+    /// The bits of MODE that some instruction ran under and that are not the default's.
+    pub modes: u32,
     /// The waves that were stopped, a workgroup's first, by workgroup.
     pub stopped: Vec<Stopped>,
     /// Races of workgroups that nothing can order.
@@ -228,6 +230,7 @@ where
                     .iter_mut()
                     .zip(other.counts)
                     .for_each(|(a, b)| *a += b);
+                all.modes |= other.modes;
                 all.stopped.extend(other.stopped);
             }
             all
@@ -420,7 +423,9 @@ where
             }
             match step {
                 Do::Compute(step) => {
-                    if (w.wave.mode.0 ^ Mode::DEFAULT.0) & step.compute.modes != 0 {
+                    let differs = w.wave.mode.0 ^ Mode::DEFAULT.0;
+                    self.found.modes |= differs;
+                    if differs & step.compute.modes != 0 {
                         let why = "it is known at the default MODE only";
                         return Err(Fault::Unknown(why.into()));
                     }
@@ -429,6 +434,14 @@ where
                 Do::Lanes(lanes) => {
                     w.exec = w.wave.exec();
                     lanes.run(&mut w.wave);
+                }
+                Do::Whole(exec) => {
+                    w.exec = w.wave.exec();
+                    if *exec == Exec::Full && w.exec != Wave::<W>::ALL {
+                        let why = "it is known with every lane on only";
+                        return Err(Fault::Unknown(why.into()));
+                    }
+                    w.wave.set_mask(EXEC as usize, Wave::<W>::ALL);
                 }
                 Do::Clip(access) => {
                     w.exec = w.wave.exec();

@@ -118,6 +118,19 @@ impl Put {
     }
 }
 
+/// Sends the result of `step`, a dword, to row `spare`; and what brings it from there to its place.
+pub fn later<const W: usize>(step: &mut Step<W>, spare: usize) -> Option<Put> {
+    let Place::Row(to) = std::mem::replace(&mut step.to[0].place, Place::Row(spare as u16)) else {
+        return None;
+    };
+    Some(Put {
+        from: spare as u16,
+        to,
+        part: (0, 32),
+        rest: Rest::Zero,
+    })
+}
+
 /// What a form does before and after the plain instruction.
 #[derive(Clone, Debug)]
 pub enum Form {
@@ -142,10 +155,11 @@ const FIELDS: [&str; 11] = [
     "dst_unused",
 ];
 
-/// Instruction `i` without what makes it a form.
-pub fn plain(i: &Inst) -> Inst {
+/// Instruction `i` without what makes it a form, but for the fields that its row asks for.
+pub fn plain(i: &Inst, asked: &[&str]) -> Inst {
     let mut plain = i.clone();
-    plain.fields.retain(|f| !FIELDS.contains(&f.0.as_str()));
+    let stays = |name: &str| asked.contains(&name) || !FIELDS.contains(&name);
+    plain.fields.retain(|f| stays(&f.0));
     plain
 }
 

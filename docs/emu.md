@@ -117,6 +117,9 @@ landed. It replaces the old LDS shadow, race shadow, flight model and scope mode
   there already is none. A plain access to global memory that could be an atomic one (LLVM writes atomic loads and stores
   as plain ones) is taken as such where a scope covers both: `docs/dev/emu-code-objects.md` 12 of the old repository has
   the cases. On the LDS, where nothing says so, it is not: a sum made with atomics is read after a barrier.
+- A read of what a cache was not cleared of is stale only if that cache can hold what was before: if a wave that
+  goes through it, or through another one than the writer's, loaded the line before the write, in this run. What another
+  workgroup on the same unit loads, whose order model is another, is not seen.
 - A load's registers are in flight until its counter is waited for: reading or writing one before is a missing wait. A
   memory instruction whose counter is full waits as the hardware does.
 - Registers and LDS that nobody wrote hold a pattern that spoils results, not zeros. Reading them is no finding.

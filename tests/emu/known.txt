@@ -1,12 +1,8 @@
 What the emulator gets wrong: a test, then a name and why a line. `known.py` reads it.
 
 == captures
-probes_scale_r2_gfx1201/V_FMA_MIXHI_F16 # an f32 source of a mixed fma is taken as an f16
-probes_scale_r2_gfx1201/V_FMA_MIXHI_F16_SEL # an f32 source of a mixed fma is taken as an f16
-probes_scale_r3_gfx1201/V_RCP_F64 # `v_rcp_f64_e32`: it has no row in `tables/semantics/`
-probes_scale_r3_gfx1201/V_SQRT_F64 # `v_sqrt_f64_e32`: it has no row in `tables/semantics/`
-probes_scale_r4_gfx1201/GLOBAL_LOAD_TR_B128 # EXEC does not matter to it
-probes_scale_r5_gfx1201/GLOBAL_LOAD_TR_B128_EXEC0 # EXEC does not matter to it
+probes_scale_r3_gfx1201/V_RCP_F64 # an approximation whose bits nobody knows
+probes_scale_r3_gfx1201/V_SQRT_F64 # an approximation whose bits nobody knows
 gfx950/c0r2/c0r2 # the rounding of f8f6f4 sums
 gfx950/c1r0/c1r0 # the rounding of f8f6f4 sums
 gfx950/c2r0/c2r0 # the rounding of f8f6f4 sums
@@ -18,13 +14,5 @@ gfx950/c3r1/c3r1 # the rounding of f8f6f4 sums
 gfx950/c3r3/c3r3 # the rounding of f8f6f4 sums
 
 == kernels
-scratch # src_private_base reads as 0
 
 == bugs
-gfx1201, All waves count in one word, without `barrier` # an atomic after another wave's plain store, in the LDS
-gfx942, All waves count in one word, without `barrier` # an atomic after another wave's plain store, in the LDS
-gfx950, All waves count in one word, without `barrier` # an atomic after another wave's plain store, in the LDS
-gfx1201, A value and its flag in one piece of 16 bytes # 16 bytes come as one on gfx1201
-gfx1201, Nobody loaded the line before the store # the cache had not loaded the line
-gfx942, Nobody loaded the line before the store # the cache had not loaded the line
-gfx950, Nobody loaded the line before the store # the cache had not loaded the line

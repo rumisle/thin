@@ -3,7 +3,7 @@ finds at its start.
 
     uv run python -m tests.emu.kernels [old|new] [part of a name] [--all]
 
-Their code, inputs and results are in ``tests/data/emu/kernels.npz``. ``--all`` adds the 256 MODEs
+64 more launch workgroups that the GPU has room for or not. Their code, inputs and results are in ``tests/data/emu/kernels.npz``. ``--all`` adds the 256 MODEs
 under which one kernel runs 47 float ops, from ``KERNELS_HW``. ``--pack`` writes the file anew.
 """
 
@@ -34,9 +34,13 @@ class Whole:
     name: str
     launch: Launch
     gave: dict[int, np.ndarray]
+    """Nothing where the GPU did not take the launch: its workgroup had no room."""
 
     def judge(self, run: Run) -> str:
         """How an emulator's results differ, if they do."""
+        if not self.gave:
+            code = run.refused and run.refused.code
+            return "" if code in ("bad-launch", "refused") else "the hardware has no room for it"
         if run.refused or run.findings:
             return str(run.refused or run.findings[0])
         places = [k for k, a in enumerate(self.launch.args) if a.ndim]
@@ -133,10 +137,13 @@ def kept() -> list[Whole]:
 def source(modes: bool) -> list[Whole]:
     """The kernels where they come from: those of the MODEs, or the others."""
     sys.path.insert(0, str(SOURCE))
-    cases, gpu, out = importlib.import_module("cases"), np.load(SOURCE / "gpu.npz"), []
+    cases, out = importlib.import_module("cases"), []
+    gpu, fits = (np.load(SOURCE / f"{name}.npz") for name in ("gpu", "fit"))
     for k, (name, image, kernel, grid, group, lds, args) in enumerate(cases.CASES):
-        gave = {j: gpu[f"{name}/{j}"] for j in range(len(args)) if f"{name}/{j}" in gpu.files}
-        if not gave or image.startswith("mode") != modes:
+        ran = fits if name.startswith("fit") else gpu
+        gave = {j: ran[f"{name}/{j}"] for j in range(len(args)) if f"{name}/{j}" in ran.files}
+        # (Of the hazard's kernels none ever showed it.)
+        if not gave and ran is gpu or image.startswith("mode") != modes:
             continue
         given = [_words(a) for a in cases.inputs(k, args)]
         if image.startswith("abi"):

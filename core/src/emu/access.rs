@@ -475,8 +475,10 @@ pub struct Scalar {
     pub to: Option<u8>,
     /// What it stores: registers from this one on, or what an atomic makes of them.
     pub from: Option<(Option<&'static Compute>, u8)>,
-    /// How many it moves.
-    pub dwords: u8,
+    /// How many bytes it moves.
+    pub bytes: u8,
+    /// Whether what is less than a dword has a sign.
+    pub signed: bool,
 }
 
 impl Scalar {
@@ -491,7 +493,7 @@ impl Scalar {
         let more = self.more.map_or(0, |cell| scalars[cell as usize]);
         let mut to = self.address.common(scalars).wrapping_add(more.into());
         // Past a buffer's end it gives 0.
-        let mut inside = 4 * u64::from(self.dwords);
+        let mut inside = u64::from(self.bytes);
         if let Some(cell) = self.descriptor {
             let [a, b, len] = std::array::from_fn(|n| scalars[cell as usize + n]);
             if b >> 16 & 0x3FFF != 0 {
@@ -501,9 +503,9 @@ impl Scalar {
             inside = u64::from(len & !3).saturating_sub(to).min(inside);
             to = to.wrapping_add(u64::from(b & 0xFFFF) << 32 | u64::from(a));
         }
-        to &= !3;
+        to &= !(inside.clamp(1, 4) - 1);
         let mut was = [0; 16];
-        let count = usize::from(self.dwords);
+        let count = usize::from(self.bytes).div_ceil(4);
         if inside > 0 {
             let nowhere = Fault::Unmapped {
                 lane: 0,
@@ -524,7 +526,7 @@ impl Scalar {
                 each: inside as usize,
             };
             let at = |n: usize| span.at + b.skew + 4 * n;
-            let dwords = span.bytes / 4;
+            let dwords = span.bytes.div_ceil(4);
             for (n, x) in was.iter_mut().enumerate().take(dwords) {
                 *x = memory::load(b.words(), at(n));
             }
@@ -550,6 +552,14 @@ impl Scalar {
             order.touch(id, &span, all, changed).map_err(Fault::Race)?;
         }
         if let Some(cell) = self.to {
+            if self.bytes < 4 {
+                let (above, x) = (32 - 8 * u32::from(self.bytes), &mut was[0]);
+                *x <<= above;
+                *x = match self.signed {
+                    true => (*x as i32 >> above) as u32,
+                    false => *x >> above,
+                };
+            }
             scalars[cell as usize..][..count].copy_from_slice(&was[..count]);
         }
         Ok(())

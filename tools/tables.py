@@ -67,6 +67,7 @@ FLAGS = {
     "Sgemm": "v_mfma_f32_.*_f32$",
     "HalvesPasses": "v_mfma_.*f8f6f4",
     "Half": "v_fma_mix(lo|hi)|v_cvt_scalef32_sr_pk_fp4",
+    "Indexes": "s_set_gpr_idx_on",
     "HwReg": "s_[gs]etreg",
     "PerWave": "s_(getreg|memtime|memrealtime|sendmsg_rtn)",
     "DivFmas": "v_div_fmas",
@@ -283,6 +284,8 @@ def calc(name: str) -> str:
 
 def moved(name: str) -> int:
     """The bytes a memory op moves per lane, or a scalar load in all."""
+    if "_pk_" in name:
+        return 4
     sizes = re.findall(r"[.][bui](\d+)", canon(name)) or re.findall(r"f(\d+)", name) or ["32"]
     return int(sizes[0]) // 8 * (2 if "_pk_" in name else 1)
 
