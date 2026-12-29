@@ -207,6 +207,33 @@ fn what_a_region_says_ends_with_it() {
 }
 
 #[test]
+fn a_branch_past_a_region_skips_where_it_is_narrowed() {
+    let text = "
+        region R 0 128
+        let a d: v
+        let i: s
+        v_cmp_gt_u32 vcc_lo, 8, d
+        s_mov_b32 exec_lo, vcc_lo
+        enter
+        s_cbranch_execz .E
+        s_and_b32 exec_lo, exec_lo, vcc_lo
+        enter
+        s_mov_b32 i, 0
+        .L:
+        s_add_co_u32 i, i, 1
+        s_cmp_lt_u32 i, 3
+        s_cbranch_scc1 .L
+        .E:
+        leave
+        leave
+        s_mov_b32 exec_lo, -1
+        .M:
+        v_lshlrev_b32 a, 2, v0
+        ds_store_b32 a, d @R";
+    assert_eq!(bytes("gfx1201", text), [[(0, 128)]]);
+}
+
+#[test]
 fn a_loop_s_counter_is_not_known_but_its_phase_is() {
     let text = "
         region R 0 256

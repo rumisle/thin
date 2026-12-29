@@ -512,7 +512,10 @@ impl Flow for Ranges<'_> {
             // Where a lane was off, its vector registers are as they were: not known, unless only
             // the region writes them.
             What::Leave => {
-                let (enter, outside) = known.outside.pop().unwrap_or_default();
+                // (None on a path that skipped where the region was narrowed again.)
+                let Some((enter, outside)) = known.outside.pop() else {
+                    return;
+                };
                 let inside = |w: &Option<(usize, usize)>| w.is_some_and(|w| enter < w.0 && w.1 < k);
                 known.values.retain(|c, v| {
                     match outside.get(c).filter(|_| self.vectors.has(*c)) {
