@@ -132,6 +132,16 @@ fn a_lane_region_bounds_what_its_condition_does() {
 }
 
 #[test]
+fn a_least_is_at_most_what_is_known_of_either() {
+    let text = "
+        region R 0 32
+        let a d: v
+        v_min_u32 a, d, 28
+        ds_store_b32 a, d @R";
+    assert_eq!(bytes("gfx1201", text), [[(0, 32)]]);
+}
+
+#[test]
 fn a_loop_s_counter_is_not_known_but_its_phase_is() {
     let text = "
         region R 0 256

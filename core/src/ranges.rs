@@ -239,7 +239,7 @@ impl<'a> Ranges<'a> {
             Source::Just(n) => Some(Value::from(Span::at(n))),
         });
         let bounded = match calc {
-            Calc::AndOr => v[0].is_some() || v[1].is_some(),
+            Calc::AndOr | Calc::Min => v[0].is_some() || v[1].is_some(),
             Calc::Bits | Calc::PackedBits => v[1].is_some() && v[2].is_some(),
             _ => false,
         };
