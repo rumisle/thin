@@ -22,7 +22,7 @@ mod table;
 #[rustfmt::skip]
 mod matrix_table;
 
-pub use table::codes::{lane_of, part_of};
+pub use table::codes::{lane_of, part_of, Buffer};
 
 /// How we know what an instruction computes.
 #[derive(Clone, Copy, Debug, PartialEq)]

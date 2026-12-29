@@ -150,7 +150,6 @@ def test_a_grid_is_whole_workgroups():
         emu.CodeObject(build()).kernel().launch(0, 0, 1, 1.0, grid=100)
 
 
-
 def claims(what, target="gfx1201"):
     """Two waves, with a claim about each wave's first lane and what an argument makes."""
 
