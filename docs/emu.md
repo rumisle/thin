@@ -164,11 +164,19 @@ window, the mutant driver, the JSON and text ways in. What the old tests show of
 
 ## Tests
 
-1. The captures: 1.6 million cases on gfx1201 (`captures/isa-model-diff/diff.py` drives the old
-   emulator over `~/work/amdgpu-isa-model`), the gfx942 and gfx950 ones in the old repository's `tests/data/emu/`. No word differs.
-2. Every instruction the old emulator runs, on random and edge inputs, against it. Where they differ the manual or a
-   capture decides, and it is written down which was wrong.
-3. The old suite on the new emulator, through `tests/old.py`.
-4. The fuzzer's programs, on both.
-5. Real code: `captures/emu-hunt-corpus` and other libraries' code objects. The bugs the old one found are found.
-6. A benchmark that prints the table of goals.
+The new emulator is compared with whoever knows better: the chips, the old emulator, AMD's guides. `pytest` runs what
+is quick; what fails and is known to is in `tests/emu/known.txt`, and a fix takes it out. Each is a command too
+(`uv run python -m tests.emu.NAME --help`), most of them for the old emulator as well:
+
+1. `captures`: single instructions as the chips ran them, 567,564 cases that differ; `--all` for every one there is.
+   `tests/captures.py` has the matrix units.
+2. `kernels`: whole kernels as an RX 9070 XT ran them: clang's, Triton's, what a wave finds at its start, which
+   workgroups the chip has room for; `--all` adds the 256 MODEs.
+3. `ops`: every form of every instruction, made from `tables/`, against the old emulator.
+4. `manual`: the programs AMD's guides give for the instructions, run, for what the old one does not know.
+5. `bugs`: small kernels that are wrong, each beside the right one it comes from (`bugs.txt`).
+6. `programs`: the fuzzer's, on both. The old suite runs through `tests/old.py`.
+7. `real`: other libraries' kernels as the old scan launched them, on both; `scan` runs that scan itself.
+8. `bench`: the table of goals.
+
+Where two differ a capture decides, else the guide, and it is written down which was wrong.

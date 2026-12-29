@@ -3,8 +3,9 @@ finds at its start.
 
     uv run python -m tests.emu.kernels [old|new] [part of a name] [--all]
 
-64 more launch workgroups that the GPU has room for or not. Their code, inputs and results are in ``tests/data/emu/kernels.npz``. ``--all`` adds the 256 MODEs
-under which one kernel runs 47 float ops, from ``KERNELS_HW``. ``--pack`` writes the file anew.
+64 more launch workgroups that the GPU has room for or not. Their code, inputs and results are in
+``tests/data/emu/kernels.npz``. ``--all`` adds the 256 MODEs under which one kernel runs 47 float
+ops, from ``KERNELS_HW``. ``--pack`` writes the file anew.
 """
 
 from __future__ import annotations
@@ -143,7 +144,7 @@ def source(modes: bool) -> list[Whole]:
         ran = fits if name.startswith("fit") else gpu
         gave = {j: ran[f"{name}/{j}"] for j in range(len(args)) if f"{name}/{j}" in ran.files}
         # (Of the hazard's kernels none ever showed it.)
-        if not gave and ran is gpu or image.startswith("mode") != modes:
+        if (not gave and ran is gpu) or image.startswith("mode") != modes:
             continue
         given = [_words(a) for a in cases.inputs(k, args)]
         if image.startswith("abi"):
