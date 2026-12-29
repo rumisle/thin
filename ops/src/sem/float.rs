@@ -30,6 +30,8 @@ impl Mode {
     pub const SIGNALS: u32 = 1 << 9;
     /// An f16 that would be infinite, but of an infinity, is the largest number.
     pub const SATURATE: u32 = 1 << 23;
+    /// Vector instructions are passed over.
+    pub const SKIPS: u32 = 1 << 28;
 
     /// Whether arithmetic is as the host does it.
     #[inline(always)]

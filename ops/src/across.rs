@@ -471,6 +471,13 @@ fn set_m0<const W: usize>(wave: &mut Wave<W>, bits: u32, x: u32) {
     *m0 = *m0 & !bits | x & bits;
 }
 
+/// From here on vector instructions do nothing, or something again: as a bit says.
+pub fn skip<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
+    let [bits, nth] = [0, 1].map(|n| scalar(wave, step, n));
+    wave.mode.0 &= !Mode::SKIPS;
+    wave.mode.0 |= (bits >> (nth & 31) & 1) * Mode::SKIPS;
+}
+
 /// From here on a number is added to the vector registers that a mask says.
 pub fn index_on<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
     let [by, which] = [0, 1].map(|n| scalar(wave, step, n));

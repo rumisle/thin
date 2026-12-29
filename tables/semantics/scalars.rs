@@ -126,6 +126,7 @@ pub static ROWS: &[&[Row]] = &[
         row("s_movreld_b32", ALL, wide!(move_scalar_to, 1), Manual),
         row("s_movreld_b64", ALL, wide!(move_scalar_to, 2), Manual),
         row("s_movrelsd_2_b32", GFX1201, wide!(move_scalar_apart, 1), Manual),
+        row("s_setvskip", CDNA, wave!(across::skip), Manual),
         row("s_set_gpr_idx_on", CDNA, wave!(across::index_on), Manual),
         row("s_set_gpr_idx_off", CDNA, wave!(across::index_off), Manual),
         row("s_set_gpr_idx_idx", CDNA, wave!(across::index_by), Manual),

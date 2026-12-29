@@ -1144,7 +1144,7 @@ pub static OPS: &[Op] = &[
     op("s_setprio", "s.setprio", Salu, &[], RI16I, &[(&SOPP_1A, 15)]),
     op("s_setreg_b32", "s.setreg.b32", Salu, &[HwReg], WI16IH_RI32S, &[(&SOPK_2B, 18)]),
     op("s_setreg_imm32_b32", "s.setreg.imm32.b32", Salu, &[HwReg], WI16IH_RI32K, &[(&SOPK_LIT_2, 20)]),
-    op("s_setvskip", "s.setvskip", Salu, &[Foreign], RI32SCK_RI32SCK, &[(&SOPC_2, 16)]),
+    op("s_setvskip", "s.setvskip", Salu, &[Foreign, Skips], RI32SCK_RI32SCK, &[(&SOPC_2, 16)]),
     op("s_sext_i32_i16", "s.sext.i32.i16", Salu, &[], WI32S_RI16SCK, &[(&SOP1_2, 23)]),
     op("s_sext_i32_i8", "s.sext.i32.i8", Salu, &[], WI32S_RI8SCK, &[(&SOP1_2, 22)]),
     op("s_sleep", "s.sleep", Salu, &[], RI16I, &[(&SOPP_1A, 14)]),

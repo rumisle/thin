@@ -71,6 +71,8 @@ pub enum Flag {
     Unordered,
     /// From here on, numbers are added to those of the vector registers instructions name.
     Indexes,
+    /// Has vector instructions passed over.
+    Skips,
     /// Reads lanes besides the active ones.
     CrossLane,
     /// Writes part of each destination dword, or some lanes: the rest stays.

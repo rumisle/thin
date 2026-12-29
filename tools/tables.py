@@ -68,6 +68,7 @@ FLAGS = {
     "HalvesPasses": "v_mfma_.*f8f6f4",
     "Half": "v_fma_mix(lo|hi)|v_cvt_scalef32_sr_pk_fp4",
     "Indexes": "s_set_gpr_idx_on",
+    "Skips": "s_setvskip",
     "HwReg": "s_[gs]etreg",
     "PerWave": "s_(getreg|memtime|memrealtime|sendmsg_rtn)",
     "DivFmas": "v_div_fmas",

@@ -494,6 +494,12 @@ where
                         order.invalidate(me, true, Reach::System);
                     }
                 }
+                Do::Skip(to) => {
+                    if w.wave.mode.0 & Mode::SKIPS != 0 {
+                        w.at = *to;
+                        continue;
+                    }
+                }
                 Do::Go(when, to) => {
                     let holds = when.is_none_or(|(holds, cell)| holds(w.wave.mask(cell.into())));
                     self.found.counts[at] += 1;

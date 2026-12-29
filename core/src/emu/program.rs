@@ -47,6 +47,8 @@ pub enum Do<const W: usize> {
     Jump(u8, Option<(u8, u32)>),
     /// Goes to a step, always or where the condition holds.
     Go(Option<When>, usize),
+    /// Goes to a step where MODE passes over vector instructions, as the next is.
+    Skip(usize),
     /// Waits until at most so many are in flight, by counter.
     Land([u8; COUNTERS]),
     /// Signals the workgroup's barrier.
@@ -106,10 +108,17 @@ where
             base: 0,
             indexes: code.values().any(|d| d.insts[0].op.is(Flag::Indexes)),
         };
+        let skips = code.values().any(|d| d.insts[0].op.is(Flag::Skips));
+        let vector = |op: &Op| !matches!(op.unit, Unit::Salu | Unit::Smem);
         let mut first = BTreeMap::new();
         for (&at, d) in code {
+            first.insert(at, p.steps.len());
+            if skips && vector(d.insts[0].op) {
+                p.steps.push(Do::Skip(at + d.size));
+                p.kinds.push(Kind::default());
+                p.uses.push([Registers::default(); 2]);
+            }
             let k = p.steps.len();
-            first.insert(at, k);
             p.bind(d, at)
                 .unwrap_or_else(|why| p.steps.push(Do::Unknown(why)));
             p.at.resize(p.steps.len(), at as u32);
@@ -118,7 +127,7 @@ where
         // A branch was given the address it goes to.
         let nowhere = p.steps.len();
         for step in &mut p.steps {
-            if let Do::Go(_, to) = step {
+            if let Do::Go(_, to) | Do::Skip(to) = step {
                 *to = first.get(to).copied().unwrap_or(nowhere);
             }
         }

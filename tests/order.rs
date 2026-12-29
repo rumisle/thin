@@ -586,6 +586,22 @@ fn a_scalar_store_and_a_scalar_atomic() {
 }
 
 #[test]
+fn vector_instructions_passed_over() {
+    let skip = |bit: u32| {
+        scalar(&format!(
+            "v_mov_b32 v2, 1
+            s_setvskip s9, {bit}
+            v_mov_b32 v2, 2
+            s_setvskip 0, 0
+            v_readfirstlane_b32 s10, v2
+            s_store_dword s10, s[4:5], 0"
+        ))
+    };
+    assert_eq!(skip(0), (vec![2, 6, 7, 8], None));
+    assert_eq!(skip(1), (vec![1, 6, 7, 8], None));
+}
+
+#[test]
 fn a_wait_without_an_end_is_found() {
     use _core::emu::Awaited::{Barrier, Memory, Unknown};
     let what = |found: Option<Fault>| match found {
