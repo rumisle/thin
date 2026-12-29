@@ -1,0 +1,116 @@
+thin
+====
+
+Copyright 2026 rumisle
+
+Licensed under the Apache License, Version 2.0; see LICENSE.
+
+Of rocjitsu, AMD's GPU emulator
+===============================
+
+Two algorithms are adapted from rocjitsu
+(https://github.com/ROCm/rocm-systems/tree/develop/emulation/rocjitsu):
+
+- the fixed-point cubics of gfx1201's f32 transcendental unit (v_rcp_f32,
+  v_rsq_f32, v_sqrt_f32, v_log_f32, v_exp_f32), with their coefficient
+  tables, in ops/src/sem/trans.rs and tables/measured/trans.rs;
+- the alignment and rounding of gfx1201's float dot unit, in
+  ops/src/sem/dot.rs and tables/matrix.rs.
+
+The corrections of single results in tables/measured are thin's own
+measurements.
+
+  MIT License
+
+  Copyright (c) 2025-2026 Advanced Micro Devices, Inc.
+
+  Permission is hereby granted, free of charge, to any person obtaining a
+  copy of this software and associated documentation files (the
+  "Software"), to deal in the Software without restriction, including
+  without limitation the rights to use, copy, modify, merge, publish,
+  distribute, sublicense, and/or sell copies of the Software, and to
+  permit persons to whom the Software is furnished to do so, subject to
+  the following conditions:
+
+  The above copyright notice and this permission notice shall be included
+  in all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+  OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+  IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+  CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+  TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+  SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Of AMD's machine-readable ISA
+=============================
+
+The instructions, their encodings and their operands in tables/gfx942.rs,
+tables/gfx950.rs and tables/gfx1201.rs come from
+AMD_GPU_MR_ISA_XML_2025_09_05.zip:
+https://gpuopen.com/download/AMD_GPU_MR_ISA_XML_2025_09_05.zip
+
+Its files declare License MIT and AMD Public Use.
+
+  MIT License
+
+  Copyright (c) 2025 Advanced Micro Devices, Inc., or its affiliates.
+
+  Permission is hereby granted, free of charge, to any person obtaining a
+  copy of this software and associated documentation files (the
+  "Software"), to deal in the Software without restriction, including
+  without limitation the rights to use, copy, modify, merge, publish,
+  distribute, sublicense, and/or sell copies of the Software, and to
+  permit persons to whom the Software is furnished to do so, subject to
+  the following conditions:
+
+  The above copyright notice and this permission notice shall be included
+  in all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+  OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+  IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+  CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+  TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+  SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Of llama.cpp
+============
+
+The codebooks and the sign table of the I-quants in
+examples/gfx1201/gemm/formats/iq_tables.py are llama.cpp's
+(https://github.com/ggml-org/llama.cpp), in the compact form of its
+gguf-py.
+
+  MIT License
+
+  Copyright (c) 2023-2026 The ggml authors
+  Copyright (c) 2023 Georgi Gerganov
+
+  Permission is hereby granted, free of charge, to any person obtaining a
+  copy of this software and associated documentation files (the
+  "Software"), to deal in the Software without restriction, including
+  without limitation the rights to use, copy, modify, merge, publish,
+  distribute, sublicense, and/or sell copies of the Software, and to
+  permit persons to whom the Software is furnished to do so, subject to
+  the following conditions:
+
+  The above copyright notice and this permission notice shall be included
+  in all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+  OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+  IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+  CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+  TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+  SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Of LLVM
+=======
+
+Test data under tests/data holds encodings that llvm-mc made, to compare
+ours with. No source code of LLVM is here. LLVM is distributed under
+Apache-2.0 WITH LLVM-exception: https://llvm.org/LICENSE.txt
