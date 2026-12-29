@@ -574,7 +574,6 @@ pub static OPS: &[Op] = &[
     op("s_cbranch_vccz", "s.cbranch.vccz", Salu, &[Branch], &[r(Int, 16, "l")], &[(&SOPP_1A, 35)]).reads(&[MASK]),
     op("s_ceil_f16", "s.ceil.f16", Salu, &[], &[w(Float, 16, "s"), r(Float, 16, "sck")], &[(&SOP1_2, 107)]),
     op("s_ceil_f32", "s.ceil.f32", Salu, &[], &[w(Float, 32, "s"), r(Float, 32, "sck")], &[(&SOP1_2, 96)]),
-    op("s_clause", "s.clause", Salu, &[], &[r(Int, 16, "i")], &[(&SOPP_1, 5)]),
     op("s_cls_i32", "s.cls.i32", Salu, &[], &[w(Int, 32, "s"), r(Int, 32, "sck")], &[(&SOP1_2, 12)]),
     op("s_cls_i32_i64", "s.cls.i32.i64", Salu, &[], &[w(Int, 32, "s"), r(SignExtended, 64, "sck")], &[(&SOP1_2, 13)]),
     op("s_clz_i32_u32", "s.clz.i32.u32", Salu, &[], &[w(Int, 32, "s"), r(Int, 32, "sck")], &[(&SOP1_2, 10)]),

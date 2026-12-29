@@ -2,9 +2,9 @@
 
     uv run tools/tables.py DATA        # DATA/<target>/{isa_tables,operand_table}.json
 
-DATA holds AMD's machine-readable ISA as JSON: encoding classes with their bit fields, opcodes, and each
-instruction's operands. What it lacks is stated here, by name; no other code knows a name. What the lines
-are made of is at the end of ``core/src/table.rs``.
+DATA holds AMD's machine-readable ISA as JSON: encoding classes with their bit fields, opcodes, and
+each instruction's operands. What it lacks is stated here, by name; no other code knows a name. What
+the lines are made of is at the end of ``core/src/table.rs``.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import re
 import sys
-from itertools import pairwise
+from itertools import chain, pairwise
 from pathlib import Path
 
 RDNA, CDNA = "gfx12", "gfx9"
@@ -22,7 +22,7 @@ RDNA, CDNA = "gfx12", "gfx9"
 LEFT_OUT = re.compile(
     "tbuffer|image|export|v_interp|v_dual|ds_(direct|param|gws|bvh|append|consume|ordered)|s_atomic|s_scratch"
     "|s_buffer_atomic|s_(setpc|swappc|call|rfe|set_gpr|setvskip|alloc_vgpr|cbranch_(cdbg|i_|g_|join))"
-    "|s_atc_probe|v_nop_dpp|v_pipeflush|v_clrexcp|s_code_end|.*(movrel|swaprel|addtid|_fork|_sdwa)"
+    "|s_atc_probe|s_clause|v_nop_dpp|v_pipeflush|v_clrexcp|s_code_end|.*(movrel|swaprel|addtid|_fork|_sdwa)"
 )
 # In AMD's list, but spelled otherwise by RDNA 4 assemblers.
 RENAMED = re.compile("v_mov_b16|v_swap_b16|s_waitcnt|s_barrier_(init|join)|s_get_barrier")
@@ -73,26 +73,24 @@ FLAGS = {
 # Ops that also read what they write.
 ACCUMULATES = r"v_(pk_)?(fmac|dot\d+c|dot.*acc|smfmac|swmmac|swap|permlane.*swap)"
 
-# The fields an op takes beside its operands: every line whose target, classes and op match. The op is its
-# name, `+rtn` if it returns the old value, and `>` its result's format. A list gives its bits source by
-# source, `_` where one must be 0, `>` before the result's.
+# The fields an op takes beside its operands: of every line whose target, classes and op match.
+# The op is its name, `+rtn` if it returns the old value, and `>` its result's format. A list gives
+# its bits source by source, `_` where one must be 0, `>` before the result's.
 FLAT, BUFFER = "VGLOBAL|VFLAT|VSCRATCH", "VBUFFER"
 DWORDS2 = ".*(2addr|(read|write|wrxchg)2)"
 SMALL = r"v_(?!s_|cmp|dot2|.*b?fp?8)"
+CLAMP, HALVES = 'bits("clamp", Flag, 15, 1)', "op_sel 11 12 13 >14"
 FIELDS = [
     (RDNA, FLAT, "(?!.*(inv|wb))", 'bits("offset", Signed, 72, 24)'),
-    (RDNA, BUFFER, "", 'bits("offen", Flag, 62, 1)'),
-    (RDNA, BUFFER, "", 'bits("idxen", Flag, 63, 1)'),
-    (RDNA, BUFFER, "", 'bits("offset", Unsigned, 72, 23)'),
+    (RDNA, BUFFER, "", 'bits("offen", Flag, 62, 1)', 'bits("idxen", Flag, 63, 1)',
+        'bits("offset", Unsigned, 72, 23)'),
     (RDNA, f"{FLAT}|{BUFFER}", ".*_load|global_inv", 'bits("th", TH_LOAD, 52, 3)'),
     (RDNA, f"{FLAT}|{BUFFER}", ".*_store", 'bits("th", TH_STORE, 52, 3)'),
     (RDNA, f"{FLAT}|{BUFFER}", r".*_atomic(?!.*\+rtn)", 'bits("th", TH_ATOMIC, 52, 3)'),
     (RDNA, f"{FLAT}|{BUFFER}", r".*_atomic.*\+rtn", 'bits("th", TH_RETURN, 52, 3).must()'),
     (RDNA, f"{FLAT}|{BUFFER}", "", 'bits("scope", SCOPE, 50, 2)'),
-    (RDNA, "SMEM", "(?!s_dcache)", 'bits("th", TH_LOAD, 23, 2)'),
-    (RDNA, "SMEM", "(?!s_dcache)", 'bits("scope", SCOPE, 21, 2)'),
-    (CDNA, "MUBUF", "(?!.*(inv|wb))", 'bits("offen", Flag, 12, 1)'),
-    (CDNA, "MUBUF", "(?!.*(inv|wb))", 'bits("idxen", Flag, 13, 1)'),
+    (RDNA, "SMEM", "(?!s_dcache)", 'bits("th", TH_LOAD, 23, 2)', 'bits("scope", SCOPE, 21, 2)'),
+    (CDNA, "MUBUF", "(?!.*(inv|wb))", 'bits("offen", Flag, 12, 1)', 'bits("idxen", Flag, 13, 1)'),
     (CDNA, "MUBUF|FLAT", "(?!.*(inv|wb))", 'bits("offset", Unsigned, 0, 12)'),
     (CDNA, "GLOBAL|SCRATCH", "", 'bits("offset", Signed, 0, 13)'),
     (CDNA, "MUBUF", "(?!.*atomic)", 'bits("sc0", Flag, 14, 1)'),
@@ -105,61 +103,51 @@ FIELDS = [
     (CDNA, "MUBUF", r".*\+lds", 'bits("lds", Flag, 16, 1).must()'),
     (CDNA, "SMEM", "(?!s_(dcache|mem))", 'bits("glc", Flag, 16, 1)'),
     ("", "DS", f"(?!ds_nop|{DWORDS2})", 'bits("offset", Unsigned, 0, 16)'),
-    ("", "DS", DWORDS2, 'bits("offset0", Unsigned, 0, 8)'),
-    ("", "DS", DWORDS2, 'bits("offset1", Unsigned, 8, 8)'),
+    ("", "DS", DWORDS2, 'bits("offset0", Unsigned, 0, 8)', 'bits("offset1", Unsigned, 8, 8)'),
     (RDNA, "VOP[12]_DPP16", "", 'bits("dpp", DPP_RDNA4, 40, 9).must()'),
     (CDNA, "VOP[12]_DPP16", "", 'bits("dpp", DPP_CDNA, 40, 9).must()'),
-    ("", "VOP[12]_DPP16", "", 'bits("row_mask", Hex, 60, 4)'),
-    ("", "VOP[12]_DPP16", "", 'bits("bank_mask", Hex, 56, 4)'),
-    ("", "VOP[12]_DPP16", "", 'bits("bound_ctrl", On, 51, 1)'),
+    ("", "VOP[12]_DPP16", "", 'bits("row_mask", Hex, 60, 4)', 'bits("bank_mask", Hex, 56, 4)',
+        'bits("bound_ctrl", On, 51, 1)'),
     (RDNA, "VOP[12]_DPP16", "", 'bits("fi", On, 50, 1)'),
     # MFMA: a broadcast block of A, which one, a permutation of B; f64 forms negate instead.
     ("", "VOP3P_MFMA", "", 'bits("cbsz", Unsigned, 8, 3)'),
     ("", "VOP3P_MFMA", "(?!.*f8f6f4)", 'bits("abid", Unsigned, 11, 4)'),
     ("", "VOP3P_MFMA", "v_mfma_(?!f64)", 'bits("blgp", Unsigned, 61, 3)'),
     ("", "VOP3P_MFMA", "v_mfma_f64", "neg 61 62 63"),
-    ("", "VOP3PX2", "", "op_sel 11 12 13"),
-    ("", "VOP3PX2", "", "op_sel_hi 59 60 14"),
-    ("", "VOP3PX2", "", 'bits("cbsz", Unsigned, 72, 3)'),
-    ("", "VOP3PX2", "", 'bits("blgp", Unsigned, 125, 3)'),
+    ("", "VOP3PX2", "", "op_sel 11 12 13", "op_sel_hi 59 60 14", 'bits("cbsz", Unsigned, 72, 3)',
+        'bits("blgp", Unsigned, 125, 3)'),
     # The halves and signs of packed sources. A matrix op takes signs of floats of 16 bits and of C.
-    ("", "VOP3P", "v_(pk_|fma_mix)", "op_sel 11 12 13"),
-    ("", "VOP3P", "v_(pk_|fma_mix)", "op_sel_hi 59 60 14"),
-    (RDNA, "VOP3P", "v_dot2_f32", "op_sel 11 12 13"),
-    (RDNA, "VOP3P", "v_dot2_f32", "op_sel_hi 59 60 14"),
-    ("", "VOP3P", "v_(pk_|dot(?!4_f32))|v_wmma_.*f16>", "neg_lo 61 62 63"),
-    ("", "VOP3P", "v_(pk_|dot(?!4_f32))|v_wmma_.*f16>", "neg_hi 8 9 10"),
-    ("", "VOP3P", "v_(dot4_f32|wmma_.*b?fp?8>)", "neg_lo _ _ 63"),
-    ("", "VOP3P", "v_(dot4_f32|wmma_.*b?fp?8>)", "neg_hi _ _ 10"),
+    ("", "VOP3P", "v_(pk_|fma_mix)", "op_sel 11 12 13", "op_sel_hi 59 60 14"),
+    (RDNA, "VOP3P", "v_dot2_f32", "op_sel 11 12 13", "op_sel_hi 59 60 14"),
+    ("", "VOP3P", "v_(pk_|dot(?!4_f32))|v_wmma_.*f16>", "neg_lo 61 62 63", "neg_hi 8 9 10"),
+    ("", "VOP3P", "v_(dot4_f32|wmma_.*b?fp?8>)", "neg_lo _ _ 63", "neg_hi _ _ 10"),
     ("", "VOP3P", "v_swmmac_.*f16>|v_s?wm.*_iu[48]>", "neg_lo 61 62 _"),
     ("", "VOP3P", "v_swmmac_.*f16>", "neg_hi 8 9 _"),
-    ("", "VOP3P", "v_(pk_|dot(?!4_f32)|fma_mix)|.*_iu[48]>", 'bits("clamp", Flag, 15, 1)'),
-    (RDNA, "VOP3|VOP3SD", rf"{SMALL}\w*_f\d+", 'bits("clamp", Flag, 15, 1)'),
-    (RDNA, "VOP3|VOP3SD", r"v_(add|sub|subrev)_(co|nc)_[iu]\d+>|v_(max|med|min)3_[iu]16", 'bits("clamp", Flag, 15, 1)'),
-    (RDNA, "VOP3|VOP3SD", "v_(mad|m?q?sad|mqsad|align|mul_(i32_i|u32_u)24)(?!.*_f)", 'bits("clamp", Flag, 15, 1)'),
+    ("", "VOP3P", "v_(pk_|dot(?!4_f32)|fma_mix)|.*_iu[48]>", CLAMP),
+    (RDNA, "VOP3|VOP3SD", rf"{SMALL}\w*_f\d+", CLAMP),
+    (RDNA, "VOP3|VOP3SD", r"v_(add|sub|subrev)_(co|nc)_[iu]\d+>|v_(max|med|min)3_[iu]16", CLAMP),
+    (RDNA, "VOP3|VOP3SD", "v_(mad|m?q?sad|mqsad|align|mul_(i32_i|u32_u)24)(?!.*_f)", CLAMP),
     (RDNA, "VOP3", "v_cvt_f32_b?fp?8", 'pieces("byte_sel", Unsigned, &[(12, 1), (11, 1)])'),
     (RDNA, "VOP3", "v_cvt_pk_b?fp?8_f32", "op_sel _ _ _ >14"),
     (RDNA, "VOP3", "v_cvt_pk_f32_b?fp?8", "op_sel 11 >_"),
     (RDNA, "VOP3", "v_permlanex?16_b32", "op_sel 11 >12"),  # read inactive lanes, bound them
     (CDNA, "VOP3", "v_bitop3", 'pieces("bitop3", Unsigned, &[(61, 3), (8, 3), (59, 2)])'),
-    (CDNA, "VOP3", "v_permlane.*_swap", 'bits("bound_ctrl", On, 12, 1)'),
-    (CDNA, "VOP3", "v_permlane.*_swap", 'bits("fi", On, 11, 1)'),
-    (CDNA, "VOP3", r"v_(mad|(max|med|min)3|fma|div_fixup|pack_b32|cvt_pknorm)\w*_([iu]16|f16)(_[iu]16)?>", "op_sel 11 12 13 >14"),
-    (CDNA, "VOP3", "v_((add|sub)_i16|align|ashr_pk|bitop3_b16|cvt_pk_b?fp?8)", "op_sel 11 12 13 >14"),
-    (CDNA, "VOP3", "v_cvt_(sr_b?f16|scalef32_(?!.*(pk32|2xpk16)|pk_fp4_b?f16))", "op_sel 11 12 13 >14"),
+    (CDNA, "VOP3", "v_permlane.*_swap", 'bits("bound_ctrl", On, 12, 1)', 'bits("fi", On, 11, 1)'),
+    (CDNA, "VOP3", r"v_(mad|(max|med|min)3|fma|div_fixup|pack_b32|cvt_pknorm)\w*_[iuf]16(_\w16)?>",
+        HALVES),
+    (CDNA, "VOP3", "v_((add|sub)_i16|align|ashr_pk|bitop3_b16|cvt_pk_b?fp?8)", HALVES),
+    (CDNA, "VOP3", "v_cvt_(sr_b?f16|scalef32_(?!.*(pk32|2xpk16)|pk_fp4_b?f16))", HALVES),
     (CDNA, "VOP3", "v_cvt_(sr_b?fp?8|scalef32_pk_fp4_b?f16)", "op_sel 11 12 >13 >14"),
-    (CDNA, "VOP3|VOP3SD|VOP3_SDST", "v_(?!cvt_(scalef32|sr_b?f16)|ashr_pk|prng|bitop3|.*lane)", 'bits("clamp", Flag, 15, 1)'),
-    (CDNA, "VOP3|VOP3SD", "v_(?!cvt_(scalef32|sr_b?f16)|bitop3).*>(PK2_)?B?F", 'bits("omod", OMOD, 59, 2)'),
-    ("", "SOPP", r"s_wait_alu\(\)", 'bits("depctr_sa_sdst", Count, 0, 1)'),
-    ("", "SOPP", r"s_wait_alu\(\)", 'bits("depctr_va_vcc", Count, 1, 1)'),
-    ("", "SOPP", r"s_wait_alu\(\)", 'bits("depctr_vm_vsrc", Count, 2, 3)'),
-    ("", "SOPP", r"s_wait_alu\(\)", 'bits("depctr_hold_cnt", Count, 7, 1)'),
-    ("", "SOPP", r"s_wait_alu\(\)", 'bits("depctr_va_ssrc", Count, 8, 1)'),
-    ("", "SOPP", r"s_wait_alu\(\)", 'bits("depctr_va_sdst", Count, 9, 3)'),
-    ("", "SOPP", r"s_wait_alu\(\)", 'bits("depctr_va_vdst", Count, 12, 4)'),
-    ("", "SOPP", r"s_waitcnt\(\)", 'pieces("vmcnt", Count, &[(0, 4), (14, 2)])'),
-    ("", "SOPP", r"s_waitcnt\(\)", 'bits("expcnt", Count, 4, 3)'),
-    ("", "SOPP", r"s_waitcnt\(\)", 'bits("lgkmcnt", Count, 8, 4)'),
+    (CDNA, "VOP3|VOP3SD|VOP3_SDST", "v_(?!cvt_(scalef32|sr_b?f16)|ashr_pk|prng|bitop3|.*lane)",
+        CLAMP),
+    (CDNA, "VOP3|VOP3SD", "v_(?!cvt_(scalef32|sr_b?f16)|bitop3).*>(PK2_)?B?F",
+        'bits("omod", OMOD, 59, 2)'),
+    ("", "SOPP", r"s_wait_alu\(\)", 'bits("depctr_sa_sdst", Count, 0, 1)',
+        'bits("depctr_va_vcc", Count, 1, 1)', 'bits("depctr_vm_vsrc", Count, 2, 3)',
+        'bits("depctr_hold_cnt", Count, 7, 1)', 'bits("depctr_va_ssrc", Count, 8, 1)',
+        'bits("depctr_va_sdst", Count, 9, 3)', 'bits("depctr_va_vdst", Count, 12, 4)'),
+    ("", "SOPP", r"s_waitcnt\(\)", 'pieces("vmcnt", Count, &[(0, 4), (14, 2)])',
+        'bits("expcnt", Count, 4, 3)', 'bits("lgkmcnt", Count, 8, 4)'),
 ]  # fmt: skip
 # Fields a class writes without being asked, where they are not AMD's defaults.
 SETS = [
@@ -178,22 +166,23 @@ SETS = [
 
 # What a kind of operand takes, as `Takes` spells it.
 TAKES = {
-    "VGPR": "v", "VGPR_OR_LDS": "v", "SRC_VGPR": "v", "VGPR_OR_ACCVGPR": "va", "SRC_VGPR_OR_ACCVGPR": "va",
-    "SRC_VGPR_OR_ACCVGPR_OR_CONST": "vac", "ACCVGPR": "a", "SRC_ACCVGPR": "a", "SRC": "vsck",
-    "SRC_NOLDS": "vsck", "SRC_SIMPLE": "vsc", "SRC_NOLIT": "vsc", "SRC_VGPR_OR_INLINE": "vc", "SSRC": "sck",
-    "SSRC_NOLIT": "sc", "SSRC_LANESEL": "sc0", "SSRC_BARRIER_ID": "c0", "SMEM_OFFSET": "si",
-    "SMEM_OFFSET_NOK": "s", "SREG": "s", "SREG_NOVCC": "s", "SREG_M0": "s", "SREG_LITERAL": "sk", "SDST": "s",
-    "VCC": "s", "LABEL": "l", "SIMM32": "k", "HWREG": "h",
+    "VGPR": "v", "VGPR_OR_LDS": "v", "SRC_VGPR": "v", "VGPR_OR_ACCVGPR": "va",
+    "SRC_VGPR_OR_ACCVGPR": "va", "SRC_VGPR_OR_ACCVGPR_OR_CONST": "vac", "ACCVGPR": "a",
+    "SRC_ACCVGPR": "a", "SRC": "vsck", "SRC_NOLDS": "vsck", "SRC_SIMPLE": "vsc", "SRC_NOLIT":
+    "vsc", "SRC_VGPR_OR_INLINE": "vc", "SSRC": "sck", "SSRC_NOLIT": "sc", "SSRC_LANESEL": "sc0",
+    "SSRC_BARRIER_ID": "c0", "SMEM_OFFSET": "si", "SMEM_OFFSET_NOK": "s", "SREG": "s",
+    "SREG_NOVCC": "s", "SREG_M0": "s", "SREG_LITERAL": "sk", "SDST": "s", "VCC": "s", "LABEL":
+    "l", "SIMM32": "k", "HWREG": "h",
 }  # fmt: skip
-NUMS = {"F16": "Float", "F32": "Float", "F64": "Float", "I64": "SignExtended", "BF8": "Packed", "FP8": "Packed", "BF16": "Packed"}
+NUMS = [("B?FP?8|BF16|PK.*", "Packed"), ("F..", "Float"), ("I64", "SignExtended"), ("", "Int")]
 NO_SIGNS = {  # float sources that take none all the same
     RDNA: r"v_cvt_(pk|sr)_b?fp?8_|v_ldexp_f16_dpp.*\bsrc1",
     CDNA: r"v_mov_b32|.*(_pk32_|_2xpk16_)|v_(cmpx?_class|ldexp)_f16.*\bsrc1",
 }
 
 # The order of an instruction's operands, by their fields. A returning atomic has its vdst.
-ORDER = """simm16 vdst sdst vdata sdata addr vaddr vsrc data data0 data1 rsrc srsrc saddr sbase src0 ssrc0
-    vsrc1 src1 ssrc1 src2 soffset scale_src0 scale_src1""".split()
+ORDER = """simm16 vdst sdst vdata sdata addr vaddr vsrc data data0 data1 rsrc srsrc saddr sbase
+    src0 ssrc0 vsrc1 src1 ssrc1 src2 soffset scale_src0 scale_src1""".split()
 
 CANON = [
     # CDNA's memory widths, D16 halves and LDS words.
@@ -210,7 +199,8 @@ CANON = [
     # CDNA's atomics name no type: 32 bits, or 64 with _x2.
     (r"_atomic_([us]?)(add|sub|inc|dec|min|max)(_x2)?$",
         lambda k: f"_atomic_{k[2]}_{INT[k[1] or 'u']}{64 if k[3] else 32}"),
-    (r"_atomic_(and|or|xor|swap|cmpswap)(_x2)?$", lambda k: f"_atomic_{k[1]}_b{64 if k[2] else 32}"),
+    (r"_atomic_(and|or|xor|swap|cmpswap)(_x2)?$",
+        lambda k: f"_atomic_{k[1]}_b{64 if k[2] else 32}"),
     # RDNA 4 names a carry, a number and a complement apart.
     (r"^v_(add|sub|subrev)_nc_", r"v_\1_"),
     (r"^s_(add|sub)_co_u32", r"s_\1_u32"),
@@ -240,13 +230,25 @@ def moved(name: str) -> int:
 
 
 def passes(name: str) -> int:
-    """The matrix pipeline's passes: by the output's rows, twice as many for the shapes CDNA 1 had."""
+    """The matrix pipeline's passes: by the output's rows, and twice that for CDNA 1's."""
     shape = re.match(r"v_(?:mfma|smfmac)\w*?_(\d+)x\d+x(\d+)", name)
     if not shape:
         return 0
     rows, depth = map(int, shape.groups())
     slow = "f8f6f4" in name or (depth <= 4 and (rows > 4 or "f64" in name) and "xf32" not in name)
     return {4: 2, 16: 4, 32: 8}[rows] * (2 if slow else 1)
+
+
+HEAD = """//! Written by tools/tables.py.
+
+use super::super::{{Flag::*, Holds::*, Num::*, Unit::*}};
+use super::*;
+
+const EXEC: Range<Cell> = 126..{exec};
+const MASK: Range<Cell> = 106..{mask};
+const M0: Range<Cell> = 125..126;
+const SCC: Range<Cell> = 253..254;
+"""
 
 
 class Table:
@@ -270,7 +272,7 @@ class Table:
     def modifiers(self, cls: str, op: str, sources: int) -> list[str]:
         """The fields an op takes beside its operands."""
         out = []
-        for (field,) in self.matching(FIELDS, cls, op):
+        for field in chain(*self.matching(FIELDS, cls, op)):
             name, *at = field.split()
             if "(" not in field:
                 at = [b for b in at if b[0] != ">"][:sources] + [b[1:] for b in at if b[0] == ">"]
@@ -322,13 +324,13 @@ class Table:
         """The field of an operand that is no register."""
         f = self.fields[cls].get(field, {"lo": 32, "hi": 63})
         width = {"SIMM5": 5, "SIMM8": 7}.get(kind, f["hi"] - f["lo"] + 1)
-        holds = "Signed" if kind in ("SIMM24", "LABEL") else "Either" if "SOPK" in cls or kind == "SIMM32" else "Unsigned"
-        if cls == "SOPP" and self.family == CDNA and kind != "LABEL":
-            holds = "Either"
+        either = "SOPK" in cls or kind == "SIMM32" or (cls == "SOPP" and self.family == CDNA)
+        signed = kind in ("SIMM24", "LABEL")
+        holds = "Signed" if signed else "Either" if either else "Unsigned"
         return f"at({holds}, {f['lo']}, {width})"
 
     def offsets(self) -> list[tuple]:
-        """The forms of a scalar load by its offset: its field, the ``offset`` field and what is set."""
+        """The forms of a scalar load by its offset: its field, ``offset`` and what is set."""
         if self.family == RDNA:
             both = ['bits("offset", Signed, 32, 24)']
             return [("at(Signed, 32, 24)", [], {}), ("at(Scalar, 57, 7)", both, {})]
@@ -343,30 +345,32 @@ class Table:
         """(role, number, bits, takes, what the bits depend on) of an operand."""
         kind, size = row["slots"][i][0][4:], row["slots"][i][1]
         source = field.replace("vsrc", "src")
-        role, by, encoding = row["roles"][i], "", row["encoding"]
-        takes, num = TAKES.get(kind, "i"), NUMS.get(fmt, "Packed" if fmt.startswith("PK") else "Int")
+        role, by, encoding, rdna = row["roles"][i], "", row["encoding"], self.family == RDNA
+        takes = TAKES.get(kind, "i")
         if cls.endswith("DPP16") and "v" in takes:
             takes = "v"
-        if re.match("v_pk_", op) or op.startswith("v_dot") and field[-1] in "01":
-            num = "Packed"  # which AMD's list says for some targets only
+        num = next(n for f, n in NUMS if re.fullmatch(f, fmt) or not f)
+        # What AMD's list says for some targets only.
+        if re.match("v_pk_", op) or (op.startswith("v_dot") and field[-1] in "01"):
+            num = "Packed"
         if re.match(r"v_(cmpx?_class|ldexp)_.*src1", f"{op} {source}"):
             num = "Int"
         if field == "SIMM32" and "_f16" in op:
             size = 16
         if "fma_mix" in op or "f8f6f4" in op:
             num, takes = "Packed", takes.replace("k", "")
-        if op.startswith("v_pk_fmac") and self.family == RDNA:
+        if op.startswith("v_pk_fmac") and rdna:
             takes = takes.replace("ck", "")  # its short form reads a constant as no other op does
-        signed = bool(re.fullmatch("(PK2_)?B?F(16|32|64)", fmt)) and not re.match(NO_SIGNS[self.family], f"{op} {source}")
-        signed |= bool(re.match(r"v_(mov|cndmask)_b\d+$", op)) and source != "src2" and self.family == RDNA
-        signed |= op.startswith("v_cndmask_b32") and source != "src2"
-        signed = "fma_mix" in op or signed and not cls.startswith("VOP3P")
+        signs = r"v_(mov_b\d+$|cndmask_b(16$|32))" if rdna else "v_cndmask_b32"
+        signed = bool(re.fullmatch("(PK2_)?B?F(16|32|64)", fmt)) and not cls.startswith("VOP3P")
+        signed &= not re.match(NO_SIGNS[self.family], f"{op} {source}")
+        signed |= "fma_mix" in op or (bool(re.match(signs, op)) and source != "src2")
         if source in ("src0", "src1", "src2") and "r" in role and signed:
-            takes += "n" if "dot2" in op and self.family == RDNA else "nm"
+            takes += "n" if "dot2" in op and rdna else "nm"
         if "BUF" in encoding and field == "vaddr":
             takes, size = "vo", 64
             by = 'By::Fields(&["idxen", "offen"], &[0, 32, 32, 64])'
-        if field == "saddr" or "SCRATCH" in encoding and "addr" in field:
+        if field == "saddr" or ("SCRATCH" in encoding and "addr" in field):
             takes += "o"
         elif re.search("GLOBAL|GLBL", encoding) and "addr" in field:
             by = f"By::Base({last})"
@@ -390,7 +394,8 @@ class Table:
         formats = {o["field"]: o["format"].removeprefix("FMT_NUM_") for o in isa["operands"]}
         returns = bool(kinds) and "w" in row["roles"][0]
         lds = encoding.endswith(" lds")
-        fields = [f for f in ORDER if f in formats and (f != "vdst" or returns) and (f != "vdata" or not lds)]
+        here = formats.keys() - {None if returns else "vdst", "vdata" if lds else None}
+        fields = [f for f in ORDER if f in here]
         if isa["class"] != "SOPK_LIT" and "simm16" in fields and not name.startswith("s_setreg"):
             fields.append(fields.pop(0))
         if "prefetch" in name:
@@ -406,15 +411,20 @@ class Table:
         ]
         operands = []
         for kind, f in zip(kinds, places, strict=True):
-            raw = kind not in TAKES or TAKES[kind] in ("l", "k", "h")
-            f = f"v{f}" if name != base and f == "src0" else f
-            operands.append("VCC" if f == "VCC" else self.immediate(cls, f, kind) if raw else self.register(cls, f))
+            if f == "VCC":
+                operands.append("VCC")
+            elif TAKES.get(kind, "i") in "ilkh":
+                operands.append(self.immediate(cls, f, kind))
+            else:
+                operands.append(self.register(cls, "vsrc0" if name != base and f == "src0" else f))
         more = self.modifiers(cls, op, sum("src" in f for f in places))
-        variants = [(operands, more, {})]
+        ways = [(operands, more, {})]
         if "SMEM_OFFSET" in kinds:
-            variants = [([*operands[:-1], at], more + given, sets) for at, given, sets in self.offsets()]
-        opcode = isa["opcode"]
-        return [(self.bytes[cls], self.cls(cls, op, o, m, s), opcode, slots) for o, m, s in variants]
+            ways = [
+                ([*operands[:-1], at], more + given, sets) for at, given, sets in self.offsets()
+            ]
+        size, code = self.bytes[cls], isa["opcode"]
+        return [(size, self.cls(cls, op, *way), code, slots) for way in ways]
 
     def op(self, name: str, rows: list[dict]) -> list[str]:
         """An op's lines: itself, and with a short and a long form each by its own name."""
@@ -431,10 +441,11 @@ class Table:
         lds, rtn = rows[0]["encoding"].endswith(" lds"), rows[0]["mnemonic"].endswith("+rtn")
         unit = next(u for u, p in UNITS if re.match(p, name))
         flags = [f for f, p in FLAGS.items() if re.match(p, name + "+lds" * lds)]
-        if unit == "Valu" and slots and slots[0][0][0] != "r" and slots[0][0][2] == 16 and "Partial" not in flags:
-            flags += ["Partial"] * ("v" in slots[0][0][3])
+        first = slots[0][0] if slots else ("", "", 0, "")
+        if unit == "Valu" and "w" in first[0] and first[2] == 16 and "v" in first[3]:
+            flags += ["Partial"] * ("Partial" not in flags)
         facts = ""
-        counter = self.counter(name, unit, flags, rtn or bool(slots) and "w" in slots[0][0][0])
+        counter = self.counter(name, unit, flags, rtn or "w" in first[0])
         if counter:
             facts += f".moves({moved(name) if unit != 'Salu' else 0}, {counter})"
         facts += f".passes({passes(name)})" if passes(name) else ""
@@ -448,14 +459,15 @@ class Table:
             return f"    {head}, &[{', '.join(text)}], &[{encodings}]){facts},"
 
         both = unit == "Valu" and len(forms) > 1
-        return [line("", forms)] + ([line("_e32", forms[:1]), line("_e64", forms[1:])] if both else [])
+        pair = [line("_e32", forms[:1]), line("_e64", forms[1:])]
+        return [line("", forms), *(pair if both else [])]
 
     def counter(self, name: str, unit: str, flags: list[str], returns: bool) -> str | None:
         """The counter an op counts on."""
         if self.family == CDNA:
             return {"Vmem": "VM", "Ds": "LGKM", "Smem": "LGKM"}.get(unit)
         if unit == "Vmem":
-            return "STORE" if "Store" in flags or "Atomic" in flags and not returns else "LOAD"
+            return "STORE" if "Store" in flags or ("Atomic" in flags and not returns) else "LOAD"
         return "KM" if name.startswith("s_sendmsg_rtn") else {"Ds": "DS", "Smem": "KM"}.get(unit)
 
     def text(self) -> str:
@@ -463,18 +475,16 @@ class Table:
         groups: dict[tuple, list] = {}
         for row in self.rows:
             m, _, rtn = row["mnemonic"].partition("+")
-            count_free = m.startswith("s_wait") and not row["count"] and m not in ("s_waitcnt", "s_wait_alu")
-            if LEFT_OUT.match(m) or count_free or self.family == RDNA and RENAMED.match(m):
+            bare = re.match("s_wait(?!cnt$|_alu$)", m) and not row["count"]
+            if LEFT_OUT.match(m) or bare or (self.family == RDNA and RENAMED.match(m)):
                 continue
             key = re.sub("_e(32|64)$", "", m), row["count"], rtn, "lds" in row["encoding"]
             groups.setdefault(key, []).append(row)
         ops = sorted(line for key, rows in groups.items() for line in self.op(key[0], rows))
         wide = 2 if self.family == CDNA else 1
-        out = ["//! Written by tools/tables.py.", "", "use super::super::{Flag::*, Holds::*, Num::*, Unit::*};"]
-        out += ["use super::*;", "", f"const EXEC: Range<Cell> = 126..{126 + wide};"]
-        out += [f"const MASK: Range<Cell> = 106..{106 + wide};", "const M0: Range<Cell> = 125..126;"]
-        out += ["const SCC: Range<Cell> = 253..254;", ""]
-        out += [f"static {name}: Class = {text};" for text, name in sorted(self.classes.items(), key=lambda c: c[1])]
+        out = [HEAD.format(exec=126 + wide, mask=106 + wide)]
+        named = sorted((name, text) for text, name in self.classes.items())
+        out += [f"static {name}: Class = {text};" for name, text in named]
         out += ["", "pub static OPS: &[Op] = &[", *ops, "];", ""]
         names = {(re.search(r'"(.*?)"', o)[1], re.findall(r'"(.*?)"', o)[1]) for o in ops}
         dotted = {}
