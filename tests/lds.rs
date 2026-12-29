@@ -25,7 +25,7 @@ fn found(text: &str) -> String {
     let proof = ranges::check(&f, &Cfg::new(&f, None).expect("labels"));
     assert_eq!(common::report(&proof.found), "");
     let graphs = graphs(&f).expect("labels");
-    let found = lds::check(&f, &graphs, &proof).expect("labels");
+    let (found, _) = lds::check(&f, &graphs, &proof).expect("labels");
     let report = common::report(&found);
     let lines = report.lines().filter(|l| !l.starts_with("help"));
     lines.collect::<Vec<_>>().join("\n")
@@ -118,7 +118,8 @@ fn a_barrier_does_not_wait_for_an_op_in_flight() {
 
 #[test]
 fn every_wave_comes_to_a_barrier() {
-    let text = |condition: &str| format!("{condition}\n s_cbranch_scc0 .L\n {BARRIER} .L:\n");
+    let text =
+        |condition: &str| format!("{condition}\n s_cbranch_scc0 .L\n {BARRIER} .L:\n {BARRIER}");
     accept(&text("s_cmp_eq_u32 s9, 0"));
     let own = "v_readfirstlane_b32 s9, v0\n s_cmp_eq_u32 s9, 0";
     refuse(
@@ -133,8 +134,10 @@ fn every_wave_comes_to_a_barrier() {
     let apart = format!("{own}\n s_cbranch_scc0 .M\n s_mov_b32 s8, 1\n .M:\n s_cmp_eq_u32 s8, 0");
     assert!(found(&text(&apart)).starts_with("uneven-barrier"));
     // A trip more for some.
-    let trips = format!(".L:\n {BARRIER} {own}\n s_cbranch_scc0 .L\n");
+    let trips = format!(".L:\n {BARRIER} {own}\n s_cbranch_scc0 .L\n {BARRIER}");
     assert!(found(&trips).starts_with("uneven-barrier"));
+    // No barrier waits for a wave that has ended.
+    accept(&format!("{own}\n s_cbranch_scc0 .L\n {BARRIER} .L:"));
     // The way apart ends before it.
     accept(&format!("{own}\n s_cbranch_scc0 .L\n .L:\n {BARRIER}"));
 }

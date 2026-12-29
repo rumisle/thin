@@ -7,6 +7,7 @@ use std::ops::Range;
 use crate::diag::{Diag, Kind};
 use crate::flow::{self, Cfg};
 use crate::ir::{Arg, File, Func, Item, Reg, Value, Wait, What};
+use crate::lds::Epoch;
 use crate::object::Usage;
 use crate::ranges::Proof;
 use crate::table::{Flag, Unit};
@@ -21,6 +22,8 @@ pub struct Output {
     pub object: Vec<u8>,
     /// What it takes and holds.
     pub facts: Vec<(&'static str, u32)>,
+    /// What each wave does to the LDS between barriers.
+    pub epochs: Vec<Epoch>,
     /// How many instructions each unit runs.
     pub mix: BTreeMap<&'static str, usize>,
     /// Both, for a person.
@@ -39,7 +42,8 @@ pub fn compile(f: &mut Func) -> Result<Output, Vec<Diag>> {
     let graphs = flow::graphs(f)?;
     let mut proof = ranges::check(f, &Cfg::new(f, None)?);
     step(std::mem::take(&mut proof.found))?;
-    step(lds::check(f, &graphs, &proof)?)?;
+    let (found, epochs) = lds::check(f, &graphs, &proof)?;
+    step(found)?;
     alloc::place(f, &graphs)?;
     let used = Usage::of(f);
     let fit = Fit::of(f, &used);
@@ -56,6 +60,7 @@ pub fn compile(f: &mut Func) -> Result<Output, Vec<Diag>> {
         object: object::elf(f, &used, &code),
         facts: facts(f, &used, &fit),
         summary: summary(f, &used, &fit, &mix, &proof),
+        epochs,
         mix,
     })
 }

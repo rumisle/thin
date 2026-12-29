@@ -7,7 +7,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::diag::{Diag, Kind, Loc};
+use pyo3::IntoPyObject;
+
+use crate::diag::{Diag, Kind};
 use crate::flow::{paths, solve, visit, Bits, Cfg, Flow, Way};
 use crate::ir::{Access, Claim, File, Func, Inst, Region, What};
 use crate::ranges::{Proof, Span};
@@ -17,8 +19,27 @@ use crate::waits::Flight;
 /// The findings, by item.
 type Found = BTreeMap<usize, Diag>;
 
-/// Checks the LDS of the unplaced kernel `f`, whose waits are placed.
-pub fn check(f: &Func, graphs: &[Cfg], proof: &Proof) -> Result<Vec<Diag>, Vec<Diag>> {
+/// The code between two barriers and why no two waves race in it, for a prover
+/// of the kernel. An op is its place among the kernel's DS instructions, -1 for a
+/// load from memory into the LDS.
+#[derive(Clone, Debug, IntoPyObject)]
+pub struct Epoch {
+    /// Where it starts.
+    pub name: String,
+    /// Its LDS ops, and whether each writes.
+    pub accesses: Vec<(i64, bool)>,
+    /// The pairs of them with a write: why their order is right or does not
+    /// count, the author's claim where that is why, and the access it is about.
+    pub pairs: Vec<(i64, i64, &'static str, String, String)>,
+}
+
+/// Checks the LDS of the unplaced kernel `f`, whose waits are placed: what is
+/// wrong, and its epochs.
+pub fn check(
+    f: &Func,
+    graphs: &[Cfg],
+    proof: &Proof,
+) -> Result<(Vec<Diag>, Vec<Epoch>), Vec<Diag>> {
     let mut found = Found::new();
     let every = Cfg::new(f, None)?;
     together(f, &every, &mut found);
@@ -29,14 +50,21 @@ pub fn check(f: &Func, graphs: &[Cfg], proof: &Proof) -> Result<Vec<Diag>, Vec<D
         lds.races(&mut found);
         lds.early(graphs, &mut found);
     }
-    Ok(found.into_values().collect())
+    let several = f.launch.wgsize > f.target.wave && !f.launch.ablated;
+    let epochs = if several { lds.told() } else { Vec::new() };
+    Ok((found.into_values().collect(), epochs))
 }
 
-/// Finds the barriers that some waves may not come to when the others do: on
-/// the way from a branch that they may take apart to where they meet again.
+/// Finds the barriers that some waves may not come to when the others do. A
+/// branch that they may take apart leads each to where they meet again: a barrier
+/// on the way is in step only if none waits for the rest there or later. (A wave
+/// that has ended is not waited for.)
 fn together(f: &Func, g: &Cfg, found: &mut Found) {
-    let barrier = |k: &usize| f.inst(*k).is_some_and(|i| i.op.is(Flag::Barrier));
-    if !(0..f.items.len()).any(|k| barrier(&k)) {
+    let barrier = |b: &usize| {
+        let mut items = g.blocks[*b].clone();
+        items.find(|&k| f.inst(k).is_some_and(|i| i.op.is(Flag::Barrier)))
+    };
+    if !g.order.iter().any(|b| barrier(b).is_some()) {
         return;
     }
     let ahead = solve(g, &Ahead { g });
@@ -50,40 +78,37 @@ fn together(f: &Func, g: &Cfg, found: &mut Found) {
                 branches.push(k);
             }
         });
-        for branch in branches {
-            let b = g.block(branch);
-            // Up to where they meet again.
-            let mut seen = ahead[b].clone().expect("a block that is reached");
-            let mut next = g.succ[b].clone();
-            while let Some(b) = next.pop() {
-                if seen.has(b as u32) {
-                    continue;
-                }
-                seen.add(b as u32..b as u32 + 1);
-                next.extend(&g.succ[b]);
-                let items = g.blocks[b].clone();
+        for k in branches {
+            let from = &g.succ[g.block(k)];
+            let meet = ahead[g.block(k)].as_ref().expect("a block that is reached");
+            let after = g.reach(meet.iter().map(|b| b as usize), &Bits::new(g.blocks.len()));
+            let sides = from.iter().map(|&b| g.reach([b], meet));
+            let sides: Vec<Vec<usize>> = sides.collect();
+            for b in sides.iter().flatten() {
+                let items = &g.blocks[*b];
                 varying.apart.add(items.start as u32..items.end as u32);
-                for k in items.filter(barrier) {
-                    let part = f.items[branch].loc;
-                    found
-                        .entry(k)
-                        .or_insert_with(|| uneven(f.items[k].loc, part));
-                }
+            }
+            let mut on_side = sides.iter().filter_map(|s| s.iter().find_map(barrier));
+            let Some(first) = on_side.next() else {
+                continue;
+            };
+            if on_side.next().is_some() || after.iter().any(|b| barrier(b).is_some()) {
+                let message = "some waves may not come to this barrier when the others do";
+                let at = f.items[first].loc;
+                let diag = Diag::new(Kind::Schedule, "uneven-barrier", at, message)
+                    .here("waits for every wave of the workgroup")
+                    .label(f.items[k].loc, "the waves may part here")
+                    .help("take the barrier out of the branch")
+                    .help(
+                        "or, if every wave has the same condition, say so: b.uniform(.., why=..)",
+                    );
+                found.entry(k).or_insert(diag);
             }
         }
         if varying.apart == before {
             return;
         }
     }
-}
-
-fn uneven(barrier: Loc, branch: Loc) -> Diag {
-    let message = "some waves may not come to this barrier when the others do";
-    Diag::new(Kind::Schedule, "uneven-barrier", barrier, message)
-        .here("waits for every wave of the workgroup")
-        .label(branch, "the waves may part here")
-        .help("take the barrier out of the branch")
-        .help("or, if every wave has the same condition, say so: b.uniform(.., why=..)")
 }
 
 /// The blocks that every path from a point comes to.
@@ -191,6 +216,10 @@ impl Op<'_> {
         self.i.op.unit == Unit::Ds && !self.i.op.is(Flag::Store)
     }
 
+    fn text(&self) -> String {
+        format!("{} {}", self.i.op.name, self.access.what)
+    }
+
     fn bytes(&self, wave: u32) -> &[Span] {
         self.bytes.map_or(&self.whole, |b| &b[wave as usize])
     }
@@ -205,12 +234,25 @@ impl Op<'_> {
             .filter_map(|(x, y)| Some((x, y, shared(self.bytes(x), other.bytes(y))?)))
     }
 
+    /// Why this and `other` do not race, by a word: the bytes of any two waves are
+    /// `apart`, or each in its own `region`, unless their order is settled.
+    fn order(&self, other: &Op) -> &'static str {
+        let ordered = !self.access.ordered.is_empty() || !other.access.ordered.is_empty();
+        let commute = self.i.op.is(Flag::Commutes) && self.i.op.name == other.i.op.name;
+        match self.bytes.is_some() && other.bytes.is_some() {
+            true if ordered => "ordered",
+            false if ordered => "loaded",
+            _ if commute => "commute",
+            true => "apart",
+            false => "region",
+        }
+    }
+
     /// Two waves that may run this and `other` in either order, though it
     /// counts, and the bytes.
     fn clash(&self, other: &Op) -> Option<(u32, u32, Span)> {
-        let commute = self.i.op.is(Flag::Commutes) && self.i.op.name == other.i.op.name;
-        let ordered = [self, other].iter().any(|op| !op.access.ordered.is_empty());
-        let counts = (self.writes() || other.writes()) && !commute && !ordered;
+        let counts =
+            (self.writes() || other.writes()) && matches!(self.order(other), "apart" | "region");
         let mut both = counts.then(|| self.meets(other)).into_iter().flatten();
         both.find(|(x, y, _)| x != y)
     }
@@ -260,6 +302,37 @@ impl<'a> Lds<'a> {
             });
         }
         Ok(Lds { f, ops, of, epochs })
+    }
+
+    /// The epochs, for a prover.
+    fn told(&self) -> Vec<Epoch> {
+        let ds = self.f.insts().filter(|(_, i)| i.op.unit == Unit::Ds);
+        let ds: Vec<usize> = ds.map(|(k, _)| k).collect();
+        let place = |op: &Op| ds.binary_search(&op.k).map_or(-1, |n| n as i64);
+        let pair = |a: &Op, b: &Op| {
+            let claims = [a, b]
+                .into_iter()
+                .filter(|op| !op.access.ordered.is_empty());
+            let claim = claims
+                .map(|op| (op.access.ordered.clone(), op.text()))
+                .next();
+            let (why, what) = claim.unwrap_or_default();
+            (place(a), place(b), a.order(b), why, what)
+        };
+        let epoch = |(n, ops): (usize, &BTreeSet<usize>)| {
+            let all: Vec<&Op> = ops.iter().map(|&n| &self.ops[n]).collect();
+            let pairs = all
+                .iter()
+                .enumerate()
+                .flat_map(|(n, a)| all[n..].iter().map(move |b| (a, b)));
+            let pairs = pairs.filter(|(a, b)| a.writes() || b.writes());
+            Epoch {
+                name: format!("epoch {n}"),
+                accesses: all.iter().map(|op| (place(op), op.writes())).collect(),
+                pairs: pairs.map(|(a, b)| pair(a, b)).collect(),
+            }
+        };
+        self.epochs.values().enumerate().map(epoch).collect()
     }
 
     /// The accesses that name no region.

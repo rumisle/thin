@@ -62,6 +62,7 @@ fn compile_record<'py>(
     for (name, n) in o.facts {
         facts.set_item(name, n)?;
     }
+    facts.set_item("lds_epochs", o.epochs)?;
     facts.set_item("mix", o.mix)?;
     Ok((o.assembly, PyBytes::new(py, &o.object), facts, o.summary))
 }

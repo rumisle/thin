@@ -118,6 +118,20 @@ impl Cfg {
         self.blocks.partition_point(|b| b.start <= k) - 1
     }
 
+    /// The blocks reached from `from`, itself included, not going into `stop`.
+    pub fn reach(&self, from: impl IntoIterator<Item = usize>, stop: &Bits) -> Vec<usize> {
+        let (mut seen, mut next) = (stop.clone(), Vec::from_iter(from));
+        let mut all = Vec::new();
+        while let Some(b) = next.pop() {
+            if !seen.has(b as u32) {
+                seen.add(b as u32..b as u32 + 1);
+                next.extend(&self.succ[b]);
+                all.push(b);
+            }
+        }
+        all
+    }
+
     /// Whether the edge `from -> to` closes a loop.
     pub fn closes(&self, from: usize, to: usize) -> bool {
         to <= from
