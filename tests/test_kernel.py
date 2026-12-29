@@ -150,9 +150,10 @@ def test_own_memory_is_so_many_bytes(size):
         kernel.bind(1, {"s": size, "g": 4})
 
 
-def test_a_kernel_whose_workgroups_wait_for_each_other_has_to_fit():
+@pytest.mark.parametrize("what", ["room", "co_resident"])
+def test_a_kernel_whose_workgroups_wait_for_each_other_has_to_fit(what):
     def body(b, k):
-        b.need("co_resident", "they meet")
+        b.need(what, "they meet")
 
     kernel = thin.KernelDef("meets", Args(), body, 32).compile()
     most = kernel.manifest.resident * 32

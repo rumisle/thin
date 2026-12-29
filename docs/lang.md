@@ -38,11 +38,13 @@ dotted names. Instruction names, encodings and semantics are AMD's: see the
 | [9. Memory](#9-memory) | LDS layouts, addresses as formulas, swizzles, the LDS proof, global and buffer addressing |
 | [10. Matrix cores and the rest](#10-matrix-cores-and-the-rest) | WMMA, claims, ablation, labels, the Builder's other members |
 | [11. Compiling](#11-compiling) | `build`, `compile_kernel`, the `Artifact`, options, targets, limits |
+| [12. The library](#12-the-library) | workgroups that tell each other something, a kernel's own clock |
 
 This is the language and its compiler. [emu.md](emu.md) is about running a
 kernel in the emulator; launching it on a GPU is a runtime's work, which is
 not here. Where this text says *bind*, it means giving a compiled kernel its
-grid and arguments for a launch.
+grid and arguments for a launch. [Chapter 12](#12-the-library) is `thin.lib`,
+which is written in it.
 
 ## How to read the examples
 
@@ -2232,7 +2234,8 @@ b.emit(O.op("v_lshlrev_b32", val, 3, val, abl=("tail",)))
 |---|---|
 | `b.values`, `b.items` | the record the compiler takes: the values made, and the instructions, labels, waits, regions and claims in order |
 | `b.record()` | ends the kernel, and gives what it asks of a launch |
-| `b.need("co_resident", why)` | that every workgroup is there at once: `bind` refuses a grid that the GPU has no room for |
+| `b.need("room", why)` | that the GPU has room for every workgroup at once: `bind` refuses a larger grid |
+| `b.need("co_resident", why)` | that they are there at once whatever else runs, which a wait without an end needs: the driver then runs no other such kernel beside it, which costs 9 us a launch, and refuses some grids that fit |
 | `b.needs` | the needs recorded |
 | `b.layout`, `b.entered`, `b.target`, `b.files`, `b.wave_reg`, `b.nwaves`, `b.by_wave` | the layout, the entry, the target, the files by letter, the wave index's register and count |
 
@@ -2297,3 +2300,68 @@ another target; `thin.target.target_names()` lists them.
 - The waits are conservative: one may stay where a scalar read of a value
   that cannot be tracked would have let it go.
 - Numerical paths new to a kernel should be checked on the GPU.
+
+# 12. The library
+
+`thin.lib` has parts of kernels. Each is a declaration, made in the generator:
+`args()` are the arguments it adds to the kernel's, `sizes()` the bytes of
+memory they take at bind, and `begin(b, k)` gives what the body calls.
+
+## 12.1 Workgroups that tell each other something
+
+What one workgroup stored, another may read once it knows that it is there.
+`thin.lib.xwg` says so, and does what the caches between them need:
+
+| Call | Does |
+|---|---|
+| `Gens(words=, wgsize=)`, `.begin(b, k, at)` | counts the launches, and gives this one's tag; each workgroup asks in every launch, at a word `at` of its own |
+| `Slots(slots=)`, `.begin(b, k, tag)` | places for a value each |
+| `xs.put(slot, value, lanes)` | each lane puts a value into a slot, which nobody else does in this launch; all that its wave stored is there before it |
+| `xs.poll([(slot, lanes), ..], spin)` | waits until each slot was put: the values, and 1, or 0 if some were not in `spin` rounds |
+| `Counts()`, `.begin(b, k)` | counts that are 0 again after each launch |
+| `cs.arrive(at, n)` | the wave arrives: 1 for the last of `n`, which may read what all stored before |
+
+Slots are never cleared: a value is stored together with the launch's tag, 8
+bytes that come as one. A slot tells of its own wave's stores, and of those
+of other waves that a barrier ordered before the `put`. A poll makes `bind`
+refuse a grid that the GPU has no room for at once.
+
+```python
+import numpy as np
+
+import thin
+from thin.lib import xwg
+
+gens, slots = xwg.Gens(words=4, wgsize=32), xwg.Slots(slots=4)
+
+
+def ring(b, k):
+    out = k.load("out")[0]
+    xs = slots.begin(b, k, gens.begin(b, k, at=k.wgid))
+    xs.put(k.wgid, k.wgid * 10, lanes=k.lane == 0)
+    (theirs,), there = xs.poll([((k.wgid + 1) & 3, None)], spin=1 << 20)
+    at = b.v.u32((k.wgid * 32 + k.lane) * 4)
+    b.emit(O.global_store(at, b.v.u32(theirs * there), out))
+
+
+args = Args(out=ptr, **gens.args(), **slots.args())
+kernel = thin.compile(lambda: thin.KernelDef("ring", args, ring, wgsize=32, max_grid=(4,)))
+out = np.zeros((4, 32), np.uint32)
+kernel.bind(4, {"out": out, **gens.sizes(), **slots.sizes()}).emulate()
+print(out[:, 0])
+```
+
+```text
+[10 20 30  0]
+```
+
+## 12.2 A kernel's own clock
+
+`Laps(names, wgsize, keep="last", records=None, on=True)` notes when each
+wave was where. `lp = laps.begin(b, k)` starts the clock, `lp.lap(name)`
+notes it, which costs an instruction and no memory, `lp.record()` ends a round
+of a loop, and `lp.end()` stores the rounds, the `"last"` or the `"first"`
+`records` of them. `laps.decode(call.owned["laps"], workgroups)` gives what a
+run left: `.laps[name][workgroup, wave, round]`, `.rounds`, `.clock` in MHz,
+`.phases()` from each lap to the next, and all that as text. With `on=False`
+it adds nothing to the kernel.

@@ -334,14 +334,18 @@ fn a_cache_that_never_held_a_line_holds_nothing_stale() {
 }
 
 #[test]
-fn sixteen_bytes_are_seen_whole_on_gfx1201() {
+fn eight_bytes_are_seen_whole() {
     let store = "v_mov_b32 v8, 1\n v_mov_b32 v9, 1\n v_mov_b32 v10, 1\n v_mov_b32 v11, 1
-        global_store_b128 v1, v[8:11], s[4:5] scope:SCOPE_DEV";
-    let load = "global_load_b128 v[8:11], v1, s[4:5] scope:SCOPE_DEV";
-    assert_eq!(after("", true, store, load).1, None);
-    let near = |x: &str| x.replace("SCOPE_DEV", "SCOPE_SE");
-    let found = after("", true, &near(store), &format!("{ADD}\n {load}"));
-    assert!(races(found.1));
+        global_store_b64 v1, v[8:9], s[4:5] scope:SCOPE_DEV";
+    let load = "global_load_b64 v[8:9], v1, s[4:5] scope:SCOPE_DEV";
+    let found = |change: &dyn Fn(&str) -> String| {
+        let loads = format!("{ADD}\n {}", change(load));
+        after("", true, &change(store), &loads).1
+    };
+    assert_eq!(found(&|x| x.to_string()), None);
+    assert!(races(found(&|x| x.replace("SCOPE_DEV", "SCOPE_SE"))));
+    let twice = |x: &str| x.replace("b64", "b128").replace("8:9", "8:11");
+    assert!(races(found(&twice)));
 }
 
 #[test]

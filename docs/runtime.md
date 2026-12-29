@@ -55,13 +55,14 @@ print(call.profile())                           # on the GPU: where the clocks o
 | `python/thin/__init__.py` | the public names, loaded on first use | 30 |
 | `python/thin/kernel.py` | `KernelDef`, `compile`, `Kernel`, `Call`: arguments checked and packed, for every way to run | 250 |
 | `python/thin/gpu.py` | the GPU by HIP: code objects, memory, streams, launches, time | 200 |
-| `python/thin/lib/` | `xwg`, `laps`, `comm`, `bf16_sum`: written in the DSL, by the target's facts in `tables/` | 450 |
+| `python/thin/lib/` | `xwg`, `Laps`: written in the DSL, by the target's facts in `tables/` | 430 |
 | `python/thin/formats.py` and a function in Rust | numbers to and from every format of `sem/format.rs`; MX blocks and scales | 120 |
 | `python/thin/profile/`, `core/src/{profile,trace}.rs`, `tables/profile.rs` | counters and thread traces of a run: HSA queue, power state, packets, a trace followed through the listing | 450 and its table |
 
 What `emu.py` does with arguments, memory and launches is the same as what `kernel.py` needs: they share it.
 
-Not now: `opspec`, `thin.group`, layouts (only `opspec` used them), `metron`, prover hints, tutorials.
+Not now: `thin.lib.comm` and `bf16_sum`, which nothing used, `opspec`, `thin.group`, layouts (only `opspec` used them),
+`metron`, prover hints, tutorials.
 
 ## On the GPU
 

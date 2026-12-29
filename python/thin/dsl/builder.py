@@ -206,9 +206,13 @@ class Builder(Lowering):
         self._claim("assume", (x,), why, lo, hi)
 
     def need(self, what: str, why: str) -> None:
-        """Asks something of the launch: ``co_resident``, that every workgroup is there at once."""
-        if what != "co_resident":
-            how = ['need("co_resident", why)']
+        """Asks something of the launch.
+
+        ``room``: that the GPU has room for every workgroup at once. ``co_resident``: that they are
+        there at once whatever else runs, as a wait for one without an end needs.
+        """
+        if what not in ("room", "co_resident"):
+            how = ['need("room", why)', 'need("co_resident", why)']
             fail(ScheduleError, "bad-need", f"no launch honours {what!r}", help=how)
         self.needs[what] = why
 

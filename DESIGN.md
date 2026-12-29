@@ -98,9 +98,9 @@ joins them. A write in a region ends a value only in the region's own lanes.
 
 ## Running with the old thin
 
-Kernels in the old repository's `examples/` run unchanged on this compiler and this emulator, with the old runtime and
-library. `tests/old.py` does it by adding the old `python/thin` to the end of `thin.__path__`: what is not here,
-`thin.runtime` and `thin.lib`, comes from there. No shipped file knows of it.
+The old repository's tests of its runtime and compiler run on this compiler and this emulator, but for what is done
+otherwise on purpose: `tests/old_suite.py`. `tests/old.py` adds the old `python/thin` to the end of `thin.__path__`:
+`thin.runtime` comes from there. No shipped file knows of it.
 
 ## Diagnostics
 

@@ -136,7 +136,7 @@ class SlotsBody:
         b, t = self._b, self._tag
         if type(spin) is not int or not 1 <= spin < 1 << 31:
             fail(FormError, "bad-poll", f"spin is {spin!r}: a number of rounds, below 2^31")
-        b.need("co_resident", "its workgroups wait for one another")
+        b.need("room", "its workgroups wait for one another")
         ats = [b.v.u32(slot * 8, name="xwg_at") for slot, _ in reads]
         words = [b.v.u32(n=2, name="xwg_word") for _ in reads]
         rounds = b.s.u32(0, name="xwg_rounds")

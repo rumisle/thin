@@ -247,12 +247,12 @@ class Call:
         size = kernel.manifest.kernarg_bytes if kernel.manifest else size
         # (What is between them reads as registers that nobody wrote do.)
         self._block = bytearray(b"\xc1\x7f" * cdiv(size, 2))
-        needs = kernel.manifest and kernel.manifest.needs.get("co_resident")
+        needs = [*kernel.manifest.needs.values()] if kernel.manifest else []
         if needs and self.workgroups > (
             most := kernel.manifest.resident * target(kernel.target).cus
         ):
             what = f"`{kernel.name}` runs on {self.workgroups} workgroups, and the GPU has {most}"
-            fail(LaunchError, "bad-launch", f"{what} at once", notes=[f"it needs that: {needs}"])
+            fail(LaunchError, "bad-launch", f"{what} at once", notes=[f"it needs that: {needs[0]}"])
         if isinstance(values, bytes):
             if len(values) != size:
                 what = f"`{kernel.name}` takes {size} bytes of arguments, not {len(values)}"
