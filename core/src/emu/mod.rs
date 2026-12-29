@@ -2,12 +2,7 @@
 //!
 //! `docs/emu.md` is its design.
 
-#[macro_use]
-pub mod wave;
-#[macro_use]
-pub mod matrix;
 pub mod access;
-pub mod across;
 pub mod crowd;
 pub mod entry;
 pub mod forms;
@@ -19,6 +14,7 @@ pub(crate) mod py;
 pub mod report;
 pub mod run;
 pub mod semantics;
+pub mod wave;
 
 /// Waves that wait for one thing at one place.
 #[derive(Clone, Debug, PartialEq)]

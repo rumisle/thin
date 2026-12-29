@@ -1,4 +1,4 @@
-//! The rows of `tables/semantics.rs` against the instruction tables.
+//! The rows of `tables/semantics/` against the instruction tables.
 
 use std::collections::BTreeSet;
 

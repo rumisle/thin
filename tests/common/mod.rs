@@ -99,8 +99,40 @@ pub fn program(target: &'static Target, text: &str) -> BTreeMap<usize, Decoded> 
     decode::program(target, &code, std::iter::once(0..code.len()))
 }
 
+/// The code object of the kernel `text` writes, of workgroups of `lanes` lanes, whose arguments are
+/// the addresses of so many arrays.
+pub fn object(target: &'static Target, text: &str, lanes: u32, arrays: usize) -> Vec<u8> {
+    let mut f = read(target, &format!("{text}\ns_endpgm"));
+    (f.launch.wgsize, f.launch.lds) = (lanes, 1024);
+    f.launch.kernarg = 8 * arrays as u32;
+    for file in [File::S, File::V, File::A]
+        .into_iter()
+        .take(if target.wave == 32 { 2 } else { 3 })
+    {
+        f.values.push(Value {
+            file,
+            n: 16,
+            align: 1,
+            pin: None,
+            names: Vec::new(),
+            cell: file.base(),
+        });
+    }
+    let code = encode(&f).unwrap_or_else(|found| panic!("{}", report(&found)));
+    let (mut file, _) = object::elf(&Placed::new(&f), &code.bytes);
+    // (Our own kernels have no scratch.)
+    let image = Image::read(&file, None).expect("an image");
+    let descriptor = image.kernel(None).expect("a kernel").descriptor;
+    file[descriptor + 4] = 64;
+    let key = b".private_segment_fixed_size";
+    let at = file.windows(key.len()).position(|x| x == key);
+    file[at.expect("its metadata") + key.len() + 4] = 64;
+    file
+}
+
 /// Runs the kernel `text` writes on arrays of dwords, whose addresses are its arguments, `groups`
-/// workgroups of `lanes` lanes. It has 1 KiB of LDS, 64 bytes of scratch a lane and its first 16 SGPRs, VGPRs and AGPRs.
+/// workgroups of `lanes` lanes. It has 1 KiB of LDS, 64 bytes of scratch a lane and its first 16
+/// SGPRs, VGPRs and AGPRs.
 pub fn emulate(
     target: &'static Target,
     text: &str,
@@ -132,31 +164,7 @@ pub fn ran(
     nth: Nth,
     threads: usize,
 ) -> Ran {
-    let mut f = read(target, &format!("{text}\ns_endpgm"));
-    (f.launch.wgsize, f.launch.lds) = (lanes, 1024);
-    f.launch.kernarg = 8 * arrays.len() as u32;
-    for file in [File::S, File::V, File::A]
-        .into_iter()
-        .take(if target.wave == 32 { 2 } else { 3 })
-    {
-        f.values.push(Value {
-            file,
-            n: 16,
-            align: 1,
-            pin: None,
-            names: Vec::new(),
-            cell: file.base(),
-        });
-    }
-    let code = encode(&f).unwrap_or_else(|found| panic!("{}", report(&found)));
-    let (mut file, _) = object::elf(&Placed::new(&f), &code.bytes);
-    // (Our own kernels have no scratch.)
-    let image = Image::read(&file, None).expect("an image");
-    let descriptor = image.kernel(None).expect("a kernel").descriptor;
-    file[descriptor + 4] = 64;
-    let key = b".private_segment_fixed_size";
-    let at = file.windows(key.len()).position(|x| x == key);
-    file[at.expect("its metadata") + key.len() + 4] = 64;
+    let file = object(target, text, lanes, arrays.len());
     let image = Image::read(&file, None).expect("an image");
     let mut end = 0;
     let mut laid: Vec<Array> = Vec::new();

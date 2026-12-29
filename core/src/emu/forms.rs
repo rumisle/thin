@@ -8,9 +8,6 @@ use crate::table::{Role, Slot};
 
 use super::semantics::{lane_of, part_of};
 
-/// Rows a wave has beside its registers.
-pub const SPARE: usize = 5;
-
 /// An operand that comes from other lanes.
 #[derive(Clone, Debug)]
 pub struct Lanes {

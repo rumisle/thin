@@ -32,9 +32,9 @@ pub const VCC: Cell = 106;
 /// `null`'s cell: it reads as 0 and drops a write at any width.
 pub const NULL: Cell = 124;
 /// M0's cell.
-pub const M0: Cell = 125;
+pub const M0: Cell = ops::wave::M0;
 /// EXEC's first cell.
-pub const EXEC: Cell = 126;
+pub const EXEC: Cell = ops::wave::EXEC;
 /// SCC's cell.
 pub const SCC: Cell = 253;
 
