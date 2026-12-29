@@ -41,10 +41,13 @@ def install() -> None:
 
     thin.__getattr__ = _load("thin.old_init", "__init__.py").__getattr__
     sys.modules["thin.ir"] = thin.errors
+    thin.dsl.ops.Counter = str
+    thin.dsl.VM, thin.dsl.LGKM = thin.dsl.O.VM, thin.dsl.O.LGKM
     sys.modules["thin.dsl._maker"] = thin.dsl.ops
     thin.dsl.Builder._n = property(lambda b: b)
     _targets()
     _compiler()
+    thin.use_store(None)  # its addresses do not tell one build of our core from another
 
 
 def _targets() -> None:

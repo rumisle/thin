@@ -32,6 +32,8 @@ BETTER = {
     "a = base + w": "v_mov_b32",  # that of v_add_co_ci takes the scalar
 }
 """Where this core needs fewer instructions: a line of an example, and the one saved."""
+LAST_EXIT = re.compile(r"(\n\ts_mov_b32 exec_lo, (-1|s\d+))+\n\Z")
+"""Exits of lane regions with nothing after them, which this core drops."""
 WAITS = re.compile(r"s_wait|s_delay|s_nop|v_nop|s_endpgm|s_code_end")
 
 
@@ -64,7 +66,7 @@ def test_example(code, kind, output, tmp_path):
     if kind == "text":
         assert printed.getvalue() == output
     else:
-        want = operations(output)
+        want = operations(LAST_EXIT.sub("", output))
         for line, saved in BETTER.items():
             if line in output:
                 want.remove(saved)
