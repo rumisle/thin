@@ -1,0 +1,278 @@
+//! Kernels as text, for the passes' tests.
+//!
+//! A line is an instruction (`v_add_f32 x, y, 1.0 dpp:8`), a label (`.L:`,
+//! `.L: conservative`), `let x y: v[4]`, `enter`, `leave`, `wait x`,
+//! `claim uniform x` or `; a comment`. A register is a value `let` gave a name
+//! (`x`, `x[1]`, `x[0:1]`) or a hardware register (`v5`, `s[0:1]`, `vcc`).
+//! A line's number is its location.
+#![allow(dead_code)]
+
+use _core::ir::{Arg, Claim, Field, File, Func, Inst, Item, Operand, Reg, Value, Wait, What};
+use _core::table::Target;
+
+/// The kernel `text` writes.
+pub fn read(target: &'static Target, text: &str) -> Func {
+    let mut f = Func {
+        target,
+        symbol: "test".into(),
+        values: Vec::new(),
+        items: Vec::new(),
+        regions: Vec::new(),
+        lds: 0,
+        params: Vec::new(),
+        kernarg: 0,
+        wgsize: target.wave,
+        wg: 1,
+        preload: 0,
+        max_grid: Vec::new(),
+        wave_reg: None,
+        by_wave: false,
+        limits: [256, 102],
+        ablated: false,
+    };
+    for (n, line) in text.lines().enumerate() {
+        let (line, loc) = (line.trim(), n as u32 + 1);
+        if let Some(rest) = line.strip_prefix("let ") {
+            declare(&mut f, rest);
+        } else if !line.is_empty() {
+            let (what, text) = item(&mut f, line, loc);
+            f.items.push(Item { what, loc, text });
+        }
+    }
+    f
+}
+
+fn declare(f: &mut Func, rest: &str) {
+    let (names, kind) = rest.split_once(':').expect("let names: file");
+    let (file, n) = kind.trim().split_once('[').unwrap_or((kind.trim(), "1]"));
+    let n = n.trim_end_matches(']').parse().expect("a width");
+    for name in names.split_whitespace() {
+        let cell = f.ncells() as u32;
+        value(f, name, letter(file), n, None, cell);
+    }
+}
+
+fn letter(file: &str) -> File {
+    match file {
+        "v" => File::V,
+        "s" => File::S,
+        "a" => File::A,
+        _ => panic!("no register file {file}"),
+    }
+}
+
+fn value(f: &mut Func, name: &str, file: File, n: u32, pin: Option<u32>, cell: u32) -> u32 {
+    let align = if file == File::S {
+        n.next_power_of_two().min(4)
+    } else {
+        1
+    };
+    let name = name.to_owned();
+    f.values.push(Value {
+        file,
+        n,
+        align,
+        pin,
+        name,
+        cell,
+    });
+    f.values.len() as u32 - 1
+}
+
+fn item(f: &mut Func, line: &str, loc: u32) -> (What, String) {
+    let (head, rest) = line.split_once(' ').unwrap_or((line, ""));
+    let regs = |f: &mut Func| {
+        let reg = |t: &str| match operand(f, t).arg {
+            Arg::Reg(r) => r,
+            _ => panic!("{t}: no register"),
+        };
+        rest.split_whitespace().map(reg).collect::<Vec<Reg>>()
+    };
+    let what = match head {
+        ";" => What::Comment(rest.into()),
+        "enter" => What::Enter,
+        "leave" => What::Leave,
+        "wait" => What::Wait(Wait {
+            regs: regs(f),
+            ..Wait::default()
+        }),
+        "undefined" => What::Claim(Claim::Undefined, regs(f)),
+        "uniform" => What::Claim(Claim::Uniform, regs(f)),
+        "discard" => What::Claim(Claim::Discard, regs(f)),
+        _ if head.ends_with(':') => What::Label {
+            name: head.trim_end_matches(':').into(),
+            conservative: rest == "conservative",
+        },
+        _ => What::Inst(Box::new(inst(f, head, rest, loc))),
+    };
+    (what, String::new())
+}
+
+fn inst(f: &mut Func, name: &str, rest: &str, loc: u32) -> Inst {
+    let mut pieces: Vec<&str> = rest.split(", ").filter(|p| !p.is_empty()).collect();
+    let mut words = pieces.pop().unwrap_or("").split_whitespace();
+    pieces.extend(words.next());
+    let (args, mut words): (Vec<&str>, Vec<&str>) = match pieces.last() {
+        Some(p) if p.contains([':', '(']) && !p.contains('[') => (Vec::new(), pieces),
+        _ => (pieces, Vec::new()),
+    };
+    words.extend(
+        rest.split(", ")
+            .last()
+            .unwrap_or("")
+            .split_whitespace()
+            .skip(1),
+    );
+    let fields = words.iter().map(|w| {
+        let (key, value) = w.split_once([':', '(']).unwrap_or((w, "1"));
+        let value = value.trim_end_matches(')');
+        let bits = value.strip_prefix('[').and_then(|v| v.strip_suffix(']'));
+        // The controls LLVM writes with no key.
+        for (key, names) in [
+            (
+                "dpp",
+                "row_shl row_shr row_ror wave_ row_xmask row_share row_mirror row_half quad",
+            ),
+            ("omod", "mul div"),
+        ] {
+            if w != &"row_mask" && names.split(' ').any(|n| w.starts_with(n)) {
+                return (key.to_owned(), Field::Name((*w).to_owned()));
+            }
+        }
+        let field = match (bits, number(value)) {
+            (Some(b), _) => Field::Bits(b.split(',').map(|b| b.parse().unwrap()).collect()),
+            (_, Some(Arg::Int(n))) => Field::Int(n),
+            _ => Field::Name(value.into()),
+        };
+        (key.to_owned(), field)
+    });
+    let fields: Vec<(String, Field)> = fields.collect();
+    let args: Vec<Operand> = args.into_iter().map(|t| operand(f, t)).collect();
+    let op = f.target.op(name, args.len(), &fields);
+    let op = op.unwrap_or_else(|why| panic!("{name} of {} operands: {why:?}", args.len()));
+    let What::Inst(mut i) = Item::inst(op, Vec::new(), loc, "").what else {
+        unreachable!()
+    };
+    (i.args, i.fields) = (args, fields);
+    *i
+}
+
+fn number(t: &str) -> Option<Arg> {
+    let (sign, digits) = t.strip_prefix('-').map_or((1, t), |t| (-1, t));
+    let hex = digits
+        .strip_prefix("0x")
+        .and_then(|h| i64::from_str_radix(h, 16).ok());
+    let int = hex
+        .map(|h| h * sign)
+        .or_else(|| t.parse().ok())
+        .map(Arg::Int);
+    int.or_else(|| t.parse().ok().map(Arg::Float))
+}
+
+fn operand(f: &mut Func, token: &str) -> Operand {
+    if let Some(arg) = number(token) {
+        return Operand {
+            arg,
+            neg: false,
+            abs: false,
+        };
+    }
+    let (neg, token) = token
+        .strip_prefix('-')
+        .map_or((false, token), |t| (true, t));
+    let inner = token.strip_prefix('|').and_then(|t| t.strip_suffix('|'));
+    let (abs, token) = (inner.is_some(), inner.unwrap_or(token));
+    let mask = f.target.wave / 32;
+    let named = match token {
+        "vcc" => Some((106, mask)),
+        "vcc_lo" => Some((106, 1)),
+        "m0" => Some((125, 1)),
+        "exec" => Some((126, mask)),
+        "exec_lo" => Some((126, 1)),
+        "scc" => Some((253, 1)),
+        "null" => Some((124, 1)),
+        "off" => Some((124, 0)),
+        _ => token
+            .strip_prefix("ttmp")
+            .map(|n| (108 + n.parse::<u32>().unwrap(), 1)),
+    };
+    let arg = match named {
+        Some((cell, n)) => Arg::Named(cell, n),
+        None if token.starts_with('.') => Arg::Label(token.into()),
+        None => Arg::Reg(register(f, token)),
+    };
+    Operand { arg, neg, abs }
+}
+
+fn register(f: &mut Func, token: &str) -> Reg {
+    let (name, part) = token.split_once('[').unwrap_or((token, ""));
+    let part = part.trim_end_matches(']');
+    let (lo, hi) = part.split_once(':').unwrap_or((part, part));
+    let range = lo.parse().ok().zip(hi.parse::<u32>().ok());
+    if let Some(val) = f.values.iter().position(|v| v.name == name) {
+        let (lo, hi) = range.unwrap_or((0, f.values[val].n - 1));
+        return Reg {
+            val: val as u32,
+            lo,
+            n: hi + 1 - lo,
+        };
+    }
+    if let Some(val) = f.values.iter().position(|v| v.name == token) {
+        return Reg {
+            val: val as u32,
+            lo: 0,
+            n: f.values[val].n,
+        };
+    }
+    let file = letter(&name[..1]);
+    let first = name[1..].parse().map(|n| (n, n)).ok().or(range);
+    let (first, last): (u32, u32) = first.unwrap_or_else(|| panic!("{token}: no register"));
+    let n = last + 1 - first;
+    let val = value(f, token, file, n, Some(first), file.base() + first);
+    Reg { val, lo: 0, n }
+}
+
+/// An item as text.
+pub fn show(f: &Func, item: &Item) -> String {
+    let i = match &item.what {
+        What::Inst(i) => i,
+        What::Label { name, .. } => return format!("{name}:"),
+        What::Comment(c) => return format!("; {c}"),
+        What::Enter => return "enter".into(),
+        What::Leave => return "leave".into(),
+        What::Wait(_) => return "wait".into(),
+        What::Claim(..) => return "claim".into(),
+    };
+    let args = i.args.iter().map(|o| {
+        let base = match &o.arg {
+            Arg::Reg(r) => {
+                let v = &f.values[r.val as usize];
+                match r.n == v.n {
+                    true => v.name.clone(),
+                    false if r.n == 1 => format!("{}[{}]", v.name, r.lo),
+                    false => format!("{}[{}:{}]", v.name, r.lo, r.lo + r.n - 1),
+                }
+            }
+            Arg::Named(106, _) => "vcc".into(),
+            Arg::Named(126, _) => "exec".into(),
+            Arg::Named(c, _) => format!("named{c}"),
+            Arg::Int(n) => n.to_string(),
+            Arg::Float(x) => format!("{x:?}"),
+            Arg::Label(l) => l.clone(),
+        };
+        let base = if o.abs { format!("|{base}|") } else { base };
+        if o.neg {
+            format!("-{base}")
+        } else {
+            base
+        }
+    });
+    let args = args.collect::<Vec<_>>().join(", ");
+    let fields = i.fields.iter().map(|(k, v)| match v {
+        Field::Int(n) => format!(" {k}:{n}"),
+        Field::Name(n) => format!(" {k}:{n}"),
+        Field::Bits(b) => format!(" {k}:{b:?}"),
+    });
+    let text = format!("{} {args}{}", i.op.name, fields.collect::<String>());
+    text.replace("  ", " ").trim_end().to_owned()
+}

@@ -1,0 +1,1393 @@
+target gfx942 wave=64 sgprs=102 agprs=256 align=2 bus=1 m0=124 simds=4 vgprs_per_lane=512 wave_slots=8 granule=8 unified=1 preload=16 vcc_sgprs=6 code_end=0 code_line=1 code_lines=0 lds=65536 hazards=cdna3 e_flags=1356 cus=304 chip_lds=65536
+counter vm s_waitcnt vmcnt 63
+counter lgkm s_waitcnt lgkmcnt 15
+reg vcc 106 2
+reg vcc_lo 106 1
+reg vcc_hi 107 1
+reg exec 126 2
+reg exec_lo 126 1
+reg exec_hi 127 1
+reg vccz 251 1
+reg execz 252 1
+reg scc 253 1
+reg m0 125 1
+reg ttmp0 108 1
+reg ttmp1 109 1
+reg ttmp2 110 1
+reg ttmp3 111 1
+reg ttmp4 112 1
+reg ttmp5 113 1
+reg ttmp6 114 1
+reg ttmp7 115 1
+reg ttmp8 116 1
+reg ttmp9 117 1
+reg ttmp10 118 1
+reg ttmp11 119 1
+reg ttmp12 120 1
+reg ttmp13 121 1
+reg ttmp14 122 1
+reg ttmp15 123 1
+reg src_shared_base 235 2
+reg src_shared_limit 236 2
+reg src_private_base 237 2
+reg src_private_limit 238 2
+hwreg HW_REG_MODE 1
+hwreg HW_REG_STATUS 2
+hwreg HW_REG_TRAPSTS 3
+hwreg HW_REG_HW_ID 4
+hwreg HW_REG_GPR_ALLOC 5
+hwreg HW_REG_LDS_ALLOC 6
+hwreg HW_REG_IB_STS 7
+hwreg HW_REG_PC_LO 8
+hwreg HW_REG_PC_HI 9
+hwreg HW_REG_INST_DW0 10
+hwreg HW_REG_INST_DW1 11
+hwreg HW_REG_IB_DBG0 12
+hwreg HW_REG_IB_DBG1 13
+hwreg HW_REG_FLUSH_IB 14
+hwreg HW_REG_SH_MEM_BASES 15
+hwreg HW_REG_SQ_SHADER_TBA_LO 16
+hwreg HW_REG_SQ_SHADER_TBA_HI 17
+hwreg HW_REG_SQ_SHADER_TMA_LO 18
+hwreg HW_REG_SQ_SHADER_TMA_HI 19
+hwreg HW_REG_XCC_ID 20
+hwreg HW_REG_SQ_PERF_SNAPSHOT_DATA 21
+hwreg HW_REG_SQ_PERF_SNAPSHOT_DATA1 22
+hwreg HW_REG_SQ_PERF_SNAPSHOT_PC_LO 23
+hwreg HW_REG_SQ_PERF_SNAPSHOT_PC_HI 24
+enum omod mul:2=1 mul:4=2 div:2=3
+enum dpp row_shl:1=257 row_shl:2=258 row_shl:3=259 row_shl:4=260 row_shl:5=261 row_shl:6=262 row_shl:7=263 row_shl:8=264 row_shl:9=265 row_shl:10=266 row_shl:11=267 row_shl:12=268 row_shl:13=269 row_shl:14=270 row_shl:15=271 row_shr:1=273 row_shr:2=274 row_shr:3=275 row_shr:4=276 row_shr:5=277 row_shr:6=278 row_shr:7=279 row_shr:8=280 row_shr:9=281 row_shr:10=282 row_shr:11=283 row_shr:12=284 row_shr:13=285 row_shr:14=286 row_shr:15=287 row_ror:1=289 row_ror:2=290 row_ror:3=291 row_ror:4=292 row_ror:5=293 row_ror:6=294 row_ror:7=295 row_ror:8=296 row_ror:9=297 row_ror:10=298 row_ror:11=299 row_ror:12=300 row_ror:13=301 row_ror:14=302 row_ror:15=303 wave_shl:1=304 wave_rol:1=308 wave_shr:1=312 wave_ror:1=316 row_bcast:15=322 row_newbcast:0=336 row_newbcast:1=337 row_newbcast:2=338 row_newbcast:3=339 row_newbcast:4=340 row_newbcast:5=341 row_newbcast:6=342 row_newbcast:7=343 row_newbcast:8=344 row_newbcast:9=345 row_newbcast:10=346 row_newbcast:11=347 row_newbcast:12=348 row_newbcast:13=349 row_newbcast:14=350 row_newbcast:15=351 row_mirror=320 row_half_mirror=321 quad_perm=0
+desc group_segment_fixed_size=lds@0+32 private_segment_fixed_size=0@32+32 kernarg_size=kernarg@64+32 user_sgpr_count=user@417+5 user_sgpr_dispatch_ptr=0@449+1 user_sgpr_queue_ptr=0@450+1 user_sgpr_kernarg_segment_ptr=1@451+1 user_sgpr_dispatch_id=0@452+1 user_sgpr_private_segment_size=0@454+1 user_sgpr_kernarg_preload_length=preload@464+7 user_sgpr_kernarg_preload_offset=0@471+9 uses_dynamic_stack=0@459+1 enable_private_segment=0@416+1 system_sgpr_workgroup_id_x=1@423+1 system_sgpr_workgroup_id_y=wgy@424+1 system_sgpr_workgroup_id_z=0@425+1 system_sgpr_workgroup_info=0@426+1 system_vgpr_workitem_id=0@427+2 next_free_vgpr=vgpr@384+6/8 next_free_sgpr=sgpr@390+4/8+6 accum_offset=accum@352+6/4 reserve_vcc=1 float_round_mode_32=0@396+2 float_round_mode_16_64=0@398+2 float_denorm_mode_32=3@400+2 float_denorm_mode_16_64=3@402+2 fp16_overflow=0@410+1 dx10_clamp=1@405+1 ieee_mode=1@407+1 tg_split=0@368+1
+meta .agpr_count=agpr .group_segment_fixed_size=lds .kernarg_segment_align=8 .kernarg_segment_size=kernarg .language=OpenCL_C .language_version=2,0 .max_flat_workgroup_size=wgsize .name=name .private_segment_fixed_size=0 .sgpr_count=sgprs .sgpr_spill_count=0 .symbol=symbol .uniform_work_group_size=1 .uses_dynamic_stack=false .vgpr_count=vgpr .vgpr_spill_count=0 .wavefront_size=64
+class DS 8 0xd8000000 op=17
+class DS.offset 8 0xd8000000 op=17 addr:v:32+8 data0:v:40+8:^25 vdst:v:56+8:^25 data1:v:48+8:^25 offset:u:0+16
+class DS.offset0.offset1 8 0xd8000000 op=17 vdst:v:56+8:^25 addr:v:32+8 data0:v:40+8:^25 data1:v:48+8:^25 offset0:u:0+8 offset1:u:8+8
+class FLAT.offset.sc0.sc1.nt 8 0xdc000000 op=18 vdst:v:56+8:^55 addr:v:32+8 data:v:40+8:^55 offset:u:0+12 sc0!:flag:16+1 sc1:flag:25+1 nt:flag:17+1
+class FLAT.offset.sc0.sc1.nt' 8 0xdc000000 op=18 vdst:v:56+8:^55 addr:v:32+8 data:v:40+8:^55 offset:u:0+12 sc0:flag:16+1 sc1:flag:25+1 nt:flag:17+1
+class FLAT.offset.sc1.nt 8 0xdc000000 op=18 addr:v:32+8 data:v:40+8:^55 offset:u:0+12 sc1:flag:25+1 nt:flag:17+1
+class GLOBAL.offset.sc0.sc1.nt 8 0x7f0000dc008000 op=18 vdst:v:56+8:^55 addr:v:32+8 data:v:40+8:^55 saddr:s:48+7 offset:i:0+13 sc0!:flag:16+1 sc1:flag:25+1 nt:flag:17+1
+class GLOBAL.offset.sc0.sc1.nt' 8 0x7f0000dc008000 op=18 vdst:v:56+8:^55 addr:v:32+8 saddr:s:48+7 data:v:40+8:^55 offset:i:0+13 sc0:flag:16+1 sc1:flag:25+1 nt:flag:17+1
+class GLOBAL.offset.sc1.nt 8 0x7f0000dc008000 op=18 addr:v:32+8 data:v:40+8:^55 saddr:s:48+7 offset:i:0+13 sc1:flag:25+1 nt:flag:17+1
+class MUBUF.offen.idxen.offset.sc0.sc1.nt 8 0x80000000e0000000 op=18 vdata:v:40+8:^55 vaddr:v:32+8 srsrc:s:48+5:/4 soffset:s:56+8 offen:flag:12+1 idxen:flag:13+1 offset:u:0+12 sc0!:flag:14+1 sc1:flag:15+1 nt:flag:17+1
+class MUBUF.offen.idxen.offset.sc0.sc1.nt' 8 0x80000000e0010000 op=18 vaddr:v:32+8 srsrc:s:48+5:/4 soffset:s:56+8 offen:flag:12+1 idxen:flag:13+1 offset:u:0+12 sc0:flag:14+1 sc1:flag:15+1 nt:flag:17+1
+class MUBUF.offen.idxen.offset.sc0.sc1.nt'' 8 0x80000000e0000000 op=18 vdata:v:40+8:^55 vaddr:v:32+8 srsrc:s:48+5:/4 soffset:s:56+8 offen:flag:12+1 idxen:flag:13+1 offset:u:0+12 sc0:flag:14+1 sc1:flag:15+1 nt:flag:17+1
+class MUBUF.offen.idxen.offset.sc1.nt 8 0x80000000e0000000 op=18 vdata:v:40+8:^55 vaddr:v:32+8 srsrc:s:48+5:/4 soffset:s:56+8 offen:flag:12+1 idxen:flag:13+1 offset:u:0+12 sc1:flag:15+1 nt:flag:17+1
+class MUBUF.sc0.sc1.nt 8 0xe0000000 op=18 sc0:flag:14+1 sc1:flag:15+1 nt:flag:17+1
+class SCRATCH.offset.sc0.sc1.nt 8 0x7f0000dc004000 op=18 vdst:v:56+8:^55 addr:v:32+8:@13 saddr:s:48+7 data:v:40+8:^55 offset:i:0+13 sc0:flag:16+1 sc1:flag:25+1 nt:flag:17+1
+class SMEM 8 0xc0000000 op=18
+class SMEM.glc 8 0xc0020000 op=18 ioffset:i:32+21 sdata:u:6+7 sbase:s:0+6:/2 glc:flag:16+1
+class SMEM.glc' 8 0xc0000000 op=18 soffset:s:32+7 sdata:u:6+7 sbase:s:0+6:/2 glc:flag:16+1
+class SMEM.offset.glc 8 0xc0024000 op=18 soffset:s:57+7 sdata:u:6+7 sbase:s:0+6:/2 offset!:i:32+21 glc:flag:16+1
+class SOP1 4 0xbe800000 op=8 literal=1 sdst:s:16+7 ssrc0:s:0+8
+class SOP2 4 0x80000000 op=23 literal=1 sdst:s:16+7 ssrc0:s:0+8 ssrc1:s:8+8
+class SOPC 4 0xbf000000 op=16 literal=1 ssrc0:s:0+8 ssrc1:s:8+8
+class SOPK 4 0xb0000000 op=23 literal=1 sdst:s:16+7 simm16:w:0+16
+class SOPK_LIT 8 0xb0000000 op=23 simm16:u:0+16 literal:w:32+32
+class SOPP 4 0xbf800000 op=16
+class SOPP' 4 0xbf800000 op=16 simm16:i:0+16
+class SOPP.vmcnt.expcnt.lgkmcnt 4 0xbf80cf7f op=16 vmcnt:count:0+4,14+2 expcnt:count:4+3 lgkmcnt:count:8+4
+class VOP1 4 0x7e000000 op=9 literal=1 bus=1 vdst:v:17+8 src0:x:0+9
+class VOP1' 4 0x7e000000 op=9 literal=1 bus=1
+class VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl 8 0xff0000007e0000fa op=9 bus=1 vdst:v:17+8 vsrc0:v:32+8:-52:|53 dpp!:=dpp:40+9 row_mask:hex:60+4 bank_mask:hex:56+4 bound_ctrl:on:51+1
+class VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl' 8 0xff0000007e0000fa op=9 bus=1 dpp!:=dpp:40+9 row_mask:hex:60+4 bank_mask:hex:56+4 bound_ctrl:on:51+1
+class VOP1_SDST 4 0x7e000000 op=9 literal=1 bus=1 vdst:s:17+8 src0:x:0+9
+class VOP2 4 0x0 op=25 literal=1 bus=1 vdst:v:17+8 src0:x:0+9 vsrc1:v:9+8
+class VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl 8 0xff000000000000fa op=25 bus=1 vdst:v:17+8 vsrc0:v:32+8:-52:|53 vsrc1:v:9+8:-54:|55 dpp!:=dpp:40+9 row_mask:hex:60+4 bank_mask:hex:56+4 bound_ctrl:on:51+1
+class VOP2_LIT 8 0x0 op=25 bus=1 vdst:v:17+8 src0:x:0+9 vsrc1:v:9+8 literal:w:32+32
+class VOP3 8 0xd0000000 op=16 bus=1 vdst:v:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9
+class VOP3.clamp 8 0xd0000000 op=16 bus=1 vdst:v:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9 src2:x:50+9:-63:|10 clamp:flag:15+1
+class VOP3.clamp' 8 0xd0000000 op=16 bus=1 clamp:flag:15+1
+class VOP3.clamp.omod 8 0xd0000000 op=16 bus=1 vdst:v:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9 src2:x:50+9:-63:|10 clamp:flag:15+1 omod:=omod:59+2
+class VOP3.op_sel.clamp 8 0xd0000000 op=16 bus=1 vdst:v:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9 op_sel:list:11+1,12+1,14+1 clamp:flag:15+1
+class VOP3.op_sel.clamp' 8 0xd0000000 op=16 bus=1 vdst:v:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9 src2:x:50+9:-63:|10 op_sel:list:11+1,12+1,13+1,14+1 clamp:flag:15+1
+class VOP3.op_sel.clamp.omod 8 0xd0000000 op=16 bus=1 vdst:v:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9 src2:x:50+9:-63:|10 op_sel:list:11+1,12+1,13+1,14+1 clamp:flag:15+1 omod:=omod:59+2
+class VOP3.op_sel.clamp.omod' 8 0xd0000000 op=16 bus=1 vdst:v:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9 op_sel:list:11+1,12+1,14+1 clamp:flag:15+1 omod:=omod:59+2
+class VOP3P 8 0x18000000d3804000 op=16 bus=1 vdst:v:0+8 src0:x:32+9:-61:|8
+class VOP3P.neg_lo.neg_hi.clamp 8 0x18000000d3804000 op=16 bus=1 vdst:v:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9 src2:x:50+9:-63:|10 neg_lo:list:61+1,62+1,63+1,x neg_hi:list:8+1,9+1,10+1,x clamp:flag:15+1
+class VOP3P.op_sel.op_sel_hi.clamp 8 0xd3800000 op=16 bus=1 vdst:v:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9 src2:x:50+9:-63:|10 op_sel:list:11+1,12+1,13+1,x op_sel_hi:list:59+1,60+1,14+1,x clamp:flag:15+1
+class VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp 8 0x18000000d3804000 op=16 bus=1 vdst:v:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9 src2:x:50+9:-63:|10 op_sel:list:11+1,12+1,13+1,x op_sel_hi:list:59+1,60+1,14+1,x neg_lo:list:61+1,62+1,63+1,x neg_hi:list:8+1,9+1,10+1,x clamp:flag:15+1
+class VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp' 8 0x18000000d3804000 op=16 bus=1 vdst:v:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9 op_sel:list:11+1,12+1,x,x op_sel_hi:list:59+1,60+1,x,x neg_lo:list:61+1,62+1,x,x neg_hi:list:8+1,9+1,x,x clamp:flag:15+1
+class VOP3P_MFMA.cbsz.abid 8 0xd3800000 op=16 bus=1 vdst:v:0+8:^15 src0:x:32+9:^59 src1:x:41+9:^60 src2:x:50+9:^15 cbsz:u:8+3 abid:u:11+4
+class VOP3P_MFMA.cbsz.abid.blgp 8 0xd3800000 op=16 bus=1 vdst:v:0+8:^15 src0:x:32+9:^59 src1:x:41+9:^60 src2:x:50+9:^15 cbsz:u:8+3 abid:u:11+4 blgp:u:61+3
+class VOP3P_MFMA.cbsz.abid.neg 8 0xd3800000 op=16 bus=1 vdst:v:0+8:^15 src0:x:32+9:^59 src1:x:41+9:^60 src2:x:50+9:^15 cbsz:u:8+3 abid:u:11+4 neg:list:61+1,62+1,63+1
+class VOP3SD.clamp 8 0xd0000000 op=16 bus=1 vdst:v:0+8 sdst:s:8+7 src0:x:32+9:-61 src1:x:41+9:-62 src2:x:50+9:-63 clamp:flag:15+1
+class VOP3SD.clamp.omod 8 0xd0000000 op=16 bus=1 vdst:v:0+8 sdst:s:8+7 src0:x:32+9:-61 src1:x:41+9:-62 src2:x:50+9:-63 clamp:flag:15+1 omod:=omod:59+2
+class VOP3_SDST 8 0xd0000000 op=16 bus=1 vdst:s:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9
+class VOP3_SDST.clamp 8 0xd0000000 op=16 bus=1 vdst:s:0+8 src0:x:32+9:-61:|8 src1:x:41+9:-62:|9 clamp:flag:15+1
+class VOPC 4 0x7c000000 op=17 literal=1 bus=1 src0:x:0+9 vsrc1:v:9+8
+op buffer_atomic_add buffer.atomic.add.u32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:66:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_add buffer.atomic.add.u32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:66:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_add_f32 - vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:77:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_add_f32 - vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:77:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_add_f64 - vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:79:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_add_f64 - vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:79:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_add_x2 buffer.atomic.add.u64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:98:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_add_x2 buffer.atomic.add.u64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:98:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_and buffer.atomic.and.b32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:72:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_and buffer.atomic.and.b32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:72:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_and_x2 buffer.atomic.and.b64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:104:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_and_x2 buffer.atomic.and.b64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:104:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_cmpswap buffer.atomic.cmpswap.b32 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:65:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_cmpswap buffer.atomic.cmpswap.b32 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:65:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_cmpswap_x2 buffer.atomic.cmpswap.b64 vmem,atomic r:i128:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:97:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_cmpswap_x2 buffer.atomic.cmpswap.b64 vmem,atomic rw:i128:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:97:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_dec buffer.atomic.dec.u32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:76:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_dec buffer.atomic.dec.u32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:76:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_dec_x2 buffer.atomic.dec.u64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:108:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_dec_x2 buffer.atomic.dec.u64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:108:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_inc buffer.atomic.inc.u32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:75:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_inc buffer.atomic.inc.u32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:75:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_inc_x2 buffer.atomic.inc.u64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:107:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_inc_x2 buffer.atomic.inc.u64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:107:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_max_f64 - vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:81:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_max_f64 - vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:81:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_min_f64 - vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:80:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_min_f64 - vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:80:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_or buffer.atomic.or.b32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:73:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_or buffer.atomic.or.b32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:73:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_or_x2 buffer.atomic.or.b64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:105:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_or_x2 buffer.atomic.or.b64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:105:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_pk_add_f16 - vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:78:vdata,vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2
+op buffer_atomic_pk_add_f16 - vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:78:vdata,vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2
+op buffer_atomic_smax buffer.atomic.max.i32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:70:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_smax buffer.atomic.max.i32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:70:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_smax_x2 buffer.atomic.max.i64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:102:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_smax_x2 buffer.atomic.max.i64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:102:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_smin buffer.atomic.min.i32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:68:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_smin buffer.atomic.min.i32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:68:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_smin_x2 buffer.atomic.min.i64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:100:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_smin_x2 buffer.atomic.min.i64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:100:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_sub buffer.atomic.sub.u32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:67:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_sub buffer.atomic.sub.u32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:67:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_sub_x2 buffer.atomic.sub.u64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:99:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_sub_x2 buffer.atomic.sub.u64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:99:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_swap buffer.atomic.swap.b32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:64:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_swap buffer.atomic.swap.b32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:64:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_swap_x2 buffer.atomic.swap.b64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:96:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_swap_x2 buffer.atomic.swap.b64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:96:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_umax buffer.atomic.max.u32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:71:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_umax buffer.atomic.max.u32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:71:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_umax_x2 buffer.atomic.max.u64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:103:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_umax_x2 buffer.atomic.max.u64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:103:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_umin buffer.atomic.min.u32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:69:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_umin buffer.atomic.min.u32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:69:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_umin_x2 buffer.atomic.min.u64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:101:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_umin_x2 buffer.atomic.min.u64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:101:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_xor buffer.atomic.xor.b32 vmem,atomic r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:74:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_xor buffer.atomic.xor.b32 vmem,atomic rw:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:74:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_atomic_xor_x2 buffer.atomic.xor.b64 vmem,atomic r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc1.nt:106:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_atomic_xor_x2 buffer.atomic.xor.b64 vmem,atomic rw:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt:106:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_inv global.inv vmem | MUBUF.sc0.sc1.nt:41: | counter=vm bytes=4
+op buffer_load_dword buffer.load.b32 vmem,load,lds r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt':20:vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2,125+1
+op buffer_load_dword buffer.load.b32 vmem,load w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':20:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_load_dwordx2 buffer.load.b64 vmem,load w:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':21:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_load_dwordx3 buffer.load.b96 vmem,load w:i96:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':22:vdata,vaddr,srsrc,soffset | counter=vm bytes=12 reads=126+2
+op buffer_load_dwordx4 buffer.load.b128 vmem,load w:i128:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':23:vdata,vaddr,srsrc,soffset | counter=vm bytes=16 reads=126+2
+op buffer_load_format_d16_hi_x - vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':38:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_load_format_d16_x - vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':8:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_load_format_d16_xy - vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':9:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_load_format_d16_xyz - vmem,load,partial w:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':10:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_load_format_d16_xyzw - vmem,load,partial w:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':11:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_load_format_x - vmem,load,lds r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt':0:vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2,125+1
+op buffer_load_format_x - vmem,load w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':0:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_load_format_xy - vmem,load w:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':1:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_load_format_xyz - vmem,load w:i96:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':2:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_load_format_xyzw - vmem,load w:i128:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':3:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_load_sbyte buffer.load.i8 vmem,load,lds r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt':17:vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2,125+1
+op buffer_load_sbyte buffer.load.i8 vmem,load w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':17:vdata,vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2
+op buffer_load_sbyte_d16 buffer.load.d16.i8 vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':34:vdata,vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2
+op buffer_load_sbyte_d16_hi buffer.load.d16.hi.i8 vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':35:vdata,vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2
+op buffer_load_short_d16 buffer.load.d16.b16 vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':36:vdata,vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2
+op buffer_load_short_d16_hi buffer.load.d16.hi.b16 vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':37:vdata,vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2
+op buffer_load_sshort buffer.load.i16 vmem,load,lds r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt':19:vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2,125+1
+op buffer_load_sshort buffer.load.i16 vmem,load w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':19:vdata,vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2
+op buffer_load_ubyte buffer.load.u8 vmem,load,lds r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt':16:vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2,125+1
+op buffer_load_ubyte buffer.load.u8 vmem,load w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':16:vdata,vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2
+op buffer_load_ubyte_d16 buffer.load.d16.u8 vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':32:vdata,vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2
+op buffer_load_ubyte_d16_hi buffer.load.d16.hi.u8 vmem,load,partial w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':33:vdata,vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2
+op buffer_load_ushort buffer.load.u16 vmem,load,lds r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt':18:vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2,125+1
+op buffer_load_ushort buffer.load.u16 vmem,load w:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':18:vdata,vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2
+op buffer_store_byte buffer.store.b8 vmem,store r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':24:vdata,vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2
+op buffer_store_byte_d16_hi buffer.store.d16.hi.b8 vmem,store,partial r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':25:vdata,vaddr,srsrc,soffset | counter=vm bytes=1 reads=126+2
+op buffer_store_dword buffer.store.b32 vmem,store r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':28:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_store_dwordx2 buffer.store.b64 vmem,store r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':29:vdata,vaddr,srsrc,soffset | counter=vm bytes=8 reads=126+2
+op buffer_store_dwordx3 buffer.store.b96 vmem,store r:i96:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':30:vdata,vaddr,srsrc,soffset | counter=vm bytes=12 reads=126+2
+op buffer_store_dwordx4 buffer.store.b128 vmem,store r:i128:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':31:vdata,vaddr,srsrc,soffset | counter=vm bytes=16 reads=126+2
+op buffer_store_format_d16_hi_x - vmem,store,partial r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':39:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_store_format_d16_x - vmem,store,partial r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':12:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_store_format_d16_xy - vmem,store,partial r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':13:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_store_format_d16_xyz - vmem,store,partial r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':14:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_store_format_d16_xyzw - vmem,store,partial r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':15:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_store_format_x - vmem,store r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':4:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_store_format_xy - vmem,store r:i64:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':5:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_store_format_xyz - vmem,store r:i96:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':6:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_store_format_xyzw - vmem,store r:i128:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':7:vdata,vaddr,srsrc,soffset | counter=vm bytes=4 reads=126+2
+op buffer_store_short buffer.store.b16 vmem,store r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':26:vdata,vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2
+op buffer_store_short_d16_hi buffer.store.d16.hi.b16 vmem,store,partial r:i32:va r:i0/32/32/64@idxen+offen:vo r:i128:s r:i32:sc | MUBUF.offen.idxen.offset.sc0.sc1.nt'':27:vdata,vaddr,srsrc,soffset | counter=vm bytes=2 reads=126+2
+op buffer_wbl2 global.wb vmem | MUBUF.sc0.sc1.nt:40: | counter=vm bytes=4
+op ds_add_f32 - ds,atomic,lds r:i32:v r:f32:va | DS.offset:21:addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_add_f64 - ds,atomic,lds r:i32:v r:f64:va | DS.offset:92:addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_add_rtn_f32 - ds,atomic,lds w:f32:va r:i32:v r:f32:va | DS.offset:53:vdst,addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_add_rtn_f64 - ds,atomic,lds w:f64:va r:i32:v r:f64:va | DS.offset:124:vdst,addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_add_rtn_u32 - ds,atomic,lds w:i32:va r:i32:v r:i32:va | DS.offset:32:vdst,addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_add_rtn_u64 - ds,atomic,lds w:u64:va r:i32:v r:u64:va | DS.offset:96:vdst,addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_add_u32 - ds,atomic,commutes,lds r:i32:v r:i32:va | DS.offset:0:addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_add_u64 - ds,atomic,commutes,lds r:i32:v r:u64:va | DS.offset:64:addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_and_b32 - ds,atomic,commutes,lds r:i32:v r:i32:va | DS.offset:9:addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_and_b64 - ds,atomic,commutes,lds r:i32:v r:u64:va | DS.offset:73:addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_and_rtn_b32 - ds,atomic,lds w:i32:va r:i32:v r:i32:va | DS.offset:41:vdst,addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_and_rtn_b64 - ds,atomic,lds w:u64:va r:i32:v r:u64:va | DS.offset:105:vdst,addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_bpermute_b32 - ds,crosslane w:i32:va r:i32:v r:i32:va | DS.offset:63:vdst,addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_cmpst_b32 - ds,atomic,lds r:i32:v r:i32:va r:i32:va | DS.offset:16:addr,data0,data1 | counter=lgkm bytes=4 reads=126+2
+op ds_cmpst_b64 - ds,atomic,lds r:i32:v r:u64:va r:u64:va | DS.offset:80:addr,data0,data1 | counter=lgkm bytes=8 reads=126+2
+op ds_cmpst_f32 - ds,atomic,lds r:i32:v r:f32:va r:f32:va | DS.offset:17:addr,data0,data1 | counter=lgkm bytes=4 reads=126+2
+op ds_cmpst_f64 - ds,atomic,lds r:i32:v r:f64:va r:f64:va | DS.offset:81:addr,data0,data1 | counter=lgkm bytes=8 reads=126+2
+op ds_cmpst_rtn_b32 - ds,atomic,lds w:i32:va r:i32:v r:i32:va r:i32:va | DS.offset:48:vdst,addr,data0,data1 | counter=lgkm bytes=4 reads=126+2
+op ds_cmpst_rtn_b64 - ds,atomic,lds w:u64:va r:i32:v r:u64:va r:u64:va | DS.offset:112:vdst,addr,data0,data1 | counter=lgkm bytes=8 reads=126+2
+op ds_cmpst_rtn_f32 - ds,atomic,lds w:f32:va r:i32:v r:f32:va r:f32:va | DS.offset:49:vdst,addr,data0,data1 | counter=lgkm bytes=4 reads=126+2
+op ds_cmpst_rtn_f64 - ds,atomic,lds w:f64:va r:i32:v r:f64:va r:f64:va | DS.offset:113:vdst,addr,data0,data1 | counter=lgkm bytes=8 reads=126+2
+op ds_condxchg32_rtn_b64 - ds,atomic,lds w:u64:va r:i32:v r:u64:va | DS.offset:126:vdst,addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_dec_rtn_u32 - ds,atomic,lds w:i32:va r:i32:v r:i32:va | DS.offset:36:vdst,addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_dec_rtn_u64 - ds,atomic,lds w:u64:va r:i32:v r:u64:va | DS.offset:100:vdst,addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_dec_u32 - ds,atomic,lds r:i32:v r:i32:va | DS.offset:4:addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_dec_u64 - ds,atomic,lds r:i32:v r:u64:va | DS.offset:68:addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_inc_rtn_u32 - ds,atomic,lds w:i32:va r:i32:v r:i32:va | DS.offset:35:vdst,addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_inc_rtn_u64 - ds,atomic,lds w:u64:va r:i32:v r:u64:va | DS.offset:99:vdst,addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_inc_u32 - ds,atomic,lds r:i32:v r:i32:va | DS.offset:3:addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_inc_u64 - ds,atomic,lds r:i32:v r:u64:va | DS.offset:67:addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_max_f32 - ds,atomic,lds r:i32:v r:f32:va | DS.offset:19:addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_max_f64 - ds,atomic,lds r:i32:v r:f64:va | DS.offset:83:addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_max_i32 - ds,atomic,commutes,lds r:i32:v r:i32:va | DS.offset:6:addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_max_i64 - ds,atomic,commutes,lds r:i32:v r:u64:va | DS.offset:70:addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_max_rtn_f32 - ds,atomic,lds w:f32:va r:i32:v r:f32:va | DS.offset:51:vdst,addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_max_rtn_f64 - ds,atomic,lds w:f64:va r:i32:v r:f64:va | DS.offset:115:vdst,addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_max_rtn_i32 - ds,atomic,lds w:i32:va r:i32:v r:i32:va | DS.offset:38:vdst,addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_max_rtn_i64 - ds,atomic,lds w:u64:va r:i32:v r:u64:va | DS.offset:102:vdst,addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_max_rtn_u32 - ds,atomic,lds w:i32:va r:i32:v r:i32:va | DS.offset:40:vdst,addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_max_rtn_u64 - ds,atomic,lds w:u64:va r:i32:v r:u64:va | DS.offset:104:vdst,addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_max_u32 - ds,atomic,commutes,lds r:i32:v r:i32:va | DS.offset:8:addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_max_u64 - ds,atomic,commutes,lds r:i32:v r:u64:va | DS.offset:72:addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_min_f32 - ds,atomic,lds r:i32:v r:f32:va | DS.offset:18:addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_min_f64 - ds,atomic,lds r:i32:v r:f64:va | DS.offset:82:addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_min_i32 - ds,atomic,commutes,lds r:i32:v r:i32:va | DS.offset:5:addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_min_i64 - ds,atomic,commutes,lds r:i32:v r:u64:va | DS.offset:69:addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_min_rtn_f32 - ds,atomic,lds w:f32:va r:i32:v r:f32:va | DS.offset:50:vdst,addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_min_rtn_f64 - ds,atomic,lds w:f64:va r:i32:v r:f64:va | DS.offset:114:vdst,addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_min_rtn_i32 - ds,atomic,lds w:i32:va r:i32:v r:i32:va | DS.offset:37:vdst,addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_min_rtn_i64 - ds,atomic,lds w:u64:va r:i32:v r:u64:va | DS.offset:101:vdst,addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_min_rtn_u32 - ds,atomic,lds w:i32:va r:i32:v r:i32:va | DS.offset:39:vdst,addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_min_rtn_u64 - ds,atomic,lds w:u64:va r:i32:v r:u64:va | DS.offset:103:vdst,addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_min_u32 - ds,atomic,commutes,lds r:i32:v r:i32:va | DS.offset:7:addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_min_u64 - ds,atomic,commutes,lds r:i32:v r:u64:va | DS.offset:71:addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_mskor_b32 - ds,atomic,lds r:i32:v r:i32:va r:i32:va | DS.offset:12:addr,data0,data1 | counter=lgkm bytes=4 reads=126+2
+op ds_mskor_b64 - ds,atomic,lds r:i32:v r:u64:va r:u64:va | DS.offset:76:addr,data0,data1 | counter=lgkm bytes=8 reads=126+2
+op ds_mskor_rtn_b32 - ds,atomic,lds w:i32:va r:i32:v r:i32:va r:i32:va | DS.offset:44:vdst,addr,data0,data1 | counter=lgkm bytes=4 reads=126+2
+op ds_mskor_rtn_b64 - ds,atomic,lds w:u64:va r:i32:v r:u64:va r:u64:va | DS.offset:108:vdst,addr,data0,data1 | counter=lgkm bytes=8 reads=126+2
+op ds_nop - ds | DS:20: | counter=lgkm bytes=4
+op ds_or_b32 - ds,atomic,commutes,lds r:i32:v r:i32:va | DS.offset:10:addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_or_b64 - ds,atomic,commutes,lds r:i32:v r:u64:va | DS.offset:74:addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_or_rtn_b32 - ds,atomic,lds w:i32:va r:i32:v r:i32:va | DS.offset:42:vdst,addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_or_rtn_b64 - ds,atomic,lds w:u64:va r:i32:v r:u64:va | DS.offset:106:vdst,addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_permute_b32 - ds,crosslane w:i32:va r:i32:v r:i32:va | DS.offset:62:vdst,addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_pk_add_bf16 - ds,atomic,lds r:i32:v r:p32:va | DS.offset:24:addr,data0 | counter=lgkm bytes=2 reads=126+2
+op ds_pk_add_f16 - ds,atomic,lds r:i32:v r:f32:va | DS.offset:23:addr,data0 | counter=lgkm bytes=2 reads=126+2
+op ds_pk_add_rtn_bf16 - ds,atomic,lds w:p32:va r:i32:v r:p32:va | DS.offset:184:vdst,addr,data0 | counter=lgkm bytes=2 reads=126+2
+op ds_pk_add_rtn_f16 - ds,atomic,lds w:f32:va r:i32:v r:f32:va | DS.offset:183:vdst,addr,data0 | counter=lgkm bytes=2 reads=126+2
+op ds_read2_b32 ds.load.2addr.b32 ds,load,lds w:i64:va r:i32:v | DS.offset0.offset1:55:vdst,addr | counter=lgkm bytes=4 reads=126+2
+op ds_read2_b64 ds.load.2addr.b64 ds,load,lds w:u128:va r:i32:v | DS.offset0.offset1:119:vdst,addr | counter=lgkm bytes=8 reads=126+2
+op ds_read2st64_b32 ds.load.2addr.stride64.b32 ds,load,lds w:i64:va r:i32:v | DS.offset0.offset1:56:vdst,addr | counter=lgkm bytes=4 reads=126+2
+op ds_read2st64_b64 ds.load.2addr.stride64.b64 ds,load,lds w:u128:va r:i32:v | DS.offset0.offset1:120:vdst,addr | counter=lgkm bytes=8 reads=126+2
+op ds_read_b128 ds.load.b128 ds,load,lds w:i128:va r:i32:v | DS.offset:255:vdst,addr | counter=lgkm bytes=16 reads=126+2
+op ds_read_b32 ds.load.b32 ds,load,lds w:i32:va r:i32:v | DS.offset:54:vdst,addr | counter=lgkm bytes=4 reads=126+2
+op ds_read_b64 ds.load.b64 ds,load,lds w:u64:va r:i32:v | DS.offset:118:vdst,addr | counter=lgkm bytes=8 reads=126+2
+op ds_read_b96 ds.load.b96 ds,load,lds w:i96:va r:i32:v | DS.offset:254:vdst,addr | counter=lgkm bytes=12 reads=126+2
+op ds_read_i16 ds.load.i16 ds,load,lds w:i32:va r:i32:v | DS.offset:59:vdst,addr | counter=lgkm bytes=2 reads=126+2
+op ds_read_i8 ds.load.i8 ds,load,lds w:i32:va r:i32:v | DS.offset:57:vdst,addr | counter=lgkm bytes=1 reads=126+2
+op ds_read_i8_d16 ds.load.d16.i8 ds,load,lds,partial w:i32:va r:i32:v | DS.offset:88:vdst,addr | counter=lgkm bytes=1 reads=126+2
+op ds_read_i8_d16_hi ds.load.d16.hi.i8 ds,load,lds,partial w:i32:va r:i32:v | DS.offset:89:vdst,addr | counter=lgkm bytes=1 reads=126+2
+op ds_read_u16 ds.load.u16 ds,load,lds w:i32:va r:i32:v | DS.offset:60:vdst,addr | counter=lgkm bytes=2 reads=126+2
+op ds_read_u16_d16 ds.load.d16.u16 ds,load,lds,partial w:i32:va r:i32:v | DS.offset:90:vdst,addr | counter=lgkm bytes=2 reads=126+2
+op ds_read_u16_d16_hi ds.load.d16.hi.u16 ds,load,lds,partial w:i32:va r:i32:v | DS.offset:91:vdst,addr | counter=lgkm bytes=2 reads=126+2
+op ds_read_u8 ds.load.u8 ds,load,lds w:i32:va r:i32:v | DS.offset:58:vdst,addr | counter=lgkm bytes=1 reads=126+2
+op ds_read_u8_d16 ds.load.d16.u8 ds,load,lds,partial w:i32:va r:i32:v | DS.offset:86:vdst,addr | counter=lgkm bytes=1 reads=126+2
+op ds_read_u8_d16_hi ds.load.d16.hi.u8 ds,load,lds,partial w:i32:va r:i32:v | DS.offset:87:vdst,addr | counter=lgkm bytes=1 reads=126+2
+op ds_rsub_rtn_u32 - ds,atomic,lds w:i32:va r:i32:v r:i32:va | DS.offset:34:vdst,addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_rsub_rtn_u64 - ds,atomic,lds w:u64:va r:i32:v r:u64:va | DS.offset:98:vdst,addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_rsub_u32 - ds,atomic,lds r:i32:v r:i32:va | DS.offset:2:addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_rsub_u64 - ds,atomic,lds r:i32:v r:u64:va | DS.offset:66:addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_sub_rtn_u32 - ds,atomic,lds w:i32:va r:i32:v r:i32:va | DS.offset:33:vdst,addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_sub_rtn_u64 - ds,atomic,lds w:u64:va r:i32:v r:u64:va | DS.offset:97:vdst,addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_sub_u32 - ds,atomic,commutes,lds r:i32:v r:i32:va | DS.offset:1:addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_sub_u64 - ds,atomic,commutes,lds r:i32:v r:u64:va | DS.offset:65:addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_swizzle_b32 - ds,crosslane w:i32:va r:i32:v | DS.offset:61:vdst,addr | counter=lgkm bytes=4 reads=126+2
+op ds_wrap_rtn_b32 - ds,atomic,lds w:i32:va r:i32:v r:i32:va r:i32:va | DS.offset:52:vdst,addr,data0,data1 | counter=lgkm bytes=4 reads=126+2
+op ds_write2_b32 ds.store.2addr.b32 ds,store,lds r:i32:v r:i32:va r:i32:va | DS.offset0.offset1:14:addr,data0,data1 | counter=lgkm bytes=4 reads=126+2
+op ds_write2_b64 ds.store.2addr.b64 ds,store,lds r:i32:v r:u64:va r:u64:va | DS.offset0.offset1:78:addr,data0,data1 | counter=lgkm bytes=8 reads=126+2
+op ds_write2st64_b32 ds.store.2addr.stride64.b32 ds,store,lds r:i32:v r:i32:va r:i32:va | DS.offset0.offset1:15:addr,data0,data1 | counter=lgkm bytes=4 reads=126+2
+op ds_write2st64_b64 ds.store.2addr.stride64.b64 ds,store,lds r:i32:v r:u64:va r:u64:va | DS.offset0.offset1:79:addr,data0,data1 | counter=lgkm bytes=8 reads=126+2
+op ds_write_b128 ds.store.b128 ds,store,lds r:i32:v r:i128:va | DS.offset:223:addr,data0 | counter=lgkm bytes=16 reads=126+2
+op ds_write_b16 ds.store.b16 ds,store,lds r:i32:v r:i32:va | DS.offset:31:addr,data0 | counter=lgkm bytes=2 reads=126+2
+op ds_write_b16_d16_hi ds.store.d16.hi.b16 ds,store,lds,partial r:i32:v r:i32:va | DS.offset:85:addr,data0 | counter=lgkm bytes=2 reads=126+2
+op ds_write_b32 ds.store.b32 ds,store,lds r:i32:v r:i32:va | DS.offset:13:addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_write_b64 ds.store.b64 ds,store,lds r:i32:v r:u64:va | DS.offset:77:addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_write_b8 ds.store.b8 ds,store,lds r:i32:v r:i32:va | DS.offset:30:addr,data0 | counter=lgkm bytes=1 reads=126+2
+op ds_write_b8_d16_hi ds.store.d16.hi.b8 ds,store,lds,partial r:i32:v r:i32:va | DS.offset:84:addr,data0 | counter=lgkm bytes=1 reads=126+2
+op ds_write_b96 ds.store.b96 ds,store,lds r:i32:v r:i96:va | DS.offset:222:addr,data0 | counter=lgkm bytes=12 reads=126+2
+op ds_wrxchg2_rtn_b32 - ds,atomic,lds w:i64:va r:i32:v r:i32:va r:i32:va | DS.offset0.offset1:46:vdst,addr,data0,data1 | counter=lgkm bytes=4 reads=126+2
+op ds_wrxchg2_rtn_b64 - ds,atomic,lds w:u128:va r:i32:v r:u64:va r:u64:va | DS.offset0.offset1:110:vdst,addr,data0,data1 | counter=lgkm bytes=8 reads=126+2
+op ds_wrxchg2st64_rtn_b32 - ds,atomic,lds w:i64:va r:i32:v r:i32:va r:i32:va | DS.offset0.offset1:47:vdst,addr,data0,data1 | counter=lgkm bytes=4 reads=126+2
+op ds_wrxchg2st64_rtn_b64 - ds,atomic,lds w:u128:va r:i32:v r:u64:va r:u64:va | DS.offset0.offset1:111:vdst,addr,data0,data1 | counter=lgkm bytes=8 reads=126+2
+op ds_wrxchg_rtn_b32 - ds,atomic,lds w:i32:va r:i32:v r:i32:va | DS.offset:45:vdst,addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_wrxchg_rtn_b64 - ds,atomic,lds w:u64:va r:i32:v r:u64:va | DS.offset:109:vdst,addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_xor_b32 - ds,atomic,commutes,lds r:i32:v r:i32:va | DS.offset:11:addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_xor_b64 - ds,atomic,commutes,lds r:i32:v r:u64:va | DS.offset:75:addr,data0 | counter=lgkm bytes=8 reads=126+2
+op ds_xor_rtn_b32 - ds,atomic,lds w:i32:va r:i32:v r:i32:va | DS.offset:43:vdst,addr,data0 | counter=lgkm bytes=4 reads=126+2
+op ds_xor_rtn_b64 - ds,atomic,lds w:u64:va r:i32:v r:u64:va | DS.offset:107:vdst,addr,data0 | counter=lgkm bytes=8 reads=126+2
+op flat_atomic_add flat.atomic.add.u32 vmem,atomic,flat r:i64:v r:i32:va | FLAT.offset.sc1.nt:66:addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_add flat.atomic.add.u32 vmem,atomic,flat w:i32:va r:i64:v r:i32:va | FLAT.offset.sc0.sc1.nt:66:vdst,addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_add_f32 - vmem,atomic,flat r:i64:v r:i32:va | FLAT.offset.sc1.nt:77:addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_add_f32 - vmem,atomic,flat w:i32:va r:i64:v r:i32:va | FLAT.offset.sc0.sc1.nt:77:vdst,addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_add_f64 - vmem,atomic,flat r:i64:v r:i64:va | FLAT.offset.sc1.nt:79:addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_add_f64 - vmem,atomic,flat w:i64:va r:i64:v r:i64:va | FLAT.offset.sc0.sc1.nt:79:vdst,addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_add_x2 flat.atomic.add.u64 vmem,atomic,flat r:i64:v r:i64:va | FLAT.offset.sc1.nt:98:addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_add_x2 flat.atomic.add.u64 vmem,atomic,flat w:i64:va r:i64:v r:i64:va | FLAT.offset.sc0.sc1.nt:98:vdst,addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_and flat.atomic.and.b32 vmem,atomic,flat r:i64:v r:i32:va | FLAT.offset.sc1.nt:72:addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_and flat.atomic.and.b32 vmem,atomic,flat w:i32:va r:i64:v r:i32:va | FLAT.offset.sc0.sc1.nt:72:vdst,addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_and_x2 flat.atomic.and.b64 vmem,atomic,flat r:i64:v r:i64:va | FLAT.offset.sc1.nt:104:addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_and_x2 flat.atomic.and.b64 vmem,atomic,flat w:i64:va r:i64:v r:i64:va | FLAT.offset.sc0.sc1.nt:104:vdst,addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_cmpswap flat.atomic.cmpswap.b32 vmem,atomic,flat r:i64:v r:i64:va | FLAT.offset.sc1.nt:65:addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_cmpswap flat.atomic.cmpswap.b32 vmem,atomic,flat w:i32:va r:i64:v r:i64:va | FLAT.offset.sc0.sc1.nt:65:vdst,addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_cmpswap_x2 flat.atomic.cmpswap.b64 vmem,atomic,flat r:i64:v r:i128:va | FLAT.offset.sc1.nt:97:addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_cmpswap_x2 flat.atomic.cmpswap.b64 vmem,atomic,flat w:i64:va r:i64:v r:i128:va | FLAT.offset.sc0.sc1.nt:97:vdst,addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_dec flat.atomic.dec.u32 vmem,atomic,flat r:i64:v r:i32:va | FLAT.offset.sc1.nt:76:addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_dec flat.atomic.dec.u32 vmem,atomic,flat w:i32:va r:i64:v r:i32:va | FLAT.offset.sc0.sc1.nt:76:vdst,addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_dec_x2 flat.atomic.dec.u64 vmem,atomic,flat r:i64:v r:i64:va | FLAT.offset.sc1.nt:108:addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_dec_x2 flat.atomic.dec.u64 vmem,atomic,flat w:i64:va r:i64:v r:i64:va | FLAT.offset.sc0.sc1.nt:108:vdst,addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_inc flat.atomic.inc.u32 vmem,atomic,flat r:i64:v r:i32:va | FLAT.offset.sc1.nt:75:addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_inc flat.atomic.inc.u32 vmem,atomic,flat w:i32:va r:i64:v r:i32:va | FLAT.offset.sc0.sc1.nt:75:vdst,addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_inc_x2 flat.atomic.inc.u64 vmem,atomic,flat r:i64:v r:i64:va | FLAT.offset.sc1.nt:107:addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_inc_x2 flat.atomic.inc.u64 vmem,atomic,flat w:i64:va r:i64:v r:i64:va | FLAT.offset.sc0.sc1.nt:107:vdst,addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_max_f64 - vmem,atomic,flat r:i64:v r:i64:va | FLAT.offset.sc1.nt:81:addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_max_f64 - vmem,atomic,flat w:i64:va r:i64:v r:i64:va | FLAT.offset.sc0.sc1.nt:81:vdst,addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_min_f64 - vmem,atomic,flat r:i64:v r:i64:va | FLAT.offset.sc1.nt:80:addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_min_f64 - vmem,atomic,flat w:i64:va r:i64:v r:i64:va | FLAT.offset.sc0.sc1.nt:80:vdst,addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_or flat.atomic.or.b32 vmem,atomic,flat r:i64:v r:i32:va | FLAT.offset.sc1.nt:73:addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_or flat.atomic.or.b32 vmem,atomic,flat w:i32:va r:i64:v r:i32:va | FLAT.offset.sc0.sc1.nt:73:vdst,addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_or_x2 flat.atomic.or.b64 vmem,atomic,flat r:i64:v r:i64:va | FLAT.offset.sc1.nt:105:addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_or_x2 flat.atomic.or.b64 vmem,atomic,flat w:i64:va r:i64:v r:i64:va | FLAT.offset.sc0.sc1.nt:105:vdst,addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_pk_add_bf16 - vmem,atomic,flat r:i64:v r:i32:va | FLAT.offset.sc1.nt:82:addr,data | counter=vm bytes=2 reads=126+2
+op flat_atomic_pk_add_bf16 - vmem,atomic,flat w:i32:va r:i64:v r:i32:va | FLAT.offset.sc0.sc1.nt:82:vdst,addr,data | counter=vm bytes=2 reads=126+2
+op flat_atomic_pk_add_f16 - vmem,atomic,flat r:i64:v r:i32:va | FLAT.offset.sc1.nt:78:addr,data | counter=vm bytes=2 reads=126+2
+op flat_atomic_pk_add_f16 - vmem,atomic,flat w:i32:va r:i64:v r:i32:va | FLAT.offset.sc0.sc1.nt:78:vdst,addr,data | counter=vm bytes=2 reads=126+2
+op flat_atomic_smax flat.atomic.max.i32 vmem,atomic,flat r:i64:v r:i32:va | FLAT.offset.sc1.nt:70:addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_smax flat.atomic.max.i32 vmem,atomic,flat w:i32:va r:i64:v r:i32:va | FLAT.offset.sc0.sc1.nt:70:vdst,addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_smax_x2 flat.atomic.max.i64 vmem,atomic,flat r:i64:v r:i64:va | FLAT.offset.sc1.nt:102:addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_smax_x2 flat.atomic.max.i64 vmem,atomic,flat w:i64:va r:i64:v r:i64:va | FLAT.offset.sc0.sc1.nt:102:vdst,addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_smin flat.atomic.min.i32 vmem,atomic,flat r:i64:v r:i32:va | FLAT.offset.sc1.nt:68:addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_smin flat.atomic.min.i32 vmem,atomic,flat w:i32:va r:i64:v r:i32:va | FLAT.offset.sc0.sc1.nt:68:vdst,addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_smin_x2 flat.atomic.min.i64 vmem,atomic,flat r:i64:v r:i64:va | FLAT.offset.sc1.nt:100:addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_smin_x2 flat.atomic.min.i64 vmem,atomic,flat w:i64:va r:i64:v r:i64:va | FLAT.offset.sc0.sc1.nt:100:vdst,addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_sub flat.atomic.sub.u32 vmem,atomic,flat r:i64:v r:i32:va | FLAT.offset.sc1.nt:67:addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_sub flat.atomic.sub.u32 vmem,atomic,flat w:i32:va r:i64:v r:i32:va | FLAT.offset.sc0.sc1.nt:67:vdst,addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_sub_x2 flat.atomic.sub.u64 vmem,atomic,flat r:i64:v r:i64:va | FLAT.offset.sc1.nt:99:addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_sub_x2 flat.atomic.sub.u64 vmem,atomic,flat w:i64:va r:i64:v r:i64:va | FLAT.offset.sc0.sc1.nt:99:vdst,addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_swap flat.atomic.swap.b32 vmem,atomic,flat r:i64:v r:i32:va | FLAT.offset.sc1.nt:64:addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_swap flat.atomic.swap.b32 vmem,atomic,flat w:i32:va r:i64:v r:i32:va | FLAT.offset.sc0.sc1.nt:64:vdst,addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_swap_x2 flat.atomic.swap.b64 vmem,atomic,flat r:i64:v r:i64:va | FLAT.offset.sc1.nt:96:addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_swap_x2 flat.atomic.swap.b64 vmem,atomic,flat w:i64:va r:i64:v r:i64:va | FLAT.offset.sc0.sc1.nt:96:vdst,addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_umax flat.atomic.max.u32 vmem,atomic,flat r:i64:v r:i32:va | FLAT.offset.sc1.nt:71:addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_umax flat.atomic.max.u32 vmem,atomic,flat w:i32:va r:i64:v r:i32:va | FLAT.offset.sc0.sc1.nt:71:vdst,addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_umax_x2 flat.atomic.max.u64 vmem,atomic,flat r:i64:v r:i64:va | FLAT.offset.sc1.nt:103:addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_umax_x2 flat.atomic.max.u64 vmem,atomic,flat w:i64:va r:i64:v r:i64:va | FLAT.offset.sc0.sc1.nt:103:vdst,addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_umin flat.atomic.min.u32 vmem,atomic,flat r:i64:v r:i32:va | FLAT.offset.sc1.nt:69:addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_umin flat.atomic.min.u32 vmem,atomic,flat w:i32:va r:i64:v r:i32:va | FLAT.offset.sc0.sc1.nt:69:vdst,addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_umin_x2 flat.atomic.min.u64 vmem,atomic,flat r:i64:v r:i64:va | FLAT.offset.sc1.nt:101:addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_umin_x2 flat.atomic.min.u64 vmem,atomic,flat w:i64:va r:i64:v r:i64:va | FLAT.offset.sc0.sc1.nt:101:vdst,addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_xor flat.atomic.xor.b32 vmem,atomic,flat r:i64:v r:i32:va | FLAT.offset.sc1.nt:74:addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_xor flat.atomic.xor.b32 vmem,atomic,flat w:i32:va r:i64:v r:i32:va | FLAT.offset.sc0.sc1.nt:74:vdst,addr,data | counter=vm bytes=4 reads=126+2
+op flat_atomic_xor_x2 flat.atomic.xor.b64 vmem,atomic,flat r:i64:v r:i64:va | FLAT.offset.sc1.nt:106:addr,data | counter=vm bytes=8 reads=126+2
+op flat_atomic_xor_x2 flat.atomic.xor.b64 vmem,atomic,flat w:i64:va r:i64:v r:i64:va | FLAT.offset.sc0.sc1.nt:106:vdst,addr,data | counter=vm bytes=8 reads=126+2
+op flat_load_dword flat.load.b32 vmem,load,flat w:i32:va r:i64:v | FLAT.offset.sc0.sc1.nt':20:vdst,addr | counter=vm bytes=4 reads=126+2
+op flat_load_dwordx2 flat.load.b64 vmem,load,flat w:i64:va r:i64:v | FLAT.offset.sc0.sc1.nt':21:vdst,addr | counter=vm bytes=8 reads=126+2
+op flat_load_dwordx3 flat.load.b96 vmem,load,flat w:i96:va r:i64:v | FLAT.offset.sc0.sc1.nt':22:vdst,addr | counter=vm bytes=12 reads=126+2
+op flat_load_dwordx4 flat.load.b128 vmem,load,flat w:i128:va r:i64:v | FLAT.offset.sc0.sc1.nt':23:vdst,addr | counter=vm bytes=16 reads=126+2
+op flat_load_sbyte flat.load.i8 vmem,load,flat w:i32:va r:i64:v | FLAT.offset.sc0.sc1.nt':17:vdst,addr | counter=vm bytes=1 reads=126+2
+op flat_load_sbyte_d16 flat.load.d16.i8 vmem,load,flat,partial w:i32:va r:i64:v | FLAT.offset.sc0.sc1.nt':34:vdst,addr | counter=vm bytes=1 reads=126+2
+op flat_load_sbyte_d16_hi flat.load.d16.hi.i8 vmem,load,flat,partial w:i32:va r:i64:v | FLAT.offset.sc0.sc1.nt':35:vdst,addr | counter=vm bytes=1 reads=126+2
+op flat_load_short_d16 flat.load.d16.b16 vmem,load,flat,partial w:i32:va r:i64:v | FLAT.offset.sc0.sc1.nt':36:vdst,addr | counter=vm bytes=2 reads=126+2
+op flat_load_short_d16_hi flat.load.d16.hi.b16 vmem,load,flat,partial w:i32:va r:i64:v | FLAT.offset.sc0.sc1.nt':37:vdst,addr | counter=vm bytes=2 reads=126+2
+op flat_load_sshort flat.load.i16 vmem,load,flat w:i32:va r:i64:v | FLAT.offset.sc0.sc1.nt':19:vdst,addr | counter=vm bytes=2 reads=126+2
+op flat_load_ubyte flat.load.u8 vmem,load,flat w:i32:va r:i64:v | FLAT.offset.sc0.sc1.nt':16:vdst,addr | counter=vm bytes=1 reads=126+2
+op flat_load_ubyte_d16 flat.load.d16.u8 vmem,load,flat,partial w:i32:va r:i64:v | FLAT.offset.sc0.sc1.nt':32:vdst,addr | counter=vm bytes=1 reads=126+2
+op flat_load_ubyte_d16_hi flat.load.d16.hi.u8 vmem,load,flat,partial w:i32:va r:i64:v | FLAT.offset.sc0.sc1.nt':33:vdst,addr | counter=vm bytes=1 reads=126+2
+op flat_load_ushort flat.load.u16 vmem,load,flat w:i32:va r:i64:v | FLAT.offset.sc0.sc1.nt':18:vdst,addr | counter=vm bytes=2 reads=126+2
+op flat_store_byte flat.store.b8 vmem,store,flat r:i64:v r:i32:va | FLAT.offset.sc0.sc1.nt':24:addr,data | counter=vm bytes=1 reads=126+2
+op flat_store_byte_d16_hi flat.store.d16.hi.b8 vmem,store,flat,partial r:i64:v r:i32:va | FLAT.offset.sc0.sc1.nt':25:addr,data | counter=vm bytes=1 reads=126+2
+op flat_store_dword flat.store.b32 vmem,store,flat r:i64:v r:i32:va | FLAT.offset.sc0.sc1.nt':28:addr,data | counter=vm bytes=4 reads=126+2
+op flat_store_dwordx2 flat.store.b64 vmem,store,flat r:i64:v r:i64:va | FLAT.offset.sc0.sc1.nt':29:addr,data | counter=vm bytes=8 reads=126+2
+op flat_store_dwordx3 flat.store.b96 vmem,store,flat r:i64:v r:i96:va | FLAT.offset.sc0.sc1.nt':30:addr,data | counter=vm bytes=12 reads=126+2
+op flat_store_dwordx4 flat.store.b128 vmem,store,flat r:i64:v r:i128:va | FLAT.offset.sc0.sc1.nt':31:addr,data | counter=vm bytes=16 reads=126+2
+op flat_store_short flat.store.b16 vmem,store,flat r:i64:v r:i32:va | FLAT.offset.sc0.sc1.nt':26:addr,data | counter=vm bytes=2 reads=126+2
+op flat_store_short_d16_hi flat.store.d16.hi.b16 vmem,store,flat,partial r:i64:v r:i32:va | FLAT.offset.sc0.sc1.nt':27:addr,data | counter=vm bytes=2 reads=126+2
+op global_atomic_add global.atomic.add.u32 vmem,atomic,flat r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc1.nt:66:addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_add global.atomic.add.u32 vmem,atomic,flat w:i32:va r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:66:vdst,addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_add_f32 - vmem,atomic,flat r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc1.nt:77:addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_add_f32 - vmem,atomic,flat w:i32:va r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:77:vdst,addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_add_f64 - vmem,atomic,flat r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc1.nt:79:addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_add_f64 - vmem,atomic,flat w:i64:va r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:79:vdst,addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_add_x2 global.atomic.add.u64 vmem,atomic,flat r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc1.nt:98:addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_add_x2 global.atomic.add.u64 vmem,atomic,flat w:i64:va r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:98:vdst,addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_and global.atomic.and.b32 vmem,atomic,flat r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc1.nt:72:addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_and global.atomic.and.b32 vmem,atomic,flat w:i32:va r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:72:vdst,addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_and_x2 global.atomic.and.b64 vmem,atomic,flat r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc1.nt:104:addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_and_x2 global.atomic.and.b64 vmem,atomic,flat w:i64:va r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:104:vdst,addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_cmpswap global.atomic.cmpswap.b32 vmem,atomic,flat r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc1.nt:65:addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_cmpswap global.atomic.cmpswap.b32 vmem,atomic,flat w:i32:va r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:65:vdst,addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_cmpswap_x2 global.atomic.cmpswap.b64 vmem,atomic,flat r:i64/32@saddr:v r:i128:va r:i64:so | GLOBAL.offset.sc1.nt:97:addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_cmpswap_x2 global.atomic.cmpswap.b64 vmem,atomic,flat w:i64:va r:i64/32@saddr:v r:i128:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:97:vdst,addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_dec global.atomic.dec.u32 vmem,atomic,flat r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc1.nt:76:addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_dec global.atomic.dec.u32 vmem,atomic,flat w:i32:va r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:76:vdst,addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_dec_x2 global.atomic.dec.u64 vmem,atomic,flat r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc1.nt:108:addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_dec_x2 global.atomic.dec.u64 vmem,atomic,flat w:i64:va r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:108:vdst,addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_inc global.atomic.inc.u32 vmem,atomic,flat r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc1.nt:75:addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_inc global.atomic.inc.u32 vmem,atomic,flat w:i32:va r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:75:vdst,addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_inc_x2 global.atomic.inc.u64 vmem,atomic,flat r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc1.nt:107:addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_inc_x2 global.atomic.inc.u64 vmem,atomic,flat w:i64:va r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:107:vdst,addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_max_f64 - vmem,atomic,flat r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc1.nt:81:addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_max_f64 - vmem,atomic,flat w:i64:va r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:81:vdst,addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_min_f64 - vmem,atomic,flat r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc1.nt:80:addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_min_f64 - vmem,atomic,flat w:i64:va r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:80:vdst,addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_or global.atomic.or.b32 vmem,atomic,flat r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc1.nt:73:addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_or global.atomic.or.b32 vmem,atomic,flat w:i32:va r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:73:vdst,addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_or_x2 global.atomic.or.b64 vmem,atomic,flat r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc1.nt:105:addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_or_x2 global.atomic.or.b64 vmem,atomic,flat w:i64:va r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:105:vdst,addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_pk_add_bf16 - vmem,atomic,flat r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc1.nt:82:addr,data,saddr | counter=vm bytes=2 reads=126+2
+op global_atomic_pk_add_bf16 - vmem,atomic,flat w:i32:va r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:82:vdst,addr,data,saddr | counter=vm bytes=2 reads=126+2
+op global_atomic_pk_add_f16 - vmem,atomic,flat r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc1.nt:78:addr,data,saddr | counter=vm bytes=2 reads=126+2
+op global_atomic_pk_add_f16 - vmem,atomic,flat w:i32:va r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:78:vdst,addr,data,saddr | counter=vm bytes=2 reads=126+2
+op global_atomic_smax global.atomic.max.i32 vmem,atomic,flat r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc1.nt:70:addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_smax global.atomic.max.i32 vmem,atomic,flat w:i32:va r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:70:vdst,addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_smax_x2 global.atomic.max.i64 vmem,atomic,flat r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc1.nt:102:addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_smax_x2 global.atomic.max.i64 vmem,atomic,flat w:i64:va r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:102:vdst,addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_smin global.atomic.min.i32 vmem,atomic,flat r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc1.nt:68:addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_smin global.atomic.min.i32 vmem,atomic,flat w:i32:va r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:68:vdst,addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_smin_x2 global.atomic.min.i64 vmem,atomic,flat r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc1.nt:100:addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_smin_x2 global.atomic.min.i64 vmem,atomic,flat w:i64:va r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:100:vdst,addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_sub global.atomic.sub.u32 vmem,atomic,flat r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc1.nt:67:addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_sub global.atomic.sub.u32 vmem,atomic,flat w:i32:va r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:67:vdst,addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_sub_x2 global.atomic.sub.u64 vmem,atomic,flat r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc1.nt:99:addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_sub_x2 global.atomic.sub.u64 vmem,atomic,flat w:i64:va r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:99:vdst,addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_swap global.atomic.swap.b32 vmem,atomic,flat r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc1.nt:64:addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_swap global.atomic.swap.b32 vmem,atomic,flat w:i32:va r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:64:vdst,addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_swap_x2 global.atomic.swap.b64 vmem,atomic,flat r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc1.nt:96:addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_swap_x2 global.atomic.swap.b64 vmem,atomic,flat w:i64:va r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:96:vdst,addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_umax global.atomic.max.u32 vmem,atomic,flat r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc1.nt:71:addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_umax global.atomic.max.u32 vmem,atomic,flat w:i32:va r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:71:vdst,addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_umax_x2 global.atomic.max.u64 vmem,atomic,flat r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc1.nt:103:addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_umax_x2 global.atomic.max.u64 vmem,atomic,flat w:i64:va r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:103:vdst,addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_umin global.atomic.min.u32 vmem,atomic,flat r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc1.nt:69:addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_umin global.atomic.min.u32 vmem,atomic,flat w:i32:va r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:69:vdst,addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_umin_x2 global.atomic.min.u64 vmem,atomic,flat r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc1.nt:101:addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_umin_x2 global.atomic.min.u64 vmem,atomic,flat w:i64:va r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:101:vdst,addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_xor global.atomic.xor.b32 vmem,atomic,flat r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc1.nt:74:addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_xor global.atomic.xor.b32 vmem,atomic,flat w:i32:va r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:74:vdst,addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_atomic_xor_x2 global.atomic.xor.b64 vmem,atomic,flat r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc1.nt:106:addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_atomic_xor_x2 global.atomic.xor.b64 vmem,atomic,flat w:i64:va r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc0.sc1.nt:106:vdst,addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_load_dword global.load.b32 vmem,load,flat w:i32:va r:i64/32@saddr:v r:i64:so | GLOBAL.offset.sc0.sc1.nt':20:vdst,addr,saddr | counter=vm bytes=4 reads=126+2
+op global_load_dwordx2 global.load.b64 vmem,load,flat w:i64:va r:i64/32@saddr:v r:i64:so | GLOBAL.offset.sc0.sc1.nt':21:vdst,addr,saddr | counter=vm bytes=8 reads=126+2
+op global_load_dwordx3 global.load.b96 vmem,load,flat w:i96:va r:i64/32@saddr:v r:i64:so | GLOBAL.offset.sc0.sc1.nt':22:vdst,addr,saddr | counter=vm bytes=12 reads=126+2
+op global_load_dwordx4 global.load.b128 vmem,load,flat w:i128:va r:i64/32@saddr:v r:i64:so | GLOBAL.offset.sc0.sc1.nt':23:vdst,addr,saddr | counter=vm bytes=16 reads=126+2
+op global_load_lds_dword global.load.lds.b32 vmem,load,lds,flat r:i64/32@saddr:v r:i64:so | GLOBAL.offset.sc0.sc1.nt':42:addr,saddr | counter=vm bytes=4 reads=126+2,125+1
+op global_load_lds_sbyte global.load.lds.i8 vmem,load,lds,flat r:i64/32@saddr:v r:i64:so | GLOBAL.offset.sc0.sc1.nt':39:addr,saddr | counter=vm bytes=1 reads=126+2,125+1
+op global_load_lds_sshort global.load.lds.i16 vmem,load,lds,flat r:i64/32@saddr:v r:i64:so | GLOBAL.offset.sc0.sc1.nt':41:addr,saddr | counter=vm bytes=2 reads=126+2,125+1
+op global_load_lds_ubyte global.load.lds.u8 vmem,load,lds,flat r:i64/32@saddr:v r:i64:so | GLOBAL.offset.sc0.sc1.nt':38:addr,saddr | counter=vm bytes=1 reads=126+2,125+1
+op global_load_lds_ushort global.load.lds.u16 vmem,load,lds,flat r:i64/32@saddr:v r:i64:so | GLOBAL.offset.sc0.sc1.nt':40:addr,saddr | counter=vm bytes=2 reads=126+2,125+1
+op global_load_sbyte global.load.i8 vmem,load,flat w:i32:va r:i64/32@saddr:v r:i64:so | GLOBAL.offset.sc0.sc1.nt':17:vdst,addr,saddr | counter=vm bytes=1 reads=126+2
+op global_load_sbyte_d16 global.load.d16.i8 vmem,load,flat,partial w:i32:va r:i64/32@saddr:v r:i64:so | GLOBAL.offset.sc0.sc1.nt':34:vdst,addr,saddr | counter=vm bytes=1 reads=126+2
+op global_load_sbyte_d16_hi global.load.d16.hi.i8 vmem,load,flat,partial w:i32:va r:i64/32@saddr:v r:i64:so | GLOBAL.offset.sc0.sc1.nt':35:vdst,addr,saddr | counter=vm bytes=1 reads=126+2
+op global_load_short_d16 global.load.d16.b16 vmem,load,flat,partial w:i32:va r:i64/32@saddr:v r:i64:so | GLOBAL.offset.sc0.sc1.nt':36:vdst,addr,saddr | counter=vm bytes=2 reads=126+2
+op global_load_short_d16_hi global.load.d16.hi.b16 vmem,load,flat,partial w:i32:va r:i64/32@saddr:v r:i64:so | GLOBAL.offset.sc0.sc1.nt':37:vdst,addr,saddr | counter=vm bytes=2 reads=126+2
+op global_load_sshort global.load.i16 vmem,load,flat w:i32:va r:i64/32@saddr:v r:i64:so | GLOBAL.offset.sc0.sc1.nt':19:vdst,addr,saddr | counter=vm bytes=2 reads=126+2
+op global_load_ubyte global.load.u8 vmem,load,flat w:i32:va r:i64/32@saddr:v r:i64:so | GLOBAL.offset.sc0.sc1.nt':16:vdst,addr,saddr | counter=vm bytes=1 reads=126+2
+op global_load_ubyte_d16 global.load.d16.u8 vmem,load,flat,partial w:i32:va r:i64/32@saddr:v r:i64:so | GLOBAL.offset.sc0.sc1.nt':32:vdst,addr,saddr | counter=vm bytes=1 reads=126+2
+op global_load_ubyte_d16_hi global.load.d16.hi.u8 vmem,load,flat,partial w:i32:va r:i64/32@saddr:v r:i64:so | GLOBAL.offset.sc0.sc1.nt':33:vdst,addr,saddr | counter=vm bytes=1 reads=126+2
+op global_load_ushort global.load.u16 vmem,load,flat w:i32:va r:i64/32@saddr:v r:i64:so | GLOBAL.offset.sc0.sc1.nt':18:vdst,addr,saddr | counter=vm bytes=2 reads=126+2
+op global_store_byte global.store.b8 vmem,store,flat r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc0.sc1.nt':24:addr,data,saddr | counter=vm bytes=1 reads=126+2
+op global_store_byte_d16_hi global.store.d16.hi.b8 vmem,store,flat,partial r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc0.sc1.nt':25:addr,data,saddr | counter=vm bytes=1 reads=126+2
+op global_store_dword global.store.b32 vmem,store,flat r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc0.sc1.nt':28:addr,data,saddr | counter=vm bytes=4 reads=126+2
+op global_store_dwordx2 global.store.b64 vmem,store,flat r:i64/32@saddr:v r:i64:va r:i64:so | GLOBAL.offset.sc0.sc1.nt':29:addr,data,saddr | counter=vm bytes=8 reads=126+2
+op global_store_dwordx3 global.store.b96 vmem,store,flat r:i64/32@saddr:v r:i96:va r:i64:so | GLOBAL.offset.sc0.sc1.nt':30:addr,data,saddr | counter=vm bytes=12 reads=126+2
+op global_store_dwordx4 global.store.b128 vmem,store,flat r:i64/32@saddr:v r:i128:va r:i64:so | GLOBAL.offset.sc0.sc1.nt':31:addr,data,saddr | counter=vm bytes=16 reads=126+2
+op global_store_short global.store.b16 vmem,store,flat r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc0.sc1.nt':26:addr,data,saddr | counter=vm bytes=2 reads=126+2
+op global_store_short_d16_hi global.store.d16.hi.b16 vmem,store,flat,partial r:i64/32@saddr:v r:i32:va r:i64:so | GLOBAL.offset.sc0.sc1.nt':27:addr,data,saddr | counter=vm bytes=2 reads=126+2
+op s_abs_i32 - salu w:i32:s r:i32:sck | SOP1:48:sdst,ssrc0 | writes=253+1
+op s_absdiff_i32 - salu w:i32:s r:i32:sck r:i32:sck | SOP2:42:sdst,ssrc0,ssrc1 | writes=253+1
+op s_add_i32 - salu w:i32:s r:i32:sck r:i32:sck | SOP2:2:sdst,ssrc0,ssrc1 | writes=253+1
+op s_add_u32 - salu,scccarry w:i32:s r:i32:sck r:i32:sck | SOP2:0:sdst,ssrc0,ssrc1 | writes=253+1
+op s_addc_u32 - salu,scccarry,scccarryin w:i32:s r:i32:sck r:i32:sck | SOP2:4:sdst,ssrc0,ssrc1 | reads=253+1 writes=253+1
+op s_addk_i32 - salu rw:i32:s r:i32:i | SOPK:14:sdst,simm16 | writes=253+1
+op s_and_b32 - salu w:i32:s r:i32:sck r:i32:sck | SOP2:12:sdst,ssrc0,ssrc1 | writes=253+1
+op s_and_b64 - salu w:u64:s r:u64:sck r:u64:sck | SOP2:13:sdst,ssrc0,ssrc1 | writes=253+1
+op s_and_saveexec_b64 - salu,writesexec w:u64:s r:u64:sck | SOP1:32:sdst,ssrc0 | reads=126+2 writes=126+2,253+1
+op s_andn1_saveexec_b64 - salu,writesexec w:u64:s r:u64:sck | SOP1:51:sdst,ssrc0 | reads=126+2 writes=126+2,253+1
+op s_andn1_wrexec_b64 - salu,writesexec w:u64:s r:u64:sck | SOP1:53:sdst,ssrc0 | reads=126+2 writes=126+2,253+1
+op s_andn2_b32 - salu w:i32:s r:i32:sck r:i32:sck | SOP2:18:sdst,ssrc0,ssrc1 | writes=253+1
+op s_andn2_b64 - salu w:u64:s r:u64:sck r:u64:sck | SOP2:19:sdst,ssrc0,ssrc1 | writes=253+1
+op s_andn2_saveexec_b64 - salu,writesexec w:u64:s r:u64:sck | SOP1:35:sdst,ssrc0 | reads=126+2 writes=126+2,253+1
+op s_andn2_wrexec_b64 - salu,writesexec w:u64:s r:u64:sck | SOP1:54:sdst,ssrc0 | reads=126+2 writes=126+2,253+1
+op s_ashr_i32 - salu w:i32:s r:i32:sck r:i32:sck | SOP2:32:sdst,ssrc0,ssrc1 | writes=253+1
+op s_ashr_i64 - salu w:s64:s r:s64:sck r:i32:sck | SOP2:33:sdst,ssrc0,ssrc1 | writes=253+1
+op s_atc_probe - smem r:i32:i r:i64:s r:i32:si | SMEM.glc:38:sdata,sbase,ioffset SMEM.glc':38:sdata,sbase,soffset SMEM.offset.glc:38:sdata,sbase,soffset | counter=lgkm bytes=4
+op s_atc_probe_buffer - smem r:i32:i r:i128:s r:i32:si | SMEM.glc:39:sdata,sbase,ioffset SMEM.glc':39:sdata,sbase,soffset SMEM.offset.glc:39:sdata,sbase,soffset | counter=lgkm bytes=4
+op s_barrier - salu,barrier | SOPP:10: |
+op s_bcnt0_i32_b32 - salu w:i32:s r:i32:sck | SOP1:10:sdst,ssrc0 | writes=253+1
+op s_bcnt0_i32_b64 - salu w:i32:s r:u64:sck | SOP1:11:sdst,ssrc0 | writes=253+1
+op s_bcnt1_i32_b32 - salu w:i32:s r:i32:sck | SOP1:12:sdst,ssrc0 | writes=253+1
+op s_bcnt1_i32_b64 - salu w:i32:s r:u64:sck | SOP1:13:sdst,ssrc0 | writes=253+1
+op s_bfe_i32 - salu w:i32:s r:i32:sck r:i32:sck | SOP2:38:sdst,ssrc0,ssrc1 | writes=253+1
+op s_bfe_i64 - salu w:s64:s r:s64:sck r:i32:sck | SOP2:40:sdst,ssrc0,ssrc1 | writes=253+1
+op s_bfe_u32 - salu w:i32:s r:i32:sck r:i32:sck | SOP2:37:sdst,ssrc0,ssrc1 | writes=253+1
+op s_bfe_u64 - salu w:u64:s r:u64:sck r:i32:sck | SOP2:39:sdst,ssrc0,ssrc1 | writes=253+1
+op s_bfm_b32 - salu w:i32:s r:i32:sck r:i32:sck | SOP2:34:sdst,ssrc0,ssrc1 |
+op s_bfm_b64 - salu w:u64:s r:i32:sck r:i32:sck | SOP2:35:sdst,ssrc0,ssrc1 |
+op s_bitcmp0_b32 - salu,scccompare r:i32:sck r:i32:sck | SOPC:12:ssrc0,ssrc1 | writes=253+1
+op s_bitcmp0_b64 - salu,scccompare r:u64:sck r:i32:sck | SOPC:14:ssrc0,ssrc1 | writes=253+1
+op s_bitcmp1_b32 - salu,scccompare r:i32:sck r:i32:sck | SOPC:13:ssrc0,ssrc1 | writes=253+1
+op s_bitcmp1_b64 - salu,scccompare r:u64:sck r:i32:sck | SOPC:15:ssrc0,ssrc1 | writes=253+1
+op s_bitreplicate_b64_b32 - salu w:u64:s r:i32:sck | SOP1:55:sdst,ssrc0 |
+op s_bitset0_b32 - salu rw:i32:s r:i32:sck | SOP1:24:sdst,ssrc0 |
+op s_bitset0_b64 - salu rw:u64:s r:i32:sck | SOP1:25:sdst,ssrc0 |
+op s_bitset1_b32 - salu rw:i32:s r:i32:sck | SOP1:26:sdst,ssrc0 |
+op s_bitset1_b64 - salu rw:u64:s r:i32:sck | SOP1:27:sdst,ssrc0 |
+op s_branch - salu,branch,always r:i32:l | SOPP':2:simm16 |
+op s_brev_b32 - salu w:i32:s r:i32:sck | SOP1:8:sdst,ssrc0 |
+op s_brev_b64 - salu w:u64:s r:u64:sck | SOP1:9:sdst,ssrc0 |
+op s_buffer_load_dword s.buffer.load.b32 smem,load,unordered w:i32:s r:i128:s r:i32:si | SMEM.glc:8:sdata,sbase,ioffset SMEM.glc':8:sdata,sbase,soffset SMEM.offset.glc:8:sdata,sbase,soffset | counter=lgkm bytes=4
+op s_buffer_load_dwordx16 s.buffer.load.b512 smem,load,unordered w:i512:s r:i128:s r:i32:si | SMEM.glc:12:sdata,sbase,ioffset SMEM.glc':12:sdata,sbase,soffset SMEM.offset.glc:12:sdata,sbase,soffset | counter=lgkm bytes=64
+op s_buffer_load_dwordx2 s.buffer.load.b64 smem,load,unordered w:i64:s r:i128:s r:i32:si | SMEM.glc:9:sdata,sbase,ioffset SMEM.glc':9:sdata,sbase,soffset SMEM.offset.glc:9:sdata,sbase,soffset | counter=lgkm bytes=8
+op s_buffer_load_dwordx4 s.buffer.load.b128 smem,load,unordered w:i128:s r:i128:s r:i32:si | SMEM.glc:10:sdata,sbase,ioffset SMEM.glc':10:sdata,sbase,soffset SMEM.offset.glc:10:sdata,sbase,soffset | counter=lgkm bytes=16
+op s_buffer_load_dwordx8 s.buffer.load.b256 smem,load,unordered w:i256:s r:i128:s r:i32:si | SMEM.glc:11:sdata,sbase,ioffset SMEM.glc':11:sdata,sbase,soffset SMEM.offset.glc:11:sdata,sbase,soffset | counter=lgkm bytes=32
+op s_buffer_store_dword s.buffer.store.b32 smem,store r:i32:s r:i128:s r:i32:si | SMEM.glc:24:sdata,sbase,ioffset SMEM.glc':24:sdata,sbase,soffset SMEM.offset.glc:24:sdata,sbase,soffset | counter=lgkm bytes=4
+op s_buffer_store_dwordx2 s.buffer.store.b64 smem,store r:i64:s r:i128:s r:i32:si | SMEM.glc:25:sdata,sbase,ioffset SMEM.glc':25:sdata,sbase,soffset SMEM.offset.glc:25:sdata,sbase,soffset | counter=lgkm bytes=8
+op s_buffer_store_dwordx4 s.buffer.store.b128 smem,store r:i128:s r:i128:s r:i32:si | SMEM.glc:26:sdata,sbase,ioffset SMEM.glc':26:sdata,sbase,soffset SMEM.offset.glc:26:sdata,sbase,soffset | counter=lgkm bytes=16
+op s_cbranch_execnz - salu,branch r:i32:l | SOPP':9:simm16 | reads=126+2
+op s_cbranch_execz - salu,branch r:i32:l | SOPP':8:simm16 | reads=126+2
+op s_cbranch_scc0 - salu,branch r:i32:l | SOPP':4:simm16 | reads=253+1
+op s_cbranch_scc1 - salu,branch r:i32:l | SOPP':5:simm16 | reads=253+1
+op s_cbranch_vccnz - salu,branch r:i32:l | SOPP':7:simm16 | reads=106+2
+op s_cbranch_vccz - salu,branch r:i32:l | SOPP':6:simm16 | reads=106+2
+op s_cmov_b32 - salu rw:i32:s r:i32:sck | SOP1:2:sdst,ssrc0 | reads=253+1
+op s_cmov_b64 - salu rw:u64:s r:u64:sck | SOP1:3:sdst,ssrc0 | reads=253+1
+op s_cmovk_i32 - salu rw:i32:s r:i32:i | SOPK:1:sdst,simm16 | reads=253+1
+op s_cmp_eq_i32 - salu,scccompare r:i32:sck r:i32:sck | SOPC:0:ssrc0,ssrc1 | writes=253+1
+op s_cmp_eq_u32 - salu,scccompare r:i32:sck r:i32:sck | SOPC:6:ssrc0,ssrc1 | writes=253+1
+op s_cmp_eq_u64 - salu,scccompare r:u64:sck r:u64:sck | SOPC:18:ssrc0,ssrc1 | writes=253+1
+op s_cmp_ge_i32 - salu,scccompare r:i32:sck r:i32:sck | SOPC:3:ssrc0,ssrc1 | writes=253+1
+op s_cmp_ge_u32 - salu,scccompare r:i32:sck r:i32:sck | SOPC:9:ssrc0,ssrc1 | writes=253+1
+op s_cmp_gt_i32 - salu,scccompare r:i32:sck r:i32:sck | SOPC:2:ssrc0,ssrc1 | writes=253+1
+op s_cmp_gt_u32 - salu,scccompare r:i32:sck r:i32:sck | SOPC:8:ssrc0,ssrc1 | writes=253+1
+op s_cmp_le_i32 - salu,scccompare r:i32:sck r:i32:sck | SOPC:5:ssrc0,ssrc1 | writes=253+1
+op s_cmp_le_u32 - salu,scccompare r:i32:sck r:i32:sck | SOPC:11:ssrc0,ssrc1 | writes=253+1
+op s_cmp_lg_i32 - salu,scccompare r:i32:sck r:i32:sck | SOPC:1:ssrc0,ssrc1 | writes=253+1
+op s_cmp_lg_u32 - salu,scccompare r:i32:sck r:i32:sck | SOPC:7:ssrc0,ssrc1 | writes=253+1
+op s_cmp_lg_u64 - salu,scccompare r:u64:sck r:u64:sck | SOPC:19:ssrc0,ssrc1 | writes=253+1
+op s_cmp_lt_i32 - salu,scccompare r:i32:sck r:i32:sck | SOPC:4:ssrc0,ssrc1 | writes=253+1
+op s_cmp_lt_u32 - salu,scccompare r:i32:sck r:i32:sck | SOPC:10:ssrc0,ssrc1 | writes=253+1
+op s_cmpk_eq_i32 - salu,scccompare r:i32:s r:i32:i | SOPK:2:sdst,simm16 | writes=253+1
+op s_cmpk_eq_u32 - salu,scccompare r:i32:s r:i32:i | SOPK:8:sdst,simm16 | writes=253+1
+op s_cmpk_ge_i32 - salu,scccompare r:i32:s r:i32:i | SOPK:5:sdst,simm16 | writes=253+1
+op s_cmpk_ge_u32 - salu,scccompare r:i32:s r:i32:i | SOPK:11:sdst,simm16 | writes=253+1
+op s_cmpk_gt_i32 - salu,scccompare r:i32:s r:i32:i | SOPK:4:sdst,simm16 | writes=253+1
+op s_cmpk_gt_u32 - salu,scccompare r:i32:s r:i32:i | SOPK:10:sdst,simm16 | writes=253+1
+op s_cmpk_le_i32 - salu,scccompare r:i32:s r:i32:i | SOPK:7:sdst,simm16 | writes=253+1
+op s_cmpk_le_u32 - salu,scccompare r:i32:s r:i32:i | SOPK:13:sdst,simm16 | writes=253+1
+op s_cmpk_lg_i32 - salu,scccompare r:i32:s r:i32:i | SOPK:3:sdst,simm16 | writes=253+1
+op s_cmpk_lg_u32 - salu,scccompare r:i32:s r:i32:i | SOPK:9:sdst,simm16 | writes=253+1
+op s_cmpk_lt_i32 - salu,scccompare r:i32:s r:i32:i | SOPK:6:sdst,simm16 | writes=253+1
+op s_cmpk_lt_u32 - salu,scccompare r:i32:s r:i32:i | SOPK:12:sdst,simm16 | writes=253+1
+op s_cselect_b32 - salu,sccselect w:i32:s r:i32:sck r:i32:sck | SOP2:10:sdst,ssrc0,ssrc1 | reads=253+1
+op s_cselect_b64 - salu,sccselect w:u64:s r:u64:sck r:u64:sck | SOP2:11:sdst,ssrc0,ssrc1 | reads=253+1
+op s_dcache_discard - smem r:i64:s r:i32:si | SMEM.glc:40:sbase,ioffset SMEM.glc':40:sbase,soffset SMEM.offset.glc:40:sbase,soffset | counter=lgkm bytes=4
+op s_dcache_discard_x2 - smem r:i64:s r:i32:si | SMEM.glc:41:sbase,ioffset SMEM.glc':41:sbase,soffset SMEM.offset.glc:41:sbase,soffset | counter=lgkm bytes=4
+op s_dcache_inv - smem | SMEM:32: | counter=lgkm bytes=4
+op s_dcache_inv_vol - smem | SMEM:34: | counter=lgkm bytes=4
+op s_dcache_wb - smem | SMEM:33: | counter=lgkm bytes=4
+op s_dcache_wb_vol - smem | SMEM:35: | counter=lgkm bytes=4
+op s_decperflevel - salu r:i32:i | SOPP':21:simm16 |
+op s_endpgm - salu,always,end | SOPP:1: |
+op s_endpgm_ordered_ps_done - salu,always,end | SOPP:30: |
+op s_endpgm_saved - salu,always,end | SOPP:27: |
+op s_ff0_i32_b32 - salu w:i32:s r:i32:sck | SOP1:14:sdst,ssrc0 |
+op s_ff0_i32_b64 - salu w:i32:s r:u64:sck | SOP1:15:sdst,ssrc0 |
+op s_ff1_i32_b32 - salu w:i32:s r:i32:sck | SOP1:16:sdst,ssrc0 |
+op s_ff1_i32_b64 - salu w:i32:s r:u64:sck | SOP1:17:sdst,ssrc0 |
+op s_flbit_i32 - salu w:i32:s r:i32:sck | SOP1:20:sdst,ssrc0 |
+op s_flbit_i32_b32 - salu w:i32:s r:i32:sck | SOP1:18:sdst,ssrc0 |
+op s_flbit_i32_b64 - salu w:i32:s r:u64:sck | SOP1:19:sdst,ssrc0 |
+op s_flbit_i32_i64 - salu w:i32:s r:s64:sck | SOP1:21:sdst,ssrc0 |
+op s_getpc_b64 - salu w:u64:s | SOP1:28:sdst |
+op s_getreg_b32 - salu,hwreg w:i32:s r:i32:h | SOPK:17:sdst,simm16 |
+op s_icache_inv - salu | SOPP:19: |
+op s_incperflevel - salu r:i32:i | SOPP':20:simm16 |
+op s_load_dword s.load.b32 smem,load,unordered w:i32:s r:i64:s r:i32:si | SMEM.glc:0:sdata,sbase,ioffset SMEM.glc':0:sdata,sbase,soffset SMEM.offset.glc:0:sdata,sbase,soffset | counter=lgkm bytes=4
+op s_load_dwordx16 s.load.b512 smem,load,unordered w:i512:s r:i64:s r:i32:si | SMEM.glc:4:sdata,sbase,ioffset SMEM.glc':4:sdata,sbase,soffset SMEM.offset.glc:4:sdata,sbase,soffset | counter=lgkm bytes=64
+op s_load_dwordx2 s.load.b64 smem,load,unordered w:i64:s r:i64:s r:i32:si | SMEM.glc:1:sdata,sbase,ioffset SMEM.glc':1:sdata,sbase,soffset SMEM.offset.glc:1:sdata,sbase,soffset | counter=lgkm bytes=8
+op s_load_dwordx4 s.load.b128 smem,load,unordered w:i128:s r:i64:s r:i32:si | SMEM.glc:2:sdata,sbase,ioffset SMEM.glc':2:sdata,sbase,soffset SMEM.offset.glc:2:sdata,sbase,soffset | counter=lgkm bytes=16
+op s_load_dwordx8 s.load.b256 smem,load,unordered w:i256:s r:i64:s r:i32:si | SMEM.glc:3:sdata,sbase,ioffset SMEM.glc':3:sdata,sbase,soffset SMEM.offset.glc:3:sdata,sbase,soffset | counter=lgkm bytes=32
+op s_lshl1_add_u32 - salu,scccarry w:i32:s r:i32:sck r:i32:sck | SOP2:46:sdst,ssrc0,ssrc1 | writes=253+1
+op s_lshl2_add_u32 - salu,scccarry w:i32:s r:i32:sck r:i32:sck | SOP2:47:sdst,ssrc0,ssrc1 | writes=253+1
+op s_lshl3_add_u32 - salu,scccarry w:i32:s r:i32:sck r:i32:sck | SOP2:48:sdst,ssrc0,ssrc1 | writes=253+1
+op s_lshl4_add_u32 - salu,scccarry w:i32:s r:i32:sck r:i32:sck | SOP2:49:sdst,ssrc0,ssrc1 | writes=253+1
+op s_lshl_b32 - salu w:i32:s r:i32:sck r:i32:sck | SOP2:28:sdst,ssrc0,ssrc1 | writes=253+1
+op s_lshl_b64 - salu w:u64:s r:u64:sck r:i32:sck | SOP2:29:sdst,ssrc0,ssrc1 | writes=253+1
+op s_lshr_b32 - salu w:i32:s r:i32:sck r:i32:sck | SOP2:30:sdst,ssrc0,ssrc1 | writes=253+1
+op s_lshr_b64 - salu w:u64:s r:u64:sck r:i32:sck | SOP2:31:sdst,ssrc0,ssrc1 | writes=253+1
+op s_max_i32 - salu w:i32:s r:i32:sck r:i32:sck | SOP2:8:sdst,ssrc0,ssrc1 | writes=253+1
+op s_max_u32 - salu w:i32:s r:i32:sck r:i32:sck | SOP2:9:sdst,ssrc0,ssrc1 | writes=253+1
+op s_memrealtime - smem,unordered w:u64:s | SMEM.glc':37:sdata | counter=lgkm bytes=4
+op s_memtime - smem,unordered w:u64:s | SMEM.glc':36:sdata | counter=lgkm bytes=4
+op s_min_i32 - salu w:i32:s r:i32:sck r:i32:sck | SOP2:6:sdst,ssrc0,ssrc1 | writes=253+1
+op s_min_u32 - salu w:i32:s r:i32:sck r:i32:sck | SOP2:7:sdst,ssrc0,ssrc1 | writes=253+1
+op s_mov_b32 - salu w:i32:s r:i32:sck | SOP1:0:sdst,ssrc0 |
+op s_mov_b64 - salu w:u64:s r:u64:sck | SOP1:1:sdst,ssrc0 |
+op s_movk_i32 - salu w:i32:s r:i32:i | SOPK:0:sdst,simm16 |
+op s_mul_hi_i32 - salu w:i32:s r:i32:sck r:i32:sck | SOP2:45:sdst,ssrc0,ssrc1 |
+op s_mul_hi_u32 - salu w:i32:s r:i32:sck r:i32:sck | SOP2:44:sdst,ssrc0,ssrc1 |
+op s_mul_i32 - salu w:i32:s r:i32:sck r:i32:sck | SOP2:36:sdst,ssrc0,ssrc1 |
+op s_mulk_i32 - salu rw:i32:s r:i32:i | SOPK:15:sdst,simm16 |
+op s_nand_b32 - salu w:i32:s r:i32:sck r:i32:sck | SOP2:22:sdst,ssrc0,ssrc1 | writes=253+1
+op s_nand_b64 - salu w:u64:s r:u64:sck r:u64:sck | SOP2:23:sdst,ssrc0,ssrc1 | writes=253+1
+op s_nand_saveexec_b64 - salu,writesexec w:u64:s r:u64:sck | SOP1:37:sdst,ssrc0 | reads=126+2 writes=126+2,253+1
+op s_nop - salu,nop r:i32:i | SOPP':0:simm16 |
+op s_nor_b32 - salu w:i32:s r:i32:sck r:i32:sck | SOP2:24:sdst,ssrc0,ssrc1 | writes=253+1
+op s_nor_b64 - salu w:u64:s r:u64:sck r:u64:sck | SOP2:25:sdst,ssrc0,ssrc1 | writes=253+1
+op s_nor_saveexec_b64 - salu,writesexec w:u64:s r:u64:sck | SOP1:38:sdst,ssrc0 | reads=126+2 writes=126+2,253+1
+op s_not_b32 - salu w:i32:s r:i32:sck | SOP1:4:sdst,ssrc0 | writes=253+1
+op s_not_b64 - salu w:u64:s r:u64:sck | SOP1:5:sdst,ssrc0 | writes=253+1
+op s_or_b32 - salu w:i32:s r:i32:sck r:i32:sck | SOP2:14:sdst,ssrc0,ssrc1 | writes=253+1
+op s_or_b64 - salu w:u64:s r:u64:sck r:u64:sck | SOP2:15:sdst,ssrc0,ssrc1 | writes=253+1
+op s_or_saveexec_b64 - salu,writesexec w:u64:s r:u64:sck | SOP1:33:sdst,ssrc0 | reads=126+2 writes=126+2,253+1
+op s_orn1_saveexec_b64 - salu,writesexec w:u64:s r:u64:sck | SOP1:52:sdst,ssrc0 | reads=126+2 writes=126+2,253+1
+op s_orn2_b32 - salu w:i32:s r:i32:sck r:i32:sck | SOP2:20:sdst,ssrc0,ssrc1 | writes=253+1
+op s_orn2_b64 - salu w:u64:s r:u64:sck r:u64:sck | SOP2:21:sdst,ssrc0,ssrc1 | writes=253+1
+op s_orn2_saveexec_b64 - salu,writesexec w:u64:s r:u64:sck | SOP1:36:sdst,ssrc0 | reads=126+2 writes=126+2,253+1
+op s_pack_hh_b32_b16 - salu w:i32:s r:i32:sck r:i32:sck | SOP2:52:sdst,ssrc0,ssrc1 |
+op s_pack_lh_b32_b16 - salu w:i32:s r:i16:sck r:i32:sck | SOP2:51:sdst,ssrc0,ssrc1 |
+op s_pack_ll_b32_b16 - salu w:i32:s r:i16:sck r:i16:sck | SOP2:50:sdst,ssrc0,ssrc1 |
+op s_quadmask_b32 - salu w:i32:s r:i32:sck | SOP1:40:sdst,ssrc0 | writes=253+1
+op s_quadmask_b64 - salu w:u64:s r:u64:sck | SOP1:41:sdst,ssrc0 | writes=253+1
+op s_sendmsg - salu r:i32:i | SOPP':16:simm16 | reads=125+1
+op s_sendmsghalt - salu r:i32:i | SOPP':17:simm16 | reads=125+1
+op s_sethalt - salu r:i32:i | SOPP':13:simm16 |
+op s_setkill - salu r:i32:i | SOPP':11:simm16 |
+op s_setprio - salu r:i32:i | SOPP':15:simm16 |
+op s_setreg_b32 - salu,hwreg w:i32:h r:i32:s | SOPK:18:simm16,sdst |
+op s_setreg_imm32_b32 - salu,hwreg w:i32:h r:i32:k | SOPK_LIT:20:simm16,literal |
+op s_sext_i32_i16 - salu w:i32:s r:i16:sck | SOP1:23:sdst,ssrc0 |
+op s_sext_i32_i8 - salu w:i32:s r:i16:sck | SOP1:22:sdst,ssrc0 |
+op s_sleep - salu r:i32:i | SOPP':14:simm16 |
+op s_store_dword s.store.b32 smem,store r:i32:s r:i64:s r:i32:si | SMEM.glc:16:sdata,sbase,ioffset SMEM.glc':16:sdata,sbase,soffset SMEM.offset.glc:16:sdata,sbase,soffset | counter=lgkm bytes=4
+op s_store_dwordx2 s.store.b64 smem,store r:i64:s r:i64:s r:i32:si | SMEM.glc:17:sdata,sbase,ioffset SMEM.glc':17:sdata,sbase,soffset SMEM.offset.glc:17:sdata,sbase,soffset | counter=lgkm bytes=8
+op s_store_dwordx4 s.store.b128 smem,store r:i128:s r:i64:s r:i32:si | SMEM.glc:18:sdata,sbase,ioffset SMEM.glc':18:sdata,sbase,soffset SMEM.offset.glc:18:sdata,sbase,soffset | counter=lgkm bytes=16
+op s_sub_i32 - salu w:i32:s r:i32:sck r:i32:sck | SOP2:3:sdst,ssrc0,ssrc1 | writes=253+1
+op s_sub_u32 - salu,scccarry w:i32:s r:i32:sck r:i32:sck | SOP2:1:sdst,ssrc0,ssrc1 | writes=253+1
+op s_subb_u32 - salu,scccarry,scccarryin w:i32:s r:i32:sck r:i32:sck | SOP2:5:sdst,ssrc0,ssrc1 | reads=253+1 writes=253+1
+op s_trap - salu r:i32:i | SOPP':18:simm16 |
+op s_ttracedata - salu | SOPP:22: | reads=125+1
+op s_waitcnt - salu,wait | SOPP.vmcnt.expcnt.lgkmcnt:12: |
+op s_waitcnt - salu,wait r:i32:i | SOPP':12:simm16 |
+op s_wakeup - salu | SOPP:3: |
+op s_wqm_b32 - salu w:i32:s r:i32:sck | SOP1:6:sdst,ssrc0 | writes=253+1
+op s_wqm_b64 - salu w:u64:s r:u64:sck | SOP1:7:sdst,ssrc0 | writes=253+1
+op s_xnor_b32 - salu w:i32:s r:i32:sck r:i32:sck | SOP2:26:sdst,ssrc0,ssrc1 | writes=253+1
+op s_xnor_b64 - salu w:u64:s r:u64:sck r:u64:sck | SOP2:27:sdst,ssrc0,ssrc1 | writes=253+1
+op s_xnor_saveexec_b64 - salu,writesexec w:u64:s r:u64:sck | SOP1:39:sdst,ssrc0 | reads=126+2 writes=126+2,253+1
+op s_xor_b32 - salu w:i32:s r:i32:sck r:i32:sck | SOP2:16:sdst,ssrc0,ssrc1 | writes=253+1
+op s_xor_b64 - salu w:u64:s r:u64:sck r:u64:sck | SOP2:17:sdst,ssrc0,ssrc1 | writes=253+1
+op s_xor_saveexec_b64 - salu,writesexec w:u64:s r:u64:sck | SOP1:34:sdst,ssrc0 | reads=126+2 writes=126+2,253+1
+op scratch_load_dword scratch.load.b32 vmem,load,flat w:i32:va r:i32:vo r:i32:so | SCRATCH.offset.sc0.sc1.nt:20:vdst,addr,saddr | counter=vm bytes=4 reads=126+2
+op scratch_load_dwordx2 scratch.load.b64 vmem,load,flat w:i64:va r:i32:vo r:i32:so | SCRATCH.offset.sc0.sc1.nt:21:vdst,addr,saddr | counter=vm bytes=8 reads=126+2
+op scratch_load_dwordx3 scratch.load.b96 vmem,load,flat w:i96:va r:i32:vo r:i32:so | SCRATCH.offset.sc0.sc1.nt:22:vdst,addr,saddr | counter=vm bytes=12 reads=126+2
+op scratch_load_dwordx4 scratch.load.b128 vmem,load,flat w:i128:va r:i32:vo r:i32:so | SCRATCH.offset.sc0.sc1.nt:23:vdst,addr,saddr | counter=vm bytes=16 reads=126+2
+op scratch_load_lds_dword scratch.load.lds.b32 vmem,load,lds,flat r:i32:vo r:i32:so | SCRATCH.offset.sc0.sc1.nt:42:addr,saddr | counter=vm bytes=4 reads=126+2,125+1
+op scratch_load_lds_sbyte scratch.load.lds.i8 vmem,load,lds,flat r:i32:vo r:i32:so | SCRATCH.offset.sc0.sc1.nt:39:addr,saddr | counter=vm bytes=1 reads=126+2,125+1
+op scratch_load_lds_sshort scratch.load.lds.i16 vmem,load,lds,flat r:i32:vo r:i32:so | SCRATCH.offset.sc0.sc1.nt:41:addr,saddr | counter=vm bytes=2 reads=126+2,125+1
+op scratch_load_lds_ubyte scratch.load.lds.u8 vmem,load,lds,flat r:i32:vo r:i32:so | SCRATCH.offset.sc0.sc1.nt:38:addr,saddr | counter=vm bytes=1 reads=126+2,125+1
+op scratch_load_lds_ushort scratch.load.lds.u16 vmem,load,lds,flat r:i32:vo r:i32:so | SCRATCH.offset.sc0.sc1.nt:40:addr,saddr | counter=vm bytes=2 reads=126+2,125+1
+op scratch_load_sbyte scratch.load.i8 vmem,load,flat w:i32:va r:i32:vo r:i32:so | SCRATCH.offset.sc0.sc1.nt:17:vdst,addr,saddr | counter=vm bytes=1 reads=126+2
+op scratch_load_sbyte_d16 scratch.load.d16.i8 vmem,load,flat,partial w:i32:va r:i32:vo r:i32:so | SCRATCH.offset.sc0.sc1.nt:34:vdst,addr,saddr | counter=vm bytes=1 reads=126+2
+op scratch_load_sbyte_d16_hi scratch.load.d16.hi.i8 vmem,load,flat,partial w:i32:va r:i32:vo r:i32:so | SCRATCH.offset.sc0.sc1.nt:35:vdst,addr,saddr | counter=vm bytes=1 reads=126+2
+op scratch_load_short_d16 scratch.load.d16.b16 vmem,load,flat,partial w:i32:va r:i32:vo r:i32:so | SCRATCH.offset.sc0.sc1.nt:36:vdst,addr,saddr | counter=vm bytes=2 reads=126+2
+op scratch_load_short_d16_hi scratch.load.d16.hi.b16 vmem,load,flat,partial w:i32:va r:i32:vo r:i32:so | SCRATCH.offset.sc0.sc1.nt:37:vdst,addr,saddr | counter=vm bytes=2 reads=126+2
+op scratch_load_sshort scratch.load.i16 vmem,load,flat w:i32:va r:i32:vo r:i32:so | SCRATCH.offset.sc0.sc1.nt:19:vdst,addr,saddr | counter=vm bytes=2 reads=126+2
+op scratch_load_ubyte scratch.load.u8 vmem,load,flat w:i32:va r:i32:vo r:i32:so | SCRATCH.offset.sc0.sc1.nt:16:vdst,addr,saddr | counter=vm bytes=1 reads=126+2
+op scratch_load_ubyte_d16 scratch.load.d16.u8 vmem,load,flat,partial w:i32:va r:i32:vo r:i32:so | SCRATCH.offset.sc0.sc1.nt:32:vdst,addr,saddr | counter=vm bytes=1 reads=126+2
+op scratch_load_ubyte_d16_hi scratch.load.d16.hi.u8 vmem,load,flat,partial w:i32:va r:i32:vo r:i32:so | SCRATCH.offset.sc0.sc1.nt:33:vdst,addr,saddr | counter=vm bytes=1 reads=126+2
+op scratch_load_ushort scratch.load.u16 vmem,load,flat w:i32:va r:i32:vo r:i32:so | SCRATCH.offset.sc0.sc1.nt:18:vdst,addr,saddr | counter=vm bytes=2 reads=126+2
+op scratch_store_byte scratch.store.b8 vmem,store,flat r:i32:vo r:i32:va r:i32:so | SCRATCH.offset.sc0.sc1.nt:24:addr,data,saddr | counter=vm bytes=1 reads=126+2
+op scratch_store_byte_d16_hi scratch.store.d16.hi.b8 vmem,store,flat,partial r:i32:vo r:i32:va r:i32:so | SCRATCH.offset.sc0.sc1.nt:25:addr,data,saddr | counter=vm bytes=1 reads=126+2
+op scratch_store_dword scratch.store.b32 vmem,store,flat r:i32:vo r:i32:va r:i32:so | SCRATCH.offset.sc0.sc1.nt:28:addr,data,saddr | counter=vm bytes=4 reads=126+2
+op scratch_store_dwordx2 scratch.store.b64 vmem,store,flat r:i32:vo r:i64:va r:i32:so | SCRATCH.offset.sc0.sc1.nt:29:addr,data,saddr | counter=vm bytes=8 reads=126+2
+op scratch_store_dwordx3 scratch.store.b96 vmem,store,flat r:i32:vo r:i96:va r:i32:so | SCRATCH.offset.sc0.sc1.nt:30:addr,data,saddr | counter=vm bytes=12 reads=126+2
+op scratch_store_dwordx4 scratch.store.b128 vmem,store,flat r:i32:vo r:i128:va r:i32:so | SCRATCH.offset.sc0.sc1.nt:31:addr,data,saddr | counter=vm bytes=16 reads=126+2
+op scratch_store_short scratch.store.b16 vmem,store,flat r:i32:vo r:i32:va r:i32:so | SCRATCH.offset.sc0.sc1.nt:26:addr,data,saddr | counter=vm bytes=2 reads=126+2
+op scratch_store_short_d16_hi scratch.store.d16.hi.b16 vmem,store,flat,partial r:i32:vo r:i32:va r:i32:so | SCRATCH.offset.sc0.sc1.nt:27:addr,data,saddr | counter=vm bytes=2 reads=126+2
+op v_accvgpr_mov_b32 - valu w:i32:a r:i32:a | VOP1:82:vdst,src0 | reads=126+2
+op v_accvgpr_mov_b32_dpp - valu,crosslane,partial,dpp w:i32:a r:i32:a | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:82:vdst,vsrc0 | reads=126+2
+op v_accvgpr_read_b32 - valu w:i32:v r:i32:a | VOP3P:88:vdst,src0 | reads=126+2
+op v_accvgpr_write_b32 - valu w:i32:a r:i32:vsc | VOP3P:89:vdst,src0 | reads=126+2
+op v_add3_u32 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.clamp:511:vdst,src0,src1,src2 | reads=126+2
+op v_add_co_u32 - valu w:i32:v w:u64:s r:i32:vsck r:i32:vsc | VOP2:25:vdst,=vcc,src0,vsrc1 VOP3SD.clamp:281:vdst,sdst,src0,src1 | reads=126+2
+op v_add_co_u32_dpp - valu,crosslane,partial,dpp w:i32:v w:i64:s r:i32:v r:i32:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:25:vdst,=vcc,vsrc0,vsrc1 | reads=126+2
+op v_add_f16 - valu,partial w:f16:v r:f16:vscknm r:f16:vscnm | VOP2:31:vdst,src0,vsrc1 VOP3.clamp.omod:287:vdst,src0,src1 | reads=126+2
+op v_add_f16_dpp - valu,crosslane,partial,dpp w:f16:v r:f16:vnm r:f16:vnm | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:31:vdst,vsrc0,vsrc1 | reads=126+2
+op v_add_f32 - valu w:f32:v r:f32:vscknm r:f32:vscnm | VOP2:1:vdst,src0,vsrc1 VOP3.clamp.omod:257:vdst,src0,src1 | reads=126+2
+op v_add_f32_dpp - valu,crosslane,partial,dpp w:f32:v r:f32:vnm r:f32:vnm | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:1:vdst,vsrc0,vsrc1 | reads=126+2
+op v_add_f64 - valu w:f64:v r:f64:vscnm r:f64:vscnm | VOP3.clamp.omod:640:vdst,src0,src1 | reads=126+2
+op v_add_i16 - valu,partial w:i16:v r:i16:vsc r:i16:vsc | VOP3.op_sel.clamp:670:vdst,src0,src1 | reads=126+2
+op v_add_i32 - valu w:i32:v r:i32:vsc r:i32:vsc | VOP3.clamp:668:vdst,src0,src1 | reads=126+2
+op v_add_lshl_u32 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.clamp:510:vdst,src0,src1,src2 | reads=126+2
+op v_add_u16 - valu,partial w:i16:v r:i16:vsck r:i16:vsc | VOP2:38:vdst,src0,vsrc1 VOP3.clamp:294:vdst,src0,src1 | reads=126+2
+op v_add_u16_dpp - valu,crosslane,partial,dpp w:i16:v r:i16:v r:i16:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:38:vdst,vsrc0,vsrc1 | reads=126+2
+op v_add_u32 - valu w:i32:v r:i32:vsck r:i32:vsc | VOP2:52:vdst,src0,vsrc1 VOP3.clamp:308:vdst,src0,src1 | reads=126+2
+op v_add_u32_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:v r:i32:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:52:vdst,vsrc0,vsrc1 | reads=126+2
+op v_addc_co_u32 - valu w:i32:v w:u64:s r:i32:vsck r:i32:vsc r:u64:s | VOP2:28:vdst,=vcc,src0,vsrc1,=vcc VOP3SD.clamp:284:vdst,sdst,src0,src1,src2 | reads=126+2
+op v_addc_co_u32_dpp - valu,crosslane,partial,dpp w:i32:v w:i64:s r:i32:v r:i32:v r:i64:s | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:28:vdst,=vcc,vsrc0,vsrc1,=vcc | reads=126+2
+op v_alignbit_b32 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.op_sel.clamp':462:vdst,src0,src1,src2 | reads=126+2
+op v_alignbyte_b32 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.op_sel.clamp':463:vdst,src0,src1,src2 | reads=126+2
+op v_and_b32 - valu w:i32:v r:i32:vsck r:i32:vsc | VOP2:19:vdst,src0,vsrc1 VOP3.clamp:275:vdst,src0,src1 | reads=126+2
+op v_and_b32_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:v r:i32:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:19:vdst,vsrc0,vsrc1 | reads=126+2
+op v_and_or_b32 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.clamp:513:vdst,src0,src1,src2 | reads=126+2
+op v_ashrrev_i16 - valu,partial w:i16:v r:i16:vsck r:i16:vsc | VOP2:44:vdst,src0,vsrc1 VOP3.clamp:300:vdst,src0,src1 | reads=126+2
+op v_ashrrev_i16_dpp - valu,crosslane,partial,dpp w:i16:v r:i16:v r:i16:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:44:vdst,vsrc0,vsrc1 | reads=126+2
+op v_ashrrev_i32 - valu w:i32:v r:i32:vsck r:i32:vsc | VOP2:17:vdst,src0,vsrc1 VOP3.clamp:273:vdst,src0,src1 | reads=126+2
+op v_ashrrev_i32_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:v r:i32:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:17:vdst,vsrc0,vsrc1 | reads=126+2
+op v_ashrrev_i64 - valu w:s64:v r:i32:vsc r:s64:vsc | VOP3.clamp:657:vdst,src0,src1 | reads=126+2
+op v_bcnt_u32_b32 - valu w:i32:v r:i32:vsc r:i32:vsc | VOP3.clamp:651:vdst,src0,src1 | reads=126+2
+op v_bfe_i32 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.clamp:457:vdst,src0,src1,src2 | reads=126+2
+op v_bfe_u32 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.clamp:456:vdst,src0,src1,src2 | reads=126+2
+op v_bfi_b32 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.clamp:458:vdst,src0,src1,src2 | reads=126+2
+op v_bfm_b32 - valu w:i32:v r:i32:vsc r:i32:vsc | VOP3.clamp:659:vdst,src0,src1 | reads=126+2
+op v_bfrev_b32 - valu w:i32:v r:i32:vsck | VOP1:44:vdst,src0 VOP3.clamp:364:vdst,src0 | reads=126+2
+op v_bfrev_b32_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:44:vdst,vsrc0 | reads=126+2
+op v_ceil_f16 - valu,partial w:f16:v r:f16:vscknm | VOP1:69:vdst,src0 VOP3.clamp.omod:389:vdst,src0 | reads=126+2
+op v_ceil_f16_dpp - valu,crosslane,partial,dpp w:f16:v r:f16:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:69:vdst,vsrc0 | reads=126+2
+op v_ceil_f32 - valu w:f32:v r:f32:vscknm | VOP1:29:vdst,src0 VOP3.clamp.omod:349:vdst,src0 | reads=126+2
+op v_ceil_f32_dpp - valu,crosslane,partial,dpp w:f32:v r:f32:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:29:vdst,vsrc0 | reads=126+2
+op v_ceil_f64 - valu w:f64:v r:f64:vscknm | VOP1:24:vdst,src0 VOP3.clamp.omod:344:vdst,src0 | reads=126+2
+op v_ceil_f64_dpp - valu,crosslane,partial,dpp w:f64:v r:f64:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:24:vdst,vsrc0 | reads=126+2
+op v_cmp_class_f16 - valu w:u64:s r:f16:vscknm r:f16:vsc | VOPC:20:=vcc,src0,vsrc1 VOP3_SDST.clamp:20:vdst,src0,src1 | reads=126+2
+op v_cmp_class_f32 - valu w:u64:s r:f32:vscknm r:i32:vsc | VOPC:16:=vcc,src0,vsrc1 VOP3_SDST.clamp:16:vdst,src0,src1 | reads=126+2
+op v_cmp_class_f64 - valu w:u64:s r:f64:vscknm r:i32:vsc | VOPC:18:=vcc,src0,vsrc1 VOP3_SDST.clamp:18:vdst,src0,src1 | reads=126+2
+op v_cmp_eq_f16 - valu w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:34:=vcc,src0,vsrc1 VOP3_SDST.clamp:34:vdst,src0,src1 | reads=126+2
+op v_cmp_eq_f32 - valu w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:66:=vcc,src0,vsrc1 VOP3_SDST.clamp:66:vdst,src0,src1 | reads=126+2
+op v_cmp_eq_f64 - valu w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:98:=vcc,src0,vsrc1 VOP3_SDST.clamp:98:vdst,src0,src1 | reads=126+2
+op v_cmp_eq_i16 - valu w:u64:s r:i16:vsck r:i16:vsc | VOPC:162:=vcc,src0,vsrc1 VOP3_SDST.clamp:162:vdst,src0,src1 | reads=126+2
+op v_cmp_eq_i32 - valu w:u64:s r:i32:vsck r:i32:vsc | VOPC:194:=vcc,src0,vsrc1 VOP3_SDST.clamp:194:vdst,src0,src1 | reads=126+2
+op v_cmp_eq_i64 - valu w:u64:s r:s64:vsck r:s64:vsc | VOPC:226:=vcc,src0,vsrc1 VOP3_SDST.clamp:226:vdst,src0,src1 | reads=126+2
+op v_cmp_eq_u16 - valu w:u64:s r:i16:vsck r:i16:vsc | VOPC:170:=vcc,src0,vsrc1 VOP3_SDST.clamp:170:vdst,src0,src1 | reads=126+2
+op v_cmp_eq_u32 - valu w:u64:s r:i32:vsck r:i32:vsc | VOPC:202:=vcc,src0,vsrc1 VOP3_SDST.clamp:202:vdst,src0,src1 | reads=126+2
+op v_cmp_eq_u64 - valu w:u64:s r:u64:vsck r:u64:vsc | VOPC:234:=vcc,src0,vsrc1 VOP3_SDST.clamp:234:vdst,src0,src1 | reads=126+2
+op v_cmp_f_f16 - valu w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:32:=vcc,src0,vsrc1 VOP3_SDST.clamp:32:vdst,src0,src1 | reads=126+2
+op v_cmp_f_f32 - valu w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:64:=vcc,src0,vsrc1 VOP3_SDST.clamp:64:vdst,src0,src1 | reads=126+2
+op v_cmp_f_f64 - valu w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:96:=vcc,src0,vsrc1 VOP3_SDST.clamp:96:vdst,src0,src1 | reads=126+2
+op v_cmp_f_i16 - valu w:u64:s r:i16:vsck r:i16:vsc | VOPC:160:=vcc,src0,vsrc1 VOP3_SDST.clamp:160:vdst,src0,src1 | reads=126+2
+op v_cmp_f_i32 - valu w:u64:s r:i32:vsck r:i32:vsc | VOPC:192:=vcc,src0,vsrc1 VOP3_SDST.clamp:192:vdst,src0,src1 | reads=126+2
+op v_cmp_f_i64 - valu w:u64:s r:s64:vsck r:s64:vsc | VOPC:224:=vcc,src0,vsrc1 VOP3_SDST.clamp:224:vdst,src0,src1 | reads=126+2
+op v_cmp_f_u16 - valu w:u64:s r:i16:vsck r:i16:vsc | VOPC:168:=vcc,src0,vsrc1 VOP3_SDST.clamp:168:vdst,src0,src1 | reads=126+2
+op v_cmp_f_u32 - valu w:u64:s r:i32:vsck r:i32:vsc | VOPC:200:=vcc,src0,vsrc1 VOP3_SDST.clamp:200:vdst,src0,src1 | reads=126+2
+op v_cmp_f_u64 - valu w:u64:s r:u64:vsck r:u64:vsc | VOPC:232:=vcc,src0,vsrc1 VOP3_SDST.clamp:232:vdst,src0,src1 | reads=126+2
+op v_cmp_ge_f16 - valu w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:38:=vcc,src0,vsrc1 VOP3_SDST.clamp:38:vdst,src0,src1 | reads=126+2
+op v_cmp_ge_f32 - valu w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:70:=vcc,src0,vsrc1 VOP3_SDST.clamp:70:vdst,src0,src1 | reads=126+2
+op v_cmp_ge_f64 - valu w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:102:=vcc,src0,vsrc1 VOP3_SDST.clamp:102:vdst,src0,src1 | reads=126+2
+op v_cmp_ge_i16 - valu w:u64:s r:i16:vsck r:i16:vsc | VOPC:166:=vcc,src0,vsrc1 VOP3_SDST.clamp:166:vdst,src0,src1 | reads=126+2
+op v_cmp_ge_i32 - valu w:u64:s r:i32:vsck r:i32:vsc | VOPC:198:=vcc,src0,vsrc1 VOP3_SDST.clamp:198:vdst,src0,src1 | reads=126+2
+op v_cmp_ge_i64 - valu w:u64:s r:s64:vsck r:s64:vsc | VOPC:230:=vcc,src0,vsrc1 VOP3_SDST.clamp:230:vdst,src0,src1 | reads=126+2
+op v_cmp_ge_u16 - valu w:u64:s r:i16:vsck r:i16:vsc | VOPC:174:=vcc,src0,vsrc1 VOP3_SDST.clamp:174:vdst,src0,src1 | reads=126+2
+op v_cmp_ge_u32 - valu w:u64:s r:i32:vsck r:i32:vsc | VOPC:206:=vcc,src0,vsrc1 VOP3_SDST.clamp:206:vdst,src0,src1 | reads=126+2
+op v_cmp_ge_u64 - valu w:u64:s r:u64:vsck r:u64:vsc | VOPC:238:=vcc,src0,vsrc1 VOP3_SDST.clamp:238:vdst,src0,src1 | reads=126+2
+op v_cmp_gt_f16 - valu w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:36:=vcc,src0,vsrc1 VOP3_SDST.clamp:36:vdst,src0,src1 | reads=126+2
+op v_cmp_gt_f32 - valu w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:68:=vcc,src0,vsrc1 VOP3_SDST.clamp:68:vdst,src0,src1 | reads=126+2
+op v_cmp_gt_f64 - valu w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:100:=vcc,src0,vsrc1 VOP3_SDST.clamp:100:vdst,src0,src1 | reads=126+2
+op v_cmp_gt_i16 - valu w:u64:s r:i16:vsck r:i16:vsc | VOPC:164:=vcc,src0,vsrc1 VOP3_SDST.clamp:164:vdst,src0,src1 | reads=126+2
+op v_cmp_gt_i32 - valu w:u64:s r:i32:vsck r:i32:vsc | VOPC:196:=vcc,src0,vsrc1 VOP3_SDST.clamp:196:vdst,src0,src1 | reads=126+2
+op v_cmp_gt_i64 - valu w:u64:s r:s64:vsck r:s64:vsc | VOPC:228:=vcc,src0,vsrc1 VOP3_SDST.clamp:228:vdst,src0,src1 | reads=126+2
+op v_cmp_gt_u16 - valu w:u64:s r:i16:vsck r:i16:vsc | VOPC:172:=vcc,src0,vsrc1 VOP3_SDST.clamp:172:vdst,src0,src1 | reads=126+2
+op v_cmp_gt_u32 - valu w:u64:s r:i32:vsck r:i32:vsc | VOPC:204:=vcc,src0,vsrc1 VOP3_SDST.clamp:204:vdst,src0,src1 | reads=126+2
+op v_cmp_gt_u64 - valu w:u64:s r:u64:vsck r:u64:vsc | VOPC:236:=vcc,src0,vsrc1 VOP3_SDST.clamp:236:vdst,src0,src1 | reads=126+2
+op v_cmp_le_f16 - valu w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:35:=vcc,src0,vsrc1 VOP3_SDST.clamp:35:vdst,src0,src1 | reads=126+2
+op v_cmp_le_f32 - valu w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:67:=vcc,src0,vsrc1 VOP3_SDST.clamp:67:vdst,src0,src1 | reads=126+2
+op v_cmp_le_f64 - valu w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:99:=vcc,src0,vsrc1 VOP3_SDST.clamp:99:vdst,src0,src1 | reads=126+2
+op v_cmp_le_i16 - valu w:u64:s r:i16:vsck r:i16:vsc | VOPC:163:=vcc,src0,vsrc1 VOP3_SDST.clamp:163:vdst,src0,src1 | reads=126+2
+op v_cmp_le_i32 - valu w:u64:s r:i32:vsck r:i32:vsc | VOPC:195:=vcc,src0,vsrc1 VOP3_SDST.clamp:195:vdst,src0,src1 | reads=126+2
+op v_cmp_le_i64 - valu w:u64:s r:s64:vsck r:s64:vsc | VOPC:227:=vcc,src0,vsrc1 VOP3_SDST.clamp:227:vdst,src0,src1 | reads=126+2
+op v_cmp_le_u16 - valu w:u64:s r:i16:vsck r:i16:vsc | VOPC:171:=vcc,src0,vsrc1 VOP3_SDST.clamp:171:vdst,src0,src1 | reads=126+2
+op v_cmp_le_u32 - valu w:u64:s r:i32:vsck r:i32:vsc | VOPC:203:=vcc,src0,vsrc1 VOP3_SDST.clamp:203:vdst,src0,src1 | reads=126+2
+op v_cmp_le_u64 - valu w:u64:s r:u64:vsck r:u64:vsc | VOPC:235:=vcc,src0,vsrc1 VOP3_SDST.clamp:235:vdst,src0,src1 | reads=126+2
+op v_cmp_lg_f16 - valu w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:37:=vcc,src0,vsrc1 VOP3_SDST.clamp:37:vdst,src0,src1 | reads=126+2
+op v_cmp_lg_f32 - valu w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:69:=vcc,src0,vsrc1 VOP3_SDST.clamp:69:vdst,src0,src1 | reads=126+2
+op v_cmp_lg_f64 - valu w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:101:=vcc,src0,vsrc1 VOP3_SDST.clamp:101:vdst,src0,src1 | reads=126+2
+op v_cmp_lt_f16 - valu w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:33:=vcc,src0,vsrc1 VOP3_SDST.clamp:33:vdst,src0,src1 | reads=126+2
+op v_cmp_lt_f32 - valu w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:65:=vcc,src0,vsrc1 VOP3_SDST.clamp:65:vdst,src0,src1 | reads=126+2
+op v_cmp_lt_f64 - valu w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:97:=vcc,src0,vsrc1 VOP3_SDST.clamp:97:vdst,src0,src1 | reads=126+2
+op v_cmp_lt_i16 - valu w:u64:s r:i16:vsck r:i16:vsc | VOPC:161:=vcc,src0,vsrc1 VOP3_SDST.clamp:161:vdst,src0,src1 | reads=126+2
+op v_cmp_lt_i32 - valu w:u64:s r:i32:vsck r:i32:vsc | VOPC:193:=vcc,src0,vsrc1 VOP3_SDST.clamp:193:vdst,src0,src1 | reads=126+2
+op v_cmp_lt_i64 - valu w:u64:s r:s64:vsck r:s64:vsc | VOPC:225:=vcc,src0,vsrc1 VOP3_SDST.clamp:225:vdst,src0,src1 | reads=126+2
+op v_cmp_lt_u16 - valu w:u64:s r:i16:vsck r:i16:vsc | VOPC:169:=vcc,src0,vsrc1 VOP3_SDST.clamp:169:vdst,src0,src1 | reads=126+2
+op v_cmp_lt_u32 - valu w:u64:s r:i32:vsck r:i32:vsc | VOPC:201:=vcc,src0,vsrc1 VOP3_SDST.clamp:201:vdst,src0,src1 | reads=126+2
+op v_cmp_lt_u64 - valu w:u64:s r:u64:vsck r:u64:vsc | VOPC:233:=vcc,src0,vsrc1 VOP3_SDST.clamp:233:vdst,src0,src1 | reads=126+2
+op v_cmp_ne_i16 - valu w:u64:s r:i16:vsck r:i16:vsc | VOPC:165:=vcc,src0,vsrc1 VOP3_SDST.clamp:165:vdst,src0,src1 | reads=126+2
+op v_cmp_ne_i32 - valu w:u64:s r:i32:vsck r:i32:vsc | VOPC:197:=vcc,src0,vsrc1 VOP3_SDST.clamp:197:vdst,src0,src1 | reads=126+2
+op v_cmp_ne_i64 - valu w:u64:s r:s64:vsck r:s64:vsc | VOPC:229:=vcc,src0,vsrc1 VOP3_SDST.clamp:229:vdst,src0,src1 | reads=126+2
+op v_cmp_ne_u16 - valu w:u64:s r:i16:vsck r:i16:vsc | VOPC:173:=vcc,src0,vsrc1 VOP3_SDST.clamp:173:vdst,src0,src1 | reads=126+2
+op v_cmp_ne_u32 - valu w:u64:s r:i32:vsck r:i32:vsc | VOPC:205:=vcc,src0,vsrc1 VOP3_SDST.clamp:205:vdst,src0,src1 | reads=126+2
+op v_cmp_ne_u64 - valu w:u64:s r:u64:vsck r:u64:vsc | VOPC:237:=vcc,src0,vsrc1 VOP3_SDST.clamp:237:vdst,src0,src1 | reads=126+2
+op v_cmp_neq_f16 - valu w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:45:=vcc,src0,vsrc1 VOP3_SDST.clamp:45:vdst,src0,src1 | reads=126+2
+op v_cmp_neq_f32 - valu w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:77:=vcc,src0,vsrc1 VOP3_SDST.clamp:77:vdst,src0,src1 | reads=126+2
+op v_cmp_neq_f64 - valu w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:109:=vcc,src0,vsrc1 VOP3_SDST.clamp:109:vdst,src0,src1 | reads=126+2
+op v_cmp_nge_f16 - valu w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:41:=vcc,src0,vsrc1 VOP3_SDST.clamp:41:vdst,src0,src1 | reads=126+2
+op v_cmp_nge_f32 - valu w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:73:=vcc,src0,vsrc1 VOP3_SDST.clamp:73:vdst,src0,src1 | reads=126+2
+op v_cmp_nge_f64 - valu w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:105:=vcc,src0,vsrc1 VOP3_SDST.clamp:105:vdst,src0,src1 | reads=126+2
+op v_cmp_ngt_f16 - valu w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:43:=vcc,src0,vsrc1 VOP3_SDST.clamp:43:vdst,src0,src1 | reads=126+2
+op v_cmp_ngt_f32 - valu w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:75:=vcc,src0,vsrc1 VOP3_SDST.clamp:75:vdst,src0,src1 | reads=126+2
+op v_cmp_ngt_f64 - valu w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:107:=vcc,src0,vsrc1 VOP3_SDST.clamp:107:vdst,src0,src1 | reads=126+2
+op v_cmp_nle_f16 - valu w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:44:=vcc,src0,vsrc1 VOP3_SDST.clamp:44:vdst,src0,src1 | reads=126+2
+op v_cmp_nle_f32 - valu w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:76:=vcc,src0,vsrc1 VOP3_SDST.clamp:76:vdst,src0,src1 | reads=126+2
+op v_cmp_nle_f64 - valu w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:108:=vcc,src0,vsrc1 VOP3_SDST.clamp:108:vdst,src0,src1 | reads=126+2
+op v_cmp_nlg_f16 - valu w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:42:=vcc,src0,vsrc1 VOP3_SDST.clamp:42:vdst,src0,src1 | reads=126+2
+op v_cmp_nlg_f32 - valu w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:74:=vcc,src0,vsrc1 VOP3_SDST.clamp:74:vdst,src0,src1 | reads=126+2
+op v_cmp_nlg_f64 - valu w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:106:=vcc,src0,vsrc1 VOP3_SDST.clamp:106:vdst,src0,src1 | reads=126+2
+op v_cmp_nlt_f16 - valu w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:46:=vcc,src0,vsrc1 VOP3_SDST.clamp:46:vdst,src0,src1 | reads=126+2
+op v_cmp_nlt_f32 - valu w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:78:=vcc,src0,vsrc1 VOP3_SDST.clamp:78:vdst,src0,src1 | reads=126+2
+op v_cmp_nlt_f64 - valu w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:110:=vcc,src0,vsrc1 VOP3_SDST.clamp:110:vdst,src0,src1 | reads=126+2
+op v_cmp_o_f16 - valu w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:39:=vcc,src0,vsrc1 VOP3_SDST.clamp:39:vdst,src0,src1 | reads=126+2
+op v_cmp_o_f32 - valu w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:71:=vcc,src0,vsrc1 VOP3_SDST.clamp:71:vdst,src0,src1 | reads=126+2
+op v_cmp_o_f64 - valu w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:103:=vcc,src0,vsrc1 VOP3_SDST.clamp:103:vdst,src0,src1 | reads=126+2
+op v_cmp_t_i16 - valu w:u64:s r:i16:vsck r:i16:vsc | VOPC:167:=vcc,src0,vsrc1 VOP3_SDST.clamp:167:vdst,src0,src1 | reads=126+2
+op v_cmp_t_i32 - valu w:u64:s r:i32:vsck r:i32:vsc | VOPC:199:=vcc,src0,vsrc1 VOP3_SDST.clamp:199:vdst,src0,src1 | reads=126+2
+op v_cmp_t_i64 - valu w:u64:s r:s64:vsck r:s64:vsc | VOPC:231:=vcc,src0,vsrc1 VOP3_SDST.clamp:231:vdst,src0,src1 | reads=126+2
+op v_cmp_t_u16 - valu w:u64:s r:i16:vsck r:i16:vsc | VOPC:175:=vcc,src0,vsrc1 VOP3_SDST.clamp:175:vdst,src0,src1 | reads=126+2
+op v_cmp_t_u32 - valu w:u64:s r:i32:vsck r:i32:vsc | VOPC:207:=vcc,src0,vsrc1 VOP3_SDST.clamp:207:vdst,src0,src1 | reads=126+2
+op v_cmp_t_u64 - valu w:u64:s r:u64:vsck r:u64:vsc | VOPC:239:=vcc,src0,vsrc1 VOP3_SDST.clamp:239:vdst,src0,src1 | reads=126+2
+op v_cmp_tru_f16 - valu w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:47:=vcc,src0,vsrc1 VOP3_SDST.clamp:47:vdst,src0,src1 | reads=126+2
+op v_cmp_tru_f32 - valu w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:79:=vcc,src0,vsrc1 VOP3_SDST.clamp:79:vdst,src0,src1 | reads=126+2
+op v_cmp_tru_f64 - valu w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:111:=vcc,src0,vsrc1 VOP3_SDST.clamp:111:vdst,src0,src1 | reads=126+2
+op v_cmp_u_f16 - valu w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:40:=vcc,src0,vsrc1 VOP3_SDST.clamp:40:vdst,src0,src1 | reads=126+2
+op v_cmp_u_f32 - valu w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:72:=vcc,src0,vsrc1 VOP3_SDST.clamp:72:vdst,src0,src1 | reads=126+2
+op v_cmp_u_f64 - valu w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:104:=vcc,src0,vsrc1 VOP3_SDST.clamp:104:vdst,src0,src1 | reads=126+2
+op v_cmpx_class_f16 - valu,writesexec,cmpx w:u64:s r:f16:vscknm r:f16:vsc | VOPC:21:=vcc,src0,vsrc1 VOP3_SDST.clamp:21:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_class_f32 - valu,writesexec,cmpx w:u64:s r:f32:vscknm r:i32:vsc | VOPC:17:=vcc,src0,vsrc1 VOP3_SDST.clamp:17:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_class_f64 - valu,writesexec,cmpx w:u64:s r:f64:vscknm r:i32:vsc | VOPC:19:=vcc,src0,vsrc1 VOP3_SDST.clamp:19:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_eq_f16 - valu,writesexec,cmpx w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:50:=vcc,src0,vsrc1 VOP3_SDST.clamp:50:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_eq_f32 - valu,writesexec,cmpx w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:82:=vcc,src0,vsrc1 VOP3_SDST.clamp:82:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_eq_f64 - valu,writesexec,cmpx w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:114:=vcc,src0,vsrc1 VOP3_SDST.clamp:114:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_eq_i16 - valu,writesexec,cmpx w:u64:s r:i16:vsck r:i16:vsc | VOPC:178:=vcc,src0,vsrc1 VOP3_SDST.clamp:178:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_eq_i32 - valu,writesexec,cmpx w:u64:s r:i32:vsck r:i32:vsc | VOPC:210:=vcc,src0,vsrc1 VOP3_SDST.clamp:210:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_eq_i64 - valu,writesexec,cmpx w:u64:s r:s64:vsck r:s64:vsc | VOPC:242:=vcc,src0,vsrc1 VOP3_SDST.clamp:242:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_eq_u16 - valu,writesexec,cmpx w:u64:s r:i16:vsck r:i16:vsc | VOPC:186:=vcc,src0,vsrc1 VOP3_SDST.clamp:186:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_eq_u32 - valu,writesexec,cmpx w:u64:s r:i32:vsck r:i32:vsc | VOPC:218:=vcc,src0,vsrc1 VOP3_SDST.clamp:218:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_eq_u64 - valu,writesexec,cmpx w:u64:s r:u64:vsck r:u64:vsc | VOPC:250:=vcc,src0,vsrc1 VOP3_SDST.clamp:250:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_f_f16 - valu,writesexec,cmpx w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:48:=vcc,src0,vsrc1 VOP3_SDST.clamp:48:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_f_f32 - valu,writesexec,cmpx w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:80:=vcc,src0,vsrc1 VOP3_SDST.clamp:80:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_f_f64 - valu,writesexec,cmpx w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:112:=vcc,src0,vsrc1 VOP3_SDST.clamp:112:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_f_i16 - valu,writesexec,cmpx w:u64:s r:i16:vsck r:i16:vsc | VOPC:176:=vcc,src0,vsrc1 VOP3_SDST.clamp:176:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_f_i32 - valu,writesexec,cmpx w:u64:s r:i32:vsck r:i32:vsc | VOPC:208:=vcc,src0,vsrc1 VOP3_SDST.clamp:208:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_f_i64 - valu,writesexec,cmpx w:u64:s r:s64:vsck r:s64:vsc | VOPC:240:=vcc,src0,vsrc1 VOP3_SDST.clamp:240:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_f_u16 - valu,writesexec,cmpx w:u64:s r:i16:vsck r:i16:vsc | VOPC:184:=vcc,src0,vsrc1 VOP3_SDST.clamp:184:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_f_u32 - valu,writesexec,cmpx w:u64:s r:i32:vsck r:i32:vsc | VOPC:216:=vcc,src0,vsrc1 VOP3_SDST.clamp:216:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_f_u64 - valu,writesexec,cmpx w:u64:s r:u64:vsck r:u64:vsc | VOPC:248:=vcc,src0,vsrc1 VOP3_SDST.clamp:248:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_ge_f16 - valu,writesexec,cmpx w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:54:=vcc,src0,vsrc1 VOP3_SDST.clamp:54:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_ge_f32 - valu,writesexec,cmpx w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:86:=vcc,src0,vsrc1 VOP3_SDST.clamp:86:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_ge_f64 - valu,writesexec,cmpx w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:118:=vcc,src0,vsrc1 VOP3_SDST.clamp:118:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_ge_i16 - valu,writesexec,cmpx w:u64:s r:i16:vsck r:i16:vsc | VOPC:182:=vcc,src0,vsrc1 VOP3_SDST.clamp:182:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_ge_i32 - valu,writesexec,cmpx w:u64:s r:i32:vsck r:i32:vsc | VOPC:214:=vcc,src0,vsrc1 VOP3_SDST.clamp:214:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_ge_i64 - valu,writesexec,cmpx w:u64:s r:s64:vsck r:s64:vsc | VOPC:246:=vcc,src0,vsrc1 VOP3_SDST.clamp:246:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_ge_u16 - valu,writesexec,cmpx w:u64:s r:i16:vsck r:i16:vsc | VOPC:190:=vcc,src0,vsrc1 VOP3_SDST.clamp:190:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_ge_u32 - valu,writesexec,cmpx w:u64:s r:i32:vsck r:i32:vsc | VOPC:222:=vcc,src0,vsrc1 VOP3_SDST.clamp:222:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_ge_u64 - valu,writesexec,cmpx w:u64:s r:u64:vsck r:u64:vsc | VOPC:254:=vcc,src0,vsrc1 VOP3_SDST.clamp:254:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_gt_f16 - valu,writesexec,cmpx w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:52:=vcc,src0,vsrc1 VOP3_SDST.clamp:52:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_gt_f32 - valu,writesexec,cmpx w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:84:=vcc,src0,vsrc1 VOP3_SDST.clamp:84:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_gt_f64 - valu,writesexec,cmpx w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:116:=vcc,src0,vsrc1 VOP3_SDST.clamp:116:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_gt_i16 - valu,writesexec,cmpx w:u64:s r:i16:vsck r:i16:vsc | VOPC:180:=vcc,src0,vsrc1 VOP3_SDST.clamp:180:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_gt_i32 - valu,writesexec,cmpx w:u64:s r:i32:vsck r:i32:vsc | VOPC:212:=vcc,src0,vsrc1 VOP3_SDST.clamp:212:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_gt_i64 - valu,writesexec,cmpx w:u64:s r:s64:vsck r:s64:vsc | VOPC:244:=vcc,src0,vsrc1 VOP3_SDST.clamp:244:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_gt_u16 - valu,writesexec,cmpx w:u64:s r:i16:vsck r:i16:vsc | VOPC:188:=vcc,src0,vsrc1 VOP3_SDST.clamp:188:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_gt_u32 - valu,writesexec,cmpx w:u64:s r:i32:vsck r:i32:vsc | VOPC:220:=vcc,src0,vsrc1 VOP3_SDST.clamp:220:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_gt_u64 - valu,writesexec,cmpx w:u64:s r:u64:vsck r:u64:vsc | VOPC:252:=vcc,src0,vsrc1 VOP3_SDST.clamp:252:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_le_f16 - valu,writesexec,cmpx w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:51:=vcc,src0,vsrc1 VOP3_SDST.clamp:51:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_le_f32 - valu,writesexec,cmpx w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:83:=vcc,src0,vsrc1 VOP3_SDST.clamp:83:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_le_f64 - valu,writesexec,cmpx w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:115:=vcc,src0,vsrc1 VOP3_SDST.clamp:115:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_le_i16 - valu,writesexec,cmpx w:u64:s r:i16:vsck r:i16:vsc | VOPC:179:=vcc,src0,vsrc1 VOP3_SDST.clamp:179:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_le_i32 - valu,writesexec,cmpx w:u64:s r:i32:vsck r:i32:vsc | VOPC:211:=vcc,src0,vsrc1 VOP3_SDST.clamp:211:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_le_i64 - valu,writesexec,cmpx w:u64:s r:s64:vsck r:s64:vsc | VOPC:243:=vcc,src0,vsrc1 VOP3_SDST.clamp:243:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_le_u16 - valu,writesexec,cmpx w:u64:s r:i16:vsck r:i16:vsc | VOPC:187:=vcc,src0,vsrc1 VOP3_SDST.clamp:187:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_le_u32 - valu,writesexec,cmpx w:u64:s r:i32:vsck r:i32:vsc | VOPC:219:=vcc,src0,vsrc1 VOP3_SDST.clamp:219:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_le_u64 - valu,writesexec,cmpx w:u64:s r:u64:vsck r:u64:vsc | VOPC:251:=vcc,src0,vsrc1 VOP3_SDST.clamp:251:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_lg_f16 - valu,writesexec,cmpx w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:53:=vcc,src0,vsrc1 VOP3_SDST.clamp:53:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_lg_f32 - valu,writesexec,cmpx w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:85:=vcc,src0,vsrc1 VOP3_SDST.clamp:85:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_lg_f64 - valu,writesexec,cmpx w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:117:=vcc,src0,vsrc1 VOP3_SDST.clamp:117:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_lt_f16 - valu,writesexec,cmpx w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:49:=vcc,src0,vsrc1 VOP3_SDST.clamp:49:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_lt_f32 - valu,writesexec,cmpx w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:81:=vcc,src0,vsrc1 VOP3_SDST.clamp:81:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_lt_f64 - valu,writesexec,cmpx w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:113:=vcc,src0,vsrc1 VOP3_SDST.clamp:113:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_lt_i16 - valu,writesexec,cmpx w:u64:s r:i16:vsck r:i16:vsc | VOPC:177:=vcc,src0,vsrc1 VOP3_SDST.clamp:177:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_lt_i32 - valu,writesexec,cmpx w:u64:s r:i32:vsck r:i32:vsc | VOPC:209:=vcc,src0,vsrc1 VOP3_SDST.clamp:209:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_lt_i64 - valu,writesexec,cmpx w:u64:s r:s64:vsck r:s64:vsc | VOPC:241:=vcc,src0,vsrc1 VOP3_SDST.clamp:241:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_lt_u16 - valu,writesexec,cmpx w:u64:s r:i16:vsck r:i16:vsc | VOPC:185:=vcc,src0,vsrc1 VOP3_SDST.clamp:185:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_lt_u32 - valu,writesexec,cmpx w:u64:s r:i32:vsck r:i32:vsc | VOPC:217:=vcc,src0,vsrc1 VOP3_SDST.clamp:217:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_lt_u64 - valu,writesexec,cmpx w:u64:s r:u64:vsck r:u64:vsc | VOPC:249:=vcc,src0,vsrc1 VOP3_SDST.clamp:249:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_ne_i16 - valu,writesexec,cmpx w:u64:s r:i16:vsck r:i16:vsc | VOPC:181:=vcc,src0,vsrc1 VOP3_SDST.clamp:181:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_ne_i32 - valu,writesexec,cmpx w:u64:s r:i32:vsck r:i32:vsc | VOPC:213:=vcc,src0,vsrc1 VOP3_SDST.clamp:213:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_ne_i64 - valu,writesexec,cmpx w:u64:s r:s64:vsck r:s64:vsc | VOPC:245:=vcc,src0,vsrc1 VOP3_SDST.clamp:245:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_ne_u16 - valu,writesexec,cmpx w:u64:s r:i16:vsck r:i16:vsc | VOPC:189:=vcc,src0,vsrc1 VOP3_SDST.clamp:189:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_ne_u32 - valu,writesexec,cmpx w:u64:s r:i32:vsck r:i32:vsc | VOPC:221:=vcc,src0,vsrc1 VOP3_SDST.clamp:221:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_ne_u64 - valu,writesexec,cmpx w:u64:s r:u64:vsck r:u64:vsc | VOPC:253:=vcc,src0,vsrc1 VOP3_SDST.clamp:253:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_neq_f16 - valu,writesexec,cmpx w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:61:=vcc,src0,vsrc1 VOP3_SDST.clamp:61:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_neq_f32 - valu,writesexec,cmpx w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:93:=vcc,src0,vsrc1 VOP3_SDST.clamp:93:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_neq_f64 - valu,writesexec,cmpx w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:125:=vcc,src0,vsrc1 VOP3_SDST.clamp:125:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_nge_f16 - valu,writesexec,cmpx w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:57:=vcc,src0,vsrc1 VOP3_SDST.clamp:57:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_nge_f32 - valu,writesexec,cmpx w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:89:=vcc,src0,vsrc1 VOP3_SDST.clamp:89:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_nge_f64 - valu,writesexec,cmpx w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:121:=vcc,src0,vsrc1 VOP3_SDST.clamp:121:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_ngt_f16 - valu,writesexec,cmpx w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:59:=vcc,src0,vsrc1 VOP3_SDST.clamp:59:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_ngt_f32 - valu,writesexec,cmpx w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:91:=vcc,src0,vsrc1 VOP3_SDST.clamp:91:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_ngt_f64 - valu,writesexec,cmpx w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:123:=vcc,src0,vsrc1 VOP3_SDST.clamp:123:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_nle_f16 - valu,writesexec,cmpx w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:60:=vcc,src0,vsrc1 VOP3_SDST.clamp:60:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_nle_f32 - valu,writesexec,cmpx w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:92:=vcc,src0,vsrc1 VOP3_SDST.clamp:92:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_nle_f64 - valu,writesexec,cmpx w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:124:=vcc,src0,vsrc1 VOP3_SDST.clamp:124:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_nlg_f16 - valu,writesexec,cmpx w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:58:=vcc,src0,vsrc1 VOP3_SDST.clamp:58:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_nlg_f32 - valu,writesexec,cmpx w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:90:=vcc,src0,vsrc1 VOP3_SDST.clamp:90:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_nlg_f64 - valu,writesexec,cmpx w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:122:=vcc,src0,vsrc1 VOP3_SDST.clamp:122:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_nlt_f16 - valu,writesexec,cmpx w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:62:=vcc,src0,vsrc1 VOP3_SDST.clamp:62:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_nlt_f32 - valu,writesexec,cmpx w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:94:=vcc,src0,vsrc1 VOP3_SDST.clamp:94:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_nlt_f64 - valu,writesexec,cmpx w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:126:=vcc,src0,vsrc1 VOP3_SDST.clamp:126:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_o_f16 - valu,writesexec,cmpx w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:55:=vcc,src0,vsrc1 VOP3_SDST.clamp:55:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_o_f32 - valu,writesexec,cmpx w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:87:=vcc,src0,vsrc1 VOP3_SDST.clamp:87:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_o_f64 - valu,writesexec,cmpx w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:119:=vcc,src0,vsrc1 VOP3_SDST.clamp:119:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_t_i16 - valu,writesexec,cmpx w:u64:s r:i16:vsck r:i16:vsc | VOPC:183:=vcc,src0,vsrc1 VOP3_SDST.clamp:183:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_t_i32 - valu,writesexec,cmpx w:u64:s r:i32:vsck r:i32:vsc | VOPC:215:=vcc,src0,vsrc1 VOP3_SDST.clamp:215:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_t_i64 - valu,writesexec,cmpx w:u64:s r:s64:vsck r:s64:vsc | VOPC:247:=vcc,src0,vsrc1 VOP3_SDST.clamp:247:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_t_u16 - valu,writesexec,cmpx w:u64:s r:i16:vsck r:i16:vsc | VOPC:191:=vcc,src0,vsrc1 VOP3_SDST.clamp:191:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_t_u32 - valu,writesexec,cmpx w:u64:s r:i32:vsck r:i32:vsc | VOPC:223:=vcc,src0,vsrc1 VOP3_SDST.clamp:223:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_t_u64 - valu,writesexec,cmpx w:u64:s r:u64:vsck r:u64:vsc | VOPC:255:=vcc,src0,vsrc1 VOP3_SDST.clamp:255:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_tru_f16 - valu,writesexec,cmpx w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:63:=vcc,src0,vsrc1 VOP3_SDST.clamp:63:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_tru_f32 - valu,writesexec,cmpx w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:95:=vcc,src0,vsrc1 VOP3_SDST.clamp:95:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_tru_f64 - valu,writesexec,cmpx w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:127:=vcc,src0,vsrc1 VOP3_SDST.clamp:127:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_u_f16 - valu,writesexec,cmpx w:u64:s r:f16:vscknm r:f16:vscnm | VOPC:56:=vcc,src0,vsrc1 VOP3_SDST.clamp:56:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_u_f32 - valu,writesexec,cmpx w:u64:s r:f32:vscknm r:f32:vscnm | VOPC:88:=vcc,src0,vsrc1 VOP3_SDST.clamp:88:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cmpx_u_f64 - valu,writesexec,cmpx w:u64:s r:f64:vscknm r:f64:vscnm | VOPC:120:=vcc,src0,vsrc1 VOP3_SDST.clamp:120:vdst,src0,src1 | reads=126+2 writes=126+2
+op v_cndmask_b32 - valu w:i32:v r:i32:vscknm r:i32:vscnm r:u64:s | VOP2:0:vdst,src0,vsrc1,=vcc VOP3.clamp:256:vdst,src0,src1,src2 | reads=126+2
+op v_cndmask_b32_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:vnm r:i32:vnm r:i64:s | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:0:vdst,vsrc0,vsrc1,=vcc | reads=126+2
+op v_cos_f16 - valu,trans,partial w:f16:v r:f16:vscknm | VOP1:74:vdst,src0 VOP3.clamp.omod:394:vdst,src0 | reads=126+2
+op v_cos_f16_dpp - valu,crosslane,partial,dpp w:f16:v r:f16:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:74:vdst,vsrc0 | reads=126+2
+op v_cos_f32 - valu,trans w:f32:v r:f32:vscknm | VOP1:42:vdst,src0 VOP3.clamp.omod:362:vdst,src0 | reads=126+2
+op v_cos_f32_dpp - valu,crosslane,partial,dpp w:f32:v r:f32:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:42:vdst,vsrc0 | reads=126+2
+op v_cubeid_f32 - valu w:f32:v r:f32:vscnm r:f32:vscnm r:f32:vscnm | VOP3.clamp.omod:452:vdst,src0,src1,src2 | reads=126+2
+op v_cubema_f32 - valu w:f32:v r:f32:vscnm r:f32:vscnm r:f32:vscnm | VOP3.clamp.omod:455:vdst,src0,src1,src2 | reads=126+2
+op v_cubesc_f32 - valu w:f32:v r:f32:vscnm r:f32:vscnm r:f32:vscnm | VOP3.clamp.omod:453:vdst,src0,src1,src2 | reads=126+2
+op v_cubetc_f32 - valu w:f32:v r:f32:vscnm r:f32:vscnm r:f32:vscnm | VOP3.clamp.omod:454:vdst,src0,src1,src2 | reads=126+2
+op v_cvt_f16_f32 - valu,partial w:f16:v r:f32:vscknm | VOP1:10:vdst,src0 VOP3.clamp.omod:330:vdst,src0 | reads=126+2
+op v_cvt_f16_f32_dpp - valu,crosslane,partial,dpp w:f16:v r:f32:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:10:vdst,vsrc0 | reads=126+2
+op v_cvt_f16_i16 - valu,partial w:f16:v r:i16:vsck | VOP1:58:vdst,src0 VOP3.clamp.omod:378:vdst,src0 | reads=126+2
+op v_cvt_f16_i16_dpp - valu,crosslane,partial,dpp w:f16:v r:i16:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:58:vdst,vsrc0 | reads=126+2
+op v_cvt_f16_u16 - valu,partial w:f16:v r:i16:vsck | VOP1:57:vdst,src0 VOP3.clamp.omod:377:vdst,src0 | reads=126+2
+op v_cvt_f16_u16_dpp - valu,crosslane,partial,dpp w:f16:v r:i16:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:57:vdst,vsrc0 | reads=126+2
+op v_cvt_f32_bf8 - valu w:f32:v r:p8:vsck | VOP1:85:vdst,src0 VOP3.clamp.omod:405:vdst,src0 | reads=126+2
+op v_cvt_f32_bf8_dpp - valu,crosslane,partial,dpp w:f32:v r:p8:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:85:vdst,vsrc0 | reads=126+2
+op v_cvt_f32_f16 - valu w:f32:v r:f16:vscknm | VOP1:11:vdst,src0 VOP3.clamp.omod:331:vdst,src0 | reads=126+2
+op v_cvt_f32_f16_dpp - valu,crosslane,partial,dpp w:f32:v r:f16:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:11:vdst,vsrc0 | reads=126+2
+op v_cvt_f32_f64 - valu w:f32:v r:f64:vscknm | VOP1:15:vdst,src0 VOP3.clamp.omod:335:vdst,src0 | reads=126+2
+op v_cvt_f32_f64_dpp - valu,crosslane,partial,dpp w:f32:v r:f64:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:15:vdst,vsrc0 | reads=126+2
+op v_cvt_f32_fp8 - valu w:f32:v r:p8:vsck | VOP1:84:vdst,src0 VOP3.clamp.omod:404:vdst,src0 | reads=126+2
+op v_cvt_f32_fp8_dpp - valu,crosslane,partial,dpp w:f32:v r:p8:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:84:vdst,vsrc0 | reads=126+2
+op v_cvt_f32_i32 - valu w:f32:v r:i32:vsck | VOP1:5:vdst,src0 VOP3.clamp.omod:325:vdst,src0 | reads=126+2
+op v_cvt_f32_i32_dpp - valu,crosslane,partial,dpp w:f32:v r:i32:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:5:vdst,vsrc0 | reads=126+2
+op v_cvt_f32_u32 - valu w:f32:v r:i32:vsck | VOP1:6:vdst,src0 VOP3.clamp.omod:326:vdst,src0 | reads=126+2
+op v_cvt_f32_u32_dpp - valu,crosslane,partial,dpp w:f32:v r:i32:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:6:vdst,vsrc0 | reads=126+2
+op v_cvt_f32_ubyte0 v.cvt.f32.u80 valu w:f32:v r:i32:vsck | VOP1:17:vdst,src0 VOP3.clamp.omod:337:vdst,src0 | reads=126+2
+op v_cvt_f32_ubyte0_dpp v.cvt.f32.u80.dpp valu,crosslane,partial,dpp w:f32:v r:i32:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:17:vdst,vsrc0 | reads=126+2
+op v_cvt_f32_ubyte1 v.cvt.f32.u81 valu w:f32:v r:i32:vsck | VOP1:18:vdst,src0 VOP3.clamp.omod:338:vdst,src0 | reads=126+2
+op v_cvt_f32_ubyte1_dpp v.cvt.f32.u81.dpp valu,crosslane,partial,dpp w:f32:v r:i32:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:18:vdst,vsrc0 | reads=126+2
+op v_cvt_f32_ubyte2 v.cvt.f32.u82 valu w:f32:v r:i32:vsck | VOP1:19:vdst,src0 VOP3.clamp.omod:339:vdst,src0 | reads=126+2
+op v_cvt_f32_ubyte2_dpp v.cvt.f32.u82.dpp valu,crosslane,partial,dpp w:f32:v r:i32:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:19:vdst,vsrc0 | reads=126+2
+op v_cvt_f32_ubyte3 v.cvt.f32.u83 valu w:f32:v r:i32:vsck | VOP1:20:vdst,src0 VOP3.clamp.omod:340:vdst,src0 | reads=126+2
+op v_cvt_f32_ubyte3_dpp v.cvt.f32.u83.dpp valu,crosslane,partial,dpp w:f32:v r:i32:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:20:vdst,vsrc0 | reads=126+2
+op v_cvt_f64_f32 - valu w:f64:v r:f32:vscknm | VOP1:16:vdst,src0 VOP3.clamp.omod:336:vdst,src0 | reads=126+2
+op v_cvt_f64_i32 - valu w:f64:v r:i32:vsck | VOP1:4:vdst,src0 VOP3.clamp.omod:324:vdst,src0 | reads=126+2
+op v_cvt_f64_i32_dpp - valu,crosslane,partial,dpp w:f64:v r:i32:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:4:vdst,vsrc0 | reads=126+2
+op v_cvt_f64_u32 - valu w:f64:v r:i32:vsck | VOP1:22:vdst,src0 VOP3.clamp.omod:342:vdst,src0 | reads=126+2
+op v_cvt_f64_u32_dpp - valu,crosslane,partial,dpp w:f64:v r:i32:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:22:vdst,vsrc0 | reads=126+2
+op v_cvt_flr_i32_f32 - valu w:i32:v r:f32:vscknm | VOP1:13:vdst,src0 VOP3.clamp:333:vdst,src0 | reads=126+2
+op v_cvt_flr_i32_f32_dpp - valu,crosslane,partial,dpp w:i32:v r:f32:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:13:vdst,vsrc0 | reads=126+2
+op v_cvt_i16_f16 - valu,partial w:i16:v r:f16:vscknm | VOP1:60:vdst,src0 VOP3.clamp:380:vdst,src0 | reads=126+2
+op v_cvt_i16_f16_dpp - valu,crosslane,partial,dpp w:i16:v r:f16:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:60:vdst,vsrc0 | reads=126+2
+op v_cvt_i32_f32 - valu w:i32:v r:f32:vscknm | VOP1:8:vdst,src0 VOP3.clamp:328:vdst,src0 | reads=126+2
+op v_cvt_i32_f32_dpp - valu,crosslane,partial,dpp w:i32:v r:f32:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:8:vdst,vsrc0 | reads=126+2
+op v_cvt_i32_f64 - valu w:i32:v r:f64:vscknm | VOP1:3:vdst,src0 VOP3.clamp:323:vdst,src0 | reads=126+2
+op v_cvt_i32_f64_dpp - valu,crosslane,partial,dpp w:i32:v r:f64:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:3:vdst,vsrc0 | reads=126+2
+op v_cvt_norm_i16_f16 - valu,partial w:i16:v r:f16:vscknm | VOP1:77:vdst,src0 VOP3.clamp:397:vdst,src0 | reads=126+2
+op v_cvt_norm_i16_f16_dpp - valu,crosslane,partial,dpp w:i16:v r:f16:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:77:vdst,vsrc0 | reads=126+2
+op v_cvt_norm_u16_f16 - valu,partial w:i16:v r:f16:vscknm | VOP1:78:vdst,src0 VOP3.clamp:398:vdst,src0 | reads=126+2
+op v_cvt_norm_u16_f16_dpp - valu,crosslane,partial,dpp w:i16:v r:f16:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:78:vdst,vsrc0 | reads=126+2
+op v_cvt_off_f32_i4 - valu w:f32:v r:i32:vsck | VOP1:14:vdst,src0 VOP3.clamp.omod:334:vdst,src0 | reads=126+2
+op v_cvt_off_f32_i4_dpp - valu,crosslane,partial,dpp w:f32:v r:i32:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:14:vdst,vsrc0 | reads=126+2
+op v_cvt_pk_bf8_f32 - valu,partial w:p16:v r:f32:vscnm r:f32:vscnm | VOP3.op_sel.clamp:675:vdst,src0,src1 | reads=126+2
+op v_cvt_pk_f32_bf8 - valu w:f64:v r:p16:vsck | VOP1:87:vdst,src0 VOP3.clamp.omod:407:vdst,src0 | reads=126+2
+op v_cvt_pk_f32_bf8_dpp - valu,crosslane,partial,dpp w:f64:v r:p16:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:87:vdst,vsrc0 | reads=126+2
+op v_cvt_pk_f32_fp8 - valu w:f64:v r:p16:vsck | VOP1:86:vdst,src0 VOP3.clamp.omod:406:vdst,src0 | reads=126+2
+op v_cvt_pk_f32_fp8_dpp - valu,crosslane,partial,dpp w:f64:v r:p16:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:86:vdst,vsrc0 | reads=126+2
+op v_cvt_pk_fp8_f32 - valu,partial w:p16:v r:f32:vscnm r:f32:vscnm | VOP3.op_sel.clamp:674:vdst,src0,src1 | reads=126+2
+op v_cvt_pk_i16_i32 - valu w:i32:v r:i32:vsc r:i32:vsc | VOP3.clamp:664:vdst,src0,src1 | reads=126+2
+op v_cvt_pk_u16_u32 - valu w:i32:v r:i32:vsc r:i32:vsc | VOP3.clamp:663:vdst,src0,src1 | reads=126+2
+op v_cvt_pk_u8_f32 - valu w:i32:v r:f32:vscnm r:i32:vsc r:i32:vsc | VOP3.clamp:477:vdst,src0,src1,src2 | reads=126+2
+op v_cvt_pkaccum_u8_f32 - valu w:i32:v r:f32:vscnm r:i32:vsc | VOP3.clamp:496:vdst,src0,src1 | reads=126+2
+op v_cvt_pknorm_i16_f16 - valu w:i32:v r:f16:vscnm r:f16:vscnm | VOP3.op_sel.clamp:665:vdst,src0,src1 | reads=126+2
+op v_cvt_pknorm_i16_f32 - valu w:i32:v r:f32:vscnm r:f32:vscnm | VOP3.clamp:660:vdst,src0,src1 | reads=126+2
+op v_cvt_pknorm_u16_f16 - valu w:i32:v r:f16:vscnm r:f16:vscnm | VOP3.op_sel.clamp:666:vdst,src0,src1 | reads=126+2
+op v_cvt_pknorm_u16_f32 - valu w:i32:v r:f32:vscnm r:f32:vscnm | VOP3.clamp:661:vdst,src0,src1 | reads=126+2
+op v_cvt_pkrtz_f16_f32 v.cvt.pk.rtz.f16.f32 valu w:i32:v r:f32:vscnm r:f32:vscnm | VOP3.clamp:662:vdst,src0,src1 | reads=126+2
+op v_cvt_rpi_i32_f32 - valu w:i32:v r:f32:vscknm | VOP1:12:vdst,src0 VOP3.clamp:332:vdst,src0 | reads=126+2
+op v_cvt_rpi_i32_f32_dpp - valu,crosslane,partial,dpp w:i32:v r:f32:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:12:vdst,vsrc0 | reads=126+2
+op v_cvt_sr_bf8_f32 - valu w:p8:v r:f32:vscnm r:i32:vsc | VOP3.op_sel.clamp':677:vdst,src0,src1 | reads=126+2
+op v_cvt_sr_fp8_f32 - valu w:p8:v r:f32:vscnm r:i32:vsc | VOP3.op_sel.clamp':676:vdst,src0,src1 | reads=126+2
+op v_cvt_u16_f16 - valu,partial w:i16:v r:f16:vscknm | VOP1:59:vdst,src0 VOP3.clamp:379:vdst,src0 | reads=126+2
+op v_cvt_u16_f16_dpp - valu,crosslane,partial,dpp w:i16:v r:f16:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:59:vdst,vsrc0 | reads=126+2
+op v_cvt_u32_f32 - valu w:i32:v r:f32:vscknm | VOP1:7:vdst,src0 VOP3.clamp:327:vdst,src0 | reads=126+2
+op v_cvt_u32_f32_dpp - valu,crosslane,partial,dpp w:i32:v r:f32:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:7:vdst,vsrc0 | reads=126+2
+op v_cvt_u32_f64 - valu w:i32:v r:f64:vscknm | VOP1:21:vdst,src0 VOP3.clamp:341:vdst,src0 | reads=126+2
+op v_cvt_u32_f64_dpp - valu,crosslane,partial,dpp w:i32:v r:f64:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:21:vdst,vsrc0 | reads=126+2
+op v_div_fixup_f16 - valu,partial w:f16:v r:f16:vscnm r:f16:vscnm r:f16:vscnm | VOP3.op_sel.clamp.omod:519:vdst,src0,src1,src2 | reads=126+2
+op v_div_fixup_f32 - valu w:f32:v r:f32:vscnm r:f32:vscnm r:f32:vscnm | VOP3.clamp.omod:478:vdst,src0,src1,src2 | reads=126+2
+op v_div_fixup_f64 - valu w:f64:v r:f64:vscnm r:f64:vscnm r:f64:vscnm | VOP3.clamp.omod:479:vdst,src0,src1,src2 | reads=126+2
+op v_div_fixup_legacy_f16 - valu,partial w:f16:v r:f16:vscnm r:f16:vscnm r:f16:vscnm | VOP3.op_sel.clamp.omod:495:vdst,src0,src1,src2 | reads=126+2
+op v_div_fmas_f32 - valu,divfmas w:f32:v r:f32:vscnm r:f32:vscnm r:f32:vscnm | VOP3.clamp.omod:482:vdst,src0,src1,src2 | reads=126+2,106+2
+op v_div_fmas_f64 - valu,divfmas w:f64:v r:f64:vscnm r:f64:vscnm r:f64:vscnm | VOP3.clamp.omod:483:vdst,src0,src1,src2 | reads=126+2,106+2
+op v_div_scale_f32 - valu w:f32:v w:u64:s r:f32:vscnm r:f32:vscnm r:f32:vscnm | VOP3SD.clamp.omod:480:vdst,sdst,src0,src1,src2 | reads=126+2
+op v_div_scale_f64 - valu w:f64:v w:u64:s r:f64:vscnm r:f64:vscnm r:f64:vscnm | VOP3SD.clamp.omod:481:vdst,sdst,src0,src1,src2 | reads=126+2
+op v_dot2_f32_f16 - valu w:f32:v r:f32:vsc r:f32:vsc r:f32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp:35:vdst,src0,src1,src2 | reads=126+2
+op v_dot2_i32_i16 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3P.neg_lo.neg_hi.clamp:38:vdst,src0,src1,src2 | reads=126+2
+op v_dot2_u32_u16 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3P.neg_lo.neg_hi.clamp:39:vdst,src0,src1,src2 | reads=126+2
+op v_dot2c_f32_f16 - valu,dot rw:f32:v r:f32:vsckn r:f32:vscn | VOP2:55:vdst,src0,vsrc1 VOP3.clamp.omod:311:vdst,src0,src1 | reads=126+2
+op v_dot2c_f32_f16_dpp - valu,crosslane,partial,dot,dpp rw:f32:v r:f32:vn r:f32:vn | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:55:vdst,vsrc0,vsrc1 | reads=126+2
+op v_dot2c_i32_i16 - valu,dot rw:i32:v r:i32:vsck r:i32:vsc | VOP2:56:vdst,src0,vsrc1 VOP3.clamp:312:vdst,src0,src1 | reads=126+2
+op v_dot2c_i32_i16_dpp - valu,crosslane,partial,dot,dpp rw:i32:v r:i32:v r:i32:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:56:vdst,vsrc0,vsrc1 | reads=126+2
+op v_dot4_i32_i8 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3P.neg_lo.neg_hi.clamp:40:vdst,src0,src1,src2 | reads=126+2
+op v_dot4_u32_u8 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3P.neg_lo.neg_hi.clamp:41:vdst,src0,src1,src2 | reads=126+2
+op v_dot4c_i32_i8 - valu,dot rw:i32:v r:i32:vsck r:i32:vsc | VOP2:57:vdst,src0,vsrc1 VOP3.clamp:313:vdst,src0,src1 | reads=126+2
+op v_dot4c_i32_i8_dpp - valu,crosslane,partial,dot,dpp rw:i32:v r:i32:v r:i32:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:57:vdst,vsrc0,vsrc1 | reads=126+2
+op v_dot8_i32_i4 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3P.neg_lo.neg_hi.clamp:42:vdst,src0,src1,src2 | reads=126+2
+op v_dot8_u32_u4 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3P.neg_lo.neg_hi.clamp:43:vdst,src0,src1,src2 | reads=126+2
+op v_dot8c_i32_i4 - valu,dot rw:i32:v r:i32:vsck r:i32:vsc | VOP2:58:vdst,src0,vsrc1 VOP3.clamp:314:vdst,src0,src1 | reads=126+2
+op v_dot8c_i32_i4_dpp - valu,crosslane,partial,dot,dpp rw:i32:v r:i32:v r:i32:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:58:vdst,vsrc0,vsrc1 | reads=126+2
+op v_exp_f16 - valu,trans,partial w:f16:v r:f16:vscknm | VOP1:65:vdst,src0 VOP3.clamp.omod:385:vdst,src0 | reads=126+2
+op v_exp_f16_dpp - valu,crosslane,partial,dpp w:f16:v r:f16:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:65:vdst,vsrc0 | reads=126+2
+op v_exp_f32 - valu,trans w:f32:v r:f32:vscknm | VOP1:32:vdst,src0 VOP3.clamp.omod:352:vdst,src0 | reads=126+2
+op v_exp_f32_dpp - valu,crosslane,partial,dpp w:f32:v r:f32:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:32:vdst,vsrc0 | reads=126+2
+op v_ffbh_i32 - valu w:i32:v r:i32:vsck | VOP1:47:vdst,src0 VOP3.clamp:367:vdst,src0 | reads=126+2
+op v_ffbh_i32_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:47:vdst,vsrc0 | reads=126+2
+op v_ffbh_u32 - valu w:i32:v r:i32:vsck | VOP1:45:vdst,src0 VOP3.clamp:365:vdst,src0 | reads=126+2
+op v_ffbh_u32_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:45:vdst,vsrc0 | reads=126+2
+op v_ffbl_b32 - valu w:i32:v r:i32:vsck | VOP1:46:vdst,src0 VOP3.clamp:366:vdst,src0 | reads=126+2
+op v_ffbl_b32_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:46:vdst,vsrc0 | reads=126+2
+op v_floor_f16 - valu,partial w:f16:v r:f16:vscknm | VOP1:68:vdst,src0 VOP3.clamp.omod:388:vdst,src0 | reads=126+2
+op v_floor_f16_dpp - valu,crosslane,partial,dpp w:f16:v r:f16:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:68:vdst,vsrc0 | reads=126+2
+op v_floor_f32 - valu w:f32:v r:f32:vscknm | VOP1:31:vdst,src0 VOP3.clamp.omod:351:vdst,src0 | reads=126+2
+op v_floor_f32_dpp - valu,crosslane,partial,dpp w:f32:v r:f32:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:31:vdst,vsrc0 | reads=126+2
+op v_floor_f64 - valu w:f64:v r:f64:vscknm | VOP1:26:vdst,src0 VOP3.clamp.omod:346:vdst,src0 | reads=126+2
+op v_floor_f64_dpp - valu,crosslane,partial,dpp w:f64:v r:f64:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:26:vdst,vsrc0 | reads=126+2
+op v_fma_f16 - valu,partial w:f16:v r:f16:vscnm r:f16:vscnm r:f16:vscnm | VOP3.op_sel.clamp.omod:518:vdst,src0,src1,src2 | reads=126+2
+op v_fma_f32 - valu w:f32:v r:f32:vscnm r:f32:vscnm r:f32:vscnm | VOP3.clamp.omod:459:vdst,src0,src1,src2 | reads=126+2
+op v_fma_f64 - valu,double w:f64:v r:f64:vscnm r:f64:vscnm r:f64:vscnm | VOP3.clamp.omod:460:vdst,src0,src1,src2 | reads=126+2
+op v_fma_legacy_f16 - valu,partial w:f16:v r:f16:vscnm r:f16:vscnm r:f16:vscnm | VOP3.op_sel.clamp.omod:494:vdst,src0,src1,src2 | reads=126+2
+op v_fma_mix_f32 - valu w:p32:v r:p32:vscnm r:p32:vscnm r:p32:vscnm | VOP3P.op_sel.op_sel_hi.clamp:32:vdst,src0,src1,src2 | reads=126+2
+op v_fma_mixhi_f16 - valu,partial,half w:p16:v r:p32:vscnm r:p32:vscnm r:p32:vscnm | VOP3P.op_sel.op_sel_hi.clamp:34:vdst,src0,src1,src2 | reads=126+2
+op v_fma_mixlo_f16 - valu,partial,half w:p16:v r:p32:vscnm r:p32:vscnm r:p32:vscnm | VOP3P.op_sel.op_sel_hi.clamp:33:vdst,src0,src1,src2 | reads=126+2
+op v_fmaak_f32 - valu w:f32:v r:f32:vscknm r:f32:vnm r:f32:k | VOP2_LIT:24:vdst,src0,vsrc1,literal | reads=126+2
+op v_fmac_f32 - valu rw:f32:v r:f32:vscknm r:f32:vscnm | VOP2:59:vdst,src0,vsrc1 VOP3.clamp.omod:315:vdst,src0,src1 | reads=126+2
+op v_fmac_f32_dpp - valu,crosslane,partial,dpp rw:f32:v r:f32:vnm r:f32:vnm | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:59:vdst,vsrc0,vsrc1 | reads=126+2
+op v_fmac_f64 - valu,double rw:f64:v r:f64:vscknm r:f64:vscnm | VOP2:4:vdst,src0,vsrc1 VOP3.clamp.omod:260:vdst,src0,src1 | reads=126+2
+op v_fmac_f64_dpp - valu,crosslane,partial,double,dpp rw:f64:v r:f64:vnm r:f64:vnm | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:4:vdst,vsrc0,vsrc1 | reads=126+2
+op v_fmamk_f32 - valu w:f32:v r:f32:vscknm r:f32:k r:f32:vnm | VOP2_LIT:23:vdst,src0,literal,vsrc1 | reads=126+2
+op v_fract_f16 - valu,partial w:f16:v r:f16:vscknm | VOP1:72:vdst,src0 VOP3.clamp.omod:392:vdst,src0 | reads=126+2
+op v_fract_f16_dpp - valu,crosslane,partial,dpp w:f16:v r:f16:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:72:vdst,vsrc0 | reads=126+2
+op v_fract_f32 - valu w:f32:v r:f32:vscknm | VOP1:27:vdst,src0 VOP3.clamp.omod:347:vdst,src0 | reads=126+2
+op v_fract_f32_dpp - valu,crosslane,partial,dpp w:f32:v r:f32:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:27:vdst,vsrc0 | reads=126+2
+op v_fract_f64 - valu w:f64:v r:f64:vscknm | VOP1:50:vdst,src0 VOP3.clamp.omod:370:vdst,src0 | reads=126+2
+op v_fract_f64_dpp - valu,crosslane,partial,dpp w:f64:v r:f64:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:50:vdst,vsrc0 | reads=126+2
+op v_frexp_exp_i16_f16 - valu,partial w:i16:v r:f16:vscknm | VOP1:67:vdst,src0 VOP3.clamp:387:vdst,src0 | reads=126+2
+op v_frexp_exp_i16_f16_dpp - valu,crosslane,partial,dpp w:i16:v r:f16:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:67:vdst,vsrc0 | reads=126+2
+op v_frexp_exp_i32_f32 - valu w:i32:v r:f32:vscknm | VOP1:51:vdst,src0 VOP3.clamp:371:vdst,src0 | reads=126+2
+op v_frexp_exp_i32_f32_dpp - valu,crosslane,partial,dpp w:i32:v r:f32:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:51:vdst,vsrc0 | reads=126+2
+op v_frexp_exp_i32_f64 - valu w:i32:v r:f64:vscknm | VOP1:48:vdst,src0 VOP3.clamp:368:vdst,src0 | reads=126+2
+op v_frexp_exp_i32_f64_dpp - valu,crosslane,partial,dpp w:i32:v r:f64:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:48:vdst,vsrc0 | reads=126+2
+op v_frexp_mant_f16 - valu,partial w:f16:v r:f16:vscknm | VOP1:66:vdst,src0 VOP3.clamp.omod:386:vdst,src0 | reads=126+2
+op v_frexp_mant_f16_dpp - valu,crosslane,partial,dpp w:f16:v r:f16:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:66:vdst,vsrc0 | reads=126+2
+op v_frexp_mant_f32 - valu w:f32:v r:f32:vscknm | VOP1:52:vdst,src0 VOP3.clamp.omod:372:vdst,src0 | reads=126+2
+op v_frexp_mant_f32_dpp - valu,crosslane,partial,dpp w:f32:v r:f32:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:52:vdst,vsrc0 | reads=126+2
+op v_frexp_mant_f64 - valu w:f64:v r:f64:vscknm | VOP1:49:vdst,src0 VOP3.clamp.omod:369:vdst,src0 | reads=126+2
+op v_frexp_mant_f64_dpp - valu,crosslane,partial,dpp w:f64:v r:f64:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:49:vdst,vsrc0 | reads=126+2
+op v_ldexp_f16 - valu,partial w:f16:v r:f16:vscknm r:f16:vsc | VOP2:51:vdst,src0,vsrc1 VOP3.clamp.omod:307:vdst,src0,src1 | reads=126+2
+op v_ldexp_f16_dpp - valu,crosslane,partial,dpp w:f16:v r:f16:vnm r:f16:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:51:vdst,vsrc0,vsrc1 | reads=126+2
+op v_ldexp_f32 - valu w:f32:v r:f32:vscnm r:i32:vsc | VOP3.clamp.omod:648:vdst,src0,src1 | reads=126+2
+op v_ldexp_f64 - valu w:f64:v r:f64:vscnm r:i32:vsc | VOP3.clamp.omod:644:vdst,src0,src1 | reads=126+2
+op v_lerp_u8 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.clamp:461:vdst,src0,src1,src2 | reads=126+2
+op v_log_f16 - valu,trans,partial w:f16:v r:f16:vscknm | VOP1:64:vdst,src0 VOP3.clamp.omod:384:vdst,src0 | reads=126+2
+op v_log_f16_dpp - valu,crosslane,partial,dpp w:f16:v r:f16:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:64:vdst,vsrc0 | reads=126+2
+op v_log_f32 - valu,trans w:f32:v r:f32:vscknm | VOP1:33:vdst,src0 VOP3.clamp.omod:353:vdst,src0 | reads=126+2
+op v_log_f32_dpp - valu,crosslane,partial,dpp w:f32:v r:f32:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:33:vdst,vsrc0 | reads=126+2
+op v_lshl_add_u32 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.clamp:509:vdst,src0,src1,src2 | reads=126+2
+op v_lshl_add_u64 - valu w:u64:v r:u64:vsc r:i32:vsc r:u64:vsc | VOP3.clamp:520:vdst,src0,src1,src2 | reads=126+2
+op v_lshl_or_b32 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.clamp:512:vdst,src0,src1,src2 | reads=126+2
+op v_lshlrev_b16 - valu,partial w:i16:v r:i16:vsck r:i16:vsc | VOP2:42:vdst,src0,vsrc1 VOP3.clamp:298:vdst,src0,src1 | reads=126+2
+op v_lshlrev_b16_dpp - valu,crosslane,partial,dpp w:i16:v r:i16:v r:i16:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:42:vdst,vsrc0,vsrc1 | reads=126+2
+op v_lshlrev_b32 - valu w:i32:v r:i32:vsck r:i32:vsc | VOP2:18:vdst,src0,vsrc1 VOP3.clamp:274:vdst,src0,src1 | reads=126+2
+op v_lshlrev_b32_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:v r:i32:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:18:vdst,vsrc0,vsrc1 | reads=126+2
+op v_lshlrev_b64 - valu w:u64:v r:i32:vsc r:u64:vsc | VOP3.clamp:655:vdst,src0,src1 | reads=126+2
+op v_lshrrev_b16 - valu,partial w:i16:v r:i16:vsck r:i16:vsc | VOP2:43:vdst,src0,vsrc1 VOP3.clamp:299:vdst,src0,src1 | reads=126+2
+op v_lshrrev_b16_dpp - valu,crosslane,partial,dpp w:i16:v r:i16:v r:i16:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:43:vdst,vsrc0,vsrc1 | reads=126+2
+op v_lshrrev_b32 - valu w:i32:v r:i32:vsck r:i32:vsc | VOP2:16:vdst,src0,vsrc1 VOP3.clamp:272:vdst,src0,src1 | reads=126+2
+op v_lshrrev_b32_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:v r:i32:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:16:vdst,vsrc0,vsrc1 | reads=126+2
+op v_lshrrev_b64 - valu w:u64:v r:i32:vsc r:u64:vsc | VOP3.clamp:656:vdst,src0,src1 | reads=126+2
+op v_mac_f16 - valu,partial w:f16:v r:f16:vscknm r:f16:vscnm | VOP2:35:vdst,src0,vsrc1 VOP3.clamp.omod:291:vdst,src0,src1 | reads=126+2
+op v_mac_f16_dpp - valu,crosslane,partial,dpp w:f16:v r:f16:vnm r:f16:vnm | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:35:vdst,vsrc0,vsrc1 | reads=126+2
+op v_mad_f16 - valu,partial w:f16:v r:f16:vscnm r:f16:vscnm r:f16:vscnm | VOP3.op_sel.clamp.omod:515:vdst,src0,src1,src2 | reads=126+2
+op v_mad_i16 - valu,partial w:i16:v r:i16:vsc r:i16:vsc r:i16:vsc | VOP3.op_sel.clamp':517:vdst,src0,src1,src2 | reads=126+2
+op v_mad_i32_i16 - valu w:i32:v r:i16:vsc r:i16:vsc r:i32:vsc | VOP3.op_sel.clamp':498:vdst,src0,src1,src2 | reads=126+2
+op v_mad_i32_i24 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.clamp:450:vdst,src0,src1,src2 | reads=126+2
+op v_mad_i64_i32 - valu w:s64:v w:u64:s r:i32:vsc r:i32:vsc r:s64:vsc | VOP3SD.clamp:489:vdst,sdst,src0,src1,src2 | reads=126+2
+op v_mad_legacy_f16 - valu,partial w:f16:v r:f16:vscnm r:f16:vscnm r:f16:vscnm | VOP3.op_sel.clamp.omod:490:vdst,src0,src1,src2 | reads=126+2
+op v_mad_legacy_i16 - valu,partial w:i16:v r:i16:vsc r:i16:vsc r:i16:vsc | VOP3.op_sel.clamp':492:vdst,src0,src1,src2 | reads=126+2
+op v_mad_legacy_u16 - valu,partial w:i16:v r:i16:vsc r:i16:vsc r:i16:vsc | VOP3.op_sel.clamp':491:vdst,src0,src1,src2 | reads=126+2
+op v_mad_u16 - valu,partial w:i16:v r:i16:vsc r:i16:vsc r:i16:vsc | VOP3.op_sel.clamp':516:vdst,src0,src1,src2 | reads=126+2
+op v_mad_u32_u16 - valu w:i32:v r:i16:vsc r:i16:vsc r:i32:vsc | VOP3.op_sel.clamp':497:vdst,src0,src1,src2 | reads=126+2
+op v_mad_u32_u24 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.clamp:451:vdst,src0,src1,src2 | reads=126+2
+op v_mad_u64_u32 - valu w:u64:v w:u64:s r:i32:vsc r:i32:vsc r:u64:vsc | VOP3SD.clamp:488:vdst,sdst,src0,src1,src2 | reads=126+2
+op v_madak_f16 - valu,partial w:f16:v r:f16:vscknm r:f16:vnm r:f16:k | VOP2_LIT:37:vdst,src0,vsrc1,literal | reads=126+2
+op v_madmk_f16 - valu,partial w:f16:v r:f16:vscknm r:f16:k r:f16:vnm | VOP2_LIT:36:vdst,src0,literal,vsrc1 | reads=126+2
+op v_max3_f16 - valu,partial w:f16:v r:f16:vscnm r:f16:vscnm r:f16:vscnm | VOP3.op_sel.clamp.omod:503:vdst,src0,src1,src2 | reads=126+2
+op v_max3_f32 - valu w:f32:v r:f32:vscnm r:f32:vscnm r:f32:vscnm | VOP3.clamp.omod:467:vdst,src0,src1,src2 | reads=126+2
+op v_max3_i16 - valu,partial w:i16:v r:i16:vsc r:i16:vsc r:i16:vsc | VOP3.op_sel.clamp':504:vdst,src0,src1,src2 | reads=126+2
+op v_max3_i32 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.clamp:468:vdst,src0,src1,src2 | reads=126+2
+op v_max3_u16 - valu,partial w:i16:v r:i16:vsc r:i16:vsc r:i16:vsc | VOP3.op_sel.clamp':505:vdst,src0,src1,src2 | reads=126+2
+op v_max3_u32 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.clamp:469:vdst,src0,src1,src2 | reads=126+2
+op v_max_f16 - valu,partial w:f16:v r:f16:vscknm r:f16:vscnm | VOP2:45:vdst,src0,vsrc1 VOP3.clamp.omod:301:vdst,src0,src1 | reads=126+2
+op v_max_f16_dpp - valu,crosslane,partial,dpp w:f16:v r:f16:vnm r:f16:vnm | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:45:vdst,vsrc0,vsrc1 | reads=126+2
+op v_max_f32 - valu w:f32:v r:f32:vscknm r:f32:vscnm | VOP2:11:vdst,src0,vsrc1 VOP3.clamp.omod:267:vdst,src0,src1 | reads=126+2
+op v_max_f32_dpp - valu,crosslane,partial,dpp w:f32:v r:f32:vnm r:f32:vnm | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:11:vdst,vsrc0,vsrc1 | reads=126+2
+op v_max_f64 - valu w:f64:v r:f64:vscnm r:f64:vscnm | VOP3.clamp.omod:643:vdst,src0,src1 | reads=126+2
+op v_max_i16 - valu,partial w:i16:v r:i16:vsck r:i16:vsc | VOP2:48:vdst,src0,vsrc1 VOP3.clamp:304:vdst,src0,src1 | reads=126+2
+op v_max_i16_dpp - valu,crosslane,partial,dpp w:i16:v r:i16:v r:i16:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:48:vdst,vsrc0,vsrc1 | reads=126+2
+op v_max_i32 - valu w:i32:v r:i32:vsck r:i32:vsc | VOP2:13:vdst,src0,vsrc1 VOP3.clamp:269:vdst,src0,src1 | reads=126+2
+op v_max_i32_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:v r:i32:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:13:vdst,vsrc0,vsrc1 | reads=126+2
+op v_max_u16 - valu,partial w:i16:v r:i16:vsck r:i16:vsc | VOP2:47:vdst,src0,vsrc1 VOP3.clamp:303:vdst,src0,src1 | reads=126+2
+op v_max_u16_dpp - valu,crosslane,partial,dpp w:i16:v r:i16:v r:i16:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:47:vdst,vsrc0,vsrc1 | reads=126+2
+op v_max_u32 - valu w:i32:v r:i32:vsck r:i32:vsc | VOP2:15:vdst,src0,vsrc1 VOP3.clamp:271:vdst,src0,src1 | reads=126+2
+op v_max_u32_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:v r:i32:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:15:vdst,vsrc0,vsrc1 | reads=126+2
+op v_mbcnt_hi_u32_b32 - valu w:i32:v r:i32:vsc r:i32:vsc | VOP3.clamp:653:vdst,src0,src1 | reads=126+2
+op v_mbcnt_lo_u32_b32 - valu w:i32:v r:i32:vsc r:i32:vsc | VOP3.clamp:652:vdst,src0,src1 | reads=126+2
+op v_med3_f16 - valu,partial w:f16:v r:f16:vscnm r:f16:vscnm r:f16:vscnm | VOP3.op_sel.clamp.omod:506:vdst,src0,src1,src2 | reads=126+2
+op v_med3_f32 - valu w:f32:v r:f32:vscnm r:f32:vscnm r:f32:vscnm | VOP3.clamp.omod:470:vdst,src0,src1,src2 | reads=126+2
+op v_med3_i16 - valu,partial w:i16:v r:i16:vsc r:i16:vsc r:i16:vsc | VOP3.op_sel.clamp':507:vdst,src0,src1,src2 | reads=126+2
+op v_med3_i32 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.clamp:471:vdst,src0,src1,src2 | reads=126+2
+op v_med3_u16 - valu,partial w:i16:v r:i16:vsc r:i16:vsc r:i16:vsc | VOP3.op_sel.clamp':508:vdst,src0,src1,src2 | reads=126+2
+op v_med3_u32 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.clamp:472:vdst,src0,src1,src2 | reads=126+2
+op v_mfma_f32_16x16x16_bf16 - matrix,crosslane w:f128:va r:p64:va r:p64:va r:f128:vac | VOP3P_MFMA.cbsz.abid.blgp:97:vdst,src0,src1,src2 | passes=4 reads=126+2
+op v_mfma_f32_16x16x16_f16 - matrix,crosslane w:f128:va r:f64:va r:f64:va r:f128:vac | VOP3P_MFMA.cbsz.abid.blgp:77:vdst,src0,src1,src2 | passes=4 reads=126+2
+op v_mfma_f32_16x16x1_4b_f32 - matrix,crosslane,sgemm w:f512:va r:f32:va r:f32:va r:f512:vac | VOP3P_MFMA.cbsz.abid.blgp:65:vdst,src0,src1,src2 | passes=8 reads=126+2
+op v_mfma_f32_16x16x32_bf8_bf8 - matrix,crosslane w:f128:va r:p64:va r:p64:va r:f128:vac | VOP3P_MFMA.cbsz.abid.blgp:112:vdst,src0,src1,src2 | passes=4 reads=126+2
+op v_mfma_f32_16x16x32_bf8_fp8 - matrix,crosslane w:f128:va r:p64:va r:p64:va r:f128:vac | VOP3P_MFMA.cbsz.abid.blgp:113:vdst,src0,src1,src2 | passes=4 reads=126+2
+op v_mfma_f32_16x16x32_fp8_bf8 - matrix,crosslane w:f128:va r:p64:va r:p64:va r:f128:vac | VOP3P_MFMA.cbsz.abid.blgp:114:vdst,src0,src1,src2 | passes=4 reads=126+2
+op v_mfma_f32_16x16x32_fp8_fp8 - matrix,crosslane w:f128:va r:p64:va r:p64:va r:f128:vac | VOP3P_MFMA.cbsz.abid.blgp:115:vdst,src0,src1,src2 | passes=4 reads=126+2
+op v_mfma_f32_16x16x4_4b_bf16 - matrix,crosslane w:f512:va r:p64:va r:p64:va r:f512:vac | VOP3P_MFMA.cbsz.abid.blgp:94:vdst,src0,src1,src2 | passes=8 reads=126+2
+op v_mfma_f32_16x16x4_4b_f16 - matrix,crosslane w:f512:va r:f64:va r:f64:va r:f512:vac | VOP3P_MFMA.cbsz.abid.blgp:73:vdst,src0,src1,src2 | passes=8 reads=126+2
+op v_mfma_f32_16x16x4_f32 - matrix,crosslane,sgemm w:f128:va r:f32:va r:f32:va r:f128:vac | VOP3P_MFMA.cbsz.abid.blgp:69:vdst,src0,src1,src2 | passes=8 reads=126+2
+op v_mfma_f32_16x16x8_xf32 - matrix,crosslane w:f128:va r:f64:va r:f64:va r:f128:vac | VOP3P_MFMA.cbsz.abid.blgp:62:vdst,src0,src1,src2 | passes=4 reads=126+2
+op v_mfma_f32_32x32x16_bf8_bf8 - matrix,crosslane w:f512:va r:p64:va r:p64:va r:f512:vac | VOP3P_MFMA.cbsz.abid.blgp:116:vdst,src0,src1,src2 | passes=8 reads=126+2
+op v_mfma_f32_32x32x16_bf8_fp8 - matrix,crosslane w:f512:va r:p64:va r:p64:va r:f512:vac | VOP3P_MFMA.cbsz.abid.blgp:117:vdst,src0,src1,src2 | passes=8 reads=126+2
+op v_mfma_f32_32x32x16_fp8_bf8 - matrix,crosslane w:f512:va r:p64:va r:p64:va r:f512:vac | VOP3P_MFMA.cbsz.abid.blgp:118:vdst,src0,src1,src2 | passes=8 reads=126+2
+op v_mfma_f32_32x32x16_fp8_fp8 - matrix,crosslane w:f512:va r:p64:va r:p64:va r:f512:vac | VOP3P_MFMA.cbsz.abid.blgp:119:vdst,src0,src1,src2 | passes=8 reads=126+2
+op v_mfma_f32_32x32x1_2b_f32 - matrix,crosslane,sgemm w:f1024:va r:f32:va r:f32:va r:f1024:vac | VOP3P_MFMA.cbsz.abid.blgp:64:vdst,src0,src1,src2 | passes=16 reads=126+2
+op v_mfma_f32_32x32x2_f32 - matrix,crosslane,sgemm w:f512:va r:f32:va r:f32:va r:f512:vac | VOP3P_MFMA.cbsz.abid.blgp:68:vdst,src0,src1,src2 | passes=16 reads=126+2
+op v_mfma_f32_32x32x4_2b_bf16 - matrix,crosslane w:f1024:va r:p64:va r:p64:va r:f1024:vac | VOP3P_MFMA.cbsz.abid.blgp:93:vdst,src0,src1,src2 | passes=16 reads=126+2
+op v_mfma_f32_32x32x4_2b_f16 - matrix,crosslane w:f1024:va r:f64:va r:f64:va r:f1024:vac | VOP3P_MFMA.cbsz.abid.blgp:72:vdst,src0,src1,src2 | passes=16 reads=126+2
+op v_mfma_f32_32x32x4_xf32 - matrix,crosslane w:f512:va r:f64:va r:f64:va r:f512:vac | VOP3P_MFMA.cbsz.abid.blgp:63:vdst,src0,src1,src2 | passes=8 reads=126+2
+op v_mfma_f32_32x32x8_bf16 - matrix,crosslane w:f512:va r:p64:va r:p64:va r:f512:vac | VOP3P_MFMA.cbsz.abid.blgp:96:vdst,src0,src1,src2 | passes=8 reads=126+2
+op v_mfma_f32_32x32x8_f16 - matrix,crosslane w:f512:va r:f64:va r:f64:va r:f512:vac | VOP3P_MFMA.cbsz.abid.blgp:76:vdst,src0,src1,src2 | passes=8 reads=126+2
+op v_mfma_f32_4x4x1_16b_f32 - matrix,crosslane,sgemm w:f128:va r:f32:va r:f32:va r:f128:vac | VOP3P_MFMA.cbsz.abid.blgp:66:vdst,src0,src1,src2 | passes=2 reads=126+2
+op v_mfma_f32_4x4x4_16b_bf16 - matrix,crosslane w:f128:va r:p64:va r:p64:va r:f128:vac | VOP3P_MFMA.cbsz.abid.blgp:95:vdst,src0,src1,src2 | passes=2 reads=126+2
+op v_mfma_f32_4x4x4_16b_f16 - matrix,crosslane w:f128:va r:f64:va r:f64:va r:f128:vac | VOP3P_MFMA.cbsz.abid.blgp:74:vdst,src0,src1,src2 | passes=2 reads=126+2
+op v_mfma_f64_16x16x4_f64 - matrix,crosslane,double w:f256:va r:f64:va r:f64:va r:f256:vac | VOP3P_MFMA.cbsz.abid.neg:110:vdst,src0,src1,src2 | passes=8 reads=126+2
+op v_mfma_f64_4x4x4_4b_f64 - matrix,crosslane,double w:f64:va r:f64:va r:f64:va r:f64:vac | VOP3P_MFMA.cbsz.abid.neg:111:vdst,src0,src1,src2 | passes=4 reads=126+2
+op v_mfma_i32_16x16x32_i8 - matrix,crosslane w:i128:va r:i64:va r:i64:va r:i128:vac | VOP3P_MFMA.cbsz.abid.blgp:87:vdst,src0,src1,src2 | passes=4 reads=126+2
+op v_mfma_i32_16x16x4_4b_i8 - matrix,crosslane w:i512:va r:i32:va r:i32:va r:i512:vac | VOP3P_MFMA.cbsz.abid.blgp:81:vdst,src0,src1,src2 | passes=8 reads=126+2
+op v_mfma_i32_32x32x16_i8 - matrix,crosslane w:i512:va r:i64:va r:i64:va r:i512:vac | VOP3P_MFMA.cbsz.abid.blgp:86:vdst,src0,src1,src2 | passes=8 reads=126+2
+op v_mfma_i32_32x32x4_2b_i8 - matrix,crosslane w:i1024:va r:i32:va r:i32:va r:i1024:vac | VOP3P_MFMA.cbsz.abid.blgp:80:vdst,src0,src1,src2 | passes=16 reads=126+2
+op v_mfma_i32_4x4x4_16b_i8 - matrix,crosslane w:i128:va r:i32:va r:i32:va r:i128:vac | VOP3P_MFMA.cbsz.abid.blgp:82:vdst,src0,src1,src2 | passes=2 reads=126+2
+op v_min3_f16 - valu,partial w:f16:v r:f16:vscnm r:f16:vscnm r:f16:vscnm | VOP3.op_sel.clamp.omod:500:vdst,src0,src1,src2 | reads=126+2
+op v_min3_f32 - valu w:f32:v r:f32:vscnm r:f32:vscnm r:f32:vscnm | VOP3.clamp.omod:464:vdst,src0,src1,src2 | reads=126+2
+op v_min3_i16 - valu,partial w:i16:v r:i16:vsc r:i16:vsc r:i16:vsc | VOP3.op_sel.clamp':501:vdst,src0,src1,src2 | reads=126+2
+op v_min3_i32 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.clamp:465:vdst,src0,src1,src2 | reads=126+2
+op v_min3_u16 - valu,partial w:i16:v r:i16:vsc r:i16:vsc r:i16:vsc | VOP3.op_sel.clamp':502:vdst,src0,src1,src2 | reads=126+2
+op v_min3_u32 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.clamp:466:vdst,src0,src1,src2 | reads=126+2
+op v_min_f16 - valu,partial w:f16:v r:f16:vscknm r:f16:vscnm | VOP2:46:vdst,src0,vsrc1 VOP3.clamp.omod:302:vdst,src0,src1 | reads=126+2
+op v_min_f16_dpp - valu,crosslane,partial,dpp w:f16:v r:f16:vnm r:f16:vnm | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:46:vdst,vsrc0,vsrc1 | reads=126+2
+op v_min_f32 - valu w:f32:v r:f32:vscknm r:f32:vscnm | VOP2:10:vdst,src0,vsrc1 VOP3.clamp.omod:266:vdst,src0,src1 | reads=126+2
+op v_min_f32_dpp - valu,crosslane,partial,dpp w:f32:v r:f32:vnm r:f32:vnm | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:10:vdst,vsrc0,vsrc1 | reads=126+2
+op v_min_f64 - valu w:f64:v r:f64:vscnm r:f64:vscnm | VOP3.clamp.omod:642:vdst,src0,src1 | reads=126+2
+op v_min_i16 - valu,partial w:i16:v r:i16:vsck r:i16:vsc | VOP2:50:vdst,src0,vsrc1 VOP3.clamp:306:vdst,src0,src1 | reads=126+2
+op v_min_i16_dpp - valu,crosslane,partial,dpp w:i16:v r:i16:v r:i16:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:50:vdst,vsrc0,vsrc1 | reads=126+2
+op v_min_i32 - valu w:i32:v r:i32:vsck r:i32:vsc | VOP2:12:vdst,src0,vsrc1 VOP3.clamp:268:vdst,src0,src1 | reads=126+2
+op v_min_i32_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:v r:i32:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:12:vdst,vsrc0,vsrc1 | reads=126+2
+op v_min_u16 - valu,partial w:i16:v r:i16:vsck r:i16:vsc | VOP2:49:vdst,src0,vsrc1 VOP3.clamp:305:vdst,src0,src1 | reads=126+2
+op v_min_u16_dpp - valu,crosslane,partial,dpp w:i16:v r:i16:v r:i16:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:49:vdst,vsrc0,vsrc1 | reads=126+2
+op v_min_u32 - valu w:i32:v r:i32:vsck r:i32:vsc | VOP2:14:vdst,src0,vsrc1 VOP3.clamp:270:vdst,src0,src1 | reads=126+2
+op v_min_u32_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:v r:i32:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:14:vdst,vsrc0,vsrc1 | reads=126+2
+op v_mov_b32 - valu w:i32:v r:i32:vsck | VOP1:1:vdst,src0 VOP3.clamp:321:vdst,src0 | reads=126+2
+op v_mov_b32_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:1:vdst,vsrc0 | reads=126+2
+op v_mov_b64 - valu w:u64:v r:u64:vscknm | VOP1:56:vdst,src0 VOP3.clamp:376:vdst,src0 | reads=126+2
+op v_mov_b64_dpp - valu,crosslane,partial,dpp w:u64:v r:u64:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:56:vdst,vsrc0 | reads=126+2
+op v_mqsad_pk_u16_u8 - valu w:u64:v r:u64:vsc r:i32:vsc r:u64:vsc | VOP3.clamp:486:vdst,src0,src1,src2 | reads=126+2
+op v_mqsad_u32_u8 - valu w:i128:v r:u64:vsc r:i32:vsc r:i128:v | VOP3.clamp:487:vdst,src0,src1,src2 | reads=126+2
+op v_msad_u8 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.clamp:484:vdst,src0,src1,src2 | reads=126+2
+op v_mul_f16 - valu,partial w:f16:v r:f16:vscknm r:f16:vscnm | VOP2:34:vdst,src0,vsrc1 VOP3.clamp.omod:290:vdst,src0,src1 | reads=126+2
+op v_mul_f16_dpp - valu,crosslane,partial,dpp w:f16:v r:f16:vnm r:f16:vnm | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:34:vdst,vsrc0,vsrc1 | reads=126+2
+op v_mul_f32 - valu w:f32:v r:f32:vscknm r:f32:vscnm | VOP2:5:vdst,src0,vsrc1 VOP3.clamp.omod:261:vdst,src0,src1 | reads=126+2
+op v_mul_f32_dpp - valu,crosslane,partial,dpp w:f32:v r:f32:vnm r:f32:vnm | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:5:vdst,vsrc0,vsrc1 | reads=126+2
+op v_mul_f64 - valu w:f64:v r:f64:vscnm r:f64:vscnm | VOP3.clamp.omod:641:vdst,src0,src1 | reads=126+2
+op v_mul_hi_i32 - valu w:i32:v r:i32:vsc r:i32:vsc | VOP3.clamp:647:vdst,src0,src1 | reads=126+2
+op v_mul_hi_i32_i24 - valu w:i32:v r:i32:vsck r:i32:vsc | VOP2:7:vdst,src0,vsrc1 VOP3.clamp:263:vdst,src0,src1 | reads=126+2
+op v_mul_hi_i32_i24_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:v r:i32:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:7:vdst,vsrc0,vsrc1 | reads=126+2
+op v_mul_hi_u32 - valu w:i32:v r:i32:vsc r:i32:vsc | VOP3.clamp:646:vdst,src0,src1 | reads=126+2
+op v_mul_hi_u32_u24 - valu w:i32:v r:i32:vsck r:i32:vsc | VOP2:9:vdst,src0,vsrc1 VOP3.clamp:265:vdst,src0,src1 | reads=126+2
+op v_mul_hi_u32_u24_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:v r:i32:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:9:vdst,vsrc0,vsrc1 | reads=126+2
+op v_mul_i32_i24 - valu w:i32:v r:i32:vsck r:i32:vsc | VOP2:6:vdst,src0,vsrc1 VOP3.clamp:262:vdst,src0,src1 | reads=126+2
+op v_mul_i32_i24_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:v r:i32:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:6:vdst,vsrc0,vsrc1 | reads=126+2
+op v_mul_legacy_f32 - valu w:f32:v r:f32:vscnm r:f32:vscnm | VOP3.clamp.omod:673:vdst,src0,src1 | reads=126+2
+op v_mul_lo_u16 - valu,partial w:i16:v r:i16:vsck r:i16:vsc | VOP2:41:vdst,src0,vsrc1 VOP3.clamp:297:vdst,src0,src1 | reads=126+2
+op v_mul_lo_u16_dpp - valu,crosslane,partial,dpp w:i16:v r:i16:v r:i16:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:41:vdst,vsrc0,vsrc1 | reads=126+2
+op v_mul_lo_u32 - valu w:i32:v r:i32:vsc r:i32:vsc | VOP3.clamp:645:vdst,src0,src1 | reads=126+2
+op v_mul_u32_u24 - valu w:i32:v r:i32:vsck r:i32:vsc | VOP2:8:vdst,src0,vsrc1 VOP3.clamp:264:vdst,src0,src1 | reads=126+2
+op v_mul_u32_u24_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:v r:i32:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:8:vdst,vsrc0,vsrc1 | reads=126+2
+op v_nop - valu,nop | VOP1':0: VOP3.clamp':320: |
+op v_nop_dpp - valu,crosslane,partial,dpp | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl':0: |
+op v_not_b32 - valu w:i32:v r:i32:vsck | VOP1:43:vdst,src0 VOP3.clamp:363:vdst,src0 | reads=126+2
+op v_not_b32_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:43:vdst,vsrc0 | reads=126+2
+op v_or3_b32 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.clamp:514:vdst,src0,src1,src2 | reads=126+2
+op v_or_b32 - valu w:i32:v r:i32:vsck r:i32:vsc | VOP2:20:vdst,src0,vsrc1 VOP3.clamp:276:vdst,src0,src1 | reads=126+2
+op v_or_b32_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:v r:i32:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:20:vdst,vsrc0,vsrc1 | reads=126+2
+op v_pack_b32_f16 - valu w:i32:v r:f16:vscnm r:f16:vscnm | VOP3.op_sel.clamp:672:vdst,src0,src1 | reads=126+2
+op v_perm_b32 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.clamp:493:vdst,src0,src1,src2 | reads=126+2
+op v_pk_add_f16 - valu w:f32:v r:f32:vsc r:f32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':15:vdst,src0,src1 | reads=126+2
+op v_pk_add_f32 - valu w:f64:v r:f64:vsc r:f64:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':50:vdst,src0,src1 | reads=126+2
+op v_pk_add_i16 - valu w:i32:v r:i32:vsc r:i32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':2:vdst,src0,src1 | reads=126+2
+op v_pk_add_u16 - valu w:i32:v r:i32:vsc r:i32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':10:vdst,src0,src1 | reads=126+2
+op v_pk_ashrrev_i16 - valu w:i32:v r:i32:vsc r:i32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':6:vdst,src0,src1 | reads=126+2
+op v_pk_fma_f16 - valu w:f32:v r:f32:vsc r:f32:vsc r:f32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp:14:vdst,src0,src1,src2 | reads=126+2
+op v_pk_fma_f32 - valu w:f64:v r:f64:vsc r:f64:vsc r:f64:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp:48:vdst,src0,src1,src2 | reads=126+2
+op v_pk_fmac_f16 - valu rw:f32:v r:f32:vscknm r:f32:vscnm | VOP2:60:vdst,src0,vsrc1 VOP3.op_sel.clamp.omod':316:vdst,src0,src1 | reads=126+2
+op v_pk_fmac_f16_dpp - valu,crosslane,partial,dpp rw:f32:v r:f32:vnm r:f32:vnm | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:60:vdst,vsrc0,vsrc1 | reads=126+2
+op v_pk_lshlrev_b16 - valu w:i32:v r:i32:vsc r:i32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':4:vdst,src0,src1 | reads=126+2
+op v_pk_lshrrev_b16 - valu w:i32:v r:i32:vsc r:i32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':5:vdst,src0,src1 | reads=126+2
+op v_pk_mad_i16 - valu,partial w:i16:v r:i16:vsc r:i16:vsc r:i16:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp:0:vdst,src0,src1,src2 | reads=126+2
+op v_pk_mad_u16 - valu,partial w:i16:v r:i16:vsc r:i16:vsc r:i16:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp:9:vdst,src0,src1,src2 | reads=126+2
+op v_pk_max_f16 - valu,partial w:f16:v r:f16:vsc r:f16:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':18:vdst,src0,src1 | reads=126+2
+op v_pk_max_i16 - valu,partial w:i16:v r:i16:vsc r:i16:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':7:vdst,src0,src1 | reads=126+2
+op v_pk_max_u16 - valu,partial w:i16:v r:i16:vsc r:i16:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':12:vdst,src0,src1 | reads=126+2
+op v_pk_min_f16 - valu,partial w:f16:v r:f16:vsc r:f16:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':17:vdst,src0,src1 | reads=126+2
+op v_pk_min_i16 - valu,partial w:i16:v r:i16:vsc r:i16:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':8:vdst,src0,src1 | reads=126+2
+op v_pk_min_u16 - valu,partial w:i16:v r:i16:vsc r:i16:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':13:vdst,src0,src1 | reads=126+2
+op v_pk_mov_b32 - valu w:i64:v r:i64:vsc r:i64:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':51:vdst,src0,src1 | reads=126+2
+op v_pk_mul_f16 - valu w:f32:v r:f32:vsc r:f32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':16:vdst,src0,src1 | reads=126+2
+op v_pk_mul_f32 - valu w:f64:v r:f64:vsc r:f64:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':49:vdst,src0,src1 | reads=126+2
+op v_pk_mul_lo_u16 - valu,partial w:i16:v r:i16:vsc r:i16:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':1:vdst,src0,src1 | reads=126+2
+op v_pk_sub_i16 - valu w:i32:v r:i32:vsc r:i32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':3:vdst,src0,src1 | reads=126+2
+op v_pk_sub_u16 - valu w:i32:v r:i32:vsc r:i32:vsc | VOP3P.op_sel.op_sel_hi.neg_lo.neg_hi.clamp':11:vdst,src0,src1 | reads=126+2
+op v_qsad_pk_u16_u8 - valu w:u64:v r:u64:vsc r:i32:vsc r:u64:vsc | VOP3.clamp:485:vdst,src0,src1,src2 | reads=126+2
+op v_rcp_f16 - valu,trans,partial w:f16:v r:f16:vscknm | VOP1:61:vdst,src0 VOP3.clamp.omod:381:vdst,src0 | reads=126+2
+op v_rcp_f16_dpp - valu,crosslane,partial,dpp w:f16:v r:f16:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:61:vdst,vsrc0 | reads=126+2
+op v_rcp_f32 - valu,trans w:f32:v r:f32:vscknm | VOP1:34:vdst,src0 VOP3.clamp.omod:354:vdst,src0 | reads=126+2
+op v_rcp_f32_dpp - valu,crosslane,partial,dpp w:f32:v r:f32:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:34:vdst,vsrc0 | reads=126+2
+op v_rcp_f64 - valu,trans w:f64:v r:f64:vscknm | VOP1:37:vdst,src0 VOP3.clamp.omod:357:vdst,src0 | reads=126+2
+op v_rcp_iflag_f32 - valu,trans w:f32:v r:f32:vscknm | VOP1:35:vdst,src0 VOP3.clamp.omod:355:vdst,src0 | reads=126+2
+op v_rcp_iflag_f32_dpp - valu,crosslane,partial,dpp w:f32:v r:f32:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:35:vdst,vsrc0 | reads=126+2
+op v_readfirstlane_b32 - valu,lane w:i32:s r:i32:v | VOP1_SDST:2:vdst,src0 | reads=126+2
+op v_readlane_b32 - valu,crosslane,lane w:i32:s r:i32:v r:i32:sc0 | VOP3_SDST:649:vdst,src0,src1 |
+op v_rndne_f16 - valu,partial w:f16:v r:f16:vscknm | VOP1:71:vdst,src0 VOP3.clamp.omod:391:vdst,src0 | reads=126+2
+op v_rndne_f16_dpp - valu,crosslane,partial,dpp w:f16:v r:f16:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:71:vdst,vsrc0 | reads=126+2
+op v_rndne_f32 - valu w:f32:v r:f32:vscknm | VOP1:30:vdst,src0 VOP3.clamp.omod:350:vdst,src0 | reads=126+2
+op v_rndne_f32_dpp - valu,crosslane,partial,dpp w:f32:v r:f32:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:30:vdst,vsrc0 | reads=126+2
+op v_rndne_f64 - valu w:f64:v r:f64:vscknm | VOP1:25:vdst,src0 VOP3.clamp.omod:345:vdst,src0 | reads=126+2
+op v_rsq_f16 - valu,trans,partial w:f16:v r:f16:vscknm | VOP1:63:vdst,src0 VOP3.clamp.omod:383:vdst,src0 | reads=126+2
+op v_rsq_f16_dpp - valu,crosslane,partial,dpp w:f16:v r:f16:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:63:vdst,vsrc0 | reads=126+2
+op v_rsq_f32 - valu,trans w:f32:v r:f32:vscknm | VOP1:36:vdst,src0 VOP3.clamp.omod:356:vdst,src0 | reads=126+2
+op v_rsq_f32_dpp - valu,crosslane,partial,dpp w:f32:v r:f32:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:36:vdst,vsrc0 | reads=126+2
+op v_rsq_f64 - valu,trans w:f64:v r:f64:vscknm | VOP1:38:vdst,src0 VOP3.clamp.omod:358:vdst,src0 | reads=126+2
+op v_sad_hi_u8 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.clamp:474:vdst,src0,src1,src2 | reads=126+2
+op v_sad_u16 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.clamp:475:vdst,src0,src1,src2 | reads=126+2
+op v_sad_u32 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.clamp:476:vdst,src0,src1,src2 | reads=126+2
+op v_sad_u8 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.clamp:473:vdst,src0,src1,src2 | reads=126+2
+op v_sat_pk_u8_i16 - valu,partial w:i16:v r:i32:vsck | VOP1:79:vdst,src0 VOP3.clamp:399:vdst,src0 | reads=126+2
+op v_sat_pk_u8_i16_dpp - valu,crosslane,partial,dpp w:i16:v r:i32:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:79:vdst,vsrc0 | reads=126+2
+op v_screen_partition_4se_b32 - valu w:i32:v r:i32:vsck | VOP1:55:vdst,src0 VOP3.clamp:375:vdst,src0 | reads=126+2
+op v_screen_partition_4se_b32_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:v | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:55:vdst,vsrc0 | reads=126+2
+op v_sin_f16 - valu,trans,partial w:f16:v r:f16:vscknm | VOP1:73:vdst,src0 VOP3.clamp.omod:393:vdst,src0 | reads=126+2
+op v_sin_f16_dpp - valu,crosslane,partial,dpp w:f16:v r:f16:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:73:vdst,vsrc0 | reads=126+2
+op v_sin_f32 - valu,trans w:f32:v r:f32:vscknm | VOP1:41:vdst,src0 VOP3.clamp.omod:361:vdst,src0 | reads=126+2
+op v_sin_f32_dpp - valu,crosslane,partial,dpp w:f32:v r:f32:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:41:vdst,vsrc0 | reads=126+2
+op v_smfmac_f32_16x16x32_bf16 - matrix,crosslane rw:f128:va r:p64:va r:p128:va r:i32:v | VOP3P_MFMA.cbsz.abid:102:vdst,src0,src1,src2 | passes=4 reads=126+2
+op v_smfmac_f32_16x16x32_f16 - matrix,crosslane rw:f128:va r:f64:va r:f128:va r:i32:v | VOP3P_MFMA.cbsz.abid:98:vdst,src0,src1,src2 | passes=4 reads=126+2
+op v_smfmac_f32_16x16x64_bf8_bf8 - matrix,crosslane rw:f128:va r:p64:va r:p128:va r:i32:v | VOP3P_MFMA.cbsz.abid:120:vdst,src0,src1,src2 | passes=4 reads=126+2
+op v_smfmac_f32_16x16x64_bf8_fp8 - matrix,crosslane rw:f128:va r:p64:va r:p128:va r:i32:v | VOP3P_MFMA.cbsz.abid:121:vdst,src0,src1,src2 | passes=4 reads=126+2
+op v_smfmac_f32_16x16x64_fp8_bf8 - matrix,crosslane rw:f128:va r:p64:va r:p128:va r:i32:v | VOP3P_MFMA.cbsz.abid:122:vdst,src0,src1,src2 | passes=4 reads=126+2
+op v_smfmac_f32_16x16x64_fp8_fp8 - matrix,crosslane rw:f128:va r:p64:va r:p128:va r:i32:v | VOP3P_MFMA.cbsz.abid:123:vdst,src0,src1,src2 | passes=4 reads=126+2
+op v_smfmac_f32_32x32x16_bf16 - matrix,crosslane rw:f512:va r:p64:va r:p128:va r:i32:v | VOP3P_MFMA.cbsz.abid:104:vdst,src0,src1,src2 | passes=8 reads=126+2
+op v_smfmac_f32_32x32x16_f16 - matrix,crosslane rw:f512:va r:f64:va r:f128:va r:i32:v | VOP3P_MFMA.cbsz.abid:100:vdst,src0,src1,src2 | passes=8 reads=126+2
+op v_smfmac_f32_32x32x32_bf8_bf8 - matrix,crosslane rw:f512:va r:p64:va r:p128:va r:i32:v | VOP3P_MFMA.cbsz.abid:124:vdst,src0,src1,src2 | passes=8 reads=126+2
+op v_smfmac_f32_32x32x32_bf8_fp8 - matrix,crosslane rw:f512:va r:p64:va r:p128:va r:i32:v | VOP3P_MFMA.cbsz.abid:125:vdst,src0,src1,src2 | passes=8 reads=126+2
+op v_smfmac_f32_32x32x32_fp8_bf8 - matrix,crosslane rw:f512:va r:p64:va r:p128:va r:i32:v | VOP3P_MFMA.cbsz.abid:126:vdst,src0,src1,src2 | passes=8 reads=126+2
+op v_smfmac_f32_32x32x32_fp8_fp8 - matrix,crosslane rw:f512:va r:p64:va r:p128:va r:i32:v | VOP3P_MFMA.cbsz.abid:127:vdst,src0,src1,src2 | passes=8 reads=126+2
+op v_smfmac_i32_16x16x64_i8 - matrix,crosslane rw:i128:va r:i64:va r:i128:va r:i32:v | VOP3P_MFMA.cbsz.abid:106:vdst,src0,src1,src2 | passes=4 reads=126+2
+op v_smfmac_i32_32x32x32_i8 - matrix,crosslane rw:i512:va r:i64:va r:i128:va r:i32:v | VOP3P_MFMA.cbsz.abid:108:vdst,src0,src1,src2 | passes=8 reads=126+2
+op v_sqrt_f16 - valu,trans,partial w:f16:v r:f16:vscknm | VOP1:62:vdst,src0 VOP3.clamp.omod:382:vdst,src0 | reads=126+2
+op v_sqrt_f16_dpp - valu,crosslane,partial,dpp w:f16:v r:f16:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:62:vdst,vsrc0 | reads=126+2
+op v_sqrt_f32 - valu,trans w:f32:v r:f32:vscknm | VOP1:39:vdst,src0 VOP3.clamp.omod:359:vdst,src0 | reads=126+2
+op v_sqrt_f32_dpp - valu,crosslane,partial,dpp w:f32:v r:f32:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:39:vdst,vsrc0 | reads=126+2
+op v_sqrt_f64 - valu,trans w:f64:v r:f64:vscknm | VOP1:40:vdst,src0 VOP3.clamp.omod:360:vdst,src0 | reads=126+2
+op v_sub_co_u32 - valu w:i32:v w:u64:s r:i32:vsck r:i32:vsc | VOP2:26:vdst,=vcc,src0,vsrc1 VOP3SD.clamp:282:vdst,sdst,src0,src1 | reads=126+2
+op v_sub_co_u32_dpp - valu,crosslane,partial,dpp w:i32:v w:i64:s r:i32:v r:i32:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:26:vdst,=vcc,vsrc0,vsrc1 | reads=126+2
+op v_sub_f16 - valu,partial w:f16:v r:f16:vscknm r:f16:vscnm | VOP2:32:vdst,src0,vsrc1 VOP3.clamp.omod:288:vdst,src0,src1 | reads=126+2
+op v_sub_f16_dpp - valu,crosslane,partial,dpp w:f16:v r:f16:vnm r:f16:vnm | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:32:vdst,vsrc0,vsrc1 | reads=126+2
+op v_sub_f32 - valu w:f32:v r:f32:vscknm r:f32:vscnm | VOP2:2:vdst,src0,vsrc1 VOP3.clamp.omod:258:vdst,src0,src1 | reads=126+2
+op v_sub_f32_dpp - valu,crosslane,partial,dpp w:f32:v r:f32:vnm r:f32:vnm | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:2:vdst,vsrc0,vsrc1 | reads=126+2
+op v_sub_i16 - valu,partial w:i16:v r:i16:vsc r:i16:vsc | VOP3.op_sel.clamp:671:vdst,src0,src1 | reads=126+2
+op v_sub_i32 - valu w:i32:v r:i32:vsc r:i32:vsc | VOP3.clamp:669:vdst,src0,src1 | reads=126+2
+op v_sub_u16 - valu,partial w:i16:v r:i16:vsck r:i16:vsc | VOP2:39:vdst,src0,vsrc1 VOP3.clamp:295:vdst,src0,src1 | reads=126+2
+op v_sub_u16_dpp - valu,crosslane,partial,dpp w:i16:v r:i16:v r:i16:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:39:vdst,vsrc0,vsrc1 | reads=126+2
+op v_sub_u32 - valu w:i32:v r:i32:vsck r:i32:vsc | VOP2:53:vdst,src0,vsrc1 VOP3.clamp:309:vdst,src0,src1 | reads=126+2
+op v_sub_u32_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:v r:i32:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:53:vdst,vsrc0,vsrc1 | reads=126+2
+op v_subb_co_u32 - valu w:i32:v w:u64:s r:i32:vsck r:i32:vsc r:u64:s | VOP2:29:vdst,=vcc,src0,vsrc1,=vcc VOP3SD.clamp:285:vdst,sdst,src0,src1,src2 | reads=126+2
+op v_subb_co_u32_dpp - valu,crosslane,partial,dpp w:i32:v w:i64:s r:i32:v r:i32:v r:i64:s | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:29:vdst,=vcc,vsrc0,vsrc1,=vcc | reads=126+2
+op v_subbrev_co_u32 - valu w:i32:v w:u64:s r:i32:vsck r:i32:vsc r:u64:s | VOP2:30:vdst,=vcc,src0,vsrc1,=vcc VOP3SD.clamp:286:vdst,sdst,src0,src1,src2 | reads=126+2
+op v_subbrev_co_u32_dpp - valu,crosslane,partial,dpp w:i32:v w:i64:s r:i32:v r:i32:v r:i64:s | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:30:vdst,=vcc,vsrc0,vsrc1,=vcc | reads=126+2
+op v_subrev_co_u32 - valu w:i32:v w:u64:s r:i32:vsck r:i32:vsc | VOP2:27:vdst,=vcc,src0,vsrc1 VOP3SD.clamp:283:vdst,sdst,src0,src1 | reads=126+2
+op v_subrev_co_u32_dpp - valu,crosslane,partial,dpp w:i32:v w:i64:s r:i32:v r:i32:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:27:vdst,=vcc,vsrc0,vsrc1 | reads=126+2
+op v_subrev_f16 - valu,partial w:f16:v r:f16:vscknm r:f16:vscnm | VOP2:33:vdst,src0,vsrc1 VOP3.clamp.omod:289:vdst,src0,src1 | reads=126+2
+op v_subrev_f16_dpp - valu,crosslane,partial,dpp w:f16:v r:f16:vnm r:f16:vnm | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:33:vdst,vsrc0,vsrc1 | reads=126+2
+op v_subrev_f32 - valu w:f32:v r:f32:vscknm r:f32:vscnm | VOP2:3:vdst,src0,vsrc1 VOP3.clamp.omod:259:vdst,src0,src1 | reads=126+2
+op v_subrev_f32_dpp - valu,crosslane,partial,dpp w:f32:v r:f32:vnm r:f32:vnm | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:3:vdst,vsrc0,vsrc1 | reads=126+2
+op v_subrev_u16 - valu,partial w:i16:v r:i16:vsck r:i16:vsc | VOP2:40:vdst,src0,vsrc1 VOP3.clamp:296:vdst,src0,src1 | reads=126+2
+op v_subrev_u16_dpp - valu,crosslane,partial,dpp w:i16:v r:i16:v r:i16:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:40:vdst,vsrc0,vsrc1 | reads=126+2
+op v_subrev_u32 - valu w:i32:v r:i32:vsck r:i32:vsc | VOP2:54:vdst,src0,vsrc1 VOP3.clamp:310:vdst,src0,src1 | reads=126+2
+op v_subrev_u32_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:v r:i32:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:54:vdst,vsrc0,vsrc1 | reads=126+2
+op v_swap_b32 - valu rw:i32:v rw:i32:v | VOP1:81:vdst,src0 | reads=126+2
+op v_trig_preop_f64 - valu w:f64:v r:f64:vscnm r:i32:vsc | VOP3.clamp.omod:658:vdst,src0,src1 | reads=126+2
+op v_trunc_f16 - valu,partial w:f16:v r:f16:vscknm | VOP1:70:vdst,src0 VOP3.clamp.omod:390:vdst,src0 | reads=126+2
+op v_trunc_f16_dpp - valu,crosslane,partial,dpp w:f16:v r:f16:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:70:vdst,vsrc0 | reads=126+2
+op v_trunc_f32 - valu w:f32:v r:f32:vscknm | VOP1:28:vdst,src0 VOP3.clamp.omod:348:vdst,src0 | reads=126+2
+op v_trunc_f32_dpp - valu,crosslane,partial,dpp w:f32:v r:f32:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:28:vdst,vsrc0 | reads=126+2
+op v_trunc_f64 - valu w:f64:v r:f64:vscknm | VOP1:23:vdst,src0 VOP3.clamp.omod:343:vdst,src0 | reads=126+2
+op v_trunc_f64_dpp - valu,crosslane,partial,dpp w:f64:v r:f64:vnm | VOP1_DPP16.dpp.row_mask.bank_mask.bound_ctrl:23:vdst,vsrc0 | reads=126+2
+op v_writelane_b32 - valu,partial,lane w:i32:v r:i32:sc r:i32:sc0 | VOP3:650:vdst,src0,src1 |
+op v_xad_u32 - valu w:i32:v r:i32:vsc r:i32:vsc r:i32:vsc | VOP3.clamp:499:vdst,src0,src1,src2 | reads=126+2
+op v_xnor_b32 - valu w:i32:v r:i32:vsck r:i32:vsc | VOP2:61:vdst,src0,vsrc1 VOP3.clamp:317:vdst,src0,src1 | reads=126+2
+op v_xnor_b32_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:v r:i32:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:61:vdst,vsrc0,vsrc1 | reads=126+2
+op v_xor_b32 - valu w:i32:v r:i32:vsck r:i32:vsc | VOP2:21:vdst,src0,vsrc1 VOP3.clamp:277:vdst,src0,src1 | reads=126+2
+op v_xor_b32_dpp - valu,crosslane,partial,dpp w:i32:v r:i32:v r:i32:v | VOP2_DPP16.dpp.row_mask.bank_mask.bound_ctrl:21:vdst,vsrc0,vsrc1 | reads=126+2
