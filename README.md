@@ -102,7 +102,9 @@ def double(b, k):
         b.global_store(off, a, x)
 
 
-art = build("double", Args(x=ptr, n=u32.within(1, 1 << 24)), double, wgsize=256, max_grid=(1 << 16,))
+art = build(
+    "double", Args(x=ptr, n=u32.within(1, 1 << 24)), double, wgsize=256, max_grid=(1 << 16,)
+)
 emu.CodeObject(art).kernel().launch(np.ones(1000, np.float32), 1000, grid=1024)
 ```
 
