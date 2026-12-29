@@ -21,6 +21,8 @@ from tests.emu.objects import assemble
 TEXT = Path(__file__).with_suffix(".txt")
 TARGETS = "gfx1201", "gfx942", "gfx950"
 CDNA = TARGETS[1:]
+SPOILED = "spoiled"
+"""No finding: what nobody wrote holds a pattern, so that the results are not those of `out`."""
 WORDS = 1024
 """Of the buffer: 256 zeros, then 0, 1, 2 and so on."""
 
@@ -235,12 +237,14 @@ class Bug:
         if run.refused:
             return f"not run: {run.refused.text}"
         found = "; ".join(f"{f.code}: {f.text}" for f in run.findings) or "nothing"
+        wrong = {k: v for k, v in self.words.items() if run.memory[0][k] != v}
+        if self.codes == {SPOILED}:
+            return "" if wrong and not run.findings else f"it must compute rubbish; found {found}"
         if self.codes:
             right = self.codes & {f.code for f in run.findings}
             return "" if right else f"{' or '.join(sorted(self.codes))} is there, found {found}"
         if run.findings:
             return f"it is right, found {found}"
-        wrong = {k: v for k, v in self.words.items() if run.memory[0][k] != v}
         return "; ".join(f"word {k} is {run.memory[0][k]}, not {v}" for k, v in wrong.items())
 
 

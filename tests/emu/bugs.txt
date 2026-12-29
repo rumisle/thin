@@ -4,6 +4,8 @@ A kernel a section: right as it stands, and wrong in each way its marks say.
     line                        ! code -> other   with `other` in its place
     + line                      ! code            with the line, which the right one lacks
 
+`spoiled` is no finding: the line gone, the output is not as it says.
+
 `bugs.py` has the words that differ by target (`load`, `store`, `barrier`, ..) and what the registers
 hold at the start. `:` before the first line says the launch and what the words of the output are
 after the right one.
@@ -700,27 +702,30 @@ store_one v10, v3
 end
 
 == A register is written before it is read
-v_mov_b32 v20, 5                ! uninitialized-read
+: out[0]=5
+v_mov_b32 v20, 5                ! spoiled
 store v1, v20
 
 == A scalar is written before it is read
-s_mov_b32 s20, 5                ! uninitialized-read
+: out[0]=5
+s_mov_b32 s20, 5                ! spoiled
 v_mov_b32 v2, s20
 store v1, v2
 
 == The LDS is written before it is read
-: waves=1 lds=512
-lds_store v1, v0                ! uninitialized-read
+: waves=1 lds=512 out[1]=1
+lds_store v1, v0                ! spoiled
 wait lds
 lds_load v2, v1
 wait lds
 store v1, v2
 
 == A lane is written before it is read
+: out[1]=0
 one
 v_mov_b32 v20, 5
 all
-+ store v1, v20                 ! uninitialized-read
++ store v1, v20                 ! spoiled
 one
 store v1, v20
 
