@@ -493,7 +493,6 @@ class Lowering:
     def _from_lane(self, d, address, x):
         """Each lane reads ``x`` of the lane whose number times 4 is ``address``."""
         self.ins("ds.bpermute.b32", (d, address, x), None, {"auto": True})
-        self._loads = True
         return d
 
     def _shuffle(self, x, d):

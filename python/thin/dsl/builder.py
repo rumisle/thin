@@ -67,7 +67,6 @@ class Builder(Lowering):
         self._regions: list[_Lanes] = []
         self._chain: _Chain | None = None
         self._left: _Loop | None = None
-        self._loads = False
 
     # --- The stream
 
@@ -227,7 +226,7 @@ class Builder(Lowering):
             elif isinstance(x, Region):
                 regions.append(x.number)
             elif isinstance(x, str) and x in COUNTERS:
-                counters.append(str(x))
+                counters.append(x)
             else:
                 how = ["a wait names values, LDS regions, counters or tags="]
                 fail(ScheduleError, "bad-wait", f"nothing lands in {x!r}", notes=how)
@@ -237,10 +236,7 @@ class Builder(Lowering):
             fail(ScheduleError, "bad-wait", "the wait names nothing")
         if not self.ablated(abl):
             tags = [repr(t) for t in tags]
-            self._wait(regs, regions, tags, counters, left, comment)
-
-    def _wait(self, regs, regions, tags, counters, left, comment) -> None:
-        self.items.append(("wait", regs, regions, tags, counters, left, self._loc, comment))
+            self.items.append(("wait", regs, regions, tags, counters, left, self._loc, comment))
 
     # --- Branches
 
@@ -758,7 +754,6 @@ class Entry:
         load = O.s_load(to, self.karg, offset, comment=comment)
         load.extra = {"auto": True}
         self._b.emit(load)
-        self._b._loads = True
 
     def _hold(self, args: list, at: int | None = None) -> TypedValue:
         """Registers for arguments next to one another, each argument a view of them."""

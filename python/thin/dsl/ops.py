@@ -8,15 +8,6 @@ from thin.dsl.lds import Region
 from thin.errors import ExprError, FormError, fail
 
 
-class Counter(str):
-    """A counter of memory operations in flight, or a group of them, for ``b.wait``."""
-
-    __slots__ = ()
-
-
-VM, LGKM = Counter("vm"), Counter("lgkm")
-
-
 class Ins:
     """An instruction not yet emitted; its addresses are formulas until it is."""
 
@@ -107,7 +98,8 @@ class Maker:
 
     VCC, EXEC, SCC, M0, NULL = map(Named, ("vcc", "exec", "scc", "m0", "null"))
     VCC_LO, VCC_HI, EXEC_LO, EXEC_HI = map(Named, ("vcc_lo", "vcc_hi", "exec_lo", "exec_hi"))
-    VM, LGKM = VM, LGKM
+    VM, LGKM = "vm", "lgkm"
+    """Groups of counters, for ``b.wait``."""
 
     def op(self, name: str, *operands, **more) -> Ins:
         """The instruction of a mnemonic or a dotted name."""
