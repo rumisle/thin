@@ -1758,7 +1758,8 @@ error[unwritten]: `s_add_co_u32` reads `r`, which may hold nothing yet
 With a `max_grid` ([6.5](#65-grids)), compilation bounds every value
 from the arguments' ranges, the grid and the workgroup size, and refuses
 a memory address whose 32-bit offset may wrap, an LDS address outside
-its region, and a 24-bit multiply operand that may pass 24 bits. What
+its region, and a 24-bit multiply operand that may pass 24 bits. A loop's
+counter is below what the loop compares it with. What
 nothing bounds, such as a loaded index, is not refused; the kernel's
 summary counts it.
 

@@ -142,6 +142,65 @@ fn a_least_is_at_most_what_is_known_of_either() {
 }
 
 #[test]
+fn a_loop_s_counter_stays_below_what_it_is_compared_with() {
+    let text = "
+        region R 0 32768
+        let a d: v
+        let i: s
+        s_mov_b32 i, 0
+        .L:
+        s_lshl_b32 m0, i, 8
+        v_lshl_add_u32 a, v0, 2, m0
+        ds_store_b32 a, d @R
+        s_add_co_u32 i, i, 1
+        s_cmp_lt_u32 i, 100
+        s_cbranch_scc1 .L";
+    // Lane l at 4 l and every 256 bytes on, up to 99 times.
+    let lanes: Vec<_> = (0..32).map(|l| (l * 4, l * 4 + 99 * 256 + 4)).collect();
+    assert_eq!(bytes("gfx1201", text), [lanes]);
+    // The test comes first, and the way back is a branch of its own.
+    let first = text
+        .replace(".L:", ".L:\n s_cmp_ge_u32 i, 100\n s_cbranch_scc1 .E")
+        .replace(
+            "s_cmp_lt_u32 i, 100\n        s_cbranch_scc1 .L",
+            "s_branch .L\n .E:",
+        );
+    assert_eq!(bytes("gfx1201", &first), bytes("gfx1201", text));
+    // Of what is not known the loop says nothing.
+    let loaded = prove("gfx1201", &text.replace("i, 100", "i, d"));
+    assert_eq!((loaded.found.len(), loaded.addresses), (0, [0, 1]));
+    let once = text.replace("i, 100", "i, 1");
+    assert_eq!(bytes("gfx1201", &once), [[(0, 128)]]);
+}
+
+#[test]
+fn what_a_region_says_ends_with_it() {
+    let text = "
+        region R 0 32
+        let a d: v
+        let n: s
+        s_load_b32 n, s[0:1], 0
+        v_cmp_gt_u32 vcc_lo, 8, v0
+        s_mov_b32 exec_lo, vcc_lo
+        enter
+        v_mov_b32 a, 4
+        leave
+        s_mov_b32 exec_lo, -1
+        ds_store_b32 a, d @R";
+    // Only the region writes it, so no other lane reads it.
+    assert_eq!(bytes("gfx1201", text), [[(4, 8)]]);
+    // The other lanes keep what was loaded.
+    let loaded = text.replace("s_load_b32 n,", "ds_load_b32 a, d @R\n s_load_b32 n,");
+    assert_eq!(prove("gfx1201", &loaded).addresses[1], 2);
+    // A scalar is what it is where no lane is on.
+    let scalar = text
+        .replace("vcc_lo, 8, v0", "vcc_lo, n, v0")
+        .replace("cmp_gt", "cmp_eq")
+        .replace("v_mov_b32 a, 4", "v_mov_b32 a, n");
+    assert_eq!(prove("gfx1201", &scalar).addresses, [0, 1]);
+}
+
+#[test]
 fn a_loop_s_counter_is_not_known_but_its_phase_is() {
     let text = "
         region R 0 256
