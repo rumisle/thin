@@ -17,7 +17,9 @@ impl Mode {
     /// To the nearest even, subnormals kept.
     pub const DEFAULT: Mode = Mode(0xF0);
     /// The fields arithmetic reads: rounding, subnormals, and the one that keeps an f16 finite.
-    const FIELDS: u32 = 1 << 23 | 0xFF;
+    const FIELDS: u32 = Mode::SATURATE | 0xFF;
+    /// An f16 that would be infinite, but of an infinity, is the largest number.
+    pub const SATURATE: u32 = 1 << 23;
 
     /// Whether arithmetic is as the host does it.
     #[inline(always)]
@@ -37,7 +39,7 @@ impl Mode {
             round: [Round::Nearest, Round::Up, Round::Down, Round::ToZero][round as usize],
             flush_in: kept & 1 == 0,
             flush_out: kept & 2 == 0,
-            saturate: f == format::F16 && self.0 >> 23 & 1 == 1,
+            saturate: f == format::F16 && self.0 & Mode::SATURATE != 0,
         }
     }
 }
@@ -203,8 +205,9 @@ impl PartialOrd for F16 {
 
 // ---------------------------------------------------------------- bits
 
+/// Whether `x` is a NaN.
 #[inline(always)]
-fn is_nan<T: Float>(x: T) -> bool {
+pub fn is_nan<T: Float>(x: T) -> bool {
     T::FORMAT.is_nan(x.code())
 }
 
@@ -213,8 +216,9 @@ fn is_negative<T: Float>(x: T) -> bool {
     x.code() & T::FORMAT.zero(true) != 0
 }
 
+/// The NaN `x`, no longer signaling.
 #[inline(always)]
-fn quiet<T: Float>(x: T) -> T {
+pub fn quiet<T: Float>(x: T) -> T {
     T::of(x.code() | 1 << (T::FORMAT.frac - 1))
 }
 
@@ -512,7 +516,7 @@ pub fn is_class<T: Real>(x: T, wanted: u32) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Bits whose exponents meet often: specials, small numbers and any.
@@ -530,7 +534,7 @@ mod tests {
             self.0
         }
 
-        pub(crate) fn one<T: Real>(&mut self) -> T {
+        pub(crate) fn one<T: Float>(&mut self) -> T {
             let f = T::FORMAT;
             let (kind, sign) = (self.next() % 16, self.next() % 2);
             let any = self.next() & (f.zero(true) - 1);
