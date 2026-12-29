@@ -280,14 +280,18 @@ def serve() -> None:
 
 
 class Core:
-    """A process that runs programs with one core; started again when it dies or hangs."""
+    """A process that runs programs with one core: a new one after 2,000, as both cores keep some
+    of each, and when it dies or hangs."""
 
     def __init__(self, name: str, root: Path):
         self.command = [root / ".venv/bin/python", Path(__file__).resolve(), name]
-        self.process = None
+        self.process, self.left = None, 0
 
     def __call__(self, line: str) -> dict:
-        if self.process is None or self.process.poll() is not None:
+        if not self.left or self.process.poll() is not None:
+            if self.process:
+                self.process.kill()
+                self.process.communicate()
             quiet = {"PYTHONDONTWRITEBYTECODE": "1", "THIN_STORE": "off", "RAYON_NUM_THREADS": "1"}
             pipes = {
                 "stdin": subprocess.PIPE,
@@ -296,6 +300,8 @@ class Core:
             }
             env = os.environ | quiet
             self.process = subprocess.Popen(self.command, **pipes, text=True, env=env, cwd="/")
+            self.left = 2000
+        self.left -= 1
         late = threading.Timer(60, self.process.kill)
         late.start()
         print(line, file=self.process.stdin, flush=True)
@@ -306,12 +312,12 @@ class Core:
         return json.loads(answer or '{"refused": "no answer: it died, or ran for a minute"}')
 
 
-# What the old core cannot do and says so, and its rare death in a long run.
+# What the old core cannot do and says so.
 KNOWN = (
     "two constants|not a scalar condition|SCC is no lane mask|leaves the lanes region|a junction of"
 )
 KNOWN += "|64-bit operand|a wave-uniform condition|only an inline constant|modifiers on slot"
-KNOWN += "|may wrap past|past 24 bits|no known bound|no answer"
+KNOWN += "|may wrap past|past 24 bits|no known bound"
 
 
 def judge(old: dict, new: dict) -> str | None:
