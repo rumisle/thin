@@ -408,7 +408,8 @@ where
             _ => None,
         };
         if op.unit == Unit::Smem {
-            let (true, Sem::Copy, 3) = (op.is(Flag::Load), sem, op.slots.len()) else {
+            let (true, Sem::Copy | Sem::Load(_), 3) = (op.is(Flag::Load), sem, op.slots.len())
+            else {
                 return Err("its operands are not modelled".into());
             };
             if let Arg::Int(n) = i.args[2].arg {
@@ -421,7 +422,8 @@ where
                 more: scalar(2),
                 descriptor: scalar(1).filter(|_| table),
                 to: scalar(0),
-                dwords: (op.bytes / 4) as u8,
+                bytes: op.bytes as u8,
+                signed: matches!(sem, Sem::Load(_)),
             }));
             return Ok(());
         }

@@ -469,8 +469,10 @@ pub struct Scalar {
     pub descriptor: Option<u8>,
     /// Its first register, if it is kept.
     pub to: Option<u8>,
-    /// How many it loads.
-    pub dwords: u8,
+    /// How many bytes it loads.
+    pub bytes: u8,
+    /// Whether what is less than a dword has a sign.
+    pub signed: bool,
 }
 
 impl Scalar {
@@ -485,7 +487,7 @@ impl Scalar {
         let more = self.more.map_or(0, |cell| scalars[cell as usize]);
         let mut to = self.address.common(scalars).wrapping_add(more.into());
         // Past a buffer's end it gives 0.
-        let mut inside = 4 * u64::from(self.dwords);
+        let mut inside = u64::from(self.bytes);
         if let Some(cell) = self.descriptor {
             let [a, b, len] = std::array::from_fn(|n| scalars[cell as usize + n]);
             if b >> 16 & 0x3FFF != 0 {
@@ -495,7 +497,7 @@ impl Scalar {
             inside = u64::from(len & !3).saturating_sub(to).min(inside);
             to = to.wrapping_add(u64::from(b & 0xFFFF) << 32 | u64::from(a));
         }
-        to &= !3;
+        to &= !(inside.min(4).max(1) - 1);
         let mut found = [0; 16];
         if inside > 0 {
             let nowhere = Fault::Unmapped {
@@ -516,14 +518,22 @@ impl Scalar {
                 lane: 0,
                 each: inside as usize,
             };
-            for (n, x) in found.iter_mut().enumerate().take(span.bytes / 4) {
+            for (n, x) in found.iter_mut().enumerate().take(span.bytes.div_ceil(4)) {
                 *x = memory::load(b.words(), span.at + b.skew + 4 * n);
             }
             let all = span.at..span.at + span.bytes;
             order.touch(id, &span, all, false).map_err(Fault::Race)?;
         }
         if let Some(cell) = self.to {
-            let n = usize::from(self.dwords);
+            let n = usize::from(self.bytes).div_ceil(4);
+            if self.bytes < 4 {
+                let (above, x) = (32 - 8 * u32::from(self.bytes), &mut found[0]);
+                *x <<= above;
+                *x = match self.signed {
+                    true => (*x as i32 >> above) as u32,
+                    false => *x >> above,
+                };
+            }
             scalars[cell as usize..][..n].copy_from_slice(&found[..n]);
         }
         Ok(())

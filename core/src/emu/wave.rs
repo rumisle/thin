@@ -76,6 +76,8 @@ where
 
     let sources = i.op.slots.iter().filter(|s| s.role.has(Role::R)).count();
     let bit = |list: u64, n: usize| (list >> n & 1) as u8;
+    // Which bits of `op_sel` choose something.
+    let mut chosen = 0;
     let mut from = Vec::new();
     let mut to = Vec::new();
     for (k, (o, slot)) in i.args.iter().zip(i.op.slots).enumerate() {
@@ -96,6 +98,11 @@ where
             _ => (NULL, Place::Constant(constant(&o.arg, slot, number)?)),
         };
         if slot.role.has(Role::W) {
+            chosen |= match slot.bits {
+                8 => 0b1100,
+                16 if k == 0 => 1 << sources,
+                _ => 0,
+            };
             let at = match slot.bits {
                 8 => 8 * (op_sel >> 2 & 3) as u8,
                 16 if k == 0 => 16 * (bit(op_sel, sources) | u8::from(sem.high)),
@@ -124,6 +131,10 @@ where
             if number == Some(Number::Int) && bit(neg_lo | neg_hi, source) == 1 {
                 return Err("nobody says what a sign does to an integer".into());
             }
+            chosen |= match slot.bits {
+                8 => 0b11,
+                _ => u64::from(halves) << source,
+            };
             const SIGN: u32 = 1 << 31;
             let (at, signs) = match (slot.num, slot.bits) {
                 (_, 8) => ([8 * byte, 16], [0; 2]),
@@ -154,6 +165,9 @@ where
                 flip: std::array::from_fn(|n| flip[n] ^ if o.neg { signs[n] } else { 0 }),
             });
         }
+    }
+    if op_sel & !chosen != 0 {
+        return Err("its `op_sel` chooses halves of what has none".into());
     }
     // A lane that is off computes nothing, so that a function of lanes needs no EXEC.
     let lanes = i.op.unit != Unit::Salu;
