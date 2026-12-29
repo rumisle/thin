@@ -30,7 +30,7 @@ Speed is how the machine is built, not an option of it: there is no fast mode, a
 Those of `DESIGN.md`, and:
 
 - **One home for hardware facts: `tables/`.** What an instruction computes and how we know it is a row of
-  `tables/semantics.rs`; a target's counters, chip, cache and scope rules, entry registers and apertures are in
+  `tables/semantics/`; a target's counters, chip, cache and scope rules, entry registers and apertures are in
   `tables/targets.rs`; measured numbers (fix-up tables) in `tables/measured/`. The code that uses them states no fact,
   cites no manual and asks no target's or instruction's name. A reader who wants to know what we believe about
   gfx950 reads `tables/` and nothing else.
@@ -54,9 +54,9 @@ Those of `DESIGN.md`, and:
 | `core/src/emu/order.rs` | what is ordered before what: every race and missing wait | prove |
 | `core/src/emu/run.rs` | workgroups, barriers, ranks, threads, deadlock | prove |
 | `core/src/emu/report.rs`, `python/thin/emu.py` | findings and the Python API | prove |
-| `core/src/emu/matrix.rs`, `core/src/sem/{dot,matrix}.rs`, `tables/matrix.rs` | the matrix and dot units: what they multiply, how they add | matrix |
-| `core/src/sem/` | pure arithmetic: formats, rounding, integer and float ops, conversions, dot and matrix units | dsl |
-| `tables/semantics.rs`, `tables/measured/` | the rows, and measured numbers | dsl |
+| `ops/src/matrix.rs`, `ops/src/sem/{dot,matrix}.rs`, `tables/matrix.rs` | the matrix and dot units: what they multiply, how they add | matrix |
+| `ops/src/sem/` | pure arithmetic: formats, rounding, integer and float ops, conversions, dot and matrix units | dsl |
+| `tables/semantics/`, `tables/measured/` | the rows, and measured numbers | dsl |
 
 File names are a proposal; the split by owner is not.
 

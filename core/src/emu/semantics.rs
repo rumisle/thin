@@ -1,4 +1,4 @@
-//! Which row of `tables/semantics.rs` says what an instruction computes, and how we know it.
+//! Which row of `tables/semantics/` says what an instruction computes, and how we know it.
 
 pub use ops::{lane_of, part_of, rows, Cache, Known, Row, Sem};
 

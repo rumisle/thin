@@ -51,9 +51,10 @@ fn row(place: Place) -> usize {
     }
 }
 
-/// Runs `form`. Lanes that are off take part as the others do.
+/// Runs `form`. Lanes that are off take part as the others do. (A `const` condition: the other wave size
+/// is not even compiled.)
 pub fn multiply<U: Unit, const W: usize>(form: &Form, wave: &mut Wave<W>, step: &Step<W>) {
-    if W != U::LANES {
+    if const { W != U::LANES } {
         unreachable!("a unit of the other wave size");
     }
     let from = |n: usize| step.from[n].place;
@@ -125,7 +126,7 @@ pub fn dot<U: Unit, const W: usize>(
     wave: &mut Wave<W>,
     step: &Step<W>,
 ) {
-    if W != U::LANES {
+    if const { W != U::LANES } {
         unreachable!("a unit of the other wave size");
     }
     let one = Shape {

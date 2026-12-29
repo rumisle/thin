@@ -12,7 +12,7 @@ pub mod sem;
 
 use wave::Compute;
 
-#[path = "../../tables/semantics.rs"]
+#[path = "../../tables/semantics/mod.rs"]
 #[rustfmt::skip]
 #[allow(clippy::double_comparisons, clippy::neg_cmp_op_on_partial_ord)] // `!(a < b)` of a NaN
 mod table;
@@ -105,6 +105,6 @@ pub const MEASURED: &[(&str, &str)] = table::MEASURED;
 
 /// Every row.
 pub fn rows() -> impl Iterator<Item = &'static Row> {
-    let all = table::ROWS.iter().copied().flatten();
+    let all = table::ROWS.iter().copied().flatten().copied().flatten();
     all.chain(matrix_table::ROWS)
 }
