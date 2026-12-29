@@ -7,6 +7,9 @@ use crate::table::Op;
 #[path = "../../../tables/semantics.rs"]
 #[rustfmt::skip]
 mod rows;
+#[path = "../../../tables/matrix.rs"]
+#[rustfmt::skip]
+mod matrix;
 
 /// How we know what an instruction computes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -73,7 +76,7 @@ const fn does(name: &'static str, targets: &'static [&'static str], sem: Sem, kn
 /// What `op` does on `target`.
 pub fn find(target: &str, op: &Op) -> Option<&'static Row> {
     let named = |r: &&Row| r.name == op.base || r.name == op.canon;
-    rows::ROWS
-        .iter()
+    let rows = rows::ROWS.iter().chain(matrix::ROWS);
+    rows.into_iter()
         .find(|r| named(r) && r.targets.contains(&target))
 }

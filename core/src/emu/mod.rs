@@ -5,6 +5,8 @@
 pub mod entry;
 #[macro_use]
 pub mod wave;
+#[macro_use]
+pub mod matrix;
 pub mod access;
 pub mod memory;
 pub mod program;

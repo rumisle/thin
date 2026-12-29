@@ -8,7 +8,9 @@
 
 use std::ops::{Add, Mul};
 
-use super::format::{odd, Format, F32, F64};
+use super::format::{
+    odd, Format, BF16, E2M1, E2M3, E3M2, E4M3, E4M3_FNUZ, E5M2, E5M2_FNUZ, F16, F32, F64,
+};
 
 /// The exponent bits of binary64.
 const EXPONENT: u64 = 0x7FF << 52;
@@ -151,16 +153,33 @@ impl Elem {
             }
             Elem::Float(F64) => (codes.map(f64::from_bits), 0),
             Elem::Float(F32) => (codes.map(|x| f32::from_bits(x as u32).into()), F32.least()),
-            Elem::Float(f) => (codes.map(|x| f.widen(x as u32).into()), f.least()),
+            Elem::Float(f) => (widened(f, codes), f.least()),
             Elem::Xf32 => {
-                let read = |x: f32| if x.is_nan() { x } else { f32::from_bits(x.to_bits() & !0x1FFF) };
-                (codes.map(|x| read(f32::from_bits(x as u32)).into()), F32.least())
+                let read = |x: f32| {
+                    if x.is_nan() {
+                        x
+                    } else {
+                        f32::from_bits(x.to_bits() & !0x1FFF)
+                    }
+                };
+                (
+                    codes.map(|x| read(f32::from_bits(x as u32)).into()),
+                    F32.least(),
+                )
             }
         };
         let value = Four(value);
-        let scale = scale(value, pow2(least)).with(value, |scale, x| {
-            if x == 0.0 || x.is_nan() { x } else { scale }
-        });
+        let scale =
+            scale(value, pow2(least)).with(
+                value,
+                |scale, x| {
+                    if x == 0.0 || x.is_nan() {
+                        x
+                    } else {
+                        scale
+                    }
+                },
+            );
         Factor { value, scale }
     }
 
@@ -179,6 +198,21 @@ impl Elem {
             Elem::Signed(_) | Elem::Unsigned(_) => (x as i32 as u32).into(),
         }
     }
+}
+
+/// The values of `codes` in `format`. Each format has a loop of its own, which can then be made
+/// of vectors.
+#[inline(always)]
+fn widened(format: Format, codes: [u64; 4]) -> [f64; 4] {
+    macro_rules! each {
+        ($($known:ident)*) => {
+            match format {
+                $($known => codes.map(|x| $known.widen(x as u32)).map(f64::from),)*
+                _ => codes.map(|x| format.widen(x as u32)).map(f64::from),
+            }
+        };
+    }
+    each!(F16 BF16 E4M3 E5M2 E4M3_FNUZ E5M2_FNUZ E2M3 E3M2 E2M1)
 }
 
 /// 2 to the exponent of the numbers `x` of a format whose least normal one is `least`;
@@ -239,7 +273,7 @@ pub enum Sum {
     Fused32,
     /// The same in binary64.
     Fused64,
-    /// Exactly, then the last 32 bits.
+    /// Exactly, then the last 32 bits, as a signed integer.
     Integer,
 }
 
@@ -284,7 +318,11 @@ fn fused(n: usize, pair: impl Pairs, c: Four, f: impl Fn(f64, f64, f64) -> f64) 
         let (a, b, mut c) = (a.value.0, b.value.0, c.0);
         for l in 0..4 {
             let sum = f(a[l], b[l], c[l]);
-            c[l] = if sum.is_nan() { first_nan(a[l], b[l], c[l]) } else { sum };
+            c[l] = if sum.is_nan() {
+                first_nan(a[l], b[l], c[l])
+            } else {
+                sum
+            };
         }
         Four(c)
     })
@@ -350,7 +388,13 @@ impl Adder {
         let guard = if self.at_once { 1.0 } else { 32.0 };
         let (one, unit) = (grid.inverse(), pow2(24) * guard);
         let sum = (sum * (joint * one) * (unit / fine)).floor();
-        let far = grid.with(own, |grid, own| if grid > own * pow2(self.reach) { 0.0 } else { -1.0 });
+        let far = grid.with(own, |grid, own| {
+            if grid > own * pow2(self.reach) {
+                0.0
+            } else {
+                -1.0
+            }
+        });
         let own = (c * one * pow2(24)).floor();
         let own = own.with(far, |own, far| if own == -1.0 { far } else { own });
         let total = (sum + own * guard) * (grid * (1.0 / unit));
@@ -408,4 +452,34 @@ impl Target {
         }
         x.map(|x| (self.format.widen(self.format.nearest(odd(x))) + zero).into())
     }
+}
+
+/// `c` and the products of the integers of so many bits in `a` and `b`; bit 0 of `signed` says
+/// that `a`'s have a sign, bit 1 that `b`'s do.
+#[inline(always)]
+pub fn integers<const BITS: u32>(a: u32, b: u32, c: i64, signed: u32) -> i64 {
+    let one = |x: u32, k: u32, signed: bool| {
+        let (left, right) = (32 - BITS * (k + 1), 32 - BITS);
+        if signed {
+            i64::from((x << left) as i32 >> right)
+        } else {
+            i64::from(x << left >> right)
+        }
+    };
+    let product = |k| one(a, k, signed & 1 != 0) * one(b, k, signed & 2 != 0);
+    c + (0..32 / BITS).map(product).sum::<i64>()
+}
+
+/// A sum as an `i32`: the nearest there is if `clamp`, else its last bits.
+#[inline(always)]
+pub fn to_i32(sum: i64, clamp: u32) -> i32 {
+    let near = sum.clamp(i32::MIN.into(), i32::MAX.into());
+    (if clamp != 0 { near } else { sum }) as i32
+}
+
+/// The same as a `u32`.
+#[inline(always)]
+pub fn to_u32(sum: i64, clamp: u32) -> u32 {
+    let near = sum.clamp(0, u32::MAX.into());
+    (if clamp != 0 { near } else { sum }) as u32
 }

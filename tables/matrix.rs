@@ -5,7 +5,7 @@
 //! the bf8 ones, by a unit in the last place. gfx950: the layouts of 26 forms on an MI355X, and
 //! 4,096 sums of `v_mfma_f32_16x16x128_f8f6f4` that round: 27 differ by one, the reason unknown.
 
-use crate::sem::dot::{Adder, Elem::{self, *}, Sum::{self, *}, Target};
+use crate::sem::dot::{integers, to_i32, to_u32, Adder, Elem::{self, *}, Sum::{self, *}, Target};
 use crate::sem::format::{self, Format};
 use crate::sem::matrix::{Form, Unit};
 use super::{row, Known::*, Row};
@@ -21,7 +21,6 @@ const BF8_FNUZ: Elem = Float(format::E5M2_FNUZ);
 const FP6: Elem = Float(format::E2M3);
 const BF6: Elem = Float(format::E3M2);
 const FP4: Elem = Float(format::E2M1);
-const I32: Elem = Signed(32);
 const I8: Elem = Signed(8);
 /// Unsigned unless `neg_lo` asks for a sign.
 const IU8: Elem = Unsigned(8);
@@ -33,6 +32,8 @@ const SMALL: &[Elem] = &[FP8, BF8, FP6, BF6, FP4];
 const GFX1201: &[&str] = &["gfx1201"];
 const GFX942: &[&str] = &["gfx942"];
 const GFX950: &[&str] = &["gfx950"];
+const CDNA: &[&str] = &["gfx942", "gfx950"];
+const ALL: &[&str] = &["gfx1201", "gfx942", "gfx950"];
 
 /// gfx1201's unit: four products of 16-bit inputs in two pairs, or eight of 8-bit ones in two fours.
 const fn rdna(group: usize, format: Format, through_f32: bool, of_nan: u64, invalid: u64) -> Adder {
@@ -59,54 +60,60 @@ const CDNA_SMALL: Adder = cdna(8, 13, FAR);
 
 /// A unit, and the products of its step: a group's one after another.
 macro_rules! unit {
-    ($name:ident, $sum:expr, $order:expr) => {
+    ($name:ident, $lanes:expr, $sum:expr, $order:expr) => {
         pub struct $name;
         impl Unit for $name {
+            const LANES: usize = $lanes;
             const SUM: Sum = $sum;
             const ORDER: &'static [usize] = &$order;
         }
     };
 }
-unit!(RdnaF32, Aligned(&RDNA_F32), [0, 1, 2, 3]);
-unit!(RdnaF16, Aligned(&RDNA_F16), [0, 1, 2, 3]);
-unit!(RdnaBf16, Aligned(&RDNA_BF16), [0, 1, 2, 3]);
-unit!(RdnaBytes, Aligned(&RDNA_BYTES), [0, 1, 2, 3, 4, 5, 6, 7]);
-unit!(Words, Aligned(&CDNA_WORDS), [0, 1, 2, 3, 4, 5, 6, 7]);
-/// xf32, and forms that have no more products.
-unit!(FourWords, Aligned(&CDNA_WORDS), [0, 1, 2, 3]);
-/// The even bytes and the odd ones.
-unit!(Bytes, Aligned(&CDNA_BYTES), [0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15]);
-unit!(Small, Aligned(&CDNA_SMALL), [0, 1, 2, 3, 4, 5, 6, 7]);
-unit!(Single, Fused32, [0]);
-unit!(Double, Fused64, [0]);
-unit!(Integers, Integer, [0, 1, 2, 3]);
-/// These clamp after each step.
-unit!(Integers8, Integer, [0, 1, 2, 3, 4, 5, 6, 7]);
-unit!(Integers16, Integer, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+unit!(RdnaF32, 32, Aligned(&RDNA_F32), [0, 1, 2, 3]);
+unit!(RdnaF16, 32, Aligned(&RDNA_F16), [0, 1, 2, 3]);
+unit!(RdnaBf16, 32, Aligned(&RDNA_BF16), [0, 1, 2, 3]);
+unit!(RdnaBytes, 32, Aligned(&RDNA_BYTES), [0, 1, 2, 3, 4, 5, 6, 7]);
+unit!(Words, 64, Aligned(&CDNA_WORDS), [0, 1, 2, 3, 4, 5, 6, 7]);
+// xf32, and forms that have no more products.
+unit!(FourWords, 64, Aligned(&CDNA_WORDS), [0, 1, 2, 3]);
+// The even bytes and the odd ones.
+unit!(Bytes, 64, Aligned(&CDNA_BYTES), [0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15]);
+unit!(Small, 64, Aligned(&CDNA_SMALL), [0, 1, 2, 3, 4, 5, 6, 7]);
+unit!(Single, 64, Fused32, [0]);
+unit!(Double, 64, Fused64, [0]);
+unit!(Integers, 64, Integer, [0, 1, 2, 3]);
+// These clamp after each step.
+unit!(Integers8, 32, Integer, [0, 1, 2, 3, 4, 5, 6, 7]);
+unit!(Integers16, 32, Integer, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
 
 /// `v_wmma`: rows of D eight to a lane; A and B two dwords at a time.
 const fn wmma(k: usize, a: &'static [Elem], b: &'static [Elem]) -> Form {
-    Form { shape: [16, 16, k], blocks: 1, a, b, sparse: false, turns: [2, 2], rows: 8 }
+    Form { shape: [16, 16, k], blocks: 1, a, b, sparse: false, turns: [2, 2], rows: 8, scaled: false, fields: &["neg_lo", "neg_hi", "clamp"] }
 }
 
 /// `v_swmmac`: `k` counts what A holds, half of what its name says.
 const fn swmmac(k: usize, a: &'static [Elem], b: &'static [Elem]) -> Form {
-    Form { sparse: true, turns: [2, 4], ..wmma(k, a, b) }
+    Form { sparse: true, turns: [2, 4], fields: &["neg_lo", "neg_hi", "clamp", "index_key"], ..wmma(k, a, b) }
 }
 
 /// `v_mfma`: rows of D four to a lane; A and B four dwords at a time.
 const fn mfma(shape: [usize; 3], blocks: usize, a: &'static [Elem], b: &'static [Elem]) -> Form {
-    Form { shape, blocks, a, b, sparse: false, turns: [4, 4], rows: 4 }
+    Form { shape, blocks, a, b, sparse: false, turns: [4, 4], rows: 4, scaled: false, fields: &["cbsz", "abid", "blgp"] }
+}
+
+/// `v_mfma_scale`: `op_sel` and `op_sel_hi` are the bytes that hold the scales.
+const fn scaled(m: usize, k: usize) -> Form {
+    Form { scaled: true, fields: &["cbsz", "blgp", "op_sel", "op_sel_hi"], ..mfma([m, m, k], 1, SMALL, SMALL) }
 }
 
 /// Its f64 forms: one row to a lane.
 const fn dgemm(m: usize, blocks: usize) -> Form {
-    Form { rows: 1, ..mfma([m, m, 4], blocks, &[F64], &[F64]) }
+    Form { rows: 1, fields: &["neg"], ..mfma([m, m, 4], blocks, &[F64], &[F64]) }
 }
 
 /// `v_smfmac`: `k` as `swmmac`'s.
 const fn smfmac(m: usize, k: usize, a: &'static [Elem], b: &'static [Elem]) -> Form {
-    Form { sparse: true, ..mfma([m, m, k], 1, a, b) }
+    Form { sparse: true, fields: &["cbsz", "abid"], ..mfma([m, m, k], 1, a, b) }
 }
 
 pub static ROWS: &[Row] = &[
@@ -214,9 +221,9 @@ pub static ROWS: &[Row] = &[
     row("v_smfmac_f32_32x32x64_bf8_bf8", GFX950, matrix!(Bytes, smfmac(32, 32, &[BF8], &[BF8])), Copied("gfx942")),
 
     row("v_mfma_f32_16x16x128_f8f6f4", GFX950, matrix!(Small, mfma([16, 16, 128], 1, SMALL, SMALL)), Assumed("27 of 4,096 sums differ")),
-    row("v_mfma_scale_f32_16x16x128_f8f6f4", GFX950, matrix!(Small, mfma([16, 16, 128], 1, SMALL, SMALL)), Assumed("27 of 4,096 sums differ")),
+    row("v_mfma_scale_f32_16x16x128_f8f6f4", GFX950, matrix!(Small, scaled(16, 128)), Assumed("27 of 4,096 sums differ")),
     row("v_mfma_f32_32x32x64_f8f6f4", GFX950, matrix!(Small, mfma([32, 32, 64], 1, SMALL, SMALL)), Assumed("27 of 4,096 sums differ")),
-    row("v_mfma_scale_f32_32x32x64_f8f6f4", GFX950, matrix!(Small, mfma([32, 32, 64], 1, SMALL, SMALL)), Assumed("27 of 4,096 sums differ")),
+    row("v_mfma_scale_f32_32x32x64_f8f6f4", GFX950, matrix!(Small, scaled(32, 64)), Assumed("27 of 4,096 sums differ")),
 
     row("v_mfma_f32_4x4x1_16b_f32", GFX942, matrix!(Single, mfma([4, 4, 1], 16, &[F32], &[F32])), Measured),
     row("v_mfma_f32_4x4x1_16b_f32", GFX950, matrix!(Single, mfma([4, 4, 1], 16, &[F32], &[F32])), Copied("gfx942")),
@@ -250,4 +257,31 @@ pub static ROWS: &[Row] = &[
     row("v_smfmac_i32_32x32x32_i8", GFX950, matrix!(Integers, smfmac(32, 16, &[I8], &[I8])), Copied("gfx942")),
     row("v_smfmac_i32_16x16x128_i8", GFX950, matrix!(Integers, smfmac(16, 64, &[I8], &[I8])), Copied("gfx942")),
     row("v_smfmac_i32_32x32x64_i8", GFX950, matrix!(Integers, smfmac(32, 32, &[I8], &[I8])), Copied("gfx942")),
+
+    row("v_dot2_f32_f16", GFX1201, dot!(RdnaF32, F16, F16, [0, 1, 2]).any_mode(), Measured),
+    row("v_dot2_f32_bf16", GFX1201, dot!(RdnaF32, BF16, BF16, [0, 1, 2]), Measured),
+    row("v_dot2acc_f32_f16", GFX1201, dot!(RdnaF32, F16, F16, [1, 2, 0]), Copied("v_dot2_f32_f16")),
+    row("v_dot2acc_f32_bf16", GFX1201, dot!(RdnaF32, BF16, BF16, [1, 2, 0]), Copied("v_dot2_f32_bf16")),
+    row("v_dot4_f32_fp8_fp8", GFX1201, dot!(RdnaBytes, FP8, FP8, [0, 1, 2]), Copied("v_wmma")),
+    row("v_dot4_f32_fp8_bf8", GFX1201, dot!(RdnaBytes, FP8, BF8, [0, 1, 2]), Copied("v_wmma")),
+    row("v_dot4_f32_bf8_fp8", GFX1201, dot!(RdnaBytes, BF8, FP8, [0, 1, 2]), Copied("v_wmma")),
+    row("v_dot4_f32_bf8_bf8", GFX1201, dot!(RdnaBytes, BF8, BF8, [0, 1, 2]), Copied("v_wmma")),
+    row("v_dot2_f32_f16", GFX942, dot!(Words, F16, F16, [0, 1, 2]), Measured),
+    row("v_dot2c_f32_f16", GFX942, dot!(Words, F16, F16, [1, 2, 0]), Measured),
+    row("v_dot2_f32_f16", GFX950, dot!(Words, F16, F16, [0, 1, 2]), Copied("gfx942")),
+    row("v_dot2c_f32_f16", GFX950, dot!(Words, F16, F16, [1, 2, 0]), Copied("gfx942")),
+    row("v_dot2_f32_bf16", GFX950, dot!(Words, BF16, BF16, [0, 1, 2]), Copied("gfx942, of f16")),
+    row("v_dot2c_f32_bf16", GFX950, dot!(Words, BF16, BF16, [1, 2, 0]), Copied("gfx942, of f16")),
+
+    row("v_dot4_i32_iu8", GFX1201, lanes!(|a: u32, b: u32, c: i32, signed: u32, clamp: u32| to_i32(integers::<8>(a, b, c.into(), signed), clamp)).fields(&["neg_lo", "clamp"]), Manual),
+    row("v_dot8_i32_iu4", GFX1201, lanes!(|a: u32, b: u32, c: i32, signed: u32, clamp: u32| to_i32(integers::<4>(a, b, c.into(), signed), clamp)).fields(&["neg_lo", "clamp"]), Manual),
+    row("v_dot4_u32_u8", ALL, lanes!(|a: u32, b: u32, c: u32, clamp: u32| to_u32(integers::<8>(a, b, c.into(), 0), clamp)).fields(&["clamp"]), Manual),
+    row("v_dot8_u32_u4", ALL, lanes!(|a: u32, b: u32, c: u32, clamp: u32| to_u32(integers::<4>(a, b, c.into(), 0), clamp)).fields(&["clamp"]), Manual),
+    row("v_dot2_u32_u16", CDNA, lanes!(|a: u32, b: u32, c: u32, clamp: u32| to_u32(integers::<16>(a, b, c.into(), 0), clamp)).fields(&["clamp"]), Manual),
+    row("v_dot2_i32_i16", CDNA, lanes!(|a: u32, b: u32, c: i32, clamp: u32| to_i32(integers::<16>(a, b, c.into(), 3), clamp)).fields(&["clamp"]), Manual),
+    row("v_dot4_i32_i8", CDNA, lanes!(|a: u32, b: u32, c: i32, clamp: u32| to_i32(integers::<8>(a, b, c.into(), 3), clamp)).fields(&["clamp"]), Manual),
+    row("v_dot8_i32_i4", CDNA, lanes!(|a: u32, b: u32, c: i32, clamp: u32| to_i32(integers::<4>(a, b, c.into(), 3), clamp)).fields(&["clamp"]), Manual),
+    row("v_dot2c_i32_i16", CDNA, lanes!(|c: i32, a: u32, b: u32, clamp: u32| to_i32(integers::<16>(a, b, c.into(), 3), clamp)).fields(&["clamp"]), Manual),
+    row("v_dot4c_i32_i8", CDNA, lanes!(|c: i32, a: u32, b: u32, clamp: u32| to_i32(integers::<8>(a, b, c.into(), 3), clamp)).fields(&["clamp"]), Manual),
+    row("v_dot8c_i32_i4", CDNA, lanes!(|c: i32, a: u32, b: u32, clamp: u32| to_i32(integers::<4>(a, b, c.into(), 3), clamp)).fields(&["clamp"]), Manual),
 ];

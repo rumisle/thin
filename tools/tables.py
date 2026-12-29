@@ -166,6 +166,7 @@ FIELDS = [
     ("", "VOP3P", "v_(dot4_f32|wmma_.*b?fp?8>)", "neg_lo _ _ 63", "neg_hi _ _ 10"),
     ("", "VOP3P", "v_swmmac_.*f16>|v_s?wm.*_iu[48]>", "neg_lo 61 62 _"),
     ("", "VOP3P", "v_swmmac_.*f16>", "neg_hi 8 9 _"),
+    (RDNA, "VOP3P", "v_swmmac_(?!.*x64_)", 'bits("index_key", Unsigned, 11, 1)'),
     ("", "VOP3P", "v_(pk_|dot(?!4_f32)|fma_mix)|.*_iu[48]>", CLAMP),
     (RDNA, "VOP3|VOP3SD", rf"{SMALL}\w*_f\d+", CLAMP),
     (RDNA, "VOP3|VOP3SD", r"v_(add|sub(rev)?)_(co|co_ci|nc)_[iu]\d+>|v_(max|med|min)3_[iu]16",

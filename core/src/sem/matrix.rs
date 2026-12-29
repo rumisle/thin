@@ -29,10 +29,16 @@ pub struct Form {
     pub turns: [usize; 2],
     /// How many rows of D a lane holds before the next one goes on.
     pub rows: usize,
+    /// Whether two more operands scale A's rows and B's columns.
+    pub scaled: bool,
+    /// The fields it has.
+    pub fields: &'static [&'static str],
 }
 
 /// How a unit adds, as a type: each has its own [`Form::run`], compiled for it.
 pub trait Unit {
+    /// The lanes of the waves it works for.
+    const LANES: usize;
     /// How.
     const SUM: Sum;
     /// The products of a step, by their place among as many.
@@ -130,7 +136,9 @@ impl<const W: usize> Side<'_, W> {
     fn at(&self, block: usize, line: usize, n: usize) -> Factor {
         let (lane, place) = self.line.at(block, n);
         let lane = self.quarters[(lane + line) / 16] * 16 + (lane + line) % 16;
-        let mut four = self.elem.decode(read(self.rows, self.elem.bits(), (lane, place)));
+        let mut four = self
+            .elem
+            .decode(read(self.rows, self.elem.bits(), (lane, place)));
         if self.flip[n % 2] {
             four.value = four.value * -1.0;
         }
@@ -145,11 +153,7 @@ impl<const W: usize> Side<'_, W> {
 
 /// The elements at one place in four lanes.
 #[inline(always)]
-fn read<const W: usize>(
-    rows: &[[u32; W]],
-    bits: u32,
-    (lane, place): (usize, usize),
-) -> [u64; 4] {
+fn read<const W: usize>(rows: &[[u32; W]], bits: u32, (lane, place): (usize, usize)) -> [u64; 4] {
     let at = place * bits as usize;
     let (row, shift, mask) = (at / 32, at % 32, u64::MAX >> (64 - bits));
     let dwords = |row: usize| -> [u32; 4] { rows[row][lane..][..4].try_into().expect("four") };
@@ -181,14 +185,10 @@ fn write<const W: usize>(
 }
 
 impl Form {
-    /// The fields it reads.
-    pub const FIELDS: &'static [&'static str] = &[
-        "neg_lo", "neg_hi", "clamp", "index_key", "cbsz", "abid", "blgp", "neg",
-    ];
-
-    /// What the values of [`Form::FIELDS`] make of it.
-    pub fn options(&self, fields: [u64; 8]) -> Options {
-        let [neg_lo, neg_hi, clamp, index_key, cbsz, abid, blgp, neg] = fields.map(|x| x as usize);
+    /// What the values of its fields, by name, make of it.
+    pub fn options(&self, field: impl Fn(&str) -> usize) -> Options {
+        let (neg_lo, neg_hi, neg) = (field("neg_lo"), field("neg_hi"), field("neg"));
+        let (cbsz, blgp) = (field("cbsz"), field("blgp"));
         let bit = |x: usize, n: usize| x >> n & 1 == 1;
         // An integer's sign is asked for with the bits that flip a float's.
         let elem = |of: &[Elem], by: usize, n: usize| match *of {
@@ -206,12 +206,20 @@ impl Form {
         Options {
             a: elem(self.a, cbsz, 0),
             b: elem(self.b, blgp, 1),
-            flip: if self.sparse { [picked, [false; 2]] } else { [both(0), both(1)] },
+            flip: if self.sparse {
+                [picked, [false; 2]]
+            } else {
+                [both(0), both(1)]
+            },
             abs_c: flips && bit(neg_hi, 2),
             neg_c: both(2)[0],
-            clamp: clamp != 0,
+            clamp: field("clamp") != 0,
             share: if self.sparse { 1 } else { share },
-            pick: if self.sparse && share > 1 { 0 } else { abid + index_key },
+            pick: if self.sparse && share > 1 {
+                0
+            } else {
+                field("abid") + field("index_key")
+            },
             quarters: QUARTERS[spread(self.b, blgp)],
         }
     }
@@ -221,7 +229,7 @@ impl Form {
     pub fn run<U: Unit, const W: usize>(
         &self,
         o: &Options,
-        (a, b): (&[[u32; W]], &[[u32; W]]),
+        [a, b]: [&[[u32; W]]; 2],
         index: Option<&[u32; W]>,
         scales: Option<[&[[u32; W]]; 2]>,
         d: &mut [[u32; W]],
@@ -255,7 +263,11 @@ impl Form {
         let mut of_a = [[Factor::ZERO; ROWS / 4]; STEP];
         let mut of_b = [[Factor::ZERO; 2 * STEP]; ROWS / 4];
         for block in 0..blocks {
-            let block_a = if self.sparse { block } else { block / o.share * o.share + o.pick };
+            let block_a = if self.sparse {
+                block
+            } else {
+                block / o.share * o.share + o.pick
+            };
             let place = |row, column| {
                 let (lane, place) = line_d.at(block, row);
                 (lane + 4 * column, place)
@@ -298,93 +310,14 @@ impl Form {
             }
             for (row, sums) in sums.iter().enumerate().take(m) {
                 for (column, sum) in sums.iter().enumerate().take(n / 4) {
-                    write(d, bits_d, place(row, column), sum.0.map(|x| elem_d.encode(x)));
+                    write(
+                        d,
+                        bits_d,
+                        place(row, column),
+                        sum.0.map(|x| elem_d.encode(x)),
+                    );
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod shim {
-    #[derive(Debug)]
-    pub enum Known { Measured, Copied(&'static str), Assumed(&'static str) }
-    pub struct Row { pub name: &'static str, pub targets: &'static [&'static str], pub form: super::Form, pub run: (Run<32>, Run<64>), pub known: Known }
-    pub type Run<const W: usize> = fn(&super::Form, &super::Options, (&[[u32; W]], &[[u32; W]]), Option<&[u32; W]>, Option<[&[[u32; W]]; 2]>, &mut [[u32; W]]);
-    pub const fn row(name: &'static str, targets: &'static [&'static str], (form, run): (super::Form, (Run<32>, Run<64>)), known: Known) -> Row { Row { name, targets, form, run, known } }
-    macro_rules! matrix { ($u:ident, $x:expr) => { ($x, (crate::sem::matrix::Form::run::<$u, 32> as super::Run<32>, crate::sem::matrix::Form::run::<$u, 64> as super::Run<64>)) } }
-    #[path = "../tables/matrix.rs"]
-    pub mod table;
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use super::shim::table::ROWS;
-
-    fn check<const W: usize>(run: super::shim::Run<W>, form: &Form, o: &Options, n: &[usize], data: &[u32]) -> usize {
-        let rows: Vec<[u32; W]> = data.chunks(W).map(|c| c.try_into().unwrap()).collect();
-        let (a, rest) = rows.split_at(n[0]);
-        let (b, rest) = rest.split_at(n[1]);
-        let (c, rest) = rest.split_at(n[2]);
-        let (i, rest) = rest.split_at(n[3]);
-        let (s, want) = rest.split_at(n[4]);
-        let mut d = c.to_vec();
-        let scales = (n[4] > 0).then(|| [&s[..1], &s[1..]]);
-        run(form, o, (a, b), i.first(), scales, &mut d);
-        let mut bad = 0;
-        for (x, y) in d.iter().flatten().zip(want.iter().flatten()) {
-            if x != y { if bad < 3 { println!("{:e} for {:e}", f32::from_bits(*x), f32::from_bits(*y)) } bad += 1; }
-        }
-        bad
-    }
-
-    #[test]
-    fn captures() {
-        let raw = std::fs::read("captures").unwrap();
-        let mut at = 0;
-        let mut all = std::collections::BTreeMap::<String, (usize, usize)>::new();
-        while at < raw.len() {
-            let end = at + raw[at..].iter().position(|x| *x == b'\n').unwrap();
-            let head = std::str::from_utf8(&raw[at..end]).unwrap();
-            at = end + 1;
-            let h: Vec<&str> = head.split(' ').collect();
-            let row = ROWS.iter().find(|r| r.name == h[1] && r.targets.contains(&h[0])).expect(head);
-            let fields: Vec<u64> = h[2].split(',').map(|x| x.parse().unwrap()).collect();
-            let o = row.form.options(fields.try_into().unwrap());
-            let n: Vec<usize> = h[3..].iter().map(|x| x.parse().unwrap()).collect();
-            let w = if h[0] == "gfx1201" { 32 } else { 64 };
-            let size = w * (n[1..].iter().sum::<usize>() + n[3]);
-            let e = all.entry(format!("{} {}", h[0], h[1])).or_default();
-            for _ in 0..n[0] {
-                let words: Vec<u32> = raw[at..at + 4 * size].chunks(4).map(|x| u32::from_le_bytes(x.try_into().unwrap())).collect();
-                at += 4 * size;
-                let bad = if w == 32 { check::<32>(row.run.0, &row.form, &o, &n[1..], &words) } else { check::<64>(row.run.1, &row.form, &o, &n[1..], &words) };
-                if bad > 0 { println!(" {bad} {head}") }
-                e.0 += bad;
-                e.1 += w * n[3];
-            }
-        }
-        for (name, (bad, of)) in all { println!("{name}: {bad} of {of}"); }
-    }
-
-    fn time<const W: usize>(target: &str, name: &str, of: fn(&super::shim::Row) -> super::shim::Run<W>) {
-        let row = ROWS.iter().find(|r| r.name == name && r.targets.contains(&target)).unwrap();
-        let mut x = 0x9E37_79B9_7F4A_7C15u64;
-        let mut next = || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; 0x3C00_3C00 ^ (x as u32 & 0x83FF_83FF) };
-        let regs: Vec<[u32; W]> = (0..64).map(|_| std::array::from_fn(|_| next())).collect();
-        let mut d = vec![[0u32; W]; 32];
-        let o = row.form.options([0; 8]);
-        let macs = row.form.shape.iter().product::<usize>() * row.form.blocks;
-        let n = 40_000_000 / macs;
-        let t = std::time::Instant::now();
-        for _ in 0..n { of(row)(&row.form, &o, (&regs[..16], &regs[16..32]), row.form.sparse.then_some(&regs[40]), None, &mut d); }
-        let s = t.elapsed().as_secs_f64();
-        println!("{target} {name}: {:.2} ns a MAC, {:.0} ns each, {:x}", s * 1e9 / (n * macs) as f64, s * 1e9 / n as f64, d[0][0]);
-    }
-
-    #[test]
-    fn speed() {
-        for name in ["v_wmma_f32_16x16x16_f16", "v_wmma_f16_16x16x16_f16", "v_wmma_f32_16x16x16_fp8_fp8", "v_wmma_i32_16x16x16_iu8", "v_wmma_i32_16x16x32_iu4", "v_swmmac_f32_16x16x32_f16"] { time::<32>("gfx1201", name, |r| r.run.0) }
-        for name in ["v_mfma_f32_16x16x32_bf16", "v_mfma_f32_16x16x32_fp8_fp8", "v_mfma_f32_32x32x16_fp8_fp8", "v_mfma_i32_16x16x32_i8", "v_mfma_f32_16x16x4_f32", "v_mfma_f64_16x16x4_f64", "v_mfma_f32_4x4x4_16b_f16", "v_mfma_f32_16x16x128_f8f6f4"] { time::<64>("gfx950", name, |r| r.run.1) }
     }
 }

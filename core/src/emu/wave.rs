@@ -19,7 +19,7 @@ use crate::table::{Num, Role, Slot, Target, Unit};
 /// Dwords the registers of one operand's type take at most.
 const DWORDS: usize = 2;
 /// Operands an instruction reads at most.
-const SOURCES: usize = 5;
+const SOURCES: usize = 9;
 /// Results an instruction has at most.
 const RESULTS: usize = 3;
 
