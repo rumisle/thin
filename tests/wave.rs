@@ -3,7 +3,7 @@
 mod common;
 
 use _core::emu::semantics::{find, Sem};
-use _core::emu::wave::{step, Mode, Step, Wave, Work, Run, Size};
+use _core::emu::wave::{step, Mode, Run, Size, Step, Wave, Work};
 use _core::emu::Fault;
 use _core::table::target;
 use common::run;

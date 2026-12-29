@@ -77,35 +77,8 @@ error[global-race]: nothing orders two waves of a workgroup at `x` + 252
    = help: order them: the first waits for its access to land, then both pass a barrier
 ```
 
-<<<<<<< HEAD
 The error is a `thin.errors.RunError`: `error.findings` are the findings and `error.run` is what ran. In code that was
 not compiled here the place is an address, with the disassembly around it.
-||||||| 5b1fedd
-1. `captures`: single instructions as the chips ran them, 567,564 cases that differ; `--all` for every one there is.
-   `tests/captures.py` has the matrix units.
-2. `kernels`: whole kernels as an RX 9070 XT ran them: clang's, Triton's, what a wave finds at its start, which
-   workgroups the chip has room for; `--all` adds the 256 MODEs.
-3. `ops`: every form of every instruction, made from `tables/`, against the old emulator.
-4. `manual`: the programs AMD's guides give for the instructions, run, for what the old one does not know.
-5. `bugs`: small kernels that are wrong, each beside the right one it comes from (`bugs.txt`).
-6. `programs`: the fuzzer's, on both. The old suite runs through `tests/old.py`.
-7. `real`: other libraries' kernels as the old scan launched them, on both; `scan` runs that scan itself.
-8. `bench`: the table of goals.
-=======
-1. `captures`: single instructions as the chips ran them, 567,564 cases that differ; `--all` for every one there is.
-   `tests/captures.py` has the matrix units.
-2. `kernels`: whole kernels as an RX 9070 XT ran them: clang's, Triton's, what a wave finds at its start, which
-   workgroups the chip has room for; `--all` adds the 256 MODEs.
-3. `ops`: every form of every instruction, made from `tables/`, against the old emulator.
-4. `manual`: the programs AMD's guides give for the instructions, run, for what the old one does not know.
-5. `bugs`: small kernels that are wrong, each beside the right one it comes from (`bugs.txt`).
-6. `programs`: the fuzzer's, on both. The old suite runs through `tests/old.py`.
-7. `real`: other libraries' kernels as the old scan launched them, on both; `scan` runs that scan itself.
-8. `bench`: the table of goals.
-9. `silent`: what is not modelled, which must be refused and not ignored: registers, bits of the descriptor, of MODE
-   and of a buffer's. `encodings` turns over every bit of every instruction, and prints those that change nothing and
-   those that LLVM says are no instruction.
->>>>>>> oracle
 
 | Code | Says |
 |---|---|
@@ -120,9 +93,9 @@ not compiled here the place is an address, with the disassembly around it.
 ## Limits and assumptions
 
 - **One finding ends its workgroup.** What is wrong later there shows once the first is fixed. Other workgroups go on.
-- **Three reads.** A place remembers its last write and three of the reads since: the first and the last two. If more
-  waves read a word before another writes it, and the write is unordered only with one of those between, that race is
-  missed. (Between workgroups that have no way to tell each other anything none is missed.)
+- **Three reads.** A place remembers its last write and three of the reads since. Of more, one is forgotten whose wave
+  has told others since that it is done, or else the second oldest. A write that is unordered only with a forgotten read
+  is not found. (Between workgroups that have no way to tell each other anything none is missed.)
 - **Stale lines.** `stale-read` needs that a cache the reader goes through loaded the line, 128 bytes, earlier in this
   run. What another workgroup on the same unit loaded is not seen.
 - **Equal values.** A write of the value that is there already is no race: nobody can tell.
@@ -133,6 +106,8 @@ not compiled here the place is an address, with the disassembly around it.
 - **Wait states** are not watched as code runs. The compiler puts them in; `kernel.check()` finds what other code lacks.
 - **f64 `rcp`, `rsq`, `sqrt`** are approximations whose bits nobody knows. Here they are the exact result with 26 bits,
   about as far off as the chip's. On gfx950 a rare sum of `f8f6f4` products differs in its last bit.
+- **SDWA with a carry**, as `v_add_co_u32_sdwa`, is read as LLVM writes it: the carry is VCC, and `dst_sel` counts.
+  AMD's XML has a register for the carry in its place.
 - **Time.** Clocks go on, at a rate that means nothing. How fast a kernel is, the emulator does not say.
 - **Not modelled:** images, formatted and swizzled buffers, `ds_append` and `ds_consume`, GWS, traps, `v_sin` and
   `v_cos`, and some others. A wave that reaches one stops with its name.
@@ -210,6 +185,7 @@ reason; what is right again must be taken out. Each of these is a command too, a
 | `kernels` | whole kernels as a gfx1201 ran them |
 | `bugs` | small kernels, right as they stand and wrong in each way `bugs.txt` marks |
 | `manual` | the programs AMD's guides give for the instructions, run beside ours |
+| `silent`, `encodings` | what is not modelled and must be refused; every bit of every instruction, for one that does nothing |
 | `ops` | every form of every instruction, beside the emulator of the thin this replaces |
 | `programs`, `real`, `scan` | the fuzzer's kernels and other libraries', beside the same one; `bench` for time and memory |
 
