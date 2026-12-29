@@ -6,12 +6,17 @@
 //! instruction marks it the Builder's own, `drop` its own move, `raw` one of
 //! `b.raw_exec`. A register is a value `let` gave a name
 //! (`x`, `x[1]`, `x[0:1]`) or a hardware register (`v5`, `s[0:1]`, `vcc`).
+//! `lanes 128` is the workgroup, `grid 4` the largest grid, `region R 0 256`
+//! an LDS region by its first byte and its size; `@R` or `@R!` after an
+//! instruction is its access there, `!` one the author orders. `skip 0x2`
+//! before a branch gives the waves that take it, a bit each.
 //! A line's number is its location.
 #![allow(dead_code)]
 
 use _core::diag::Diag;
 use _core::ir::{
-    Arg, Claim, Field, File, Func, Inst, Item, Launch, Operand, Reg, Value, Wait, What, VIRTUAL,
+    Access, Arg, Claim, Field, File, Func, Inst, Item, Launch, Operand, Reg, Region, Value, Wait,
+    What, VIRTUAL,
 };
 use _core::table::Target;
 
@@ -33,6 +38,18 @@ pub fn read(target: &'static Target, text: &str) -> Func {
         let (line, loc) = (line.trim(), n as u32 + 1);
         if let Some(rest) = line.strip_prefix("let ") {
             declare(&mut f, rest);
+        } else if let Some(n) = line.strip_prefix("lanes ") {
+            f.launch.wgsize = n.parse().expect("lanes");
+        } else if let Some(n) = line.strip_prefix("grid ") {
+            f.launch.max_grid = vec![n.parse().expect("a grid")];
+        } else if let Some(rest) = line.strip_prefix("region ") {
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            f.launch.regions.push(Region {
+                name: words[0].into(),
+                base: words[1].parse().expect("a base"),
+                size: words[2].parse().expect("a size"),
+                within: words[3..].iter().map(|w| (*w).into()).collect(),
+            });
         } else if !line.is_empty() {
             let (what, text) = item(&mut f, line, loc);
             f.items.push(Item { what, loc, text });
@@ -132,12 +149,47 @@ fn item(f: &mut Func, line: &str, loc: u32) -> (What, String) {
             (i.auto, i.droppable, i.raw) = (head == "auto", head == "drop", head == "raw");
             return (What::Inst(i), text);
         }
+        "skip" => {
+            let (waves, line) = rest.split_once(' ').expect("waves and a branch");
+            let (mut what, text) = item(f, line, loc);
+            if let (What::Inst(i), Some(Arg::Int(n))) = (&mut what, number(waves)) {
+                i.waves = Some(n as u64);
+            }
+            return (what, text);
+        }
+        _ if line.contains(" @") => {
+            let (line, region) = line.split_once(" @").expect("a region");
+            let (mut what, text) = item(f, line, loc);
+            let (name, ordered) = region
+                .strip_suffix('!')
+                .map_or((region, ""), |r| (r, "why"));
+            let region = f.launch.regions.iter().position(|r| r.name == name);
+            if let What::Inst(i) = &mut what {
+                i.access = Some(Access {
+                    region: region.expect("a region"),
+                    what: name.into(),
+                    ordered: ordered.into(),
+                });
+            }
+            return (what, text);
+        }
         "enter" => What::Enter,
         "leave" => What::Leave,
-        "wait" => What::Wait(Wait {
-            regs: regs(f),
-            ..Wait::default()
-        }),
+        "wait" => {
+            let mut wait = Wait::default();
+            for word in rest.split_whitespace() {
+                let region = f.launch.regions.iter().position(|r| r.name == word);
+                match (region, f.target.counters(word)) {
+                    (Some(region), _) => wait.regions.push(region),
+                    (_, Some(_)) => wait.counters.push(word.into()),
+                    _ => wait.regs.extend(match operand(f, word).arg {
+                        Arg::Reg(r) => Some(r),
+                        _ => panic!("{word}: no register"),
+                    }),
+                }
+            }
+            What::Wait(wait)
+        }
         "undefined" => What::Claim(Claim::Undefined, regs(f)),
         "uniform" => What::Claim(Claim::Uniform, regs(f)),
         "discard" => What::Claim(Claim::Discard, regs(f)),

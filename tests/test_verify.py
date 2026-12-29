@@ -43,7 +43,8 @@ CASES = {
         ("v_add3_u32 v, s, t, r",
          "constant-bus: `v_add3_u32` reads the scalars `s`, `t`, `r`, and gfx1201 lets it read 2"),
         ("v_add3_u32 v, s, 1000, r",
-         "constant-bus: `v_add3_u32` reads the scalars `s`, `1000`, `r`, and gfx1201 lets it read 2"),
+         "constant-bus: `v_add3_u32` reads the scalars `s`, `1000`, `r`, "
+         "and gfx1201 lets it read 2"),
         ("v_add_f32 f, 0.1, 0.2",
          "two-literals: `0.2` is a second literal beside `0.1`, and `v_add_f32` holds one"),
         ("s_add_co_u32 s, 1000, 2000",
@@ -74,7 +75,8 @@ CASES = {
          emit("v_add_nc_u32 v, V.i32(0 - i32(w)), 3")),
         ("v_cndmask_b32_dpp v, v, w, m, dpp='row_shl:1'",
          "vcc-only: operand 4 of `v_cndmask_b32_dpp` is `O.VCC` only, not `m`, an SGPR",
-         emit("s.mov.mask O.VCC, m") + "; " + emit("v_cndmask_b32_dpp v, v, w, O.VCC, dpp='row_shl:1'")),
+         emit("s.mov.mask O.VCC, m") + "; "
+         + emit("v_cndmask_b32_dpp v, v, w, O.VCC, dpp='row_shl:1'")),
         ("v_fma_f64 q[0:2], 0.1, q[0:2], q[2:4]",
          "bad-constant: a literal gives an f64 its high dword, and `0.1` needs both"),
         ("v_fma_f64 q[0:2], q[0:2], q[0:2], 100",

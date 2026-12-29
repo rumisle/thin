@@ -11,8 +11,8 @@ use std::ops::Range;
 
 use crate::diag::{Diag, Kind};
 use crate::flow::{visit, Cfg, Flow, Loop, Way};
-use crate::ir::{Arg, Cell, Field, Func, Item, Reg, Touch, Wait, What};
-use crate::table::Flag;
+use crate::ir::{Arg, Cell, Field, Func, Inst, Item, Reg, Touch, Wait, What};
+use crate::table::{Flag, Unit};
 
 /// No target has more counters.
 const COUNTERS: usize = 4;
@@ -43,7 +43,7 @@ struct Issue {
     ordered: bool,
     /// The registers it writes as it lands.
     writes: Vec<Touch>,
-    /// A wait can name it.
+    /// A wait can name it, or a finding.
     named: bool,
 }
 
@@ -68,7 +68,12 @@ pub fn place(f: &mut Func, graphs: &[Cfg]) -> Vec<Diag> {
     flight.settle(graphs);
     let mut found = BTreeMap::new();
     for g in graphs {
-        flight.late(g, &mut found);
+        visit(g, &flight, |k, state| {
+            if let Some(i) = flight.f.inst(k).filter(|_| !flight.f.launch.ablated) {
+                flight.late(k, i, state, &mut found);
+                flight.ticket(k, i, state, &mut found);
+            }
+        });
         flight.uneven(g, &mut found);
     }
     let mut diags = flight.idle();
@@ -89,7 +94,10 @@ impl<'a> Flight<'a> {
             Some(Issue {
                 counter: i.op.counter?,
                 ordered: !i.op.is(Flag::Unordered),
-                named: !writes.is_empty() || i.access.is_some() || i.tag.is_some(),
+                named: !writes.is_empty()
+                    || i.access.is_some()
+                    || i.tag.is_some()
+                    || i.op.is(Flag::FloatAtomic),
                 writes,
             })
         };
@@ -114,7 +122,8 @@ impl<'a> Flight<'a> {
         (self.touches[k].iter()).any(|t| writes.iter().any(|w| w.meets(t)))
     }
 
-    /// Whether a wait names `op`.
+    /// Whether a wait names `op`: by what it writes, its region or its tag. (By
+    /// its counter: [`Flight::need`].)
     fn names(&self, w: &Wait, op: usize) -> bool {
         let issue = self.issue(op);
         let i = self.f.inst(op).expect("an instruction");
@@ -122,16 +131,11 @@ impl<'a> Flight<'a> {
             let cells = self.f.cells(r);
             (issue.writes.iter()).any(|t| meet(&t.cells, &cells))
         };
-        let on = |name: &String| {
-            let group = self.f.target.counters(name);
-            group.is_some_and(|g| g.contains(&issue.counter))
-        };
-        let all = w.regs.is_empty() && w.regions.is_empty() && w.tags.is_empty();
-        (w.counters.is_empty() || w.counters.iter().any(on))
-            && (all
-                || w.regs.iter().any(lands)
-                || (i.access.as_ref()).is_some_and(|a| w.regions.contains(&a.region))
-                || i.tag.as_ref().is_some_and(|t| w.tags.contains(t)))
+        let region = i.access.as_ref().map(|a| a.region);
+        let within = |&r: &usize| region.is_some_and(|a| self.f.within(a, r));
+        w.regs.iter().any(lands)
+            || w.regions.iter().any(within)
+            || i.tag.as_ref().is_some_and(|t| w.tags.contains(t))
     }
 
     /// What must be waited for before item `k`: what its wait names, or the
@@ -139,18 +143,21 @@ impl<'a> Flight<'a> {
     fn need(&self, k: usize, state: &[Flying]) -> Counts {
         let mut counts = [FREE; COUNTERS];
         for o in state {
-            let (asked, left) = match &self.f.items[k].what {
-                What::Wait(w) => (self.names(w, o.op), w.left),
-                What::Inst(_) => (self.auto(o.op) && self.touches(k, o.op), None),
-                _ => (false, None),
+            let issue = self.issue(o.op);
+            let lands = if issue.ordered { o.age } else { 0 };
+            let named = match &self.f.items[k].what {
+                What::Wait(w) => self.names(w, o.op),
+                What::Inst(_) => self.auto(o.op) && self.touches(k, o.op),
+                _ => false,
             };
-            if asked || self.asks[k].contains(&o.op) {
-                let issue = self.issue(o.op);
-                let age = if issue.ordered { o.age } else { 0 };
-                let most = self.f.target.counters[issue.counter].max;
-                let count = (left.unwrap_or(age).min(most), o.op);
-                counts[issue.counter] = count.min(counts[issue.counter]);
-            }
+            let count = match &self.f.items[k].what {
+                _ if named || self.asks[k].contains(&o.op) => lands,
+                What::Wait(w) if w.counts(self.f.target, issue.counter) => w.left.unwrap_or(lands),
+                _ => continue,
+            };
+            let most = self.f.target.counters[issue.counter].max;
+            let count = (count.min(most), o.op);
+            counts[issue.counter] = count.min(counts[issue.counter]);
         }
         counts
     }
@@ -256,7 +263,7 @@ impl Flow for Flight<'_> {
             state.retain(|o| !self.lands(o, &counts));
         }
         let Some(new) = &self.issues[k] else { return };
-        // Of those no wait can name, the last one stands for all.
+        // Of those nothing names, the last one stands for all.
         state.retain(|o| {
             let old = self.issue(o.op);
             o.op != k && (new.named || old.named || old.counter != new.counter)
@@ -282,41 +289,55 @@ impl Flight<'_> {
         self.f.name_of(op, made.unwrap_or(at))
     }
 
-    /// The instructions that touch a register whose load may be in flight.
-    fn late(&self, g: &Cfg, found: &mut Found) {
+    /// The registers `i`, item `k`, touches while their load may be in flight.
+    fn late(&self, k: usize, i: &Inst, state: &[Flying], found: &mut Found) {
         let f = self.f;
-        visit(g, self, |k, state| {
-            let Some(i) = f.inst(k).filter(|_| !f.launch.ablated) else {
-                return;
+        let flying = state.iter().filter(|o| !self.lands(o, &self.plan[k]));
+        for o in flying.filter(|o| !self.auto(o.op)) {
+            let writes = &self.issue(o.op).writes;
+            let touched = self.touches[k]
+                .iter()
+                .find(|t| writes.iter().any(|w| w.meets(t)));
+            let Some(touched) = touched else { continue };
+            let load = f.inst(o.op).expect("an operation");
+            let (name, loaded) = (f.name_of(k, touched), self.name(o.op, touched));
+            let reads = f.uses(i).any(|t| t == *touched);
+            let (verb, done) = if reads {
+                ("reads", "read")
+            } else {
+                ("writes", "written")
             };
-            let flying = state.iter().filter(|o| !self.lands(o, &self.plan[k]));
-            for o in flying.filter(|o| !self.auto(o.op)) {
-                let writes = &self.issue(o.op).writes;
-                let touched = self.touches[k]
-                    .iter()
-                    .find(|t| writes.iter().any(|w| w.meets(t)));
-                let Some(touched) = touched else { continue };
-                let load = f.inst(o.op).expect("an operation");
-                let (name, loaded) = (f.name_of(k, touched), self.name(o.op, touched));
-                let reads = f.uses(i).any(|t| t == *touched);
-                let (verb, done) = if reads {
-                    ("reads", "read")
-                } else {
-                    ("writes", "written")
-                };
-                let when = if o.op >= k { ", a trip earlier" } else { "" };
-                let message = format!(
-                    "`{}` {verb} `{name}` while its load is in flight",
-                    i.op.name
-                );
-                found.entry((o.op, 0)).or_insert_with(|| {
-                    Diag::new(Kind::Schedule, "missing-wait", i.loc, message)
-                        .here(format!("{done} here"))
-                        .label(load.loc, format!("`{loaded}` is loaded here{when}"))
-                        .help(format!("wait before it: b.wait({loaded})"))
-                });
-            }
-        });
+            let when = if o.op >= k { ", a trip earlier" } else { "" };
+            let message = format!(
+                "`{}` {verb} `{name}` while its load is in flight",
+                i.op.name
+            );
+            found.entry((o.op, 0)).or_insert_with(|| {
+                Diag::new(Kind::Schedule, "missing-wait", i.loc, message)
+                    .here(format!("{done} here"))
+                    .label(load.loc, format!("`{loaded}` is loaded here{when}"))
+                    .help(format!("wait before it: b.wait({loaded})"))
+            });
+        }
+    }
+
+    /// The float atomics not landed when `i`, an integer one, may tell other
+    /// workgroups of them: memory takes the two in any order.
+    fn ticket(&self, k: usize, i: &Inst, state: &[Flying], found: &mut Found) {
+        let sums = |i: &Inst| i.op.is(Flag::FloatAtomic);
+        if i.op.unit != Unit::Vmem || !i.op.is(Flag::Atomic) || sums(i) {
+            return;
+        }
+        let mut flying = state.iter().filter(|o| !self.lands(o, &self.plan[k]));
+        let sum = flying.find_map(|o| self.f.inst(o.op).filter(|i| sums(i)));
+        let Some(sum) = sum else { return };
+        let counter = self.f.target.counters[sum.op.counter.unwrap_or(0)].name;
+        let message = format!("`{}` may be seen before the sums it counts", i.op.name);
+        let diag = Diag::new(Kind::Schedule, "early-ticket", i.loc, message)
+            .here("another workgroup may read them from here on")
+            .label(sum.loc, format!("`{}` may be in flight", sum.op.name))
+            .help(format!("wait before it: b.wait(\"{counter}\")"));
+        found.entry((k, 2)).or_insert(diag);
     }
 
     /// The waits that every trip of a loop makes longer than it needs, for
@@ -395,8 +416,17 @@ impl Flight<'_> {
                 };
                 (one, format!("the tag `{t}`, which no operation has"))
             });
+            let regions = w.regions.iter().map(|&r| {
+                let one = Wait {
+                    regions: vec![r],
+                    ..Wait::default()
+                };
+                let name = &f.launch.regions[r].name;
+                (one, format!("`{name}`, which no LDS operation touches"))
+            });
             for (_, what) in regs
                 .chain(tags)
+                .chain(regions)
                 .filter(|(one, _)| !f.launch.ablated && !done(one.clone()))
             {
                 let message = format!("a wait for {what}");

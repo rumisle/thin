@@ -14,6 +14,7 @@ pub mod facts;
 pub mod flow;
 pub mod hazards;
 pub mod ir;
+pub mod lds;
 pub mod live;
 pub mod object;
 pub mod prefetch;

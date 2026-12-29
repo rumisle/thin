@@ -100,6 +100,8 @@ pub enum Flag {
     Half,
     /// Reads or writes a hardware register.
     HwReg,
+    /// Gives each wave a number of its own.
+    PerWave,
     /// A `v_div_fmas`.
     DivFmas,
 }

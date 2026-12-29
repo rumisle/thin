@@ -603,7 +603,7 @@ class Builder(Lowering):
                     "name": r.name,
                     "base": r.base,
                     "size": r.size,
-                    "within": [r.parent.name] if r.parent else [],
+                    "within": r.whole,
                 }
                 for r in regions
             ],

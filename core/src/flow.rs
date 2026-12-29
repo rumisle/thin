@@ -1,6 +1,6 @@
 //! Control flow and the one dataflow solver every analysis uses.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
 use crate::diag::{Diag, Kind};
@@ -113,6 +113,11 @@ impl Cfg {
         self.order.iter().filter_map(of).collect()
     }
 
+    /// The block of item `k`.
+    pub fn block(&self, k: usize) -> usize {
+        self.blocks.partition_point(|b| b.start <= k) - 1
+    }
+
     /// Whether the edge `from -> to` closes a loop.
     pub fn closes(&self, from: usize, to: usize) -> bool {
         to <= from
@@ -131,16 +136,23 @@ pub struct Loop {
 /// The graphs to analyze `f` on: one per class of waves that takes its own
 /// path through the wave blocks, or one for every wave at once.
 pub fn graphs(f: &Func) -> Result<Vec<Cfg>, Vec<Diag>> {
-    let skips: Vec<u64> = f.insts().filter_map(|(_, i)| i.waves).collect();
-    if !f.launch.by_wave || skips.is_empty() {
-        return Ok(vec![Cfg::new(f, None)?]);
+    match f.launch.by_wave {
+        true => Ok(paths(f)?.into_iter().map(|p| p.1).collect()),
+        false => Ok(vec![Cfg::new(f, None)?]),
     }
-    let path = |w: u32| skips.iter().map(|s| s >> w & 1).collect::<Vec<u64>>();
-    let mut seen = HashSet::new();
-    (0..f.launch.wgsize.div_ceil(f.target.wave))
-        .filter(|&w| seen.insert(path(w)))
-        .map(|w| Cfg::new(f, Some(w)))
-        .collect()
+}
+
+/// The waves that take the same path through the wave blocks, a bit each, and
+/// the graph of their path, for each such class.
+pub fn paths(f: &Func) -> Result<Vec<(u64, Cfg)>, Vec<Diag>> {
+    let skips: Vec<u64> = f.insts().filter_map(|(_, i)| i.waves).collect();
+    let mut classes = BTreeMap::<Vec<u64>, u64>::new();
+    for w in 0..f.launch.wgsize.div_ceil(f.target.wave).max(1) {
+        let path = skips.iter().map(|s| s >> w & 1).collect();
+        *classes.entry(path).or_default() |= 1 << w;
+    }
+    let path = |waves: u64| Ok((waves, Cfg::new(f, Some(waves.trailing_zeros()))?));
+    classes.into_values().map(path).collect()
 }
 
 fn reverse_postorder(succ: &[Vec<usize>]) -> Vec<usize> {
@@ -201,34 +213,41 @@ pub fn solve<F: Flow>(g: &Cfg, flow: &F) -> Vec<Option<F::State>> {
     if !forward {
         order.reverse();
     }
-    for &b in &order {
-        // A loop no end is reached from still has facts going backward.
-        let last = g.succ[b].is_empty() || Some(&b) == g.order.last();
-        if if forward { b == 0 } else { last } {
-            states[b] = Some(flow.boundary());
-            dirty[b] = true;
+    let boundary = |b: &usize| {
+        if forward {
+            *b == 0
+        } else {
+            g.succ[*b].is_empty()
         }
-    }
-    while dirty.contains(&true) {
-        for &b in &order {
-            if !std::mem::take(&mut dirty[b]) {
-                continue;
-            }
-            let mut out = states[b].clone().expect("a dirty block has a state");
-            walk(g, flow, b, &mut out, |_, _| {});
-            for &t in if forward { &g.succ[b] } else { &g.pred[b] } {
-                let closes = if forward {
-                    g.closes(b, t)
-                } else {
-                    g.closes(t, b)
-                };
-                dirty[t] |= match &mut states[t] {
-                    Some(s) => flow.join(s, &out, closes),
-                    none => {
-                        *none = Some(out.clone());
-                        true
-                    }
-                };
+    };
+    let (bounds, rest): (Vec<usize>, Vec<usize>) = order.iter().partition(|b| boundary(b));
+    // Going backward, a loop that no end is reached from is one itself.
+    for start in bounds.into_iter().chain(rest) {
+        if states[start].is_none() {
+            states[start] = Some(flow.boundary());
+            dirty[start] = true;
+        }
+        while dirty.contains(&true) {
+            for &b in &order {
+                if !std::mem::take(&mut dirty[b]) {
+                    continue;
+                }
+                let mut out = states[b].clone().expect("a dirty block has a state");
+                walk(g, flow, b, &mut out, |_, _| {});
+                for &t in if forward { &g.succ[b] } else { &g.pred[b] } {
+                    let closes = if forward {
+                        g.closes(b, t)
+                    } else {
+                        g.closes(t, b)
+                    };
+                    dirty[t] |= match &mut states[t] {
+                        Some(s) => flow.join(s, &out, closes),
+                        none => {
+                            *none = Some(out.clone());
+                            true
+                        }
+                    };
+                }
             }
         }
     }
@@ -331,8 +350,8 @@ impl Bits {
     /// Its numbers, ascending.
     pub fn iter(&self) -> impl Iterator<Item = u32> + '_ {
         self.0.iter().enumerate().flat_map(|(w, &bits)| {
-            std::iter::successors(Some(bits), |b| Some(b & (b - 1)))
-                .take_while(|&b| b != 0)
+            let some = |b: u64| Some(b).filter(|&b| b != 0);
+            std::iter::successors(some(bits), move |b| some(b & (b - 1)))
                 .map(move |b| w as u32 * 64 + b.trailing_zeros())
         })
     }

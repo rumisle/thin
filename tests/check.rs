@@ -196,3 +196,33 @@ fn a_block_no_path_reaches_stops_nothing() {
         s_cmp_eq_u32 x, 1",
     );
 }
+
+#[test]
+fn a_lane_region_keeps_its_mask() {
+    let text = |inside: &str| {
+        format!(
+            "
+        let n m: s
+        let x: v
+        s_mov_b32 n, 1
+        v_cmp_gt_u32 vcc_lo, 4, v0
+        s_and_saveexec_b32 m, vcc_lo
+        enter
+        {inside}
+        v_mov_b32 x, n
+        leave
+        s_mov_b32 exec_lo, m
+        s_cmp_eq_u32 n, 0
+        global_store_b32 v0, x, s[4:5]"
+        )
+    };
+    accept(&text("s_mov_b32 n, 2"));
+    refuse(
+        &text("s_mov_b32 m, n"),
+        "
+        saved-mask: `s_mov_b32` writes `m` in the region that keeps its mask there
+        7: the lanes that were on before are lost
+        5: kept here for the region's end
+        help: write another register, or let the region keep its own: save=True",
+    );
+}

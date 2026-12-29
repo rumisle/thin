@@ -8,7 +8,7 @@ use crate::ir::{Arg, File, Func, Item, Reg, Value, Wait, What};
 use crate::object::Placed;
 use crate::ranges::Proof;
 use crate::table::Flag;
-use crate::{alloc, check, encode, hazards, object, prefetch, print, ranges, verify, waits};
+use crate::{alloc, check, encode, hazards, lds, object, prefetch, print, ranges, verify, waits};
 
 /// A compiled kernel.
 #[derive(Clone, Debug)]
@@ -30,11 +30,12 @@ pub fn compile(f: &mut Func) -> Result<Output, Vec<Diag>> {
     preload(f);
     step(verify::check(f))?;
     let graphs = flow::graphs(f)?;
+    step(check::check(f, &graphs))?;
     step(waits::place(f, &graphs))?;
     let graphs = flow::graphs(f)?;
-    step(check::check(f, &graphs))?;
     let mut proof = ranges::check(f, &Cfg::new(f, None)?);
     step(std::mem::take(&mut proof.found))?;
+    step(lds::check(f, &graphs, &proof)?)?;
     alloc::place(f, &graphs)?;
     step(over_budget(&Placed::new(f)))?;
     let g = Cfg::new(f, None)?;

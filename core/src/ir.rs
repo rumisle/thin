@@ -178,7 +178,7 @@ pub struct Inst {
     pub waves: Option<u64>,
 }
 
-/// What a wait names; with empty lists, everything on `counters`.
+/// What a wait lands: every op that any of its lists names.
 #[derive(Clone, Debug, Default, FromPyObject)]
 pub struct Wait {
     /// The loads that write these.
@@ -190,13 +190,20 @@ pub struct Wait {
     /// The ops with these tags.
     #[pyo3(item(3))]
     pub tags: Vec<String>,
-    /// The counters it is about, as [`Target::groups`] calls them; empty: those of the ops it
-    /// names.
+    /// The ops on these counters, as [`Target::groups`] calls them.
     #[pyo3(item(4))]
     pub counters: Vec<String>,
-    /// All but this many of its counters' ops.
+    /// All but this many of the ops on `counters`.
     #[pyo3(item(5))]
     pub left: Option<u32>,
+}
+
+impl Wait {
+    /// Whether it lands the ops on the target's counter `k`.
+    pub fn counts(&self, t: &Target, k: usize) -> bool {
+        let on = |name: &String| t.counters(name).is_some_and(|all| all.contains(&k));
+        self.counters.iter().any(on)
+    }
 }
 
 /// A fact the author states.
@@ -262,6 +269,20 @@ pub struct Region {
     pub size: u32,
     /// The names of the regions it is part of, outermost first.
     pub within: Vec<String>,
+}
+
+impl Region {
+    /// Whether the two share a byte.
+    pub fn meets(&self, other: &Region) -> bool {
+        self.base < other.base + other.size && other.base < self.base + self.size
+    }
+
+    /// Whether the two share bytes for different uses: neither is part of the
+    /// other.
+    pub fn rivals(&self, other: &Region) -> bool {
+        let root = |r: &Region| r.within.first().unwrap_or(&r.name).clone();
+        self.meets(other) && root(self) != root(other)
+    }
 }
 
 /// A kernel argument.
@@ -418,6 +439,12 @@ impl Func {
     pub fn cells(&self, r: Reg) -> Range<Cell> {
         let first = self.values[r.val as usize].cell + r.lo;
         first..first + r.n
+    }
+
+    /// Whether two LDS regions, by number, are one, or part of the other.
+    pub fn within(&self, a: usize, b: usize) -> bool {
+        let (a, b) = (&self.launch.regions[a], &self.launch.regions[b]);
+        a.meets(b) && !a.rivals(b)
     }
 
     /// How many registers of a file it may use.
