@@ -1,6 +1,6 @@
 //! Control flow and the one dataflow solver every analysis uses.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use crate::diag::{Diag, Kind};
@@ -107,18 +107,18 @@ impl Cfg {
     }
 }
 
-/// The waves to analyze apart: one of each class that takes its own path
-/// through the wave blocks, or none for every wave at once.
-pub fn classes(f: &Func) -> Vec<Option<u32>> {
+/// The graphs to analyze `f` on: one per class of waves that takes its own
+/// path through the wave blocks, or one for every wave at once.
+pub fn graphs(f: &Func) -> Result<Vec<Cfg>, Vec<Diag>> {
     let skips: Vec<u64> = f.insts().filter_map(|(_, i)| i.waves).collect();
     if !f.by_wave || skips.is_empty() {
-        return vec![None];
+        return Ok(vec![Cfg::new(f, None)?]);
     }
     let path = |w: u32| skips.iter().map(|s| s >> w & 1).collect::<Vec<u64>>();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     (0..f.wgsize.div_ceil(f.target.wave))
         .filter(|&w| seen.insert(path(w)))
-        .map(Some)
+        .map(|w| Cfg::new(f, Some(w)))
         .collect()
 }
 
@@ -248,6 +248,15 @@ pub fn walk<F: Flow>(
     match F::WAY {
         Way::Forward => g.blocks[b].clone().for_each(&mut item),
         Way::Backward => g.blocks[b].clone().rev().for_each(&mut item),
+    }
+}
+
+/// Solves `flow` and shows `see` the state each item is met in.
+pub fn visit<F: Flow>(g: &Cfg, flow: &F, mut see: impl FnMut(usize, &F::State)) {
+    for (b, state) in solve(g, flow).into_iter().enumerate() {
+        if let Some(mut state) = state {
+            walk(g, flow, b, &mut state, &mut see);
+        }
     }
 }
 

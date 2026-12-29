@@ -5,7 +5,7 @@
 //! needs `s_wait_alu` before some reads of an SGPR ([`Sgprs`]) and takes hints
 //! on how far back a VALU op's inputs were made ([`Delays`]).
 
-use crate::flow::{solve, walk, Cfg, Flow, Way};
+use crate::flow::{visit, Cfg, Flow, Way};
 use crate::ir::{Arg, Field, Func, Inst, Item, Touch, What, M0, VCC};
 use crate::table::{Flag, Hazards, Unit};
 
@@ -24,20 +24,11 @@ fn new(f: &Func, k: usize, name: &str, args: Vec<Arg>, comment: &str) -> Item {
     Item::inst(op, args, f.items[k].loc, comment)
 }
 
-/// Shows `see` the state each item is met in.
-fn visit<F: Flow>(g: &Cfg, flow: &F, mut see: impl FnMut(usize, &F::State)) {
-    for (b, state) in solve(g, flow).into_iter().enumerate() {
-        if let Some(mut state) = state {
-            walk(g, flow, b, &mut state, &mut see);
-        }
-    }
-}
-
 fn rdna4(f: &Func, g: &Cfg) -> Vec<(usize, Item)> {
     let (rules, sgprs) = (Rules { f, table: RDNA4 }, Sgprs { f });
     let mut spaced = vec![false; f.items.len()];
     visit(g, &rules, |k, state| spaced[k] = rules.need(k, state) > 0);
-    let mut waits = vec![Vec::new(); f.items.len()];
+    let mut waits = vec![(0, 0); f.items.len()];
     visit(g, &sgprs, |k, state| waits[k] = sgprs.need(k, state));
     let mut out = Vec::new();
     let mut delays = Delays::new();
@@ -45,11 +36,17 @@ fn rdna4(f: &Func, g: &Cfg) -> Vec<(usize, Item)> {
         delays.forget();
         for k in b.clone() {
             let Some(i) = f.inst(k) else { continue };
-            if !waits[k].is_empty() {
+            if waits[k] != (0, 0) {
+                let (salu, valu) = waits[k];
+                let fields = [
+                    ("depctr_va_sdst", valu & !VCC_BITS),
+                    ("depctr_sa_sdst", salu),
+                    ("depctr_va_vcc", valu & VCC_BITS),
+                ];
                 let mut wait = new(f, k, "s_wait_alu", Vec::new(), "hazard");
                 if let What::Inst(w) = &mut wait.what {
-                    let zero = |field: &&str| ((*field).to_owned(), Field::Int(0));
-                    w.fields = waits[k].iter().map(zero).collect();
+                    let waited = fields.iter().filter(|x| x.1 != 0);
+                    w.fields = waited.map(|x| (x.0.to_owned(), Field::Int(0))).collect();
                 }
                 out.push((k, wait));
             }
@@ -200,19 +197,16 @@ struct Sgprs<'a> {
 }
 
 impl Sgprs<'_> {
-    /// The fields to wait with before item `k`.
-    fn need(&self, k: usize, state: &Pending) -> Vec<&'static str> {
+    /// The SALU's writes and the VALU's that item `k` must wait for. One wait
+    /// ends all of the SALU's, VCC's of the VALU's, or the others of those.
+    fn need(&self, k: usize, state: &Pending) -> (u128, u128) {
         let Some((i, valu)) = self.alu(k) else {
-            return Vec::new();
+            return (0, 0);
         };
         let read = mask(&self.f.uses(i));
+        let salu = if state.salu & read != 0 { !0 } else { 0 };
         let by_valu = if valu { state.valu & read } else { 0 };
-        let waits = [
-            (by_valu & !VCC_BITS, "depctr_va_sdst"),
-            (state.salu & read, "depctr_sa_sdst"),
-            (by_valu & VCC_BITS, "depctr_va_vcc"),
-        ];
-        waits.iter().filter(|w| w.0 != 0).map(|w| w.1).collect()
+        (salu, wide(by_valu))
     }
 
     /// The instruction at `k` and whether it is a VALU op, if it is an ALU op.
@@ -226,6 +220,12 @@ impl Sgprs<'_> {
             _ => None,
         }
     }
+}
+
+/// VCC and the other SGPRs, each whole where `m` has any of it.
+fn wide(m: u128) -> u128 {
+    let part = |p| if m & p != 0 { p } else { 0 };
+    part(VCC_BITS) | part(!VCC_BITS)
 }
 
 fn mask(touches: &[Touch]) -> u128 {
@@ -251,24 +251,16 @@ impl Flow for Sgprs<'_> {
 
     fn step(&self, k: usize, state: &mut Pending) {
         let Some((i, valu)) = self.alu(k) else { return };
-        for wait in self.need(k, state) {
-            match wait {
-                "depctr_va_sdst" => state.valu &= VCC_BITS,
-                "depctr_va_vcc" => state.valu &= !VCC_BITS,
-                _ => state.salu = 0,
-            }
-        }
+        let (salu, valu_made) = self.need(k, state);
+        state.salu &= !salu;
+        state.valu &= !valu_made;
         let read = mask(&self.f.uses(i));
         if valu {
             let low = (read | (read >> 1)) & (u128::MAX / 3);
             state.read |= low | (low << 1);
         } else {
-            // An SALU read waits for the VALU's writes, VCC's or the others'.
-            for part in [VCC_BITS, !VCC_BITS] {
-                if state.read & read & part != 0 {
-                    state.valu &= !part;
-                }
-            }
+            // An SALU read waits for the VALU's writes by itself.
+            state.valu &= !wide(state.read & read);
         }
         let written = mask(&self.f.defs(i)) & state.read;
         let (own, other) = match valu {
