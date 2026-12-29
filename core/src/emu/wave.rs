@@ -40,9 +40,9 @@ pub type Rows<const W: usize> = [[u32; W]; DWORDS];
 /// Room to run a step in, one for all waves of a thread.
 pub struct Work<const W: usize> {
     /// Operands that are no row, spread out.
-    from: [Rows<W>; SOURCES],
+    pub from: [Rows<W>; SOURCES],
     /// Results, before EXEC says which lanes take them.
-    to: [Rows<W>; RESULTS],
+    pub to: [Rows<W>; RESULTS],
 }
 
 impl<const W: usize> Default for Work<W> {
@@ -623,7 +623,7 @@ where
         output.clamp = take("clamp").is_some();
     }
     if let Some((name, _)) = left.first() {
-        return Err(format!("its field `{name}`"));
+        return Err(format!("its field `{name}` is not modelled"));
     }
 
     let nowhere = From {

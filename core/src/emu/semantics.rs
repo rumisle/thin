@@ -24,6 +24,17 @@ pub enum Known {
 /// A dword or two of memory and the data an instruction has for it: what is there afterwards.
 pub type Rmw = fn([u32; 2], [u32; 4]) -> [u32; 2];
 
+/// What an instruction does to the caches.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Cache {
+    /// Writes back.
+    pub back: bool,
+    /// Drops what the vector cache holds.
+    pub vector: bool,
+    /// Drops what the scalar cache holds.
+    pub scalar: bool,
+}
+
 /// What an instruction does.
 #[derive(Clone, Copy, Debug)]
 pub enum Sem {
@@ -33,6 +44,10 @@ pub enum Sem {
     Copy,
     /// Changes memory at once.
     Atomic(Rmw),
+    /// Works on the caches as far as its scope says.
+    Cache(Cache),
+    /// Signals the workgroup's barrier, then waits for it: one of the two, or both.
+    Barrier([bool; 2]),
     /// Goes on elsewhere if this holds of what it reads.
     Go(fn(u64) -> bool),
     /// Nothing a program can see.

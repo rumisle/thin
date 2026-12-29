@@ -1,70 +1,457 @@
-//! The machine: waves taking their steps.
+//! The machine: workgroups, their waves, and the threads they run on.
 
-use super::access::Reach;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+
+use super::access::Reached;
+use super::crowd::{self, Clash, Crowd};
+use super::entry::{Entry, Place};
 use super::memory::Memory;
+use super::order::Order;
 use super::program::{Do, Program};
-use super::wave::{Mode, Wave, Work};
+use super::wave::{Mode, Run, Size, Wave, Work};
 use super::Fault;
+use crate::table::Reach;
 
-/// Runs one workgroup after another.
-pub struct Machine<'a, const W: usize> {
-    program: &'a Program<W>,
-    memory: &'a Memory<'a>,
-    work: Work<W>,
-    /// How often each step was taken.
-    pub counts: Vec<u64>,
+/// A launch, ready to run.
+#[derive(Clone, Copy)]
+pub struct Launch<'a, const W: usize> {
+    /// The code.
+    pub program: &'a Program<W>,
+    /// The step a wave starts with.
+    pub start: usize,
+    /// What its registers hold there.
+    pub entry: &'a Entry<'a>,
+    /// Workgroups, x first.
+    pub groups: [u32; 3],
+    /// Waves of a workgroup.
+    pub waves: u32,
+    /// Its bytes of LDS.
+    pub lds: u32,
+    /// Whether its waves stay on one compute unit of a workgroup processor.
+    pub one_unit: bool,
+    /// How many workgroups the chip holds at once.
+    pub resident: u32,
+    /// Threads to run on.
+    pub threads: usize,
+    /// Which workgroup is the nth to start.
+    pub nth: Nth<'a>,
 }
 
-impl<'a, const W: usize> Machine<'a, W> {
-    /// One for `program` on `memory`.
-    pub fn new(program: &'a Program<W>, memory: &'a Memory<'a>) -> Machine<'a, W> {
+/// An order of the workgroups.
+pub type Nth<'a> = &'a (dyn Fn(u64) -> u64 + Sync);
+
+/// A wave that was stopped.
+#[derive(Clone, Debug)]
+pub struct Stopped {
+    /// Its workgroup, in the order they are launched.
+    pub group: u32,
+    /// Its place there.
+    pub wave: u32,
+    /// The step.
+    pub step: u32,
+    /// Why.
+    pub why: Fault,
+}
+
+/// What a run found.
+#[derive(Debug, Default)]
+pub struct Outcome {
+    /// How often each step was taken.
+    pub counts: Vec<u64>,
+    /// The waves that were stopped, a workgroup's first, by workgroup.
+    pub stopped: Vec<Stopped>,
+    /// Races of workgroups that nothing can order.
+    pub clashes: Vec<Clash>,
+}
+
+/// A wave on its way.
+struct Runner<const W: usize> {
+    wave: Wave<W>,
+    /// Its next step.
+    at: usize,
+    state: State,
+    barrier: Barrier,
+    /// How often it jumped back, and how it was the last time that was looked at.
+    laps: u32,
+    was: Was,
+}
+
+/// A wave at a jump back.
+#[derive(Debug, Default, PartialEq)]
+struct Was {
+    at: usize,
+    news: u64,
+    scalars: Vec<u32>,
+    vectors: u64,
+}
+
+/// How many times a wave jumps back before others get a turn.
+const LAPS: u32 = 64;
+
+impl<const W: usize> Runner<W> {
+    /// Whether its turn ends at a jump back. Every so often two laps are compared: if nothing is
+    /// different after the second, and nobody changed memory, it polls.
+    fn laps(&mut self, news: u64) -> bool {
+        self.laps += 1;
+        let left = LAPS - 1 - self.laps % LAPS;
+        if left > 1 {
+            return false;
+        }
+        let mut now = Was {
+            at: self.at,
+            news,
+            scalars: self.wave.scalars.to_vec(),
+            vectors: 0,
+        };
+        // (A loop that counts differs in its scalars.)
+        if left == 1 || now.scalars == self.was.scalars {
+            let mut hash = DefaultHasher::new();
+            self.wave.vectors.hash(&mut hash);
+            now.vectors = hash.finish();
+        }
+        let same = now == self.was;
+        self.was = now;
+        if left == 0 && same {
+            self.state = State::Polls(news);
+        }
+        left == 0
+    }
+}
+
+/// Where a wave is with its workgroup's barrier.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Barrier {
+    /// It has nothing to do with one.
+    None,
+    /// It signalled, but not every wave has.
+    Signalled,
+    /// Every wave has, and it may pass.
+    Open,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum State {
+    Ready,
+    /// At a barrier that others have not signalled.
+    Waits,
+    /// Nothing changes for it until memory is changed again, as it was this often so far.
+    Polls(u64),
+    Done,
+}
+
+/// A workgroup in the machine.
+struct Group<const W: usize> {
+    number: u32,
+    /// The number of its first wave for [`Order`].
+    first: u32,
+    waves: Vec<Runner<W>>,
+    lds: Vec<AtomicU32>,
+}
+
+/// What one thread runs with.
+struct Machine<'a, const W: usize> {
+    launch: &'a Launch<'a, W>,
+    arrays: &'a Memory<'a>,
+    crowds: &'a [Crowd],
+    order: Order<'a>,
+    work: Work<W>,
+    found: Outcome,
+    /// Workgroups that ended, to be used again.
+    spare: Vec<Group<W>>,
+}
+
+impl<const W: usize> Launch<'_, W>
+where
+    Wave<W>: Size<Run = Run<W>>,
+{
+    /// Runs every workgroup.
+    pub fn run(&self, arrays: &Memory) -> Outcome {
+        let groups: u64 = self.groups.iter().map(|n| u64::from(*n)).product();
+        let apart = !self.program.talks();
+        let steps = self.program.steps.len();
+        let crowd = |b: &super::memory::Buffer| Crowd::new(b.len, groups, steps);
+        let crowds: Vec<Crowd> = match apart {
+            true => arrays.buffers.iter().map(crowd).collect(),
+            false => Vec::new(),
+        };
+        let next = AtomicU64::new(0);
+        // Those that may talk to each other share one model of the order, on one thread.
+        let (threads, resident) = if apart {
+            (self.threads, 1)
+        } else {
+            (1, self.resident)
+        };
+        let one = || {
+            let mut machine = Machine::new(self, arrays, &crowds);
+            let take = || {
+                Some(next.fetch_add(1, Relaxed))
+                    .filter(|n| *n < groups)
+                    .map(self.nth)
+            };
+            machine.run(take, resident as usize);
+            machine.found
+        };
+        let mut all = std::thread::scope(|scope| {
+            let others: Vec<_> = (1..threads).map(|_| scope.spawn(one)).collect();
+            let mut all = one();
+            for other in others {
+                let other = other
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e));
+                all.counts
+                    .iter_mut()
+                    .zip(other.counts)
+                    .for_each(|(a, b)| *a += b);
+                all.stopped.extend(other.stopped);
+            }
+            all
+        });
+        all.stopped.sort_by_key(|s| s.group);
+        all.clashes = (0..)
+            .zip(&crowds)
+            .flat_map(|(k, crowd)| crowd.clashes(k))
+            .collect();
+        all
+    }
+}
+
+impl<'a, const W: usize> Machine<'a, W>
+where
+    Wave<W>: Size<Run = Run<W>>,
+{
+    fn new(launch: &'a Launch<'a, W>, arrays: &'a Memory, crowds: &'a [Crowd]) -> Machine<'a, W> {
+        let target = launch.program.target;
+        let mut scopes = target.scopes;
+        if launch.one_unit {
+            scopes.near = Reach::Group;
+        }
         Machine {
-            program,
-            memory,
+            launch,
+            arrays,
+            crowds,
+            order: Order::new(
+                &launch.program.kinds,
+                scopes,
+                target.counters,
+                arrays.buffers.len(),
+            ),
             work: Work::default(),
-            counts: vec![0; program.steps.len()],
+            found: Outcome {
+                counts: vec![0; launch.program.steps.len()],
+                ..Outcome::default()
+            },
+            spare: Vec::new(),
         }
     }
 
-    /// Runs `wave` from step `k` until it stops: the step it stopped at.
-    pub fn run(&mut self, wave: &mut Wave<W>, mut k: usize) -> Result<(), (usize, Fault)> {
-        let reach = Reach {
-            global: self.memory,
-            lds: &[],
-            scratch: &[],
-        };
-        let steps = &self.program.steps[..];
+    /// Runs the workgroups `next` gives, `resident` at once.
+    fn run(&mut self, mut next: impl FnMut() -> Option<u64>, resident: usize) {
+        let mut groups: Vec<Group<W>> = Vec::new();
         loop {
-            self.counts[k] += 1;
-            match &steps[k] {
-                Do::Compute(step) => {
-                    if !step.any_mode && wave.mode != Mode::DEFAULT {
-                        let why = "under a MODE that is not the default";
-                        return Err((k, Fault::Unknown(why.into())));
-                    }
-                    (step.run)(wave, step, &mut self.work);
+            while groups.len() < resident {
+                let Some(number) = next() else { break };
+                let group = self.enter(number as u32);
+                groups.push(group);
+            }
+            if groups.is_empty() {
+                break;
+            }
+            let mut moved = false;
+            for mut group in std::mem::take(&mut groups) {
+                match self.turn(&mut group) {
+                    Ok(true) => moved = true,
+                    Ok(false) => {}
+                    Err(stopped) => self.found.stopped.push(stopped),
                 }
-                Do::Access(access) => access.run(wave, reach).map_err(|f| (k, f))?,
+                if group.waves.iter().any(|w| w.state != State::Done) {
+                    groups.push(group);
+                    continue;
+                }
+                moved = true;
+                if !self.crowds.is_empty() {
+                    crowd::gather(self.crowds, &self.order, group.number);
+                    self.order.clear();
+                }
+                self.spare.push(group);
+            }
+            if !moved {
+                for group in groups.drain(..) {
+                    let wave = group.waves.iter().position(|w| w.state != State::Done);
+                    let wave = wave.expect("a wave that waits");
+                    self.found.stopped.push(Stopped {
+                        group: group.number,
+                        wave: wave as u32,
+                        step: group.waves[wave].at as u32,
+                        why: Fault::Stuck,
+                    });
+                }
+            }
+        }
+    }
+
+    /// A workgroup at its start.
+    fn enter(&mut self, number: u32) -> Group<W> {
+        let launch = self.launch;
+        let mut group = self.spare.pop().unwrap_or_else(|| {
+            let runner = |_| Runner {
+                wave: Wave::new(launch.program.rows),
+                at: 0,
+                state: State::Ready,
+                barrier: Barrier::None,
+                laps: 0,
+                was: Was::default(),
+            };
+            Group {
+                number: 0,
+                first: 0,
+                waves: (0..launch.waves).map(runner).collect(),
+                lds: (0..launch.lds.div_ceil(4))
+                    .map(|_| AtomicU32::new(0))
+                    .collect(),
+            }
+        });
+        group.number = number;
+        group.first = self.order.enter(0, group.waves.len());
+        group.lds.iter_mut().for_each(|x| *x.get_mut() = 0);
+        let [x, y, _] = launch.groups;
+        let place = [number % x, number / x % y, number / x / y];
+        for (n, w) in (0..).zip(&mut group.waves) {
+            w.wave.vectors.fill([0; W]);
+            let at = Place {
+                group: place,
+                wave: n,
+            };
+            launch.entry.enter(&mut w.wave, at);
+            (w.at, w.state, w.barrier) = (launch.start, State::Ready, Barrier::None);
+        }
+        group
+    }
+
+    /// Runs each wave of `group` that can until it stops; whether one did.
+    fn turn(&mut self, group: &mut Group<W>) -> Result<bool, Stopped> {
+        let mut moved = false;
+        for n in 0..group.waves.len() {
+            match group.waves[n].state {
+                State::Ready => {}
+                State::Polls(news) if news != self.order.news => {}
+                _ => continue,
+            }
+            group.waves[n].state = State::Ready;
+            moved = true;
+            let done = self.wave(group, n);
+            if let Err(why) = done {
+                group.waves.iter_mut().for_each(|w| w.state = State::Done);
+                return Err(Stopped {
+                    group: group.number,
+                    wave: n as u32,
+                    step: group.waves[n].at as u32,
+                    why,
+                });
+            }
+            // The barrier is complete when every wave that is left has signalled.
+            let left = || group.waves.iter().filter(|w| w.state != State::Done);
+            if left().count() > 0 && left().all(|w| w.barrier == Barrier::Signalled) {
+                self.order.complete(group.first);
+                for w in group.waves.iter_mut().filter(|w| w.state != State::Done) {
+                    (w.state, w.barrier) = (State::Ready, Barrier::Open);
+                }
+            }
+        }
+        Ok(moved)
+    }
+
+    /// Runs a wave until it stops.
+    fn wave(&mut self, group: &mut Group<W>, n: usize) -> Result<(), Fault> {
+        let me = group.first + n as u32;
+        let program = self.launch.program;
+        let reached = Reached {
+            arrays: self.arrays,
+            crowds: self.crowds,
+            lds: &group.lds,
+            scratch: &[],
+            group: group.number,
+        };
+        let w = &mut group.waves[n];
+        let order = &mut self.order;
+        loop {
+            let at = w.at;
+            let step = &program.steps[at];
+            if let Some(load) = order.in_flight(me, &program.uses[at][0]) {
+                return Err(Fault::InFlight(load));
+            }
+            match step {
+                Do::Compute(step) => {
+                    if !step.any_mode && w.wave.mode != Mode::DEFAULT {
+                        let why = "it is known at the default MODE only";
+                        return Err(Fault::Unknown(why.into()));
+                    }
+                    (step.run)(&mut w.wave, step, &mut self.work);
+                }
+                Do::Access(access) => {
+                    let id = order.issue(me, at, program.uses[at][1]);
+                    access.run(&mut w.wave, &reached, order, (id, at as u32))?;
+                }
                 Do::Scalar(load) => {
-                    let done = load.run(&mut wave.scalars, self.memory);
-                    done.map_err(|f| (k, f))?;
+                    let id = order.issue(me, at, program.uses[at][1]);
+                    load.run(&mut w.wave.scalars, self.arrays, order, id)?;
+                }
+                Do::Cache(cache) => {
+                    order.issue(me, at, program.uses[at][1]);
+                    let reach = program.kinds[at].scope;
+                    if cache.back {
+                        order.write_back(me, reach);
+                    }
+                    if cache.vector {
+                        order.invalidate(me, false, reach);
+                    }
+                    if cache.scalar {
+                        order.invalidate(me, true, Reach::System);
+                    }
                 }
                 Do::Go(when, to) => {
-                    let goes = when.is_none_or(|(holds, cell)| {
+                    let holds = when.is_none_or(|(holds, cell)| {
                         let cell = cell as usize;
-                        let [lo, hi] = [wave.scalars[cell], wave.scalars[cell + 1]];
+                        let [lo, hi] = [w.wave.scalars[cell], w.wave.scalars[cell + 1]];
                         holds(u64::from(hi) << 32 | u64::from(lo))
                     });
-                    if goes {
-                        k = *to;
-                        continue;
+                    self.found.counts[at] += 1;
+                    w.at = if holds { *to } else { at + 1 };
+                    if w.at <= at && w.laps(order.news) {
+                        return Ok(());
                     }
+                    continue;
                 }
-                Do::Wait(_) | Do::Nothing => {}
-                Do::End => return Ok(()),
-                Do::Unknown(why) => return Err((k, Fault::Unknown(why.clone()))),
+                Do::Land(most) => order.land(me, most),
+                Do::Signal => {
+                    if w.barrier != Barrier::None {
+                        return Err(Fault::Unknown("it signals twice before it waits".into()));
+                    }
+                    order.signal(me);
+                    w.barrier = Barrier::Signalled;
+                }
+                Do::Pass => match w.barrier {
+                    Barrier::None => return Err(Fault::Stuck),
+                    Barrier::Signalled => {
+                        w.state = State::Waits;
+                        return Ok(());
+                    }
+                    Barrier::Open => {
+                        order.pass(me);
+                        w.barrier = Barrier::None;
+                    }
+                },
+                Do::Nothing => {}
+                Do::End => {
+                    order.land(me, &[0; super::program::COUNTERS]);
+                    self.found.counts[at] += 1;
+                    w.state = State::Done;
+                    return Ok(());
+                }
+                Do::Unknown(why) => return Err(Fault::Unknown(why.clone())),
             }
-            k += 1;
+            self.found.counts[at] += 1;
+            w.at += 1;
         }
     }
 }

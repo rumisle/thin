@@ -2,10 +2,12 @@
 //!
 //! `docs/emu.md` is its design.
 
-pub mod entry;
 #[macro_use]
 pub mod wave;
 pub mod access;
+pub mod crowd;
+pub mod entry;
+pub mod launch;
 pub mod memory;
 pub mod order;
 pub mod program;
@@ -17,6 +19,12 @@ pub mod semantics;
 pub enum Fault {
     /// This lane's address is in no array.
     Unmapped(u32),
+    /// It uses a register that the load of this step has not landed in.
+    InFlight(u32),
+    /// Nothing orders it and an earlier access.
+    Race(order::Race),
+    /// It waits, and nobody will wake it.
+    Stuck,
     /// The instruction, or something in it, is not modelled.
     Unknown(String),
 }

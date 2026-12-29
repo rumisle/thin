@@ -30,10 +30,11 @@ pub struct Crowd {
 /// The lowest and the highest visitor of each place. The highest are kept only once there are two
 /// workgroups.
 #[derive(Debug, Default)]
-struct Visitors([Vec<u32>; 2]);
+pub struct Visitors([Vec<u32>; 2]);
 
+/// Who touched the places of a page.
 #[derive(Debug, Default)]
-struct Page {
+pub struct Page {
     /// How far places of 4 bytes were split in half.
     halved: u32,
     stores: Visitors,
@@ -102,8 +103,6 @@ impl Page {
     }
 
     fn store(&mut self, at: usize, bytes: usize, id: u32, each: u32, changed: bool) {
-        let n = PAGE / 4 << self.places(at, bytes).start.min(0);
-        let _ = n;
         let range = self.places(at, bytes);
         let n = (PAGE / 4) << self.halved;
         self.flags.resize(n, 0);
@@ -117,14 +116,18 @@ impl Page {
     }
 }
 
-/// Two workgroups that race, by one pair of instructions.
+/// Workgroups that race at a pair of instructions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Clash {
+    /// The array.
+    pub array: usize,
     /// The first byte.
     pub offset: u64,
     /// How many bytes.
     pub bytes: u64,
-    /// The workgroup of the store there, and of the other access.
+    /// The steps of the store and of the other access.
+    pub steps: [u32; 2],
+    /// The workgroups there.
     pub groups: [u32; 2],
 }
 
@@ -135,9 +138,13 @@ impl Crowd {
     /// One for an array of `bytes` bytes, for `groups` workgroups of a program of `steps` steps.
     pub fn new(bytes: u64, groups: u64, steps: usize) -> Crowd {
         // (With too many of both, the last instructions go under one number.)
-        let each = (steps as u64).min(u64::from(u32::MAX) / groups.max(1)).max(1);
+        let each = (steps as u64)
+            .min(u64::from(u32::MAX) / groups.max(1))
+            .max(1);
         Crowd {
-            pages: (0..bytes.div_ceil(PAGE as u64)).map(|_| Mutex::default()).collect(),
+            pages: (0..bytes.div_ceil(PAGE as u64))
+                .map(|_| Mutex::default())
+                .collect(),
             each: each as u32,
         }
     }
@@ -148,7 +155,9 @@ impl Crowd {
     }
 
     fn lock(&self, page: usize) -> MutexGuard<'_, Page> {
-        self.pages[page].lock().unwrap_or_else(PoisonError::into_inner)
+        self.pages[page]
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Stores as [`memory::store`] does, at byte `at` of the array and `at + skew` of `words`.
@@ -167,13 +176,70 @@ impl Crowd {
             *held = Some((page, self.lock(page)));
         }
         let changed = memory::store(words, at + skew, bytes, x);
-        let here = bytes.min(PAGE - at % PAGE);
+        let here = bytes.min(PAGE - at % PAGE); // the rest is in the next page
         if let Some((_, page)) = held {
             page.store(at % PAGE, here, id, self.each, changed);
         }
         if here < bytes {
-            self.lock(page + 1).store(0, bytes - here, id, self.each, changed);
+            self.lock(page + 1)
+                .store(0, bytes - here, id, self.each, changed);
         }
         changed
+    }
+}
+
+/// Adds what `group` read to the arrays' visitors, but for what it had stored itself.
+pub fn gather(crowds: &[Crowd], order: &Order, group: u32) {
+    let mut held: Held = None;
+    let mut last = usize::MAX;
+    order.outside(|(ground, at), bytes, step| {
+        let Some(crowd) = (ground as usize).checked_sub(1).map(|k| &crowds[k]) else {
+            return;
+        };
+        let (at, key) = (at as usize, at as usize / PAGE + ((ground as usize) << 48));
+        if key != last {
+            held = None;
+            held = Some((at / PAGE, crowd.lock(at / PAGE)));
+            last = key;
+        }
+        let Some((_, page)) = &mut held else { return };
+        let n = |page: &Page| (PAGE / 4) << page.halved;
+        for place in page.places(at % PAGE, bytes) {
+            let places = n(page);
+            page.reads
+                .add(place, places, crowd.visitor(group, step), crowd.each);
+        }
+    });
+}
+
+impl Crowd {
+    /// The races in array `array`.
+    pub fn clashes(&self, array: usize) -> Vec<Clash> {
+        let mut found = BTreeMap::new();
+        for (n, page) in self.pages.iter().enumerate() {
+            let page = page.lock().unwrap_or_else(PoisonError::into_inner);
+            let bytes = 4 >> page.halved;
+            for (place, flags) in page.flags.iter().enumerate().filter(|x| *x.1 != 0) {
+                let apart = |a: u32, b: u32| a / self.each != b / self.each;
+                let pairs = page.stores.at(place).flat_map(|store| {
+                    let stores = page.stores.at(place).filter(|_| flags & DIFFERS != 0);
+                    let others = page.reads.at(place).chain(stores);
+                    others.map(move |other| [store, other])
+                });
+                let Some(pair) = pairs.filter(|[a, b]| apart(*a, *b)).min() else {
+                    continue;
+                };
+                let steps = pair.map(|x| x % self.each);
+                let clash = found.entry(steps).or_insert(Clash {
+                    array,
+                    offset: (n * PAGE + place * bytes) as u64,
+                    bytes: 0,
+                    steps,
+                    groups: pair.map(|x| x / self.each),
+                });
+                clash.bytes += bytes as u64;
+            }
+        }
+        found.into_values().collect()
     }
 }

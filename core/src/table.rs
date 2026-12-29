@@ -402,6 +402,20 @@ pub struct Counter {
     pub max: u32,
 }
 
+impl Chip {
+    /// How many workgroups one holds, of so many waves of so many VGPRs and with so many bytes of
+    /// LDS, and what bounds that.
+    pub fn holds(&self, waves: u32, vgprs: u32, lds: u32) -> (u32, &'static str) {
+        let each = vgprs.max(1).next_multiple_of(self.vgpr_granule);
+        let by = [
+            (self.simds * (self.vgprs_per_lane / each) / waves, "VGPRs"),
+            (self.lds.checked_div(lds).unwrap_or(u32::MAX), "LDS"),
+            (self.simds * self.wave_slots / waves, "wave slots"),
+        ];
+        by.into_iter().min_by_key(|b| b.0).expect("three bounds")
+    }
+}
+
 /// A circle of waves around one: how far apart two are, or how far an access goes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Reach {
