@@ -94,13 +94,22 @@ fn join(into: &mut Known, from: &Known, which: impl Fn(u32) -> bool) {
 /// Registers, a bit each: scalars, VGPRs and AGPRs by their cells.
 pub type Registers = [u64; 12];
 
+fn meet(a: &Registers, b: &Registers) -> bool {
+    a.iter().zip(b).fold(0, |all, (a, b)| all | a & b) != 0
+}
+
+fn add(all: &mut Registers, more: &Registers) {
+    all.iter_mut()
+        .zip(more)
+        .for_each(|(all, more)| *all |= more);
+}
+
 /// A memory instruction not yet waited for.
 #[derive(Clone, Debug)]
 struct Flight {
     id: Id,
     /// The counters it is still on.
     on: u8,
-    lands: Registers,
     /// A write-back: how far, and what the wave knew at its issue.
     back: Option<(Reach, Known)>,
 }
@@ -220,9 +229,15 @@ impl Hasher for Mix {
 #[derive(Debug)]
 struct Book<'a> {
     kinds: &'a [Kind],
+    /// Of each step, the registers its instruction uses, and those of them that it loads.
+    uses: &'a [[Registers; 2]],
     scopes: Scopes,
     counters: &'a [Counter],
+    /// Those that entered, then some to use again.
     waves: Vec<Wave>,
+    entered: usize,
+    /// Knowing nobody.
+    nobody: Known,
     /// The step of each access, and the wave of each chunk of them.
     steps: Vec<u32>,
     owners: Vec<u32>,
@@ -508,9 +523,10 @@ pub struct Order<'a> {
 }
 
 impl<'a> Order<'a> {
-    /// One for code whose steps are of these `kinds`, on `arrays` arrays.
+    /// One for code whose steps are of these `kinds` and use these registers, on `arrays` arrays.
     pub fn new(
         kinds: &'a [Kind],
+        uses: &'a [[Registers; 2]],
         scopes: Scopes,
         counters: &'a [Counter],
         arrays: usize,
@@ -518,9 +534,12 @@ impl<'a> Order<'a> {
         let mut order = Order {
             book: Book {
                 kinds,
+                uses,
                 scopes,
                 counters,
                 waves: Vec::new(),
+                entered: 0,
+                nobody: Known::default(),
                 steps: Vec::new(),
                 owners: Vec::new(),
                 sets: Vec::new(),
@@ -543,7 +562,7 @@ impl<'a> Order<'a> {
     pub fn clear(&mut self) {
         self.memo = Default::default();
         let b = &mut self.book;
-        b.waves.clear();
+        b.entered = 0;
         b.steps.clear();
         b.steps.resize(CHUNK, u32::MAX);
         b.owners.clear();
@@ -570,18 +589,39 @@ impl<'a> Order<'a> {
     /// A workgroup of `rank` enters: the number of the first of its waves.
     pub fn enter(&mut self, rank: u32, waves: usize) -> u32 {
         let group = self.book.barriers.len() as u32;
-        let first = self.book.waves.len();
-        self.book.barriers.push(Default::default());
-        self.book.waves.resize_with(first + waves, || Wave {
-            group,
-            rank,
-            ..Wave::default()
-        });
+        let nobody = &self.book.nobody;
+        let gathered = [nobody.clone(), nobody.clone()];
+        self.book.barriers.push(gathered);
+        let book = &mut self.book;
+        let first = book.entered;
+        book.entered += waves;
+        if book.waves.len() < book.entered {
+            book.waves.resize_with(book.entered, Wave::default);
+        }
+        for w in &mut book.waves[first..book.entered] {
+            w.flights.clear();
+            w.moments.clear();
+            w.flags.clear();
+            let nobody = || book.nobody.clone();
+            *w = Wave {
+                group,
+                rank,
+                clock: Clock::default(),
+                knows: nobody(),
+                sees: [nobody(), nobody()],
+                flights: std::mem::take(&mut w.flights),
+                flying: Registers::default(),
+                next: 0,
+                end: 0,
+                moments: std::mem::take(&mut w.moments),
+                flags: std::mem::take(&mut w.flags),
+            };
+        }
         first as u32
     }
 
-    /// `wave` issues the memory instruction of `step`, which loads the registers `lands`.
-    pub fn issue(&mut self, wave: u32, step: usize, lands: Registers) -> Id {
+    /// `wave` issues the memory instruction of `step`.
+    pub fn issue(&mut self, wave: u32, step: usize) -> Id {
         let kind = self.book.kinds[step];
         // One whose counter is full waits.
         for (c, counter) in self.book.counters.iter().enumerate() {
@@ -607,28 +647,24 @@ impl<'a> Order<'a> {
         if kind.store && !w.moments.last().is_some_and(same) {
             w.moments.push((id, w.clock, w.knows.clone()));
         }
-        w.flying
-            .iter_mut()
-            .zip(lands)
-            .for_each(|(all, new)| *all |= new);
+        add(&mut w.flying, &book.uses[step][1]);
         w.flights.push(Flight {
             id,
             on: kind.counters,
-            lands,
             back: None,
         });
         id
     }
 
-    /// The step whose load into one of `registers` has not landed.
-    pub fn in_flight(&self, wave: u32, registers: &Registers) -> Option<u32> {
-        let meet = |a: &Registers| a.iter().zip(registers).any(|(a, b)| a & b != 0);
+    /// The step whose load into a register that step `step` uses has not landed.
+    pub fn in_flight(&self, wave: u32, step: usize) -> Option<u32> {
         let w = &self.book.waves[wave as usize];
-        if w.flights.is_empty() || !meet(&w.flying) {
+        let used = &self.book.uses[step][0];
+        if w.flights.is_empty() || !meet(&w.flying, used) {
             return None;
         }
-        let flight = w.flights.iter().find(|f| meet(&f.lands))?;
-        Some(self.book.steps[flight.id as usize])
+        let mut steps = w.flights.iter().map(|f| self.book.steps[f.id as usize]);
+        steps.find(|step| meet(&self.book.uses[*step as usize][1], used))
     }
 
     /// Waits until at most `most` are in flight, by counter.
@@ -653,10 +689,10 @@ impl<'a> Order<'a> {
                 backs.extend(f.back.take().map(|back| (f.id, back)));
                 return false;
             }
-            w.flying
-                .iter_mut()
-                .zip(f.lands)
-                .for_each(|(all, new)| *all |= new);
+            add(
+                &mut w.flying,
+                &book.uses[book.steps[f.id as usize] as usize][1],
+            );
             true
         });
         for (c, landed) in w.clock.landed.iter_mut().enumerate() {
@@ -673,6 +709,9 @@ impl<'a> Order<'a> {
                 levels.clone().for_each(|n| clock.written[n] = landed);
             }
             join(&mut w.knows, &Rc::new(all), |_| true);
+        }
+        if w.flags.is_empty() {
+            return;
         }
         let flying: Vec<Id> = w.flights.iter().map(|f| f.id).collect();
         let (left, found) = w.flags.drain(..).partition(|f| flying.contains(&f.0));
@@ -717,7 +756,7 @@ impl<'a> Order<'a> {
     pub fn complete(&mut self, wave: u32) {
         let group = self.book.waves[wave as usize].group;
         let [gathered, given] = &mut self.book.barriers[group as usize];
-        *given = std::mem::take(gathered);
+        *given = std::mem::replace(gathered, self.book.nobody.clone());
     }
 
     /// `wave` passes the barrier that was completed last.

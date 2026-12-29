@@ -244,7 +244,7 @@ where
     }
 
     /// Binds an instruction that reaches memory.
-    fn memory(&mut self, i: &Inst, sem: &Sem) -> Result<(), String> {
+    fn memory(&mut self, i: &Inst, sem: &'static Sem) -> Result<(), String> {
         let op = i.op;
         let known = [
             "offset", "offset0", "offset1", "scope", "th", "sc0", "sc1", "nt",
@@ -306,7 +306,7 @@ where
         let does = match (sem, &data[..], result) {
             (Sem::Copy, [], Some(to)) => Does::Load(row(to)?),
             (Sem::Copy, [from], None) => Does::Store(row(*from)?),
-            (Sem::Atomic(f), [from], to) => Does::Atomic(*f, row(*from)?, to.map(row).transpose()?),
+            (Sem::Atomic(f), [from], to) => Does::Atomic(f, row(*from)?, to.map(row).transpose()?),
             _ => return Err("its operands are not modelled".into()),
         };
         self.steps.push(Do::Access(Access {

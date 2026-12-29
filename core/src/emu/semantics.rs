@@ -1,12 +1,17 @@
 //! What each instruction computes and how we know it: the rows of
 //! `tables/semantics.rs`, by name and target.
 
-use super::wave::Compute;
-use crate::table::Op;
+use super::across;
+use super::wave::{self, Compute};
+use crate::table::{Flag, Op};
+
+use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
 #[path = "../../../tables/semantics.rs"]
 #[rustfmt::skip]
-mod rows;
+#[allow(clippy::double_comparisons, clippy::neg_cmp_op_on_partial_ord)] // `!(a < b)` of a NaN
+mod table;
 
 /// How we know what an instruction computes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -21,11 +26,8 @@ pub enum Known {
     Assumed(&'static str),
 }
 
-/// A dword or two of memory and the data an instruction has for it: what is there afterwards.
-pub type Rmw = fn([u32; 2], [u32; 4]) -> [u32; 2];
-
 /// What an instruction does to the caches.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Cache {
     /// Writes back.
     pub back: bool,
@@ -42,11 +44,11 @@ pub enum Sem {
     Compute(Compute),
     /// Moves dwords between memory and registers, or a store its low bytes, as they are.
     Copy,
-    /// Changes memory at once.
-    Atomic(Rmw),
-    /// Works on the caches as far as its scope says.
+    /// Changes memory at once, by a function of what it held and the instruction's data.
+    Atomic(Compute),
+    /// Works on the caches, as far as its scope says.
     Cache(Cache),
-    /// Signals the workgroup's barrier, then waits for it: one of the two, or both.
+    /// Signals the workgroup's barrier, waits for it, or does both.
     Barrier([bool; 2]),
     /// Goes on elsewhere if this holds of what it reads.
     Go(fn(u64) -> bool),
@@ -57,13 +59,13 @@ pub enum Sem {
 /// An instruction on some targets.
 #[derive(Debug)]
 pub struct Row {
-    /// Its name, without the suffix of an encoding, or dotted the one that several share.
+    /// Its names, without the suffixes of encodings, or dotted those that several share.
     pub name: &'static str,
     /// The targets.
     pub targets: &'static [&'static str],
     /// What it computes.
     pub sem: Sem,
-    /// How we know.
+    /// How we know, where it was not measured.
     pub known: Known,
 }
 
@@ -85,10 +87,42 @@ const fn does(name: &'static str, targets: &'static [&'static str], sem: Sem, kn
     }
 }
 
+/// How we know what `op` does on `target`.
+pub fn known(target: &str, op: &Op) -> Option<Known> {
+    static MEASURED: LazyLock<HashSet<(&str, &str)>> = LazyLock::new(|| {
+        let names = |t: &(&'static str, &'static str)| {
+            let target = t.0;
+            t.1.split_whitespace().map(move |name| (target, name))
+        };
+        table::MEASURED.iter().flat_map(names).collect()
+    });
+    if MEASURED.contains(&(target, op.base)) {
+        return Some(Known::Measured);
+    }
+    find(target, op).map(|row| row.known)
+}
+
+/// Every row.
+pub fn rows() -> impl Iterator<Item = &'static Row> {
+    table::ROWS.iter().copied().flatten()
+}
+
 /// What `op` does on `target`.
 pub fn find(target: &str, op: &Op) -> Option<&'static Row> {
-    let named = |r: &&Row| r.name == op.base || r.name == op.canon;
-    rows::ROWS
-        .iter()
-        .find(|r| named(r) && r.targets.contains(&target))
+    static BY_NAME: LazyLock<HashMap<&str, Vec<&Row>>> = LazyLock::new(|| {
+        let mut all = HashMap::<_, Vec<_>>::new();
+        for row in rows() {
+            let names = row.name.split_whitespace();
+            names.for_each(|name| all.entry(name).or_default().push(row));
+        }
+        all
+    });
+    let reaches_memory = [Flag::Load, Flag::Store, Flag::Atomic].map(|f| op.is(f));
+    let name = match op.canon.split_once('.') {
+        // (`global.load.b32` is `load.b32`.)
+        Some((_, name)) if reaches_memory.contains(&true) => name,
+        _ => op.base,
+    };
+    let mut found = BY_NAME.get(name).into_iter().flatten();
+    found.find(|row| row.targets.contains(&target)).copied()
 }

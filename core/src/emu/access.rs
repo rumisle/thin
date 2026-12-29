@@ -5,8 +5,7 @@ use std::ops::Range;
 use super::crowd::Crowd;
 use super::memory::{self, Memory, Words};
 use super::order::{Id, Order, Span, PAGE};
-use super::semantics::Rmw;
-use super::wave::{pack, Wave};
+use super::wave::{pack, Compute, Wave};
 use super::Fault;
 
 /// Which memory an instruction is for.
@@ -67,7 +66,7 @@ pub enum Does {
     /// Writes rows from this one on.
     Store(u16),
     /// Both at once: the rows of its data, and of the old value if it is asked for.
-    Atomic(Rmw, u16, Option<u16>),
+    Atomic(&'static Compute, u16, Option<u16>),
 }
 
 /// A vector memory instruction, or one of the two places of an instruction with two.
@@ -283,7 +282,7 @@ fn atomic<const W: usize>(
     wave: &mut Wave<W>,
     piece: &Piece<W>,
     span: &Span,
-    (f, data, old): (Rmw, u16, Option<u16>),
+    (f, data, old): (&Compute, u16, Option<u16>),
 ) -> bool {
     let (l, at) = (span.lane, span.at + piece.skew);
     let given = |n| {
@@ -295,7 +294,7 @@ fn atomic<const W: usize>(
     let mut was = [0; 2];
     let dwords = span.each / 4;
     (0..dwords).for_each(|n| was[n] = memory::load(piece.words, at + 4 * n));
-    let new = f(was, given);
+    let new = f.change(wave.mode, was, given);
     for n in 0..dwords {
         memory::store(piece.words, at + 4 * n, 4, new[n]);
         if let Some(old) = old {

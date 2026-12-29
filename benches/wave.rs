@@ -42,6 +42,10 @@ fn main() {
         for text in [
             "v_mov_b32 v1, v2",
             "v_add_nc_u32 v1, v2, v3",
+            "v_fma_f32 v1, v2, v3, v4",
+            "v_add_f16 v1, v2, v3",
+            "v_rcp_f32 v1, v2",
+            "v_ldexp_f32 v1, v2, v3",
             "v_add_f32 v1, v2, v3",
             "v_add_f32 v1, 1.0, v3",
             "v_add_f32 v1, -v2, v3",

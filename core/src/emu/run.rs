@@ -232,6 +232,7 @@ where
             crowds,
             order: Order::new(
                 &launch.program.kinds,
+                &launch.program.uses,
                 scopes,
                 target.counters,
                 arrays.buffers.len(),
@@ -377,27 +378,27 @@ where
         loop {
             let at = w.at;
             let step = &program.steps[at];
-            if let Some(load) = order.in_flight(me, &program.uses[at][0]) {
+            if let Some(load) = order.in_flight(me, at) {
                 return Err(Fault::InFlight(load));
             }
             match step {
                 Do::Compute(step) => {
-                    if !step.any_mode && w.wave.mode != Mode::DEFAULT {
+                    if (w.wave.mode.0 ^ Mode::DEFAULT.0) & step.compute.modes != 0 {
                         let why = "it is known at the default MODE only";
                         return Err(Fault::Unknown(why.into()));
                     }
                     (step.run)(&mut w.wave, step, &mut self.work);
                 }
                 Do::Access(access) => {
-                    let id = order.issue(me, at, program.uses[at][1]);
+                    let id = order.issue(me, at);
                     access.run(&mut w.wave, &reached, order, (id, at as u32))?;
                 }
                 Do::Scalar(load) => {
-                    let id = order.issue(me, at, program.uses[at][1]);
+                    let id = order.issue(me, at);
                     load.run(&mut w.wave.scalars, self.arrays, order, id)?;
                 }
                 Do::Cache(cache) => {
-                    order.issue(me, at, program.uses[at][1]);
+                    order.issue(me, at);
                     let reach = program.kinds[at].scope;
                     if cache.back {
                         order.write_back(me, reach);
