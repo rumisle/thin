@@ -125,34 +125,35 @@ impl Access {
             let mut lanes = piece.on;
             while lanes != 0 {
                 let span = self.span(&piece, &mut lanes);
-                let mut runs = Vec::new();
+                let all = span.at..span.at + span.bytes;
+                let mut touch = |at, changed| match piece.ground {
+                    Some(_) => order.touch(id, &span, at, changed).map_err(Fault::Race),
+                    None => Ok(()),
+                };
                 match self.does {
                     Does::Load(row) => {
                         load(&mut wave.vectors[row as usize..], &piece, &span);
-                        runs.push((span.at..span.at + span.bytes, false));
+                        touch(all, false)?;
                     }
                     Does::Store(row) => {
                         let array = piece.ground.and_then(|g| (g as usize).checked_sub(1));
                         let crowd = array.and_then(|k| reached.crowds.get(k));
+                        let rows = &wave.vectors[row as usize..];
                         for part in span.pages() {
                             let who = [reached.group, step];
-                            let page = crowd.map(|c| c.open(part.start / PAGE, span.shift(), who));
-                            let from = runs.len();
-                            let rows = &wave.vectors[row as usize..];
-                            store(rows, &piece, &span, part, &mut runs);
-                            if let Some(mut page) = page {
-                                let new = runs[from..].iter().cloned();
-                                new.for_each(|(run, changed)| page.store(run, changed));
-                            }
+                            let mut page = crowd.map(|c| c.open(part.start / PAGE, who));
+                            store(rows, &piece, &span, part, |at, changed| {
+                                if let Some(page) = &mut page {
+                                    page.store(at.clone(), changed);
+                                }
+                                touch(at, changed)
+                            })?;
                         }
                     }
                     Does::Atomic(f, data, old) => {
                         let changed = atomic(wave, &piece, &span, (f, data, old));
-                        runs.push((span.at..span.at + span.bytes, changed));
+                        touch(all, changed)?;
                     }
-                }
-                for (run, changed) in runs.into_iter().filter(|_| piece.ground.is_some()) {
-                    order.touch(id, &span, run, changed).map_err(Fault::Race)?;
                 }
             }
         }
@@ -249,15 +250,15 @@ fn load<const W: usize>(rows: &mut [[u32; W]], piece: &Piece<W>, span: &Span) {
     }
 }
 
-/// Writes the bytes `at` of `span` from rows. Adds to `runs` which of them that changed and which
-/// it did not.
+/// Writes the bytes `at` of `span` from rows, and tells `done` of each run of them whether that
+/// changed them.
 fn store<const W: usize>(
     rows: &[[u32; W]],
     piece: &Piece<W>,
     span: &Span,
     at: Range<usize>,
-    runs: &mut Vec<(Range<usize>, bool)>,
-) {
+    mut done: impl FnMut(Range<usize>, bool) -> Result<(), Fault>,
+) -> Result<(), Fault> {
     let mut lane = span.lane + (at.start - span.at) / span.each;
     let mut into = (at.start - span.at) % span.each;
     let (mut from, mut last) = (at.start, None);
@@ -268,7 +269,7 @@ fn store<const W: usize>(
         let x = rows[into / 4][lane] >> (into % 4 * 8);
         let changed = memory::store(piece.words, here + piece.skew, bytes, x);
         if last.is_some_and(|last| last != changed) {
-            runs.push((from..here, !changed));
+            done(from..here, !changed)?;
             from = here;
         }
         last = Some(changed);
@@ -277,7 +278,7 @@ fn store<const W: usize>(
             (into, lane) = (0, lane + 1);
         }
     }
-    runs.extend(last.map(|changed| (from..at.end, changed)));
+    last.map_or(Ok(()), |changed| done(from..at.end, changed))
 }
 
 /// Changes the one lane of `span` at once, with the data in rows from `data` on, and gives what was

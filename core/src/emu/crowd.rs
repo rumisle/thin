@@ -12,99 +12,64 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use super::order::{Order, PAGE};
 
 /// Nobody.
-const NONE: u32 = u32::MAX;
-/// A store changed the place.
-const CHANGED: u8 = 1;
-/// A store changed what had been stored there.
-const DIFFERS: u8 = 2;
+const NONE: u32 = 0;
 
 /// Who touched one array.
 #[derive(Debug)]
 pub struct Crowd {
     pages: Vec<Mutex<Page>>,
-    /// How many instructions a workgroup is told apart by: a visitor is its workgroup times this,
-    /// plus the instruction.
+    /// How many instructions a workgroup is told apart by: a visitor is its workgroup, from 1 up,
+    /// times this, plus the instruction.
     each: u32,
 }
 
-/// The lowest and the highest visitor of each place; the highest only once there are two
-/// workgroups.
-#[derive(Debug, Default)]
-struct Visitors([Vec<u32>; 2]);
+/// The lowest and the highest visitor of a byte; the highest only once there are two workgroups.
+type Visitors = [u32; 2];
 
-#[derive(Debug, Default)]
-struct Page {
-    /// How often places of 4 bytes were split in half.
-    halved: u32,
+/// What a byte remembers.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Place {
     stores: Visitors,
     reads: Visitors,
-    flags: Vec<u8>,
+    /// A store changed it.
+    changed: bool,
+    /// A store changed what had been stored there.
+    differs: bool,
 }
 
-impl Visitors {
-    #[inline(always)]
-    fn add(&mut self, places: Range<usize>, id: u32, each: u32) {
-        let [low, high] = &mut self.0;
-        let some = &mut low[places.clone()];
-        if some.iter().fold(true, |all, x| all & (*x == NONE)) {
-            return some.fill(id);
-        }
-        for place in places {
-            let old = low[place];
-            if old == NONE {
-                low[place] = id;
-            } else if old != id {
-                Visitors::another(low, high, place, id, each);
-            }
-        }
-    }
-
-    /// Adds one to a place that has some.
-    fn another(low: &mut [u32], high: &mut Vec<u32>, place: usize, id: u32, each: u32) {
-        let old = low[place];
-        if id / each == old / each {
-            low[place] = old.min(id);
-            return;
-        }
-        if high.is_empty() {
-            high.resize(low.len(), NONE);
-        }
-        // Without a highest the lowest is that too.
-        let last = Some(high[place]).filter(|last| *last != NONE && last / each != old / each);
-        high[place] = match last {
-            None => old.max(id),
-            Some(last) if id / each == last / each => last.min(id),
-            Some(last) => last.max(id),
-        };
-        low[place] = old.min(id);
-    }
-
-    fn halve(&mut self) {
-        for all in &mut self.0 {
-            *all = all.iter().flat_map(|x| [*x; 2]).collect();
-        }
-    }
-
-    /// Those of a place: two at most.
-    fn at(&self, place: usize) -> impl Iterator<Item = u32> + '_ {
-        let known = self.0.iter().filter_map(move |all| all.get(place));
-        known.copied().filter(|id| *id != NONE)
-    }
-}
+/// The first of each run of bytes that remember the same, and what: none where nobody was.
+#[derive(Debug, Default)]
+struct Page(Vec<(usize, Place)>);
 
 impl Page {
-    /// Splits the places until none has more than `1 << shift` bytes.
-    fn split(&mut self, shift: u32) {
-        while 2 - self.halved > shift {
-            self.stores.halve();
-            self.reads.halve();
-            self.flags = self.flags.iter().flat_map(|x| [*x; 2]).collect();
-            self.halved += 1;
+    /// Changes the bytes `at`.
+    fn change(&mut self, at: Range<usize>, f: impl Fn(&mut Place)) {
+        if self.0.is_empty() {
+            self.0.push((0, Place::default()));
         }
+        let (from, to) = (self.cut(at.start), self.cut(at.end));
+        let runs = &mut self.0;
+        runs[from..to].iter_mut().for_each(|run| f(&mut run.1));
+        // Neighbours that are alike now become one.
+        let end = runs.len().min(to + 1);
+        let mut last = from.saturating_sub(1);
+        for k in last + 1..end {
+            if runs[k].1 != runs[last].1 {
+                last += 1;
+                runs[last] = runs[k];
+            }
+        }
+        runs.drain(last + 1..end);
     }
 
-    fn places(&self) -> usize {
-        (PAGE / 4) << self.halved
+    /// The run that starts at byte `at`, made if there is none.
+    fn cut(&mut self, at: usize) -> usize {
+        let runs = &mut self.0;
+        let next = runs.partition_point(|run| run.0 < at);
+        if at < PAGE && runs.get(next).is_none_or(|run| run.0 != at) {
+            runs.insert(next, (at, runs[next - 1].1));
+        }
+        next
     }
 }
 
@@ -116,19 +81,34 @@ pub struct Open<'a> {
 }
 
 impl Open<'_> {
-    /// Notes a store to the bytes `at` of the array, which are whole places of the page.
+    /// Notes a store to the bytes `at` of the array, which are in the page.
     pub fn store(&mut self, at: Range<usize>, changed: bool) {
-        let (page, first) = (&mut *self.page, at.start % PAGE);
-        let shift = 2 - page.halved;
-        let places = first >> shift..(first + at.len()) >> shift;
-        if changed {
-            let before = &page.stores.0[0][places.clone()];
-            for (flags, before) in page.flags[places.clone()].iter_mut().zip(before) {
-                *flags |= CHANGED | DIFFERS * u8::from(*before != NONE);
-            }
-        }
-        page.stores.add(places, self.id, self.each);
+        let first = at.start % PAGE;
+        self.page.change(first..first + at.len(), |place| {
+            place.changed |= changed;
+            place.differs |= changed && place.stores[0] != NONE;
+            add(&mut place.stores, self.id, self.each);
+        });
     }
+}
+
+/// Adds visitor `id`.
+fn add([low, high]: &mut Visitors, id: u32, each: u32) {
+    let old = *low;
+    if old == NONE {
+        *low = id;
+        return;
+    }
+    *low = old.min(id);
+    if id / each == old / each {
+        return;
+    }
+    // Without a highest the lowest is that too.
+    *high = match *high {
+        last if last == NONE || last / each == old / each => old.max(id),
+        last if id / each == last / each => last.min(id),
+        last => last.max(id),
+    };
 }
 
 /// Workgroups that race at a pair of instructions.
@@ -151,7 +131,7 @@ impl Crowd {
     pub fn new(bytes: u64, groups: u64, steps: usize) -> Crowd {
         // (With too many of both, the last instructions go under one number.)
         let each = (steps as u64)
-            .min(u64::from(u32::MAX) / groups.max(1))
+            .min(u64::from(u32::MAX) / (groups + 1))
             .max(1);
         let pages = bytes.div_ceil(PAGE as u64);
         Crowd {
@@ -162,7 +142,7 @@ impl Crowd {
 
     /// The number of an instruction of a workgroup.
     fn visitor(&self, group: u32, step: u32) -> u32 {
-        group * self.each + step.min(self.each - 1)
+        (group + 1) * self.each + step.min(self.each - 1)
     }
 
     fn lock(&self, page: usize) -> MutexGuard<'_, Page> {
@@ -171,17 +151,11 @@ impl Crowd {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The page `page`, for stores of step `step` of workgroup `group` to places of `1 << shift`
-    /// bytes. What is stored and who stored it stay together: a page is one thread's at a time.
-    pub fn open(&self, page: usize, shift: u32, [group, step]: [u32; 2]) -> Open<'_> {
-        let mut page = self.lock(page);
-        page.split(shift);
-        if page.flags.is_empty() {
-            page.flags = vec![0; page.places()];
-            page.stores.0[0] = vec![NONE; page.places()];
-        }
+    /// The page `page`, for stores of step `step` of workgroup `group`. What is stored and who stored
+    /// it stay together: a page is one thread's at a time.
+    pub fn open(&self, page: usize, [group, step]: [u32; 2]) -> Open<'_> {
         Open {
-            page,
+            page: self.lock(page),
             id: self.visitor(group, step),
             each: self.each,
         }
@@ -190,18 +164,15 @@ impl Crowd {
     /// The races in array `array`.
     pub fn clashes(&self, array: usize) -> Vec<Clash> {
         let mut found = BTreeMap::new();
-        for (n, page) in self.pages.iter().enumerate() {
-            let page = page.lock().unwrap_or_else(PoisonError::into_inner);
-            let one = page.stores.0[1].is_empty() && page.reads.0[0].is_empty();
-            if page.flags.is_empty() || one {
-                continue;
-            }
-            let bytes = 4 >> page.halved;
-            for (place, flags) in page.flags.iter().enumerate().filter(|x| *x.1 != 0) {
-                let apart = |a: u32, b: u32| a / self.each != b / self.each;
-                let pairs = page.stores.at(place).flat_map(|store| {
-                    let stores = page.stores.at(place).filter(|_| flags & DIFFERS != 0);
-                    let others = page.reads.at(place).chain(stores);
+        let apart = |a: u32, b: u32| a / self.each != b / self.each;
+        for n in 0..self.pages.len() {
+            let Page(runs) = &*self.lock(n);
+            let ends = runs.iter().skip(1).map(|run| run.0).chain([PAGE]);
+            for (&(from, place), to) in runs.iter().zip(ends).filter(|x| x.0 .1.changed) {
+                let some = |all: Visitors| all.into_iter().filter(|id| *id != NONE);
+                let pairs = some(place.stores).flat_map(|store| {
+                    let stores = some(place.stores).filter(|_| place.differs);
+                    let others = some(place.reads).chain(stores);
                     others.map(move |other| [store, other])
                 });
                 let Some(pair) = pairs.filter(|[a, b]| apart(*a, *b)).min() else {
@@ -210,12 +181,12 @@ impl Crowd {
                 let steps = pair.map(|x| x % self.each);
                 let clash = found.entry(steps).or_insert(Clash {
                     array,
-                    offset: (n * PAGE + place * bytes) as u64,
+                    offset: (n * PAGE + from) as u64,
                     bytes: 0,
                     steps,
-                    groups: pair.map(|x| x / self.each),
+                    groups: pair.map(|x| x / self.each - 1),
                 });
-                clash.bytes += bytes as u64;
+                clash.bytes += (to - from) as u64;
             }
         }
         found.into_values().collect()
@@ -232,15 +203,11 @@ pub fn gather(crowds: &[Crowd], order: &Order, group: u32) {
             return;
         }
         let mut page = crowd.lock(page);
-        page.split(shift);
-        if page.reads.0[0].is_empty() {
-            page.reads.0[0] = vec![NONE; page.places()];
-        }
-        let finer = shift - (2 - page.halved);
         for (run, step) in runs {
             let id = crowd.visitor(group, *step);
-            page.reads
-                .add(run.start << finer..run.end << finer, id, crowd.each);
+            page.change(run.start << shift..run.end << shift, |place| {
+                add(&mut place.reads, id, crowd.each);
+            });
         }
     });
 }
