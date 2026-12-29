@@ -33,7 +33,7 @@ fn run(name: &str, body: &str) -> (Vec<u32>, Option<Fault>) {
         {store} v0, v1, s[4:5]"
     );
     let out: Vec<AtomicU32> = (0..t.wave).map(|_| AtomicU32::new(0)).collect();
-    let outcome = common::emulate(t, &text, &[&out], [1, t.wave], &|n| n);
+    let outcome = common::emulate(t, &text, &[&out], [1, t.wave], None);
     let found = outcome.stopped.into_iter().next().map(|s| s.why);
     (out.iter().map(|x| x.load(Relaxed)).collect(), found)
 }
@@ -167,7 +167,7 @@ fn loaded(name: &str, text: &str) -> (Vec<u32>, Option<Fault>) {
         {text}
         global_store_dword v2, v1, s[6:7]"
     );
-    let outcome = common::emulate(t, &text, &[&given, &out], [1, t.wave], &|n| n);
+    let outcome = common::emulate(t, &text, &[&given, &out], [1, t.wave], None);
     let found = outcome.stopped.into_iter().next().map(|s| s.why);
     (out.iter().map(|x| x.load(Relaxed)).collect(), found)
 }

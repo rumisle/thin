@@ -10,9 +10,7 @@ An array is used in place. What a run did wrong is raised, a finding for each ca
 
 from __future__ import annotations
 
-import math
 import os
-import random
 import struct
 from dataclasses import dataclass
 from typing import NamedTuple
@@ -161,16 +159,12 @@ class Launch:
         self.kernel, self.memory, self.lds = kernel, memory or Memory(), lds
         self._shape = [[n // g for n, g in zip(grid, group, strict=True)], group]
         nx, ny, _ = self._shape[0]
-        self._order = None if only is None else [x + nx * (y + ny * z) for x, y, z in only]
+        self._only = None if only is None else [x + nx * (y + ny * z) for x, y, z in only]
         self._args = kernel._given(args, self.memory)
 
-    def _asked(self, rank: int, seed: int | None) -> tuple:
-        """It as the machine is asked for it; a seed starts its workgroups in another order."""
-        order = self._order
-        if seed is not None:
-            order = list(range(math.prod(self._shape[0])) if order is None else order)
-            random.Random(seed).shuffle(order)
-        return rank, self.kernel._core, self._args, self._shape, self.lds, order
+    def _asked(self, rank: int) -> tuple:
+        """It as the machine is asked for it."""
+        return rank, self.kernel._core, self._args, self._shape, self.lds, self._only
 
 
 def run(
@@ -197,7 +191,7 @@ def _run(launches: list, memory: Memory, seed: int | None, threads: int | None) 
         (name, at, here, size, not array.flags.writeable)
         for name, at, array, here, size in memory._arrays
     ]
-    asked = [launch._asked(rank, seed) for rank, launch in launches]
+    asked = [launch._asked(rank) for rank, launch in launches]
     threads = threads or len(os.sched_getaffinity(0))
     sites = _Several([launch.kernel._sites for _, launch in launches])
     found, did = _refused(_core.emulate, arrays, asked, seed, threads, sites=sites)

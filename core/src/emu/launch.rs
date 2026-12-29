@@ -3,10 +3,10 @@
 use std::collections::BTreeMap;
 
 use super::entry::{Addresses, Given, Launch};
-use super::memory::{Array, Memory};
-use super::program::{Do, Program};
+use super::memory::Memory;
+use super::program::Program;
 use super::report::{Found, Seen, Shown};
-use super::run::{self, Nth, Outcome};
+use super::run::{self, Outcome};
 use super::semantics::{known, Known};
 use super::wave::{Mode, Run, Size, Wave};
 use crate::diag::Diag;
@@ -32,10 +32,8 @@ pub struct Call<'a> {
     pub lanes: [u32; 3],
     /// Bytes of LDS beside the kernel's own and its arguments'.
     pub lds: u32,
-    /// How many workgroups run: all, but for a look at some.
-    pub count: u64,
-    /// Which workgroup is the nth to start.
-    pub nth: Nth<'a>,
+    /// The workgroups that run, in the order in which they start; all if it says nothing.
+    pub only: Option<&'a [u64]>,
 }
 
 /// A run.
@@ -59,37 +57,29 @@ pub struct Did {
     pub unverified: Vec<(&'static str, String)>,
 }
 
-/// Runs `calls`, a rank's after one another in the list, on the same arrays, or says why the chip
+/// Runs `calls`, a rank's after one another in the list, on the arrays of `memory`, or says why the chip
 /// would not. See [`run::run`].
 pub fn run(
     calls: &[Call],
-    arrays: &[Array],
+    memory: Memory,
     threads: usize,
     seed: Option<u64>,
 ) -> Result<Ran, Vec<Diag>> {
     match calls[0].image.target.wave {
-        32 => on::<32>(calls, arrays, threads, seed),
-        _ => on::<64>(calls, arrays, threads, seed),
+        32 => on::<32>(calls, memory, threads, seed),
+        _ => on::<64>(calls, memory, threads, seed),
     }
 }
 
 fn on<const W: usize>(
     calls: &[Call],
-    arrays: &[Array],
+    mut memory: Memory,
     threads: usize,
     seed: Option<u64>,
 ) -> Result<Ran, Vec<Diag>>
 where
     Wave<W>: Size<Run = Run<W>>,
 {
-    let mut memory = Memory::default();
-    for (n, a) in arrays.iter().enumerate() {
-        let name = match a.name {
-            "" => format!("array {n}"),
-            name => format!("`{name}`"),
-        };
-        memory.add(a, name);
-    }
     let target = calls[0].image.target;
     let mut program = Program::<W>::new(target);
     let mut launches = Vec::new();
@@ -156,18 +146,15 @@ where
             lds,
             scratch: says("private_segment_fixed_size"),
             one_unit: W == 32 && says("workgroup_processor_mode") == 0,
-            resident: chip.cus * chip.holds(launch.waves(), launch.vectors(), lds).0.max(1),
-            count: call.count,
-            nth: call.nth,
+            resident: (chip.cus * chip.holds(launch.waves(), launch.vectors(), lds).0.max(1))
+                as usize,
+            only: call.only,
         });
         shown.push(Shown {
             listing: call.listing,
             base: launch.at.image,
             first: *first as u32,
-            rank: call.rank,
             number: launch.number,
-            groups: call.groups,
-            lds,
         });
     }
     let outcome = run::run(&program, &runs, &memory, threads, seed);
@@ -179,20 +166,13 @@ where
     let did = calls.iter().zip(&launches).zip(ends);
     let did = did.map(|((call, (launch, _, _, first)), end)| {
         let mut counts: Vec<(u32, u64)> = Vec::new();
-        let steps = program.at[*first..end]
-            .iter()
-            .zip(&outcome.counts[*first..end]);
-        for ((at, n), step) in steps
-            .zip(&program.steps[*first..end])
-            .filter(|c| *c.0 .1 > 0)
-        {
-            if matches!(step, Do::Claim(_)) {
-                continue;
-            }
+        let steps = (*first..end).filter(|k| outcome.counts[*k] > 0);
+        for (at, n) in steps.map(|k| (program.at[k], outcome.counts[k])) {
             let at = (at - launch.at.image) as u32;
-            // (An instruction may take several steps.)
-            if counts.last().is_none_or(|last| last.0 != at) {
-                counts.push((at, *n));
+            match counts.last_mut() {
+                // (An instruction may take several steps, and a branch go past the first.)
+                Some(last) if last.0 == at => last.1 = last.1.max(n),
+                _ => counts.push((at, n)),
             }
         }
         let ran = counts.iter().flat_map(|c| call.listing.insts(c.0));
@@ -213,7 +193,8 @@ where
     });
     let did = did.collect();
     let seen = Seen {
-        launches: shown,
+        launches: &runs,
+        shown,
         program: &program,
         memory: &memory,
     };

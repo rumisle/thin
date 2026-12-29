@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::blocks::{Blocks, PAGE};
-use super::order::Order;
+use super::order::{self, Order};
 
 /// Nobody.
 const NONE: u32 = 0;
@@ -128,20 +128,26 @@ impl Crowd {
         }
     }
 
+    /// A store of a place and what it races with.
+    fn pair(&self, place: &Place) -> Option<[u32; 2]> {
+        let apart = |a: u32, b: u32| a / self.each != b / self.each;
+        let some = |all: Visitors| all.into_iter().filter(|id| *id != NONE);
+        let pairs = some(place.stores).flat_map(|store| {
+            let stores = some(place.stores).filter(|_| place.differs);
+            let others = some(place.reads).chain(stores);
+            others.map(move |other| [store, other])
+        });
+        let pairs = pairs.filter(|[a, b]| place.changed && apart(*a, *b));
+        pairs.min()
+    }
+
     /// The races in array `array`.
     pub fn clashes(&self, array: usize) -> Vec<Clash> {
         let mut found = BTreeMap::new();
-        let apart = |a: u32, b: u32| a / self.each != b / self.each;
         for n in 0..self.pages.len() {
             let page = self.lock(n);
-            for (at, place) in page.runs().filter(|x| x.1.changed) {
-                let some = |all: Visitors| all.into_iter().filter(|id| *id != NONE);
-                let pairs = some(place.stores).flat_map(|store| {
-                    let stores = some(place.stores).filter(|_| place.differs);
-                    let others = some(place.reads).chain(stores);
-                    others.map(move |other| [store, other])
-                });
-                let Some(pair) = pairs.filter(|[a, b]| apart(*a, *b)).min() else {
+            for (at, place) in page.runs() {
+                let Some(pair) = self.pair(place) else {
                     continue;
                 };
                 let steps = pair.map(|x| x % self.each);
@@ -157,6 +163,18 @@ impl Crowd {
         }
         found.into_values().collect()
     }
+}
+
+/// Whether workgroups race at `place`.
+pub fn clash(crowds: &[Crowd], (ground, byte): order::Place) -> bool {
+    let array = (ground as usize).checked_sub(1);
+    let Some(crowd) = array.and_then(|k| crowds.get(k)) else {
+        return false;
+    };
+    let (page, byte) = (byte as usize / PAGE, byte as usize % PAGE);
+    let page = crowd.lock(page);
+    let found = page.runs().find(|x| x.0.contains(&byte));
+    found.is_some_and(|x| crowd.pair(x.1).is_some())
 }
 
 /// Adds what workgroup `group` read to the arrays' visitors, but for what it had stored before.

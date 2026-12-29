@@ -8,7 +8,7 @@ use super::crowd::Clash;
 use super::memory::Memory;
 use super::order::{cells, Kind};
 use super::program::{Do, Program};
-use super::run::{Outcome, Stopped};
+use super::run::{Launch, Outcome, Stopped};
 use super::{Awaited, Fault};
 use crate::diag::{Diag, Kind as Class};
 use crate::foreign;
@@ -24,20 +24,16 @@ pub struct Shown<'a> {
     pub base: u64,
     /// Its first step.
     pub first: u32,
-    /// Its rank, and how many launches of it came before.
-    pub rank: u32,
-    /// (See there.)
+    /// How many launches of its rank came before.
     pub number: u64,
-    /// Its workgroups, x first.
-    pub groups: [u32; 3],
-    /// The bytes of LDS of each.
-    pub lds: u32,
 }
 
 /// What a report needs beside what the machine says.
 pub struct Seen<'a, const W: usize> {
     /// The launches.
-    pub launches: Vec<Shown<'a>>,
+    pub launches: &'a [Launch<'a>],
+    /// The same for their authors.
+    pub shown: Vec<Shown<'a>>,
     /// Their code as it ran.
     pub program: &'a Program<W>,
     /// The arrays.
@@ -110,11 +106,11 @@ impl<const W: usize> Seen<'_, W> {
 
     /// The launch that a step is of.
     fn launch(&self, step: u32) -> usize {
-        self.launches.partition_point(|l| l.first <= step) - 1
+        self.shown.partition_point(|l| l.first <= step) - 1
     }
 
     fn shown(&self, step: u32) -> &Shown<'_> {
-        &self.launches[self.launch(step)]
+        &self.shown[self.launch(step)]
     }
 
     fn stopped(&self, s: &Stopped) -> Diag {
@@ -291,7 +287,10 @@ impl<const W: usize> Seen<'_, W> {
         };
         if space != Space::Global {
             let what = match space {
-                Space::Lds => format!("the LDS, which has {} bytes", self.shown(step).lds),
+                Space::Lds => format!(
+                    "the LDS, which has {} bytes",
+                    self.launches[self.launch(step)].lds
+                ),
                 _ => "its scratch".into(),
             };
             return (
@@ -396,16 +395,18 @@ impl<const W: usize> Seen<'_, W> {
 
     /// A workgroup's numbers, and whose it is if there are several launches.
     fn group(&self, step: u32, n: u32) -> String {
-        let Shown {
+        let Launch {
             groups: [x, y, _],
             rank,
-            number,
             ..
-        } = self.shown(step);
+        } = &self.launches[self.launch(step)];
         let place = format!("({}, {}, {})", n % x, n / x % y, n / x / y);
         match self.launches.len() {
             1 => place,
-            _ => format!("{place} of launch {number} of rank {rank}"),
+            _ => format!(
+                "{place} of launch {} of rank {rank}",
+                self.shown(step).number
+            ),
         }
     }
 

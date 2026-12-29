@@ -33,7 +33,7 @@ fn lds(text: &str) -> Option<Fault> {
     let t = target("gfx1201").expect("a target");
     let text = text.replace("BARRIER", BARRIER);
     let text = format!("{LDS}{text}\n s_wait_dscnt 0");
-    first(common::emulate(t, &text, &[], [1, 64], &|n| n))
+    first(common::emulate(t, &text, &[], [1, 64], None))
 }
 
 /// Whether it is a race.
@@ -140,8 +140,8 @@ fn after(before: &str, apart: bool, one: &str, two: &str) -> (u32, Option<Fault>
     );
     let out: Vec<AtomicU32> = (0..5).map(|_| AtomicU32::new(0)).collect();
     let shape = if apart { [2, 32] } else { [1, 64] };
-    let last = u64::from(shape[0]) - 1;
-    let outcome = common::emulate(t, &text, &[&out], shape, &|n| last - n);
+    let order: &[u64] = if apart { &[1, 0] } else { &[0] };
+    let outcome = common::emulate(t, &text, &[&out], shape, Some(order));
     (out[1].load(Relaxed), first(outcome))
 }
 
@@ -283,9 +283,13 @@ fn cleared(name: &str, clear: &str, own: &str) -> Option<Fault> {
     );
     let out: Vec<AtomicU32> = (0..4).map(|_| AtomicU32::new(0)).collect();
     let t = target(name).expect("a target");
-    let found = first(common::emulate(t, &text, &[&out], [2, 2 * t.wave], &|n| {
-        1 - n
-    }));
+    let found = first(common::emulate(
+        t,
+        &text,
+        &[&out],
+        [2, 2 * t.wave],
+        Some(&[1, 0]),
+    ));
     assert!(found.is_some() || out[1].load(Relaxed) == 9);
     found
 }
@@ -357,7 +361,7 @@ fn workgroups_that_run_at_once_have_an_lds_each() {
     );
     let out: Vec<AtomicU32> = (0..36).map(|_| AtomicU32::new(0)).collect();
     let t = target("gfx1201").expect("a target");
-    let found = first(common::emulate(t, &text, &[&out], [32, 32], &|n| n));
+    let found = first(common::emulate(t, &text, &[&out], [32, 32], None));
     assert_eq!(found, None);
     assert!((0..32).all(|n| out[4 + n].load(Relaxed) == n as u32));
 }
@@ -380,7 +384,7 @@ fn what_nobody_wrote_spoils_what_is_made_of_it() {
     let store = |value: &str| {
         let text = format!("{HEAD}\n {value}\n global_store_b32 v1, v3, s[4:5]");
         let x = [AtomicU32::new(0)];
-        let found = first(common::emulate(t, &text, &[&x], [1, 1], &|n| n));
+        let found = first(common::emulate(t, &text, &[&x], [1, 1], None));
         assert_eq!(found, None);
         x[0].load(Relaxed)
     };
@@ -491,13 +495,34 @@ fn workgroups_race_or_not_whichever_is_first() {
             [2, 1, 0],
         ] {
             let x = [AtomicU32::new(before)];
-            let outcome = common::emulate(t, &text, &[&x], [3, 32], &|n| order[n as usize]);
+            let outcome = common::emulate(t, &text, &[&x], [3, 32], Some(&order));
             assert!(outcome.stopped.is_empty(), "{:?}", outcome.stopped);
             assert_eq!(!outcome.clashes.is_empty(), race, "{does:?} {order:?}");
             said.push(outcome.clashes);
         }
         assert!(said.iter().all(|x| *x == said[0]), "{does:?} {said:?}");
     }
+}
+
+#[test]
+fn a_race_of_workgroups_is_none_of_their_waves() {
+    // Both waves of a workgroup store its number, again and again.
+    let t = target("gfx1201").expect("a target");
+    let text = format!(
+        "{HEAD}
+        v_mov_b32 v4, ttmp9
+        s_mov_b32 s9, 100
+        .Lagain:
+        global_store_b32 v1, v4, s[4:5]
+        s_wait_storecnt 0
+        s_add_co_u32 s9, s9, -1
+        s_cmp_lg_u32 s9, 0
+        s_cbranch_scc1 .Lagain"
+    );
+    let x = [AtomicU32::new(0)];
+    let outcome = common::emulate_on(t, &text, &[&x], [64, 64], None, 4);
+    assert!(outcome.stopped.is_empty(), "{:?}", outcome.stopped);
+    assert_eq!(outcome.clashes.len(), 1);
 }
 
 /// Workgroup 0's second wave stores x, a barrier, its first wave raises the flag; workgroup 1
@@ -533,7 +558,7 @@ fn relay(wait: &str) -> (u32, Option<Fault>) {
     );
     let out: Vec<AtomicU32> = (0..4).map(|_| AtomicU32::new(0)).collect();
     let t = target("gfx1201").expect("a target");
-    let outcome = common::emulate(t, &text, &[&out], [2, 64], &|n| n);
+    let outcome = common::emulate(t, &text, &[&out], [2, 64], None);
     (out[1].load(Relaxed), first(outcome))
 }
 
@@ -586,7 +611,7 @@ fn ranks(texts: &[&[&str]], seed: Option<u64>) -> ([u32; 4], Option<Fault>) {
         .map(|all| all.iter().map(|x| &**x).collect())
         .collect();
     let texts: Vec<&[&str]> = texts.iter().map(|all| &**all).collect();
-    let ran = common::ranks(t, &texts, &[&out], [1, 1], &|n| n, (1, seed));
+    let ran = common::ranks(t, &texts, &[&out], [1, 1], None, (1, seed));
     (
         std::array::from_fn(|n| out[n].load(Relaxed)),
         first(ran.outcome),
@@ -653,7 +678,7 @@ fn turns_by_chance_are_the_same_from_one_seed() {
     let t = target("gfx1201").expect("a target");
     let run = |seed| {
         let out: Vec<AtomicU32> = (0..18).map(|_| AtomicU32::new(0)).collect();
-        let ran = common::ranks(t, &[&[&text]], &[&out], [4, 128], &|n| n, (4, seed));
+        let ran = common::ranks(t, &[&[&text]], &[&out], [4, 128], None, (4, seed));
         assert_eq!(first(ran.outcome), None);
         let out: Vec<u32> = out.iter().map(|x| x.load(Relaxed)).collect();
         out

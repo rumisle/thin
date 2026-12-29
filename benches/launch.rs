@@ -9,8 +9,7 @@ use std::time::Instant;
 
 use _core::emu::entry::Given;
 use _core::emu::launch::{self, Call};
-use _core::emu::memory;
-use _core::emu::memory::Array;
+use _core::emu::memory::Memory;
 use _core::image::Image;
 use _core::listing::Listing;
 use _core::table::target;
@@ -46,9 +45,8 @@ fn peak() -> i64 {
     number.unwrap_or(0)
 }
 
-/// An array: its bytes, and its dwords before and after.
+/// An array: its dwords before and after.
 struct Held {
-    bytes: usize,
     before: Vec<u32>,
     after: Vec<u32>,
 }
@@ -82,11 +80,7 @@ fn vadd(name: &str, place: &str) -> Saved {
     let (x, y) = (array(|k| k as f32), array(|_| 0.5));
     let z = [array(|_| 0.0), array(|k| k as f32 + 0.5)];
     let count = vec![N];
-    let held = |[before, after]: [Vec<u32>; 2]| Held {
-        bytes: 4 * before.len(),
-        before,
-        after,
-    };
+    let held = |[before, after]: [Vec<u32>; 2]| Held { before, after };
     let arrays = [[x.clone(), x], [y.clone(), y], z, [count.clone(), count]];
     let code = VADD.replace(BESIDE, place);
     Saved {
@@ -164,7 +158,6 @@ fn saved(at: &Path) -> Saved {
                 saved.block = (0..words[1].len()).step_by(2).map(byte).collect();
             }
             "array" => saved.arrays.push(Held {
-                bytes: number(2),
                 before: dwords(format!("{}.in", words[1])),
                 after: dwords(format!("{}.out", words[1])),
             }),
@@ -184,23 +177,12 @@ impl Saved {
         // (So that the peak counts from now on.)
         let _ = std::fs::write("/proc/self/clear_refs", "5");
         let (before, start) = (peak(), Instant::now());
-        let (mut end, mut arrays) = (0, Vec::new());
-        for (array, words) in self.arrays.iter().zip(&held) {
-            let len = array.bytes as u64;
-            let at = memory::place(end, len);
-            end = at + len;
-            arrays.push(Array {
-                name: "",
-                at,
-                words,
-                skew: 0,
-                len,
-                fixed: false,
-            });
-        }
+        let mut memory = Memory::default();
+        let addresses = held.iter().map(|words| memory.lend("an array", words));
+        let addresses: Vec<u64> = addresses.collect();
         let mut block = self.block.clone();
         for &[place, k, offset] in &self.addresses {
-            let address = arrays[k].at + offset as u64;
+            let address = addresses[k] + offset as u64;
             block[place..place + 8].copy_from_slice(&address.to_le_bytes());
         }
         let image = Image::read(&self.file, None).expect("an image");
@@ -214,11 +196,10 @@ impl Saved {
             groups: self.groups,
             lanes: self.lanes,
             lds: 0,
-            count: self.groups.iter().map(|n| u64::from(*n)).product(),
-            nth: &|n| n,
+            only: None,
         };
         let ran =
-            launch::run(&[call], &arrays, threads, None).map_err(|found| common::report(&found))?;
+            launch::run(&[call], memory, threads, None).map_err(|found| common::report(&found))?;
         let (time, more) = (start.elapsed(), peak() - before);
         if !ran.found.is_empty() {
             return Err(common::said(&ran));

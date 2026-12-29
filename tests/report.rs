@@ -18,7 +18,7 @@ fn said(groups: u32, text: &str) -> String {
         v_mov_b32 v2, 7";
     let x: Vec<AtomicU32> = (0..16).map(|_| AtomicU32::new(0)).collect();
     let text = format!("{head}\n{text}");
-    let ran = common::ran(t, &text, &[&x], [groups, 64], &|n| n, 1);
+    let ran = common::ran(t, &text, &[&x], [groups, 64], None, 1);
     common::said(&ran)
 }
 
