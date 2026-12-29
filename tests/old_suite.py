@@ -51,10 +51,13 @@ SKIP = {
 """Tests that ask what this core does not have or does otherwise, by what their ids match."""
 
 
+OLD_EMULATOR = old.emulator()
+
+
 def pytest_configure() -> None:
     """Puts the old thin on this core before its tests are imported."""
     old.install()
-    old.emulator().__enter__()
+    OLD_EMULATOR.__enter__()
 
 
 def pytest_collection_modifyitems(items) -> None:
