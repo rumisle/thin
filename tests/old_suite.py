@@ -26,7 +26,24 @@ RUN = """
     test_opspec test_opspec_unit test_profile test_verify metron
 """.split()
 
-SKIP: dict[str, str] = {}
+OLD_RECORD = "reads the old core's record of a kernel, or its passes"
+OLD_FACTS = "asks the old thin.target for forms and flags"
+BYTES = "compares whole files with the old core's"
+WORDS = "matches the words or the spelling of the old core's text"
+CHILD = "imports thin in a process of its own, which this bridge is not in"
+
+SKIP = {
+    "test_lib.py::test_gfx1201|test_entry_moves|test_load_hold|without_the_load_hold": OLD_RECORD,
+    "test_inst_prefetch.*(clause|launch_prefetch|code_ends)|output_option_flipped": OLD_RECORD,
+    "target_facts|target_matrix_form|cdna[34]_.*hazards|mfma_scale_transpose": OLD_FACTS,
+    r"test_kernel\[.*(vadd|needs)\[|rebuilds_the_kept_kernels|counts_by_class": BYTES,
+    "still_dead|u64_constant_out|encoding_moves|sign_of_zero|peeled_loop_compiles": WORDS,
+    "vadd_wave64|test_occupancy|prefetches_are_placed|vgprs_is_the_builders_file": WORDS,
+    "public_language|high_level_mfma|mfma_validation": WORDS,
+    "gfx942_hw_suite": OLD_RECORD,
+    "thin_store|evict|processes|killed_holder|another_process|busy_folder|helpers_edit": CHILD,
+    "loads?_no|loads_only|root_exposes|reads?_nothing|reads_metadata": CHILD,
+}
 """Tests that ask what this core does not have or does otherwise, by what their ids match."""
 
 

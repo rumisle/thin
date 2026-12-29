@@ -13,10 +13,10 @@ instructions (`s_delay_alu`, `s_wait_alu`, `v_nop`, `s_nop`), a final
 `s_endpgm` where the last instruction falls through, and the code
 object's descriptor and metadata. It then runs its checks
 ([7](#7-checks)); a kernel that fails one is refused, not repaired.
-Nothing is reordered. Three kinds of instructions that the Builder itself
+Nothing is reordered. Two kinds of instructions that the Builder itself
 emitted go where nothing needs them: workgroup-id moves no instruction
-reads, an exit from a lane region that the next region's entry overwrites
-or that nothing follows, and M0 writes that repeat the value M0 holds.
+reads, and an exit from a lane region that the next region's entry
+overwrites or that nothing follows.
 
 This text describes gfx1201 (RDNA 4), the default target.
 `with thin.target.targeting("gfx942"):` makes the kernels in its block for
