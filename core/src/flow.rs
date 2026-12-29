@@ -101,10 +101,31 @@ impl Cfg {
         })
     }
 
+    /// The loops.
+    pub fn loops(&self) -> Vec<Loop> {
+        let of = |&head: &usize| {
+            let back = self.pred[head].iter();
+            let back = back.filter(|&&p| self.closes(p, head) && self.order.contains(&p));
+            let back: Vec<usize> = back.map(|&p| self.blocks[p].end - 1).collect();
+            let items = self.blocks[head].start..*back.iter().max()? + 1;
+            Some(Loop { items, back })
+        };
+        self.order.iter().filter_map(of).collect()
+    }
+
     /// Whether the edge `from -> to` closes a loop.
     pub fn closes(&self, from: usize, to: usize) -> bool {
         to <= from
     }
+}
+
+/// A loop.
+#[derive(Clone, Debug)]
+pub struct Loop {
+    /// Its items, from its head to its last branch back.
+    pub items: Range<usize>,
+    /// The items that go back to its head.
+    pub back: Vec<usize>,
 }
 
 /// The graphs to analyze `f` on: one per class of waves that takes its own
@@ -173,47 +194,29 @@ pub trait Flow {
 /// Per block, what is known where the flow enters it (its start going
 /// forward, its end going backward); none for a block it never reaches.
 pub fn solve<F: Flow>(g: &Cfg, flow: &F) -> Vec<Option<F::State>> {
-    let edge = |&&b: &&usize| match F::WAY {
-        Way::Forward => b == 0,
-        // A loop no end is reached from still has facts going backward.
-        Way::Backward => g.succ[b].is_empty() || Some(&b) == g.order.last(),
-    };
-    let seeds = g.order.iter().filter(edge).map(|&b| (b, flow.boundary()));
-    solve_from(g, flow, seeds.collect(), 0..g.blocks.len())
-}
-
-/// [`solve`] from given states, inside `within` only and never back into a
-/// seed: one trip through a loop's blocks, from its head.
-pub fn solve_from<F: Flow>(
-    g: &Cfg,
-    flow: &F,
-    seeds: Vec<(usize, F::State)>,
-    within: Range<usize>,
-) -> Vec<Option<F::State>> {
-    let whole = within.len() == g.blocks.len();
-    let forward = F::WAY == Way::Forward;
-    let (order, next): (Vec<usize>, _) = match forward {
-        true => (g.order.clone(), &g.succ),
-        false => (g.order.iter().rev().copied().collect(), &g.pred),
-    };
     let mut states: Vec<Option<F::State>> = vec![None; g.blocks.len()];
     let mut dirty = vec![false; g.blocks.len()];
-    let heads: Vec<usize> = seeds.iter().map(|s| s.0).collect();
-    for (b, state) in seeds {
-        states[b] = Some(state);
-        dirty[b] = true;
+    let forward = F::WAY == Way::Forward;
+    let mut order = g.order.clone();
+    if !forward {
+        order.reverse();
     }
-    while dirty.iter().any(|&d| d) {
+    for &b in &order {
+        // A loop no end is reached from still has facts going backward.
+        let last = g.succ[b].is_empty() || Some(&b) == g.order.last();
+        if if forward { b == 0 } else { last } {
+            states[b] = Some(flow.boundary());
+            dirty[b] = true;
+        }
+    }
+    while dirty.contains(&true) {
         for &b in &order {
             if !std::mem::take(&mut dirty[b]) {
                 continue;
             }
             let mut out = states[b].clone().expect("a dirty block has a state");
             walk(g, flow, b, &mut out, |_, _| {});
-            for &t in &next[b] {
-                if !whole && (heads.contains(&t) || !within.contains(&t)) {
-                    continue;
-                }
+            for &t in if forward { &g.succ[b] } else { &g.pred[b] } {
                 let closes = if forward {
                     g.closes(b, t)
                 } else {

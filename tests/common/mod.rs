@@ -2,11 +2,13 @@
 //!
 //! A line is an instruction (`v_add_f32 x, y, 1.0 dpp:8`), a label (`.L:`,
 //! `.L: conservative`), `let x y: v[4]`, `enter`, `leave`, `wait x`,
-//! `claim uniform x` or `; a comment`. A register is a value `let` gave a name
+//! `uniform x`, `undefined x`, `discard x` or `; a comment`. `auto` before an
+//! instruction marks it the Builder's own, `drop` its own move. A register is a value `let` gave a name
 //! (`x`, `x[1]`, `x[0:1]`) or a hardware register (`v5`, `s[0:1]`, `vcc`).
 //! A line's number is its location.
 #![allow(dead_code)]
 
+use _core::diag::Diag;
 use _core::ir::{Arg, Claim, Field, File, Func, Inst, Item, Operand, Reg, Value, Wait, What};
 use _core::table::Target;
 
@@ -40,6 +42,32 @@ pub fn read(target: &'static Target, text: &str) -> Func {
         }
     }
     f
+}
+
+/// The lines of a listing: all of them, and those a pass is given (all but
+/// the ones after a `+`, which it must add).
+pub fn listing(text: &str) -> (Vec<&str>, String) {
+    let lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let given: Vec<&str> = lines.clone().filter(|l| !l.starts_with('+')).collect();
+    (lines.collect(), given.join("\n"))
+}
+
+/// Findings as text, a source line by its number.
+pub fn report(diags: &[Diag]) -> String {
+    let one = |d: &Diag| {
+        let labels = d.labels.iter().map(|l| format!("{}: {}", l.loc, l.text));
+        let notes = d.notes.iter().map(|n| format!("note: {n}"));
+        let help = d.help.iter().map(|h| format!("help: {h}"));
+        let lines = [format!("{}: {}", d.code, d.message)];
+        let lines: Vec<String> = lines
+            .into_iter()
+            .chain(labels)
+            .chain(notes)
+            .chain(help)
+            .collect();
+        lines.join("\n")
+    };
+    diags.iter().map(one).collect::<Vec<_>>().join("\n")
 }
 
 fn declare(f: &mut Func, rest: &str) {
@@ -90,6 +118,14 @@ fn item(f: &mut Func, line: &str, loc: u32) -> (What, String) {
     };
     let what = match head {
         ";" => What::Comment(rest.into()),
+        "auto" | "drop" => {
+            let (what, text) = item(f, rest, loc);
+            let What::Inst(mut i) = what else {
+                panic!("{rest}: no instruction")
+            };
+            (i.auto, i.droppable) = (head == "auto", head == "drop");
+            return (What::Inst(i), text);
+        }
         "enter" => What::Enter,
         "leave" => What::Leave,
         "wait" => What::Wait(Wait {

@@ -9,12 +9,8 @@ use _core::flow::Cfg;
 use _core::hazards;
 
 fn check(name: &str, listing: &str) {
-    let lines = listing.lines().map(str::trim).filter(|l| !l.is_empty());
-    let (want, source): (Vec<&str>, Vec<&str>) = (
-        lines.clone().collect(),
-        lines.filter(|l| !l.starts_with('+')).collect(),
-    );
-    let mut f = common::read(target::target(name), &source.join("\n"));
+    let (want, given) = common::listing(listing);
+    let mut f = common::read(target::target(name), &given);
     let g = Cfg::new(&f, None).expect("labels");
     let mut new: Vec<(usize, String)> = hazards::place(&f, &g)
         .into_iter()

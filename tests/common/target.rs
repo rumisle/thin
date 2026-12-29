@@ -2,7 +2,7 @@
 
 use std::sync::OnceLock;
 
-use _core::table::{Chip, Flag, Hazards, Num, Op, Role, Slot, Takes, Target, Unit};
+use _core::table::{Chip, Counter, Flag, Hazards, Num, Op, Role, Slot, Takes, Target, Unit};
 
 /// Mnemonic, unit, operand roles, flags, cells read and written unnamed.
 type Row = (
@@ -15,6 +15,34 @@ type Row = (
 );
 
 const GFX1201: &[Row] = &[
+    (
+        "ds_load_b32",
+        Unit::Ds,
+        "wr",
+        &[Flag::Load, Flag::Lds],
+        &[],
+        &[],
+    ),
+    (
+        "global_store_b32",
+        Unit::Vmem,
+        "rrr",
+        &[Flag::Store, Flag::Flat],
+        &[],
+        &[],
+    ),
+    (
+        "s_load_b32",
+        Unit::Smem,
+        "wrr",
+        &[Flag::Load, Flag::Unordered],
+        &[],
+        &[],
+    ),
+    ("s_wait_dscnt", Unit::Salu, "r", &[Flag::Wait], &[], &[]),
+    ("s_wait_kmcnt", Unit::Salu, "r", &[Flag::Wait], &[], &[]),
+    ("s_wait_storecnt", Unit::Salu, "r", &[Flag::Wait], &[], &[]),
+    ("s_waitcnt", Unit::Salu, "", &[Flag::Wait], &[], &[]),
     (
         "global_load_b32",
         Unit::Vmem,
@@ -125,7 +153,12 @@ fn op(&(name, unit, roles, flags, reads, writes): &Row) -> Op {
         canon: String::new(),
         unit,
         flags: flags.iter().fold(0, |m, &f| m | 1 << f as u8),
-        counter: None,
+        counter: match unit {
+            Unit::Vmem => Some(usize::from(flags.contains(&Flag::Store))),
+            Unit::Ds => Some(2),
+            Unit::Smem => Some(3),
+            _ => None,
+        },
         slots: roles.chars().map(slot).collect(),
         reads: cells(reads),
         writes: cells(writes),
@@ -135,16 +168,50 @@ fn op(&(name, unit, roles, flags, reads, writes): &Row) -> Op {
     }
 }
 
-/// The target of that name.
+/// gfx1201 with these ops alone, or `packed`: its counters on one
+/// `s_waitcnt`, LDS and SMEM on the same one.
 pub fn target(name: &str) -> &'static Target {
-    static GFX: OnceLock<Target> = OnceLock::new();
-    assert_eq!(name, "gfx1201");
-    GFX.get_or_init(|| Target {
+    static ONE: OnceLock<[Target; 2]> = OnceLock::new();
+    let [gfx1201, packed] = ONE.get_or_init(|| [make(false), make(true)]);
+    match name {
+        "gfx1201" => gfx1201,
+        "packed" => packed,
+        _ => panic!("no target {name}"),
+    }
+}
+
+fn make(packed: bool) -> Target {
+    let mut ops: Vec<Op> = GFX1201.iter().map(op).collect();
+    ops.sort_by(|a, b| a.name.cmp(&b.name));
+    let counters: &[(&str, &'static str, &str)] = match packed {
+        false => &[
+            ("load", "s_wait_loadcnt", ""),
+            ("store", "s_wait_storecnt", ""),
+            ("ds", "s_wait_dscnt", ""),
+            ("km", "s_wait_kmcnt", ""),
+        ],
+        true => {
+            for op in &mut ops {
+                op.counter = op.counter.map(|c| c / 2);
+            }
+            &[
+                ("vm", "s_waitcnt", "vmcnt"),
+                ("lgkm", "s_waitcnt", "lgkmcnt"),
+            ]
+        }
+    };
+    let counter = |&(name, wait, field): &(&str, _, &str)| Counter {
+        name: name.into(),
+        wait,
+        field: field.into(),
+        max: 15,
+    };
+    Target {
         name: "gfx1201",
         wave: 32,
         files: [256, 106, 0],
         lds_max: 65536,
-        counters: Vec::new(),
+        counters: counters.iter().map(counter).collect(),
         chip: Chip {
             cus: 1,
             simds: 2,
@@ -156,7 +223,7 @@ pub fn target(name: &str) -> &'static Target {
         },
         constant_bus: 2,
         hazards: Hazards::Rdna4,
-        ops: GFX1201.iter().map(op).collect(),
+        ops,
         classes: Vec::new(),
-    })
+    }
 }

@@ -10,3 +10,4 @@ pub mod flow;
 pub mod hazards;
 pub mod ir;
 pub mod table;
+pub mod waits;
