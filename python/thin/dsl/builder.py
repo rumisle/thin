@@ -599,13 +599,7 @@ class Builder(Lowering):
             "preload": k.preload if k else 0,
             "lds": lay.size if lay else 0,
             "regions": [
-                {
-                    "name": r.name,
-                    "base": r.base,
-                    "size": r.size,
-                    "within": r.whole,
-                }
-                for r in regions
+                {"name": r.name, "base": r.base, "size": r.size, "within": r.whole} for r in regions
             ],
             "layout": lay.table() if lay else [],
             "wave_reg": None if r is None else r.reg[:3],

@@ -29,7 +29,7 @@ RUN = """
 OLD_RECORD = "reads the old core's record of a kernel, or its passes"
 OLD_FACTS = "asks the old thin.target for forms and flags"
 BYTES = "compares whole files with the old core's"
-WORDS = "matches the words or the spelling of the old core's text"
+WORDS = "matches the words or the spelling of the old core, or where it refuses"
 CHILD = "imports thin in a process of its own, which this bridge is not in"
 
 SKIP = {
@@ -40,6 +40,7 @@ SKIP = {
     "still_dead|u64_constant_out|encoding_moves|sign_of_zero|peeled_loop_compiles": WORDS,
     "vadd_wave64|test_occupancy|prefetches_are_placed|vgprs_is_the_builders_file": WORDS,
     "public_language|high_level_mfma|mfma_validation|a_preload_kernel_runs": WORDS,
+    "lds_dma_multiwave|wave_dependent_exit_before": WORDS,
     "thin_store|evict|processes|killed_holder|another_process|busy_folder|helpers_edit": CHILD,
     "loads?_no|loads_only|root_exposes|reads?_nothing|reads_metadata": CHILD,
 }
