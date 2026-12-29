@@ -47,6 +47,7 @@ def install() -> None:
     thin.dsl.Builder._n = property(lambda b: b)
     _targets()
     _compiler()
+    thin.use_store(None)  # its addresses do not tell one build of our core from another
 
 
 def _targets() -> None:
