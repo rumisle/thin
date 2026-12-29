@@ -7,8 +7,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::Instant;
 
-use _core::emu::launch::{Array, Call, Value};
+use _core::emu::entry::Given;
+use _core::emu::launch::{Array, Call};
+use _core::emu::memory;
 use _core::image::Image;
+use _core::listing::Listing;
 use _core::table::target;
 
 const VADD: &str = "
@@ -28,6 +31,11 @@ const VADD: &str = "
     s_wait_loadcnt 0
     v_add_f32 v1, v1, v2
     global_store_b32 v0, v1, s[2:3]";
+
+/// The line that gives each lane its element, and one that gives a workgroup's lanes elements far
+/// apart, so that each is between other workgroups'.
+const BESIDE: &str = "v_lshl_add_u32 v0, s8, 8, v0";
+const SPREAD: &str = "v_lshlrev_b32 v0, 13, v0\n v_or_b32 v0, s8, v0";
 
 /// The most memory this process had, in KB.
 fn peak() -> i64 {
@@ -50,8 +58,8 @@ struct Saved {
     lanes: [u32; 3],
 }
 
-/// The sum of two arrays of 2^21 floats.
-fn vadd() -> Saved {
+/// The sum of two arrays of 2^21 floats; `place` is the line that gives a lane its element.
+fn vadd(name: &str, place: &str) -> Saved {
     const N: u32 = 1 << 21;
     let array = |f: fn(u32) -> f32| (0..N).map(|k| f(k).to_bits()).collect::<Vec<u32>>();
     let (x, y) = (array(|k| k as f32), array(|_| 0.5));
@@ -59,9 +67,10 @@ fn vadd() -> Saved {
     let count = vec![N];
     let arrays = [[x.clone(), x], [y.clone(), y], z, [count.clone(), count]];
     let named = |(k, array)| (format!("array {k}"), 8 * k, array);
+    let code = VADD.replace(BESIDE, place);
     Saved {
-        name: "vadd".into(),
-        file: common::object(target("gfx1201").expect("a target"), VADD, 256, 4),
+        name: name.into(),
+        file: common::object(target("gfx1201").expect("a target"), &code, 256, 4),
         arrays: arrays.into_iter().enumerate().map(named).collect(),
         block: vec![0; 32],
         groups: [N / 256, 1, 1],
@@ -118,31 +127,35 @@ impl Saved {
         // (So that the peak counts from now on.)
         let _ = std::fs::write("/proc/self/clear_refs", "5");
         let (before, start) = (peak(), Instant::now());
-        let arrays: Vec<Array> = (self.arrays.iter().zip(&held))
-            .map(|(x, words)| Array {
-                name: &x.0,
+        let (mut end, mut block, mut arrays) = (0, self.block.clone(), Vec::new());
+        for ((name, place, _), words) in self.arrays.iter().zip(&held) {
+            let len = 4 * words.len() as u64;
+            let at = memory::place(end, len);
+            end = at + len;
+            block[*place..place + 8].copy_from_slice(&at.to_le_bytes());
+            arrays.push(Array {
+                name,
+                at,
                 words,
                 skew: 0,
-                len: 4 * words.len() as u64,
-            })
-            .collect();
-        let places = (self.arrays.iter().zip(0..))
-            .map(|(x, k)| (x.1, k))
-            .collect();
+                len,
+            });
+        }
         let image = Image::read(&self.file, None).expect("an image");
+        let kernel = image.kernel(None).expect("a kernel");
         let call = Call {
             image: &image,
-            kernel: None,
+            kernel: &kernel,
+            listing: &Listing::of(image.target, &image.program(&kernel)),
             arrays: &arrays,
-            args: vec![Value::Bytes(self.block.clone(), places)],
+            args: &[Given::Bytes(&block)],
             groups: self.groups,
             lanes: self.lanes,
             threads,
             nth: &|n| n,
         };
-        let outcome = call
-            .run()
-            .unwrap_or_else(|found| panic!("{}", common::report(&found)));
+        let ran = call.run();
+        let ran = ran.unwrap_or_else(|found| panic!("{}", common::report(&found)));
         let (took, more) = (start.elapsed(), peak() - before);
         let wrong = |(x, words): (&Held, &Vec<AtomicU32>)| {
             let pairs = x.2[1].iter().zip(words);
@@ -154,19 +167,15 @@ impl Saved {
             self.name,
             took.as_secs_f64() * 1e3,
             more as f64 / 1024.0,
-            outcome.counts.iter().sum::<u64>(),
+            ran.outcome.counts.iter().sum::<u64>(),
         );
-        if let Some(stopped) = outcome.stopped.first() {
-            println!("  {} stopped, first {stopped:?}", outcome.stopped.len());
+        if !ran.found.is_empty() {
+            println!("{}", common::report(&ran.found));
         }
-        outcome
-            .clashes
-            .iter()
-            .for_each(|clash| println!("  {clash:?}"));
     }
 }
 
-/// `cargo bench --bench launch`: the sum on 1, 2, 4, .. threads. With a number five times on so
+/// `cargo bench --bench launch`: the sums on 1, 2, 4, .. threads. With a number five times on so
 /// many; with directories the launches they hold.
 fn main() {
     let args: Vec<String> = std::env::args()
@@ -180,7 +189,8 @@ fn main() {
     };
     let mut launches: Vec<Saved> = places.iter().map(|at| saved(Path::new(at))).collect();
     if launches.is_empty() {
-        launches.push(vadd());
+        launches.push(vadd("vadd", BESIDE));
+        launches.push(vadd("vadd, spread", SPREAD));
     }
     for launch in launches {
         threads.iter().for_each(|n| launch.run(*n));

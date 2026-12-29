@@ -37,39 +37,67 @@ struct Place {
     differs: bool,
 }
 
-/// The first of each run of bytes that remember the same, and what: none where nobody was.
+/// The bytes of a block.
+const BLOCK: usize = 128;
+
+/// What the places of a block remember. (Most blocks are one workgroup's.)
+#[derive(Clone, Debug)]
+enum Block {
+    /// All the same.
+    Alike(Place),
+    /// These, of 4 bytes or of 1.
+    Places(Box<[Place]>),
+}
+
+impl Block {
+    fn places(&self) -> &[Place] {
+        match self {
+            Block::Alike(place) => std::slice::from_ref(place),
+            Block::Places(places) => places,
+        }
+    }
+
+    /// Changes the bytes `at` of it.
+    fn change(&mut self, at: Range<usize>, f: impl Fn(&mut Place)) {
+        if let (Block::Alike(place), BLOCK) = (&mut *self, at.len()) {
+            return f(place);
+        }
+        let old = self.places();
+        let whole = (at.start | at.end) % 4 == 0;
+        let count = old.len().max(if whole { BLOCK / 4 } else { BLOCK });
+        if old.len() < count {
+            let spread = |place: &Place| std::iter::repeat_n(*place, count / old.len());
+            *self = Block::Places(old.iter().flat_map(spread).collect());
+        }
+        if let Block::Places(places) = self {
+            let bytes = BLOCK / count;
+            places[at.start / bytes..at.end / bytes]
+                .iter_mut()
+                .for_each(f);
+            let first = places[0];
+            if places.iter().all(|place| *place == first) {
+                *self = Block::Alike(first);
+            }
+        }
+    }
+}
+
+/// The blocks of a page; none where nobody was.
 #[derive(Debug, Default)]
-struct Page(Vec<(usize, Place)>);
+struct Page(Vec<Block>);
 
 impl Page {
     /// Changes the bytes `at`.
     fn change(&mut self, at: Range<usize>, f: impl Fn(&mut Place)) {
         if self.0.is_empty() {
-            self.0.push((0, Place::default()));
+            self.0 = vec![Block::Alike(Place::default()); PAGE / BLOCK];
         }
-        let (from, to) = (self.cut(at.start), self.cut(at.end));
-        let runs = &mut self.0;
-        runs[from..to].iter_mut().for_each(|run| f(&mut run.1));
-        // Neighbours that are alike now become one.
-        let end = runs.len().min(to + 1);
-        let mut last = from.saturating_sub(1);
-        for k in last + 1..end {
-            if runs[k].1 != runs[last].1 {
-                last += 1;
-                runs[last] = runs[k];
-            }
+        let blocks = at.start / BLOCK..at.end.div_ceil(BLOCK);
+        for (n, block) in blocks.clone().zip(&mut self.0[blocks]) {
+            let first = n * BLOCK;
+            let part = at.start.max(first) - first..at.end.min(first + BLOCK) - first;
+            block.change(part, &f);
         }
-        runs.drain(last + 1..end);
-    }
-
-    /// The run that starts at byte `at`, made if there is none.
-    fn cut(&mut self, at: usize) -> usize {
-        let runs = &mut self.0;
-        let next = runs.partition_point(|run| run.0 < at);
-        if at < PAGE && runs.get(next).is_none_or(|run| run.0 != at) {
-            runs.insert(next, (at, runs[next - 1].1));
-        }
-        next
     }
 }
 
@@ -166,9 +194,13 @@ impl Crowd {
         let mut found = BTreeMap::new();
         let apart = |a: u32, b: u32| a / self.each != b / self.each;
         for n in 0..self.pages.len() {
-            let Page(runs) = &*self.lock(n);
-            let ends = runs.iter().skip(1).map(|run| run.0).chain([PAGE]);
-            for (&(from, place), to) in runs.iter().zip(ends).filter(|x| x.0 .1.changed) {
+            let page = self.lock(n);
+            let places = page.0.iter().enumerate().flat_map(|(n, block)| {
+                let bytes = BLOCK / block.places().len();
+                let at = (n * BLOCK..).step_by(bytes);
+                at.zip(block.places()).map(move |x| (x, bytes))
+            });
+            for ((from, place), bytes) in places.filter(|x| x.0 .1.changed) {
                 let some = |all: Visitors| all.into_iter().filter(|id| *id != NONE);
                 let pairs = some(place.stores).flat_map(|store| {
                     let stores = some(place.stores).filter(|_| place.differs);
@@ -186,7 +218,7 @@ impl Crowd {
                     steps,
                     groups: pair.map(|x| x / self.each - 1),
                 });
-                clash.bytes += (to - from) as u64;
+                clash.bytes += bytes as u64;
             }
         }
         found.into_values().collect()

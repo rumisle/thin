@@ -119,11 +119,20 @@ pub fn object(target: &'static Target, text: &str, lanes: u32, arrays: usize) ->
         });
     }
     let code = encode(&f).unwrap_or_else(|found| panic!("{}", report(&found)));
-    object::elf(&Placed::new(&f), &code.bytes).0
+    let (mut file, _) = object::elf(&Placed::new(&f), &code.bytes);
+    // (Our own kernels have no scratch.)
+    let image = Image::read(&file, None).expect("an image");
+    let descriptor = image.kernel(None).expect("a kernel").descriptor;
+    file[descriptor + 4] = 64;
+    let key = b".private_segment_fixed_size";
+    let at = file.windows(key.len()).position(|x| x == key);
+    file[at.expect("its metadata") + key.len() + 4] = 64;
+    file
 }
 
 /// Runs the kernel `text` writes on arrays of dwords, whose addresses are its arguments, `groups`
-/// workgroups of `lanes` lanes. It has 1 KiB of LDS, 64 bytes of scratch a lane and its first 16 SGPRs, VGPRs and AGPRs.
+/// workgroups of `lanes` lanes. It has 1 KiB of LDS, 64 bytes of scratch a lane and its first 16
+/// SGPRs, VGPRs and AGPRs.
 pub fn emulate(
     target: &'static Target,
     text: &str,
@@ -155,14 +164,7 @@ pub fn ran(
     nth: Nth,
     threads: usize,
 ) -> Ran {
-    let mut file = object(target, text, lanes, arrays.len());
-    // (Our own kernels have no scratch.)
-    let image = Image::read(&file, None).expect("an image");
-    let descriptor = image.kernel(None).expect("a kernel").descriptor;
-    file[descriptor + 4] = 64;
-    let key = b".private_segment_fixed_size";
-    let at = file.windows(key.len()).position(|x| x == key);
-    file[at.expect("its metadata") + key.len() + 4] = 64;
+    let file = object(target, text, lanes, arrays.len());
     let image = Image::read(&file, None).expect("an image");
     let mut end = 0;
     let mut laid: Vec<Array> = Vec::new();

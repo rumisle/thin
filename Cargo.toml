@@ -49,7 +49,7 @@ strip = true
 # The editable install: optimized, and rebuilt in about a second.
 [profile.iterate]
 inherits = "release"
-lto = "off"
+lto = false
 strip = false
 incremental = true
 codegen-units = 256
