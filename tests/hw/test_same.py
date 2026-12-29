@@ -35,3 +35,9 @@ def test_kernels_of_others(chip):
     why = dict(zip([w.name for w in all_], chip.differ([w.launch for w in all_]), strict=True))
     wrong = {name: x for name, x in why.items() if x}
     assert not wrong, f"{len(wrong)} of {len(why)}: {wrong}"
+
+
+def test_what_the_chip_reads_wrong_around_wmmas(chip):
+    """`wmma.py`'s controls are right, and its case is as wrong as it was: a rule rests on it."""
+    assert all(wmma.tries(chip, does, 5) == [0, 0, 0] for does in wmma.RIGHT.values())
+    assert wmma.tries(chip, wmma.WRONG["the case"], 5) == [5, 0, 0]

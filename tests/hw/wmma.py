@@ -43,6 +43,10 @@ WRONG = {
     "s_not_b32 exec": [SOME, READ, W, "s_not_b32 exec_lo, exec_lo", W, AGAIN, ALL],
     "read as another operand": [SOME, READ, W, ALL, W, "v_add_nc_u32_e32 v20, 0, v18"],
     "s_nop after": [SOME, READ, W, ALL, W, "s_nop 15", AGAIN],
+    "read by lanes that were off": [SOME, READ, W, "s_mov_b32 exec_lo, 0x11111111", W, AGAIN, ALL],
+    "s_xor_saveexec": [SOME, READ, W, "s_xor_saveexec_b32 s8, -1", W, AGAIN, ALL],
+    "D other": [SOME, READ, W, ALL, wmma(d=24), AGAIN],
+    "v_nop after": [SOME, READ, W, ALL, W, NOP, AGAIN],
     "three": [SOME, READ, W, ALL, W, W, AGAIN],
 }
 RIGHT = {
@@ -60,7 +64,6 @@ ASKED = {
     "A, B swapped": [SOME, READ, wmma(a=8, b=12), ALL, wmma(a=12, b=8), AGAIN],
     "A, B not the same, both again": [SOME, READ, wmma(b=12), ALL, wmma(b=12), AGAIN],
     "C, D other": [SOME, READ, W, ALL, wmma(c=24, d=24), AGAIN],
-    "D other": [SOME, READ, W, ALL, wmma(d=24), AGAIN],
     "all other": [SOME, READ, W, ALL, wmma(a=12, b=12, c=24, d=24), AGAIN],
     "EXEC is written the same": [SOME, READ, W, SOME, W, ALL, AGAIN],
     "EXEC is not written, then on": [SOME, READ, W, W, ALL, AGAIN],
@@ -72,7 +75,6 @@ ASKED = {
     "v_cmpx": [SOME, READ, W, "v_cmpx_eq_u32_e32 v13, v13", W, ALL, AGAIN],
     "another VALU first": [SOME, READ, W, ALL, W, OTHER, AGAIN],
     "two VALUs first": [SOME, READ, W, ALL, W, OTHER, "v_mov_b32_e32 v15, v16", AGAIN],
-    "v_nop first": [SOME, READ, W, ALL, W, NOP, AGAIN],
     "two v_nop first": [SOME, READ, W, ALL, W, NOP, NOP, AGAIN],
     "read twice after": [SOME, READ, W, ALL, W, "v_mov_b32_e32 v21, v18", AGAIN],
     "EXEC on after the second": [SOME, READ, W, "s_mov_b32 exec_lo, 0x33333333", W, ALL, AGAIN],

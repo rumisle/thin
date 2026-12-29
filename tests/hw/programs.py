@@ -144,16 +144,21 @@ def together(seeds: range) -> str:
         metadata.append(meta.partition("amdhsa.kernels:\n")[2].partition("amdhsa.target")[0])
     end = f"amdhsa.target: amdgcn-amd-amdhsa--gfx1201\namdhsa.version:\n  - 1\n  - 2\n...\n"
     meta = "\t.amdgpu_metadata\n---\namdhsa.kernels:\n" + "".join(metadata) + end
-    image = objects.llvm("gfx1201", "\n".join(bodies) + "\n" + meta + "\t.end_amdgpu_metadata\n", "-x")
+    image = objects.llvm(
+        "gfx1201", "\n".join(bodies) + "\n" + meta + "\t.end_amdgpu_metadata\n", "-x"
+    )
     wrong = [f"seed {p.seed}: {why}" for p, _, co in all_ if (why := _bytes(p, co, image))]
     path = KEPT / f"{seeds[0]:07}.co"
     path.write_bytes(image)
-    path.with_suffix(".pickle").write_bytes(pickle.dumps([dataclasses.astuple(p) for p, _, _ in all_]))
+    path.with_suffix(".pickle").write_bytes(
+        pickle.dumps([dataclasses.astuple(p) for p, _, _ in all_])
+    )
     return "\n".join([f"{len(all_)} of {len(seeds)}, {len(image) >> 10} KB", *wrong])
 
 
 def _bytes(p: Program, co: bytes, image: bytes) -> str:
     """Where LLVM's bytes for the program are not our encoder's."""
+
     def words(file, name):
         """A kernel's code up to its end."""
         symbols = _symbols(file)
@@ -167,7 +172,9 @@ def _bytes(p: Program, co: bytes, image: bytes) -> str:
     first = 1 + 2 * (len(SCALARS) - 2 + p.vgprs + 1) + 1
     theirs = theirs[first : first + len(ours)]
     wrong = np.flatnonzero((ours != theirs) & (ours != end))
-    return f"dword {wrong[0]}: {ours[wrong[0]]:#x}, LLVM {theirs[wrong[0]]:#x}" if wrong.size else ""
+    return (
+        f"dword {wrong[0]}: {ours[wrong[0]]:#x}, LLVM {theirs[wrong[0]]:#x}" if wrong.size else ""
+    )
 
 
 def _symbols(file: bytes) -> dict:
@@ -182,7 +189,10 @@ def _symbols(file: bytes) -> dict:
         name, _, _, section, value, size = struct.unpack_from("<IBBHQQ", file, place)
         end = file.index(b"\0", names + name)
         if section:
-            out[file[names + name : end].decode()] = value - parts[section][3] + parts[section][4], size
+            out[file[names + name : end].decode()] = (
+                value - parts[section][3] + parts[section][4],
+                size,
+            )
     return out
 
 
@@ -191,7 +201,9 @@ def make(count: int, first: int = 0) -> None:
     KEPT.mkdir(parents=True, exist_ok=True)
     for path in KEPT.glob("*"):
         path.unlink()
-    parts = [range(k, min(k + TOGETHER, first + count)) for k in range(first, first + count, TOGETHER)]
+    parts = [
+        range(k, min(k + TOGETHER, first + count)) for k in range(first, first + count, TOGETHER)
+    ]
     with concurrent.futures.ProcessPoolExecutor(4) as pool:
         for said in pool.map(together, parts):
             print(said, flush=True)
@@ -226,7 +238,9 @@ def run() -> int:
                 one = launch(path.with_suffix(".co"), p)
                 emulated, ran = chip.both(one)
                 if ran is None or ran.refused or ran.findings:
-                    says = emulated.findings or [emulated.refused or (ran.refused or ran.findings[0])]
+                    says = emulated.findings or [
+                        emulated.refused or (ran.refused or ran.findings[0])
+                    ]
                     counts["not run, or a finding"] += 1
                     print(f"seed {p.seed}: {says[0].text[:300]}")
                     continue
