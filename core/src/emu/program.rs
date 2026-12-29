@@ -352,7 +352,14 @@ where
             };
             let name = || self.target.register_name(cell, n);
             let file = File::of(cell);
-            let (at, room) = (cell - file.base(), of.files[file as usize]);
+            // (The AGPRs are the end of one file, and a VGPR past their first is one of them:
+            // other libraries' `fmha_v3_fwd` uses those, and no AGPR.)
+            let more = if file == File::V {
+                of.files[File::A as usize]
+            } else {
+                0
+            };
+            let (at, room) = (cell - file.base(), of.files[file as usize] + more);
             if at < self.target.files[file as usize] {
                 if at + n <= room {
                     continue;

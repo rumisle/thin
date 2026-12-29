@@ -123,17 +123,14 @@ pub fn swap_halves<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, half: usi
     step.to[1].row(wave, &new);
 }
 
-/// The rows from `place` on with `by` added to its number, if they are `dwords` of the wave's VGPRs.
+/// The row `place` with `by` added to its number, if the wave has the `dwords` from there on.
 fn further<const W: usize>(wave: &Wave<W>, place: Place, by: u32, dwords: usize) -> Option<Place> {
-    let vgprs = wave.files[0];
-    match place {
-        // (An AGPR's number stays.)
-        Place::Row(n) if u32::from(n) < vgprs => {
-            let last = u64::from(n) + u64::from(by) + dwords as u64;
-            (last <= vgprs.into()).then_some(Place::Row(n + by as u16))
-        }
-        place => Some(place),
-    }
+    let Place::Row(n) = place else {
+        return Some(place);
+    };
+    let last = u64::from(n) + u64::from(by) + dwords as u64;
+    let rows = wave.files[0] + wave.files[2];
+    (last <= rows.into()).then_some(Place::Row(n + by as u16))
 }
 
 /// Moves a row with something added to the numbers of its registers, the source's and the result's:

@@ -145,11 +145,9 @@ CASES = [
     # Registers the kernel did not ask for.
     Case("a VGPR it did not ask for", R, "v_mov_b32_e32 v9, 5\nv_mov_b32_e32 v1, v9", fields=FEW),
     Case("a VGPR far past those", R, "v_mov_b32_e32 v100, 5\n" + SEVEN, fields=FEW),
+    # (It is an AGPR too: they are in one file.)
     Case(
-        "a VGPR past `accum_offset`",
-        C,
-        "v_mov_b32_e32 v9, 5\nv_accvgpr_read_b32 v1, a1",
-        fields=SPLIT,
+        "a VGPR past `accum_offset`", C, "v_mov_b32_e32 v9, 5\nv_accvgpr_read_b32 v1, a1", 5, SPLIT
     ),
     Case(
         "an AGPR it did not ask for",
