@@ -14,6 +14,7 @@
 #![allow(dead_code)]
 
 use _core::diag::Diag;
+use _core::encode::encode;
 use _core::ir::{
     Access, Arg, Claim, Field, File, Func, Inst, Item, Launch, Operand, Reg, Region, Value, Wait,
     What, VIRTUAL,
@@ -56,6 +57,12 @@ pub fn read(target: &'static Target, text: &str) -> Func {
         }
     }
     f
+}
+
+/// The bytes of the kernel `text` writes, of hardware registers, and an `s_endpgm` after them.
+pub fn code(target: &'static Target, text: &str) -> Vec<u8> {
+    let f = read(target, &format!("{text}\ns_endpgm"));
+    encode(&f).unwrap_or_else(|found| panic!("{}", report(&found)))
 }
 
 /// Makes the hardware registers a kernel names pinned values to place.

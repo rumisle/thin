@@ -529,6 +529,8 @@ pub struct Target {
     pub vector_align: u32,
     /// M0's operand code.
     pub m0: u32,
+    /// Whether an op whose result has 16 bits clears the rest of its dword.
+    pub half_clears: bool,
     /// The most LDS a workgroup may have.
     pub lds_max: u32,
     /// Its counters.

@@ -1,5 +1,7 @@
 //! Float formats as data, with one decoding and one rounding for all of them.
 
+use std::cmp::Ordering;
+
 /// What the codes with every exponent bit set are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Top {
@@ -138,28 +140,34 @@ pub const NEAREST: Env = Env::new(Round::Nearest);
 
 impl Format {
     /// How many bits a code has.
+    #[inline(always)]
     pub const fn bits(self) -> u32 {
         1 + self.exp + self.frac
     }
 
+    #[inline(always)]
     const fn sign(self) -> u64 {
         1 << (self.exp + self.frac)
     }
 
+    #[inline(always)]
     const fn every_bit(self) -> u64 {
         u64::MAX >> (64 - self.bits())
     }
 
+    #[inline(always)]
     const fn largest_exp(self) -> u64 {
         (1 << self.exp) - 1
     }
 
     /// The exponent of the smallest normal number.
+    #[inline(always)]
     pub const fn least(self) -> i32 {
         1 - self.bias
     }
 
     /// The NaN an invalid operation gives.
+    #[inline(always)]
     pub const fn nan(self) -> u64 {
         match self.top {
             Top::Ieee => self.sign() | self.largest_exp() << self.frac | 1 << (self.frac - 1),
@@ -168,7 +176,17 @@ impl Format {
         }
     }
 
+    /// What a NaN of that sign becomes here.
+    #[inline(always)]
+    const fn instead_of_nan(self, neg: bool) -> u64 {
+        match self.top {
+            Top::Finite => self.signed(neg, self.max()),
+            _ => self.nan(),
+        }
+    }
+
     /// The largest number.
+    #[inline(always)]
     pub const fn max(self) -> u64 {
         match self.top {
             Top::Ieee => (self.largest_exp() << self.frac) - 1,
@@ -178,6 +196,7 @@ impl Format {
     }
 
     /// Whether `code` is a NaN.
+    #[inline(always)]
     pub const fn is_nan(self, code: u64) -> bool {
         let code = code & self.every_bit();
         match self.top {
@@ -189,12 +208,14 @@ impl Format {
     }
 
     /// Whether `code` is a number below the normal ones, not a zero.
+    #[inline(always)]
     pub const fn is_subnormal(self, code: u64) -> bool {
         let size = code & (self.sign() - 1);
         size != 0 && size < 1 << self.frac
     }
 
     /// `code`, a subnormal as a zero of its sign if `flush`.
+    #[inline(always)]
     pub const fn flushed(self, code: u64, flush: bool) -> u64 {
         if flush && self.is_subnormal(code) {
             code & self.sign()
@@ -204,6 +225,7 @@ impl Format {
     }
 
     /// `code` with `neg` as its sign.
+    #[inline(always)]
     const fn signed(self, neg: bool, code: u64) -> u64 {
         if neg {
             code | self.sign()
@@ -213,12 +235,14 @@ impl Format {
     }
 
     /// A zero, in a format without -0 always +0.
-    pub fn zero(self, neg: bool) -> u64 {
-        self.signed(neg && self.top != Top::MinusZeroIsNan, 0)
+    #[inline(always)]
+    pub const fn zero(self, neg: bool) -> u64 {
+        self.signed(neg && !matches!(self.top, Top::MinusZeroIsNan), 0)
     }
 
     /// An infinity, or what stands for it.
-    pub fn inf(self, neg: bool) -> u64 {
+    #[inline(always)]
+    pub const fn inf(self, neg: bool) -> u64 {
         match self.top {
             Top::Ieee => self.signed(neg, self.largest_exp() << self.frac),
             Top::LastIsNan => self.signed(neg, self.sign() - 1),
@@ -255,13 +279,56 @@ impl Format {
     /// The code of a value. One that is no NaN is rounded once.
     pub fn encode(self, v: Value, env: Env) -> u64 {
         match v.kind {
-            Kind::Nan if self.top == Top::Finite => self.signed(v.neg, self.max()),
-            Kind::Nan => self.nan(),
+            Kind::Nan => self.instead_of_nan(v.neg),
             Kind::Inf if env.saturate && self.top != Top::Ieee => self.signed(v.neg, self.max()),
             Kind::Inf => self.inf(v.neg),
             Kind::Zero => self.zero(v.neg),
             Kind::Number { sig, exp } => self.round(v.neg, sig, exp, env),
         }
+    }
+
+    /// The code of `x`, rounded once to the nearest even: [`Format::encode`] for a loop over lanes,
+    /// for the formats smaller than binary32.
+    #[inline(always)]
+    pub fn nearest(self, x: f32) -> u32 {
+        const ONE: u32 = 1 << F32.frac;
+        let (size, neg) = (x.abs().to_bits(), x.is_sign_negative());
+        // `x` is `sig` units of 2^(exp - 23), the result a number of units 2^shift as large.
+        let stored = (size / ONE).max(1);
+        let sig = size - (stored - 1) * ONE;
+        let over = stored as i32 - F32.bias - self.least();
+        let shift = (F32.frac - self.frac + (-over).max(0) as u32).min(F32.frac + 2);
+        let half_or_less = (1 << (shift - 1)) - 1 + (sig >> shift & 1);
+        let code = ((over.max(0) as u32) << self.frac) + ((sig + half_or_less) >> shift);
+        let code = if x.is_nan() {
+            self.instead_of_nan(neg)
+        } else if x.is_infinite() || code > self.max() as u32 {
+            self.inf(neg)
+        } else if code == 0 {
+            self.zero(neg)
+        } else {
+            self.signed(neg, u64::from(code))
+        };
+        code as u32
+    }
+
+    /// `code` in binary32, exact for every format smaller than it: [`Format::decode`] for a loop
+    /// over lanes. A NaN keeps its sign and payload where the format has them, and is quiet.
+    #[inline(always)]
+    pub fn widen(self, code: u32) -> f32 {
+        let size = code & (self.sign() - 1) as u32;
+        let sign = u32::from(u64::from(code) & self.sign() != 0) << 31;
+        let bits = size << (F32.frac - self.frac);
+        let scale = f32::from_bits(((2 * F32.bias - self.bias) as u32) << F32.frac);
+        let number = (f32::from_bits(bits) * scale).to_bits();
+        let quiet = u32::from(self.is_nan(u64::from(code))) << (F32.frac - 1);
+        let bits = match self.top {
+            Top::Ieee if u64::from(size) >= self.inf(false) => bits | F32.inf(false) as u32 | quiet,
+            Top::Ieee | Top::Finite => number,
+            Top::LastIsNan | Top::MinusZeroIsNan if quiet != 0 => F32.nan() as u32,
+            Top::LastIsNan | Top::MinusZeroIsNan => number,
+        };
+        f32::from_bits(bits | sign)
     }
 
     /// The code of `sig * 2^exp`, `sig` not 0, rounded once.
@@ -300,6 +367,16 @@ impl Format {
     }
 }
 
+/// `x` in binary32, with an odd last bit if it is not all there: rounding that to a smaller
+/// format rounds `x`.
+#[inline(always)]
+pub fn odd(x: f64) -> f32 {
+    let near = x as f32;
+    let past = f64::from(near).abs() > x.abs();
+    let toward_zero = near.to_bits() - u32::from(past);
+    f32::from_bits(toward_zero | u32::from(f64::from(near) != x))
+}
+
 /// `sig / 2^shift` as a whole number.
 fn rounded(sig: u128, shift: i32, neg: bool, round: Round) -> u128 {
     if shift <= 0 {
@@ -329,6 +406,62 @@ impl Value {
             neg: !self.neg,
             ..self
         }
+    }
+
+    /// The product.
+    pub fn times(self, other: Value) -> Value {
+        let kind = match (self.kind, other.kind) {
+            (Kind::Nan, _) | (_, Kind::Nan) => Kind::Nan,
+            (Kind::Inf, Kind::Zero) | (Kind::Zero, Kind::Inf) => Kind::Nan,
+            (Kind::Inf, _) | (_, Kind::Inf) => Kind::Inf,
+            (Kind::Zero, _) | (_, Kind::Zero) => Kind::Zero,
+            (Kind::Number { sig: a, exp: p }, Kind::Number { sig: b, exp: q }) => Kind::Number {
+                sig: a * b,
+                exp: p + q,
+            },
+        };
+        let neg = self.neg != other.neg;
+        Value { neg, kind }
+    }
+
+    /// The sum: exact, or with an odd last bit far below any format's that says it goes on.
+    pub fn plus(self, other: Value, round: Round) -> Value {
+        let nothing = Value {
+            neg: round == Round::Down,
+            kind: Kind::Zero,
+        };
+        let same_sign = self.neg == other.neg;
+        let ((a, p), (b, q)) = match (self.kind, other.kind) {
+            (Kind::Nan, _) => return self,
+            (_, Kind::Nan) => return other,
+            (Kind::Inf, Kind::Inf) if !same_sign => {
+                return Value {
+                    kind: Kind::Nan,
+                    ..self
+                }
+            }
+            (Kind::Zero, Kind::Zero) if !same_sign => return nothing,
+            (Kind::Inf, _) | (_, Kind::Zero) => return self,
+            (_, Kind::Inf) | (Kind::Zero, _) => return other,
+            (Kind::Number { sig: a, exp: p }, Kind::Number { sig: b, exp: q }) => ((a, p), (b, q)),
+        };
+        // Both with one last bit, the greater one's first at 126.
+        let first = |sig: u128, exp: i32| exp + 127 - sig.leading_zeros() as i32;
+        let exp = first(a, p).max(first(b, q)) - 126;
+        let shifted = |sig: u128, by: i32| match by {
+            0.. => sig << by,
+            -127..0 => sig >> -by | u128::from(sig << (128 + by) != 0),
+            _ => 1,
+        };
+        let (a, b) = (shifted(a, p - exp), shifted(b, q - exp));
+        let (neg, sig) = match (same_sign, a.cmp(&b)) {
+            (true, _) => (self.neg, a + b),
+            (false, Ordering::Greater) => (self.neg, a - b),
+            (false, Ordering::Less) => (other.neg, b - a),
+            (false, Ordering::Equal) => return nothing,
+        };
+        let kind = Kind::Number { sig, exp };
+        Value { neg, kind }
     }
 
     /// Times `2^by`.
@@ -444,6 +577,39 @@ mod tests {
         // Half a gap past the largest rounds back to it.
         assert_eq!(code(E4M3, 463.0, false), 0x7E);
         assert_eq!(code(E4M3, 465.0, false), 0x7F);
+    }
+
+    #[test]
+    fn the_quick_ones_agree() {
+        for f in SMALL {
+            for code in codes(f) {
+                let quick = f64::from(f.widen(code as u32));
+                let exact = f.value(code);
+                assert!(quick.to_bits() == exact.to_bits() || quick.is_nan() && exact.is_nan());
+                assert_eq!(quick.is_nan(), f.is_nan(code), "{f:?} {code:#x}");
+            }
+            for low in 0..=f.max() {
+                let (a, b) = (f.value(low), f.value((low + 1).min(f.max())));
+                let middle = (a + b) / 2.0;
+                for x in [
+                    a,
+                    middle.next_down(),
+                    middle,
+                    middle.next_up(),
+                    1.07 * a,
+                    1e300,
+                ] {
+                    for x in [x, -x] {
+                        let exact = f.encode(F64.decode(x.to_bits()), NEAREST);
+                        assert_eq!(u64::from(f.nearest(odd(x))), exact, "{f:?} {x:e}");
+                    }
+                }
+            }
+            for x in [f64::INFINITY, -f64::INFINITY, f64::NAN, 1e-320, -0.0] {
+                let exact = f.encode(F64.decode(x.to_bits()), NEAREST);
+                assert_eq!(u64::from(f.nearest(odd(x))), exact);
+            }
+        }
     }
 
     /// gfx1201: a result is small if it still is when rounded to a full fraction.
