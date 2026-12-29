@@ -178,26 +178,50 @@ impl Access {
         order: &mut Order,
         by: (Id, u32),
     ) -> Result<(), Fault> {
+        let (to, inside) = self.lanes(wave)?;
+        // Past a buffer's end a load gives 0, and a store does nothing: a dword at a time.
+        let past = wave.exec() & !inside;
+        if self.bytes > 4 && past != 0 && !matches!(self.does, Does::Atomic(..)) {
+            // (A load may write the registers of its own address: all are read first.)
+            let each = (0..self.bytes as u16 / 4).map(|n| {
+                let a = self.dword(n);
+                a.lanes(wave).map(|lanes| (a, lanes))
+            });
+            let each = each.collect::<Result<Vec<_>, _>>()?;
+            let mut each = each.into_iter();
+            return each.try_for_each(|(a, lanes)| a.at(lanes, wave, reached, order, by));
+        }
+        self.at((to, inside), wave, reached, order, by)
+    }
+
+    /// Each lane's address, and the lanes whose bytes are in the buffer, if there is one.
+    #[inline]
+    fn lanes<const W: usize>(&self, wave: &Wave<W>) -> Result<([u64; W], u64), Fault> {
         let mut to = self.address.lanes(wave);
-        let mut on = wave.exec();
-        if let Some(descriptor) = self.descriptor {
-            // Past a buffer's end a load gives 0, and a store does nothing: a dword at a time.
-            let inside = descriptor.lanes(wave, self.bytes, &mut to)?;
-            if self.bytes > 4 && on & !inside != 0 && !matches!(self.does, Does::Atomic(..)) {
-                let each = (0..self.bytes as u16 / 4).map(|n| self.dword(n));
-                return each
-                    .into_iter()
-                    .try_for_each(|a| a.run(wave, reached, order, by));
+        let inside = match self.descriptor {
+            Some(descriptor) => descriptor.lanes(wave, self.bytes, &mut to)?,
+            None => !0,
+        };
+        Ok((to, inside))
+    }
+
+    /// Runs it at these addresses, but for the lanes that are not inside.
+    #[inline]
+    fn at<const W: usize>(
+        &self,
+        (to, inside): ([u64; W], u64),
+        wave: &mut Wave<W>,
+        reached: &Reached,
+        order: &mut Order,
+        by: (Id, u32),
+    ) -> Result<(), Fault> {
+        let (on, past) = (wave.exec() & inside, wave.exec() & !inside);
+        if let (Does::Load(row) | Does::Atomic(_, _, Some(row)), true) = (self.does, past != 0) {
+            let rows = usize::from(row)..usize::from(row) + self.bytes.div_ceil(4) as usize;
+            for row in &mut wave.vectors[rows] {
+                let past = (0..W).filter(|l| past >> l & 1 == 1);
+                past.for_each(|l| row[l] = 0);
             }
-            if let Does::Load(row) | Does::Atomic(_, _, Some(row)) = self.does {
-                let past = on & !inside;
-                for row in &mut wave.vectors[usize::from(row)..][..self.bytes.div_ceil(4) as usize]
-                {
-                    let past = (0..W).filter(|l| past >> l & 1 == 1);
-                    past.for_each(|l| row[l] = 0);
-                }
-            }
-            on &= inside;
         }
         self.reach(self.does, (&to, on), wave, reached, order, by)?;
         match self.twin {
