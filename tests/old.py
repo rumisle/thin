@@ -144,10 +144,9 @@ def _compiler() -> dict:
 
     Gives what it will have compiled, by code object.
     """
-    from thin.runtime.kernel import KernelDef
-
     import thin.codegen as ours
     from thin import _options
+    from thin.runtime.kernel import KernelDef
 
     old = _load("thin.old_codegen", "codegen.py")
     objects: dict[str, bytes] = {}

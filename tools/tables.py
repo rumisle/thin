@@ -558,8 +558,8 @@ class Table:
         for cls in classes:
             operands = []
             for kind, f, slot in zip(kinds, places, slots, strict=True):
-                # (Where a VOP2 in SDWA has `dst_sel` for LLVM, AMD's XML has a register for its carry.)
-                if f == "VCC" or carries and f == "sdst":
+                # (Where a VOP2 in SDWA has `dst_sel` for LLVM, AMD's XML has its carry's register.)
+                if f == "VCC" or (carries and f == "sdst"):
                     operands.append("VCC")
                 elif set(TAKES.get(kind, "i")) <= set("ilkh"):
                     operands.append(self.immediate(cls, f, kind))

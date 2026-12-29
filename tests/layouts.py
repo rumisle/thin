@@ -15,8 +15,8 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from thin.emu import Memory, load_kernel
 
+from thin.emu import Memory, load_kernel
 from thin.target import targeting
 
 RNG = np.random.default_rng(1)

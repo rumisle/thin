@@ -1,0 +1,28 @@
+"""Whole kernels give the emulator's bytes on the chip."""
+
+import numpy as np
+
+from tests.emu.emulators import Launch
+from thin import codegen
+from thin.dsl import Args, O, ptr, u32
+from thin.target import targeting
+
+
+def vadd(b, k):
+    x, y, z, n = k.load("x", "y", "z", "n")
+    i = b.v.u32(k.wgid * 256 + k.tid)
+    with b.lanes(i < n):
+        at, p, q = b.v.u32(i * 4), b.v.f32(), b.v.f32()
+        b.emit(O.global_load(p, at, x))
+        b.emit(O.global_load(q, at, y))
+        b.wait(p, q)
+        b.emit(O.global_store(at, b.v.f32(p + q), z))
+
+
+def test_vadd(chip):
+    with targeting("gfx1201"):
+        args = Args(x=ptr, y=ptr, z=ptr, n=u32)
+        art = codegen.build("vadd", args, vadd, 256, max_grid=(1 << 20,))
+    x, y = np.random.default_rng(1).normal(size=(2, 1 << 20)).astype(np.float32)
+    launch = Launch(art.co, [x, y, np.zeros_like(x), np.uint32(x.size - 3)], 1 << 12, 256)
+    assert chip.differ([launch]) == [""]

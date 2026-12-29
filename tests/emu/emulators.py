@@ -25,7 +25,9 @@ import numpy as np
 HERE = Path(__file__).resolve()
 ROOT = HERE.parents[2]
 OLD = Path(os.environ.get("THIN_OLD", Path.home() / "work" / "thin-public"))
-PYTHON = {"old": OLD / ".venv/bin/python", "new": ROOT / ".venv/bin/python"}
+PYTHON = {"old": OLD / ".venv/bin/python"} | dict.fromkeys(
+    ("new", "chip"), ROOT / ".venv/bin/python"
+)
 
 # What the old calls what the compiler has a code for, or would.
 CODES = {
@@ -93,7 +95,8 @@ class Run:
 
 
 class Emulator:
-    """An emulator's process: ``old`` or ``new``. A new one now and then, as the old one grows."""
+    """An emulator's process: ``old``, ``new``, or ``chip`` (`tests/hw`). A new one now and then, as
+    the old one grows."""
 
     ASKED = 1000
 
@@ -279,7 +282,10 @@ def new(launch: Launch) -> Run:
 def serve(name: str) -> None:
     """Answers what comes in, until nothing does."""
     answers, sys.stdout = sys.stdout.buffer, sys.stderr
-    does = {"run": lambda launches: [{"old": old, "new": new}[name](x) for x in launches]}
+    one = {"old": old, "new": new}.get(name)
+    if name == "chip":
+        from tests.hw.chip import run as one
+    does = {"run": lambda launches: [one(x) for x in launches]}
     with contextlib.suppress(EOFError):
         while True:
             what, given = pickle.load(sys.stdin.buffer)
