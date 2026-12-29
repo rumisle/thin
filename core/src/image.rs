@@ -426,9 +426,14 @@ impl Image {
 }
 
 impl Kernel {
-    /// What its descriptor says of `name`, 0 where the target's has no such value.
+    /// What its descriptor says of `name`, if the target's has such a value.
+    pub fn said(&self, name: &str) -> Option<u32> {
+        self.says.iter().find(|s| s.0 == name).map(|s| s.1)
+    }
+
+    /// The same, or 0.
     pub fn says(&self, name: &str) -> u32 {
-        self.says.iter().find(|s| s.0 == name).map_or(0, |s| s.1)
+        self.said(name).unwrap_or(0)
     }
 }
 

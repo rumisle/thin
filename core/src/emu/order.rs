@@ -830,7 +830,8 @@ impl<'a> Order<'a> {
         let in_order = book.kinds[step].in_order;
         let early = |old: &u32| {
             let to = &book.uses[*old as usize][1];
-            let after = in_order && book.kinds[*old as usize].in_order;
+            let before = &book.kinds[*old as usize];
+            let after = in_order && before.in_order && before.counters == book.kinds[step].counters;
             meet(to, uses) || !after && meet(to, loads)
         };
         let mut steps = w.flights.iter().map(|f| book.steps[f.id as usize]);

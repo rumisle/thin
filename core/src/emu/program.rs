@@ -223,7 +223,8 @@ where
             store,
             rides: false,
             scalar: op.unit == Unit::Smem,
-            in_order: op.unit == Unit::Vmem && (self.target.loads_in_order || op.is(Flag::Partial)),
+            in_order: matches!(op.unit, Unit::Vmem | Unit::Ds)
+                && (self.target.loads_in_order || op.is(Flag::Partial)),
             unordered: op.is(Flag::Unordered),
             counters: bit(op.counter) | bit(op.also),
             bytes: op.bytes,
@@ -240,11 +241,12 @@ where
             self.steps.push(Do::End);
         } else if op.is(Flag::Wait) {
             let most = self.target.leaves(i);
-            if most == [None; COUNTERS] {
-                return Err("which counters does it wait for?".into());
-            }
             let most = most.map(|n| n.map_or(u8::MAX, |n| n as u8));
-            self.steps.push(Do::Land(most));
+            // (Exports, images and rays count on others, and no instruction of theirs is known.)
+            self.steps.push(match most {
+                [u8::MAX, u8::MAX, u8::MAX, u8::MAX] => Do::Nothing,
+                _ => Do::Land(most),
+            });
         } else if let (true, true, Some(to)) = (op.is(Flag::Branch), op.is(Flag::Always), d.to) {
             self.steps.push(Do::Go(None, to));
         } else {

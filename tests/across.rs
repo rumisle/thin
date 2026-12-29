@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use _core::decode::{self, Decoded};
 use _core::emu::program::{Do, Program};
-use _core::emu::wave::{Run, Size, Wave, Work};
+use _core::emu::wave::{Mode, Run, Size, Wave, Work};
 use _core::table::target;
 
 /// Runs a kernel in assembly on `wave`, or says why it is unknown.
@@ -145,7 +145,7 @@ fn mode_and_clocks() {
         0xBFB0_0000, // s_endpgm
     ];
     run_words("gfx1201", &mut w, &words).expect("known");
-    assert_eq!((w.scalars[0], w.mode.0), (0xF3, 0x80_00F3));
+    assert_eq!((w.scalars[0], w.mode.0 & !Mode::NANS), (0xF3, 0x80_00F3));
     assert!(w.scalars[5] > w.scalars[4]);
     // s_getreg_b32 s0, hwreg(HW_REG_WAVE_STATUS)
     let refused = run_words("gfx1201", &mut w, &[0xB880_F802]);

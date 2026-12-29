@@ -19,9 +19,8 @@ where
 {
     let mut left: Vec<&(String, Field)> = i.fields.iter().collect();
     let mut take = |name: &str| {
-        let k = left.iter().position(|x| x.0 == name)?;
-        let field = i.op.modifiers().iter().find(|f| f.name == name)?;
-        field.code(&left.remove(k).1)
+        left.remove(left.iter().position(|x| x.0 == name)?);
+        i.bits(name)
     };
     let given: Vec<u64> = sem
         .fields
@@ -44,22 +43,22 @@ where
         Some(clamped) if take("clamp").is_some() => clamped,
         _ => sem,
     };
-    let modifiers = i.op.modifiers();
-    let has = |name: &str| modifiers.iter().any(|f| f.name == name);
+    let has = |name: &str| i.op.modifiers().iter().any(|f| f.name == name);
     let op_sel = take("op_sel").unwrap_or(0);
     // Both halves of a packed operand are chosen; where only the first of them is, the second is a
     // choice too: of an f16 or an f32.
     let packed = has("op_sel_hi");
     let mixed = packed && !has("neg_lo");
-    let high = take("op_sel_hi").unwrap_or(!0);
+    let high = take("op_sel_hi").or(i.bits("op_sel_hi")).unwrap_or(!0);
     let [neg_lo, neg_hi] = ["neg_lo", "neg_hi"].map(|name| take(name).unwrap_or(0));
     let byte = take("byte_sel").unwrap_or(op_sel & 3) as u8;
-    let mut output = None;
+    let (mut output, mut clamps) = (None, false);
     if let Some(modify) = sem.output {
         let asked = Output {
             scale: take("omod").unwrap_or(0) as u8,
             clamp: take("clamp").is_some(),
         };
+        clamps = asked.clamp;
         output = (asked != Output::default()).then_some((modify, asked));
     }
     if let Some((name, _)) = left.first() {
@@ -173,7 +172,10 @@ where
     }
     let mut step = Step {
         run: Wave::<W>::of(sem.kernel, from.len()),
-        compute: *sem,
+        compute: Compute {
+            modes: sem.modes | if clamps { Mode::CLAMPS } else { 0 },
+            ..*sem
+        },
         held: i.op.slots.iter().filter(|s| s.role == Role::RW).count(),
         from: [NOWHERE; SOURCES],
         to: [To {

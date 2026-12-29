@@ -50,6 +50,13 @@ pub enum Fault {
         /// Its address; in LDS and in scratch, the byte.
         address: u64,
     },
+    /// A lane writes an array that nobody may.
+    Fixed {
+        /// The lane.
+        lane: u32,
+        /// Its address.
+        address: u64,
+    },
     /// It uses a register that the load of this step has not landed in.
     InFlight(u32),
     /// Nothing orders it and an earlier access.
@@ -66,7 +73,7 @@ impl Fault {
     /// The lane it is about.
     fn lane(&self) -> u32 {
         match self {
-            Fault::Unmapped { lane, .. } => *lane,
+            Fault::Unmapped { lane, .. } | Fault::Fixed { lane, .. } => *lane,
             Fault::Race(race) => race.lane,
             _ => 0,
         }

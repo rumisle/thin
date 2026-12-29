@@ -259,7 +259,7 @@ impl Written<'_> {
 
     /// Why a field does not hold its value.
     fn value(&self, name: &str, say: &mut Say) -> String {
-        let field = self.op.modifiers().iter().find(|f| f.name == name);
+        let field = self.op.modifiers().into_iter().find(|f| f.name == name);
         let given = self.i.fields.iter().find(|(n, _)| n == name);
         let (field, given) = field.zip(given).expect("both have it");
         let text = match &given.1 {
@@ -284,6 +284,7 @@ impl Written<'_> {
                 let n = field.bits.iter().filter(|b| b.1 > 0).count();
                 format!("a list of {n} bits, one for each operand it can change")
             }
+            Holds::Eights => "a list of 8 lanes, each 0 to 7".into(),
             _ => {
                 if name.starts_with("offset") {
                     say.help = "add the rest to the address".into();

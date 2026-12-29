@@ -149,7 +149,7 @@ impl Word {
         );
         for f in self.class.modifiers {
             let v = f.get(self.word);
-            if f.required && f.holds == Holds::Flag && v == 0 {
+            if f.required && matches!(f.holds, Holds::Flag | Holds::On) && v == 0 {
                 return None; // the op without it
             }
             if f.required || v != f.get(self.class.base) {

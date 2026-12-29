@@ -69,6 +69,28 @@ fn dpp_brings_the_first_operand_from_another_lane() {
 }
 
 #[test]
+fn dpp8_brings_it_from_any_of_eight() {
+    let eights = "dpp8:[1,1,3,3,5,5,7,0]";
+    let from = |l: u32| (l & !7) + [1, 1, 3, 3, 5, 5, 7, 0][l as usize % 8];
+    let mov = |more: &str| {
+        let text = format!(
+            "v_mov_b32 v1, -1
+            s_mov_b32 exec_lo, 0xfffffffd
+            v_mov_b32_dpp v1, v0 {eights}{more}
+            s_mov_b32 exec_lo, -1"
+        );
+        lanes("gfx1201", &text)
+    };
+    // Lane 1 is off: lane 0, which reads it, gets 0 unless it is told that such a one counts.
+    let with = |first: u32| {
+        let by = |l| [first, !0].get(l as usize).copied().unwrap_or(from(l));
+        (0..32).map(by).collect::<Vec<_>>()
+    };
+    assert_eq!(mov(""), with(0));
+    assert_eq!(mov(" fi:1"), with(1));
+}
+
+#[test]
 fn a_dpp_source_that_is_off_is_none() {
     let text = "v_mov_b32 v1, -1
         s_mov_b32 exec_lo, 0xfffffffe
