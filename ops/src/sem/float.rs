@@ -585,6 +585,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_exponent_past_every_format() {
+        let m = Mode::DEFAULT;
+        for by in [2100, 5000, i32::MAX] {
+            assert_eq!(ldexp(m, -1f64, by), f64::NEG_INFINITY);
+            assert_eq!(ldexp(m, -1f32, by), f32::NEG_INFINITY);
+            assert_eq!(ldexp(m, 1f64, -by), 0.0);
+        }
+        assert_eq!(ldexp(m, f64::from_bits(1), 2097), 2f64.powi(1023));
+    }
+
+    #[test]
     fn native_is_exact() {
         agree::<f32>();
         agree::<f64>();

@@ -48,9 +48,9 @@ impl Mode {
         self.0 & (Mode::FIELDS | Mode::NANS) == Mode::DEFAULT.0
     }
 
-    /// This, but rounding to the nearest.
-    pub const fn nearest(self) -> Mode {
-        Mode(self.0 & !Mode::ROUNDS)
+    /// What of this an atomic in LDS sees: the subnormals.
+    pub const fn in_lds(self) -> Mode {
+        Mode(self.0 & Mode::SUBNORMALS | Mode::NANS)
     }
 
     /// What it asks of an op on numbers of `f`.
