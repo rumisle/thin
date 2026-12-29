@@ -95,6 +95,29 @@ pub fn program(target: &'static Target, text: &str) -> BTreeMap<usize, Decoded> 
     decode::program(target, &code, std::iter::once(0..code.len()))
 }
 
+/// The code object of the kernel `text` writes, of workgroups of `lanes` lanes, whose arguments are
+/// the addresses of so many arrays.
+pub fn object(target: &'static Target, text: &str, lanes: u32, arrays: usize) -> Vec<u8> {
+    let mut f = read(target, &format!("{text}\ns_endpgm"));
+    (f.launch.wgsize, f.launch.lds) = (lanes, 1024);
+    f.launch.kernarg = 8 * arrays as u32;
+    for file in [File::S, File::V, File::A]
+        .into_iter()
+        .take(if target.wave == 32 { 2 } else { 3 })
+    {
+        f.values.push(Value {
+            file,
+            n: 16,
+            align: 1,
+            pin: None,
+            names: Vec::new(),
+            cell: file.base(),
+        });
+    }
+    let code = encode(&f).unwrap_or_else(|found| panic!("{}", report(&found)));
+    object::elf(&Placed::new(&f), &code)
+}
+
 /// Runs the kernel `text` writes on arrays of dwords, whose addresses are its arguments, `groups`
 /// workgroups of `lanes` lanes. It has 1 KiB of LDS, 64 bytes of scratch a lane and its first 16 SGPRs, VGPRs and AGPRs.
 pub fn emulate(
@@ -116,24 +139,7 @@ pub fn emulate_on(
     nth: Nth,
     threads: usize,
 ) -> Outcome {
-    let mut f = read(target, &format!("{text}\ns_endpgm"));
-    (f.launch.wgsize, f.launch.lds) = (lanes, 1024);
-    f.launch.kernarg = 8 * arrays.len() as u32;
-    for file in [File::S, File::V, File::A]
-        .into_iter()
-        .take(if target.wave == 32 { 2 } else { 3 })
-    {
-        f.values.push(Value {
-            file,
-            n: 16,
-            align: 1,
-            pin: None,
-            names: Vec::new(),
-            cell: file.base(),
-        });
-    }
-    let code = encode(&f).unwrap_or_else(|found| panic!("{}", report(&found)));
-    let mut file = object::elf(&Placed::new(&f), &code);
+    let mut file = object(target, text, lanes, arrays.len());
     // (Our own kernels have no scratch.)
     let image = Image::read(&file, None).expect("an image");
     let descriptor = image.kernel(None).expect("a kernel").descriptor;

@@ -1,5 +1,9 @@
 //! The matrix and dot units: what they multiply, how they add, and how we know it.
 //!
+//! CDNA adds 128 bits of A's products at once. Of sixteen bytes the even ones, k 0, 2, .. 14, are cut
+//! to the grid of their own greatest product and added, and so are the odd ones; the two sums meet
+//! on the greater of the two grids. Halves of a dword are one group of eight.
+//!
 //! gfx1201: 2.3 million dwords of its 22 matrix instructions, no bit differs. gfx942: 1.9 million of
 //! 15 forms on an MI300X; one differs, of `bf8_fp8`, by the last bit. gfx950: the layouts of 26 forms
 //! on an MI355X, and 4,096 sums of `v_mfma_f32_16x16x128_f8f6f4` that round: 27 differ, by a last
