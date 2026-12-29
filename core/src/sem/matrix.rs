@@ -22,6 +22,8 @@ pub struct Form {
     pub a: &'static [Elem],
     /// B's, by `blgp`.
     pub b: &'static [Elem],
+    /// Which sixteen lanes of B each sixteen read, by `blgp`.
+    pub quarters: &'static [[usize; 4]],
     /// Whether B has two elements for each one of A: of every four an index picks two.
     pub sparse: bool,
     /// How many dwords of A and of B a lane holds before the next lane goes on. One that is
@@ -64,18 +66,6 @@ pub struct Options {
     /// The sixteen lanes of B each sixteen read.
     quarters: [usize; 4],
 }
-
-/// `blgp`'s ways to spread B.
-const QUARTERS: [[usize; 4]; 8] = [
-    [0, 1, 2, 3],
-    [0, 1, 0, 1],
-    [2, 3, 2, 3],
-    [1, 2, 3, 0],
-    [0; 4],
-    [1; 4],
-    [2; 4],
-    [3; 4],
-];
 
 /// Where the elements along one side of a matrix are.
 struct Line {
@@ -136,9 +126,8 @@ impl<const W: usize> Side<'_, W> {
     fn at(&self, block: usize, line: usize, n: usize) -> Factor {
         let (lane, place) = self.line.at(block, n);
         let lane = self.quarters[(lane + line) / 16] * 16 + (lane + line) % 16;
-        let mut four = self
-            .elem
-            .decode(read(self.rows, self.elem.bits(), (lane, place)));
+        let codes = read(self.rows, self.elem.bits(), (lane, place));
+        let mut four = self.elem.decode(codes);
         if self.flip[n % 2] {
             four.value = four.value * -1.0;
         }
@@ -184,6 +173,11 @@ fn write<const W: usize>(
     }
 }
 
+/// The one there is, or the one of this number.
+fn choice<T: Copy>(of: &[T], by: usize) -> T {
+    of[if of.len() == 1 { 0 } else { by }]
+}
+
 impl Form {
     /// What the values of its fields, by name, make of it.
     pub fn options(&self, field: impl Fn(&str) -> usize) -> Options {
@@ -191,18 +185,16 @@ impl Form {
         let (cbsz, blgp) = (field("cbsz"), field("blgp"));
         let bit = |x: usize, n: usize| x >> n & 1 == 1;
         // An integer's sign is asked for with the bits that flip a float's.
-        let elem = |of: &[Elem], by: usize, n: usize| match *of {
-            [Elem::Unsigned(bits)] if bit(neg_lo, n) => Elem::Signed(bits),
-            [one] => one,
-            _ => of[by],
+        let elem = |of: &[Elem], by: usize, n: usize| match choice(of, by) {
+            Elem::Unsigned(bits) if bit(neg_lo, n) => Elem::Signed(bits),
+            one => one,
         };
         // With inputs of a byte or less no sign is flipped, C's neither.
         let flips = self.a[0].bits() >= 16;
         let both = |n| [neg_lo | neg, neg_hi | neg].map(|x| flips && bit(x, n));
         // Which of B's a sparse form flips is up to the place in A it is picked for.
         let picked = [0, 1].map(|n| both(0)[n] ^ both(1)[n]);
-        let spread = |of: &[Elem], by| if of.len() == 1 { by } else { 0 };
-        let share = 1 << spread(self.a, cbsz);
+        let share = if self.a.len() == 1 { 1 << cbsz } else { 1 };
         Options {
             a: elem(self.a, cbsz, 0),
             b: elem(self.b, blgp, 1),
@@ -220,7 +212,7 @@ impl Form {
             } else {
                 field("abid") + field("index_key")
             },
-            quarters: QUARTERS[spread(self.b, blgp)],
+            quarters: choice(self.quarters, blgp),
         }
     }
 
@@ -246,7 +238,7 @@ impl Form {
             elem: o.a,
             line: Line::new(W, m, blocks, k, turn(0, o.a)),
             flip: o.flip[0],
-            quarters: QUARTERS[0],
+            quarters: [0, 1, 2, 3],
             scales: scales.map(|s| s[0]),
         };
         let b = Side {
@@ -310,12 +302,8 @@ impl Form {
             }
             for (row, sums) in sums.iter().enumerate().take(m) {
                 for (column, sum) in sums.iter().enumerate().take(n / 4) {
-                    write(
-                        d,
-                        bits_d,
-                        place(row, column),
-                        sum.0.map(|x| elem_d.encode(x)),
-                    );
+                    let codes = sum.0.map(|x| elem_d.encode(x));
+                    write(d, bits_d, place(row, column), codes);
                 }
             }
         }

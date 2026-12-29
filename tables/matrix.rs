@@ -38,7 +38,7 @@ const ALL: &[&str] = &["gfx1201", "gfx942", "gfx950"];
 /// gfx1201's unit: four products of 16-bit inputs in two pairs, or eight of 8-bit ones in two fours.
 const fn rdna(group: usize, format: Format, through_f32: bool, of_nan: u64, invalid: u64) -> Adder {
     let target = Target { format, through_f32, minus_zero: false, of_nan, invalid, keeps_nan: true };
-    Adder { group, bits: 24, toward_zero: false, at_once: true, reach: 24, narrow: false, target }
+    Adder { group, bits: 24, toward_zero: false, guard: None, reach: 24, narrow: false, target }
 }
 pub const RDNA_F32: Adder = rdna(2, format::F32, true, 0xFFC0_0A3D, 0xFFC0_0000);
 const RDNA_F16: Adder = rdna(2, format::F16, false, 0xFE3D, 0xFE00);
@@ -49,7 +49,7 @@ pub const RDNA_BYTES: Adder = rdna(4, format::F32, true, 0xFFC0_0A3D, 0xFFC0_0A3
 /// CDNA's: the products of 128 bits of A.
 const fn cdna(group: usize, bits: i32, reach: i32) -> Adder {
     let target = Target { format: format::F32, through_f32: true, minus_zero: true, of_nan: 0xFFC0_0000, invalid: 0xFFC0_0000, keeps_nan: false };
-    Adder { group, bits, toward_zero: true, at_once: false, reach, narrow: true, target }
+    Adder { group, bits, toward_zero: true, guard: Some(5), reach, narrow: true, target }
 }
 /// Past every accumulator.
 const FAR: i32 = 800;
@@ -88,7 +88,7 @@ unit!(Integers16, 32, Integer, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14
 
 /// `v_wmma`: rows of D eight to a lane; A and B two dwords at a time.
 const fn wmma(k: usize, a: &'static [Elem], b: &'static [Elem]) -> Form {
-    Form { shape: [16, 16, k], blocks: 1, a, b, sparse: false, turns: [2, 2], rows: 8, scaled: false, fields: &["neg_lo", "neg_hi", "clamp"] }
+    Form { shape: [16, 16, k], blocks: 1, a, b, quarters: &[[0, 1, 2, 3]], sparse: false, turns: [2, 2], rows: 8, scaled: false, fields: &["neg_lo", "neg_hi", "clamp"] }
 }
 
 /// `v_swmmac`: `k` counts what A holds, half of what its name says.
@@ -96,14 +96,22 @@ const fn swmmac(k: usize, a: &'static [Elem], b: &'static [Elem]) -> Form {
     Form { sparse: true, turns: [2, 4], fields: &["neg_lo", "neg_hi", "clamp", "index_key"], ..wmma(k, a, b) }
 }
 
+/// What `blgp` makes of B.
+const QUARTERS: &[[usize; 4]] = &[[0, 1, 2, 3], [0, 1, 0, 1], [2, 3, 2, 3], [1, 2, 3, 0], [0; 4], [1; 4], [2; 4], [3; 4]];
+
 /// `v_mfma`: rows of D four to a lane; A and B four dwords at a time.
 const fn mfma(shape: [usize; 3], blocks: usize, a: &'static [Elem], b: &'static [Elem]) -> Form {
-    Form { shape, blocks, a, b, sparse: false, turns: [4, 4], rows: 4, scaled: false, fields: &["cbsz", "abid", "blgp"] }
+    Form { shape, blocks, a, b, quarters: QUARTERS, sparse: false, turns: [4, 4], rows: 4, scaled: false, fields: &["cbsz", "abid", "blgp"] }
+}
+
+/// Its `f8f6f4` forms, where `cbsz` and `blgp` say what A and B hold.
+const fn small(m: usize, k: usize) -> Form {
+    Form { quarters: &[[0, 1, 2, 3]], fields: &["cbsz", "blgp"], ..mfma([m, m, k], 1, SMALL, SMALL) }
 }
 
 /// `v_mfma_scale`: `op_sel` and `op_sel_hi` are the bytes that hold the scales.
 const fn scaled(m: usize, k: usize) -> Form {
-    Form { scaled: true, fields: &["cbsz", "blgp", "op_sel", "op_sel_hi"], ..mfma([m, m, k], 1, SMALL, SMALL) }
+    Form { scaled: true, fields: &["cbsz", "blgp", "op_sel", "op_sel_hi"], ..small(m, k) }
 }
 
 /// Its f64 forms: one row to a lane.
@@ -220,9 +228,9 @@ pub static ROWS: &[Row] = &[
     row("v_smfmac_f32_16x16x128_bf8_bf8", GFX950, matrix!(Bytes, smfmac(16, 64, &[BF8], &[BF8])), Copied("gfx942")),
     row("v_smfmac_f32_32x32x64_bf8_bf8", GFX950, matrix!(Bytes, smfmac(32, 32, &[BF8], &[BF8])), Copied("gfx942")),
 
-    row("v_mfma_f32_16x16x128_f8f6f4", GFX950, matrix!(Small, mfma([16, 16, 128], 1, SMALL, SMALL)), Assumed("27 of 4,096 sums differ")),
+    row("v_mfma_f32_16x16x128_f8f6f4", GFX950, matrix!(Small, small(16, 128)), Assumed("27 of 4,096 sums differ")),
     row("v_mfma_scale_f32_16x16x128_f8f6f4", GFX950, matrix!(Small, scaled(16, 128)), Assumed("27 of 4,096 sums differ")),
-    row("v_mfma_f32_32x32x64_f8f6f4", GFX950, matrix!(Small, mfma([32, 32, 64], 1, SMALL, SMALL)), Assumed("27 of 4,096 sums differ")),
+    row("v_mfma_f32_32x32x64_f8f6f4", GFX950, matrix!(Small, small(32, 64)), Assumed("27 of 4,096 sums differ")),
     row("v_mfma_scale_f32_32x32x64_f8f6f4", GFX950, matrix!(Small, scaled(32, 64)), Assumed("27 of 4,096 sums differ")),
 
     row("v_mfma_f32_4x4x1_16b_f32", GFX942, matrix!(Single, mfma([4, 4, 1], 16, &[F32], &[F32])), Measured),

@@ -145,6 +145,7 @@ impl Elem {
     /// What `codes` stand for, whose bits above an input's are 0.
     #[inline(always)]
     pub fn decode(self, codes: [u64; 4]) -> Factor {
+        let single = |x: u64| f32::from_bits(x as u32);
         let (value, least) = match self {
             Elem::Unsigned(_) => (codes.map(|x| (x as u32).into()), 0),
             Elem::Signed(bits) => {
@@ -152,34 +153,17 @@ impl Elem {
                 (codes.map(|x| ((x as i32) << up >> up).into()), 0)
             }
             Elem::Float(F64) => (codes.map(f64::from_bits), 0),
-            Elem::Float(F32) => (codes.map(|x| f32::from_bits(x as u32).into()), F32.least()),
+            Elem::Float(F32) => (codes.map(|x| single(x).into()), F32.least()),
             Elem::Float(f) => (widened(f, codes), f.least()),
             Elem::Xf32 => {
-                let read = |x: f32| {
-                    if x.is_nan() {
-                        x
-                    } else {
-                        f32::from_bits(x.to_bits() & !0x1FFF)
-                    }
-                };
-                (
-                    codes.map(|x| read(f32::from_bits(x as u32)).into()),
-                    F32.least(),
-                )
+                let read = |x| if single(x).is_nan() { x } else { x & !0x1FFF };
+                (codes.map(|x| single(read(x)).into()), F32.least())
             }
         };
         let value = Four(value);
-        let scale =
-            scale(value, pow2(least)).with(
-                value,
-                |scale, x| {
-                    if x == 0.0 || x.is_nan() {
-                        x
-                    } else {
-                        scale
-                    }
-                },
-            );
+        let nothing = |x: f64| x == 0.0 || x.is_nan();
+        let scale = scale(value, pow2(least));
+        let scale = scale.with(value, |scale, x| if nothing(x) { x } else { scale });
         Factor { value, scale }
     }
 
@@ -251,10 +235,10 @@ pub struct Adder {
     pub bits: i32,
     /// Toward zero, not down.
     pub toward_zero: bool,
-    /// Whether the groups' sums then go to the grid of the accumulator, 24 bits below
-    /// the greater of all products' scale and a quarter of its own. If not, they
-    /// are added on the products' grid, and that sum keeps 5 bits more than the accumulator.
-    pub at_once: bool,
+    /// The accumulator is cut to a grid 24 bits below the greater of all products' scale and
+    /// a quarter of its own. The groups' sums go there too, each alone; or they are added on
+    /// the grid of the greatest product, and that sum keeps so many bits more.
+    pub guard: Option<i32>,
     /// A negative accumulator more than so many bits under the greatest scale adds
     /// nothing, not -1.
     pub reach: i32,
@@ -318,11 +302,8 @@ fn fused(n: usize, pair: impl Pairs, c: Four, f: impl Fn(f64, f64, f64) -> f64) 
         let (a, b, mut c) = (a.value.0, b.value.0, c.0);
         for l in 0..4 {
             let sum = f(a[l], b[l], c[l]);
-            c[l] = if sum.is_nan() {
-                first_nan(a[l], b[l], c[l])
-            } else {
-                sum
-            };
+            let nan = sum.is_nan().then(|| first_nan(a[l], b[l], c[l]));
+            c[l] = nan.unwrap_or(sum);
         }
         Four(c)
     })
@@ -369,7 +350,7 @@ impl Adder {
         let own = scale(c, least);
         let grid = products.or_larger(own * 0.25);
 
-        let joint = if self.at_once { grid } else { products };
+        let joint = if self.guard.is_some() { products } else { grid };
         let fine = pow2(self.bits);
         let mut sum = zero;
         for (top, group) in tops.iter().zip(groups) {
@@ -385,18 +366,12 @@ impl Adder {
             sum = sum + (part * (*top * joint.inverse())).floor();
         }
 
-        let guard = if self.at_once { 1.0 } else { 32.0 };
+        let guard = pow2(self.guard.unwrap_or(0));
         let (one, unit) = (grid.inverse(), pow2(24) * guard);
         let sum = (sum * (joint * one) * (unit / fine)).floor();
-        let far = grid.with(own, |grid, own| {
-            if grid > own * pow2(self.reach) {
-                0.0
-            } else {
-                -1.0
-            }
-        });
+        let far = grid.with(own * pow2(self.reach), |grid, own| f64::from(grid > own));
         let own = (c * one * pow2(24)).floor();
-        let own = own.with(far, |own, far| if own == -1.0 { far } else { own });
+        let own = own.with(far, |own, far| if own == -1.0 { own + far } else { own });
         let total = (sum + own * guard) * (grid * (1.0 / unit));
         let total = self.target.round(total);
         if total.0.iter().sum::<f64>().is_nan() {
