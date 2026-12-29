@@ -130,8 +130,17 @@ struct Wave {
     end: Id,
     /// Its clock and what it knew, from this store of its on.
     moments: Vec<(Id, Clock, View)>,
-    /// The flags its loads found: the load, the place, and the store.
-    flags: Vec<(Id, Place, Id)>,
+    /// What the flags tell that its loads found, by load.
+    flags: Vec<(Id, Told)>,
+}
+
+/// What a flag tells whoever sees it: what the wave that stored it knew then, and what those before
+/// it told that atomics replaced.
+#[derive(Clone, Debug)]
+struct Told {
+    view: View,
+    /// The workgroup of the wave.
+    group: u32,
 }
 
 /// A byte: which memory, 0 for the LDS and then the launch's arrays, and where in it.
@@ -233,8 +242,8 @@ struct Book<'a> {
     /// The step of each access, and the wave of each chunk of them.
     steps: Vec<u32>,
     owners: Vec<u32>,
-    /// The flag an atomic replaced, by its place.
-    replaced: Quick<(Place, Id), Id>,
+    /// What the flags told that an atomic replaced, by the place and the atomic.
+    replaced: Quick<(Place, Id), Told>,
     /// By workgroup, what those that signalled know, and what the last barrier gave.
     barriers: Vec<[View; 2]>,
     /// By rank, what waves that enter know: its launches that ended.
@@ -374,9 +383,10 @@ impl Book<'_> {
         if let Meeting::Atomic(flag) = self.meet(span, store, id, apart) {
             // (To see a part of a flag is to see it.)
             let (_, first) = span.lane(at.start);
-            let lanes = (first..at.end).step_by(span.each).filter(|_| flag);
-            let flags = lanes.map(|x| (id, (span.ground, x as u64), store));
-            self.waves[me as usize].flags.extend(flags);
+            for x in (first..at.end).step_by(span.each).filter(|_| flag) {
+                let told = self.told((span.ground, x as u64), store);
+                self.waves[me as usize].flags.push((id, told));
+            }
             return Ok(false);
         }
         // It may have stored the same value itself, and that may be forgotten if others did too.
@@ -395,7 +405,9 @@ impl Book<'_> {
         match self.after(span, id, store) {
             Some(true) if self.kind(id).load => {
                 let place = (span.ground, span.lane(at).1 as u64);
-                self.replaced.insert((place, id), store);
+                let told = self.told(place, store);
+                self.replaced.remove(&(place, store));
+                self.replaced.insert((place, id), told);
             }
             Some(_) => {}
             None => return Err(self.race(span, at, store, false)),
@@ -453,27 +465,20 @@ impl Book<'_> {
         }
     }
 
-    /// Lets `wave` know what the wave of the flag `store` at `place` knew then, and of those
-    /// before it that atomics handed on.
-    fn learn(&mut self, wave: u32, place: Place, mut store: Id) {
-        loop {
-            let owner = self.owner(store);
-            let from = &self.waves[owner as usize];
-            let k = from.moments.partition_point(|m| m.0 <= store) - 1;
-            let shares = self.apart(owner, wave) <= Reach::Group;
-            let known = self.waves[wave as usize].view.knows.get(owner);
-            // (Who learned a later flag of that wave learned what it knew at this one.)
-            if shares || known.is_none_or(|known| known.flag < store) {
-                let (_, mut clock, knew) = from.moments[k].clone();
-                clock.flag = store;
-                let to = &mut self.waves[wave as usize].view;
-                to.join(&knew, shares);
-                to.knows.join(&Known::of(owner, clock));
-            }
-            match self.replaced.get(&(place, store)) {
-                Some(before) => store = *before,
-                None => break,
-            }
+    /// What the flag `store` at `place` tells.
+    fn told(&self, place: Place, store: Id) -> Told {
+        let owner = self.owner(store);
+        let from = &self.waves[owner as usize];
+        let k = from.moments.partition_point(|m| m.0 <= store) - 1;
+        let (_, mut clock, mut view) = from.moments[k].clone();
+        clock.flag = store;
+        view.knows.join(&Known::of(owner, clock));
+        if let Some(before) = self.replaced.get(&(place, store)) {
+            view.join(&before.view, before.group == from.group);
+        }
+        Told {
+            view,
+            group: from.group,
         }
     }
 }
@@ -709,6 +714,17 @@ impl<'a> Order<'a> {
         first as u32
     }
 
+    /// `wave` ends. Only what its stores told stays.
+    pub fn end(&mut self, wave: u32) {
+        self.land(wave, &[0; COUNTERS]);
+        let w = &mut self.book.waves[wave as usize];
+        (w.own, w.flights, w.flags) = Default::default();
+        w.view.clean = Default::default();
+        if self.book.ranks.len() == 1 {
+            w.view = View::default();
+        }
+    }
+
     /// A launch of `rank` ended: its next one starts after all that was done, with empty caches.
     pub fn ended(&mut self, rank: u32) {
         let book = &mut self.book;
@@ -751,7 +767,8 @@ impl<'a> Order<'a> {
         w.next += 1;
         book.steps[id as usize] = step as u32;
         let same = |m: &(Id, Clock, View)| m.1 == w.clock && m.2.is(&w.view);
-        if kind.store && !w.moments.last().is_some_and(same) {
+        let tells = kind.atomic() || kind.store && kind.scope >= Reach::Group;
+        if tells && !w.moments.last().is_some_and(same) {
             w.moments.push((id, w.clock, w.view.clone()));
         }
         add(&mut w.flying, &book.uses[step][1]);
@@ -830,11 +847,9 @@ impl<'a> Order<'a> {
             return;
         }
         let flying: Vec<Id> = w.flights.iter().map(|f| f.id).collect();
-        let (left, found) = w.flags.drain(..).partition(|f| flying.contains(&f.0));
-        w.flags = left;
-        let found: Vec<(Id, Place, Id)> = found;
-        for (_, place, store) in found {
-            book.learn(wave, place, store);
+        let landed = w.flags.extract_if(.., |f| !flying.contains(&f.0));
+        for (_, told) in landed {
+            w.view.join(&told.view, told.group == w.group);
         }
     }
 

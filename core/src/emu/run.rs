@@ -13,7 +13,7 @@ use super::program::{Do, Program};
 use super::wave::{Exec, Mode, Run, Size, Wave, Work, POISON};
 use super::{Awaited, Fault, Waiting};
 use crate::ir::{Cell, EXEC};
-use crate::table::{Reach, COUNTERS};
+use crate::table::Reach;
 
 /// A launch, ready to run.
 #[derive(Clone, Copy)]
@@ -636,7 +636,7 @@ where
                 }
                 Do::Nothing => {}
                 Do::End => {
-                    order.land(me, &[0; COUNTERS]);
+                    order.end(me);
                     self.found.counts[at] += 1;
                     w.state = State::Done;
                     return Ok(());

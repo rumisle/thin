@@ -101,6 +101,41 @@ fn vadd(name: &str, place: &str) -> Saved {
     }
 }
 
+/// Every wave takes a number from one counter, and loads what that stands for.
+fn counter(groups: u32) -> Saved {
+    let code = "
+        s_load_b64 s[4:5], s[0:1], 0
+        s_load_b64 s[6:7], s[0:1], 8
+        s_wait_kmcnt 0
+        v_mov_b32 v1, 0
+        v_mov_b32 v2, 1
+        s_mov_b32 exec_lo, 1
+        global_atomic_add_u32 v3, v1, v2, s[4:5] th:TH_ATOMIC_RETURN scope:SCOPE_DEV
+        s_wait_loadcnt 0
+        v_and_b32 v3, 0xff, v3
+        v_lshlrev_b32 v3, 2, v3
+        global_load_b32 v4, v3, s[6:7]
+        s_wait_loadcnt 0";
+    let held = |before: Vec<u32>, after| Held {
+        bytes: 4 * before.len(),
+        before,
+        after,
+    };
+    Saved {
+        name: format!("counter, {groups}"),
+        file: common::object(target("gfx1201").expect("a target"), code, 256, 2),
+        arrays: vec![
+            held(vec![0], vec![8 * groups]),
+            held(vec![7; 256], vec![7; 256]),
+        ],
+        block: vec![0; 16],
+        addresses: vec![[0, 0, 0], [8, 1, 0]],
+        groups: [groups, 1, 1],
+        lanes: [256, 1, 1],
+        old: None,
+    }
+}
+
 /// The launch that tests/launches.py saved in a directory.
 fn saved(at: &Path) -> Saved {
     let bytes = |name: &str| std::fs::read(at.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -243,6 +278,8 @@ fn main() {
     if launches.is_empty() {
         launches.push(vadd("vadd", BESIDE));
         launches.push(vadd("vadd, spread", SPREAD));
+        launches.push(counter(1000));
+        launches.push(counter(10_000));
     }
     println!(
         "{:36} on {:>8} {:>8} {:>8} {:>9} {:>8} {:>7} {:>6}",
