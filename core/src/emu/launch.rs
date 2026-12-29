@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::entry::{Addresses, Given, Launch};
-use super::memory::{Memory, Words};
+use super::memory::{Array, Memory};
 use super::program::Program;
 use super::report::Seen;
 use super::run::{self, Nth, Outcome};
@@ -12,21 +12,6 @@ use super::wave::{Run, Size, Wave};
 use crate::diag::Diag;
 use crate::image::{Image, Kernel};
 use crate::listing::Listing;
-
-/// An array of the caller's.
-#[derive(Clone, Copy, Debug)]
-pub struct Array<'a> {
-    /// What messages call it, if it has a name.
-    pub name: &'a str,
-    /// Its made-up address: [`super::memory::place`] after the one before it.
-    pub at: u64,
-    /// The dwords it lies in.
-    pub words: &'a Words,
-    /// How far into them it starts, less than a dword.
-    pub skew: usize,
-    /// Its bytes.
-    pub len: u64,
-}
 
 /// A launch as its caller says it.
 #[derive(Clone)]
@@ -47,6 +32,10 @@ pub struct Call<'a> {
     pub lanes: [u32; 3],
     /// Threads to run on.
     pub threads: usize,
+    /// Bytes of LDS beside the kernel's own and its arguments'.
+    pub lds: u32,
+    /// How many workgroups run: all, but for a look at some.
+    pub count: u64,
     /// Which workgroup is the nth to start.
     pub nth: Nth<'a>,
 }
@@ -85,7 +74,7 @@ impl Call<'_> {
                 "" => format!("array {n}"),
                 name => format!("`{name}`"),
             };
-            memory.add(&name, a.at, a.words, a.skew, a.len);
+            memory.add(a, name);
         }
         let added = self.args.iter().map(|given| match given {
             Given::Lds(n) => *n,
@@ -96,7 +85,7 @@ impl Call<'_> {
             kernel,
             groups: self.groups,
             lanes: self.lanes,
-            lds: added.sum(),
+            lds: self.lds + added.sum::<u32>(),
             number: 0,
             at: Addresses::default(),
         };
@@ -139,6 +128,7 @@ impl Call<'_> {
             one_unit: W == 32 && kernel.says("workgroup_processor_mode") == 0,
             resident: chip.cus * chip.holds(launch.waves(), launch.vectors(), lds).0.max(1),
             threads: self.threads,
+            count: self.count,
             nth: self.nth,
         };
         let outcome = run.run(&memory);

@@ -312,10 +312,7 @@ impl Flight<'_> {
     /// the other half of them.
     fn follows(&self, k: usize, op: usize, cells: &Cells) -> bool {
         let [new, old] = [k, op].map(|k| self.f.inst(k).expect("an instruction"));
-        let loads = [new, old]
-            .map(|i| i.op)
-            .iter()
-            .all(|op| op.unit == Unit::Vmem);
+        let loads = matches!(new.op.unit, Unit::Vmem | Unit::Ds) && new.op.unit == old.op.unit;
         let halves = new.op.is(Flag::Partial) && old.op.is(Flag::Partial);
         let after = self.f.target.loads_in_order || halves;
         loads && after && !self.f.uses(new).any(|t| meet(&t.cells, cells))
