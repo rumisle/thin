@@ -115,15 +115,15 @@ const HEAD: &str = "
 /// What was read of x, and what was found.
 fn two(apart: bool, one: &str, two: &str) -> (u32, Option<Fault>) {
     // Their caches hold what is around x before.
-    let before = "global_load_b32 v7, v1, s[4:5] offset:12
-        s_load_b32 s9, s[4:5], 12
+    let before = "global_load_b32 v7, v1, s[4:5] offset:16
+        s_load_b32 s9, s[4:5], 16
         s_wait_loadcnt 0
         s_wait_kmcnt 0";
     let barrier = if apart { "" } else { BARRIER };
     after(&format!("{before}\n {barrier}"), apart, one, two)
 }
 
-/// The same, where both do `before` first.
+/// The same, where both do `before` first. The second workgroup starts first.
 fn after(before: &str, apart: bool, one: &str, two: &str) -> (u32, Option<Fault>) {
     let t = target("gfx1201").expect("a target");
     let which = if apart { "ttmp9" } else { "s6" };
@@ -138,7 +138,7 @@ fn after(before: &str, apart: bool, one: &str, two: &str) -> (u32, Option<Fault>
         {two}
         .Lend:"
     );
-    let out: Vec<AtomicU32> = (0..4).map(|_| AtomicU32::new(0)).collect();
+    let out: Vec<AtomicU32> = (0..5).map(|_| AtomicU32::new(0)).collect();
     let shape = if apart { [2, 32] } else { [1, 64] };
     let last = u64::from(shape[0]) - 1;
     let outcome = common::emulate(t, &text, &[&out], shape, &|n| last - n);
@@ -411,10 +411,15 @@ fn a_flag_orders_what_was_stored_before_it() {
 }
 
 #[test]
-fn a_flag_half_overwritten_says_nothing() {
+fn a_part_of_a_flag_is_a_flag() {
     let half = format!("{ADD}\n global_store_b16 v1, v4, s[4:5] offset:10 scope:SCOPE_DEV");
     let load = "global_load_b32 v3, v1, s[4:5] offset:8 scope:SCOPE_DEV";
-    assert!(races(flag(WAIT, &half, load, INV).1));
+    assert_eq!(flag(WAIT, &half, load, INV), (9, None));
+    // One dword of this one was there before, and the store is no less of one.
+    let raise = "v_mov_b32 v8, 0\n v_mov_b32 v9, 1
+        global_store_b64 v1, v[8:9], s[4:5] offset:8 scope:SCOPE_DEV";
+    let poll = "global_load_b64 v[2:3], v1, s[4:5] offset:8 scope:SCOPE_DEV";
+    assert_eq!(flag(WAIT, raise, poll, INV), (9, None));
 }
 
 #[test]
@@ -422,7 +427,7 @@ fn an_atomic_that_gives_nothing_back_lands_as_a_store() {
     let run = |wait: &str| {
         let add = "global_atomic_add_u32 v1, v5, s[4:5] offset:8 scope:SCOPE_DEV";
         let raise = format!("{STORE}{ADD}");
-        two(true, &raise, &format!("{add}\n {wait}\n {INV}\n {READ}"))
+        two(true, &format!("{add}\n {wait}\n {INV}\n {READ}"), &raise)
     };
     assert_eq!(run(WAIT), (9, None));
     assert!(races(run("").1));

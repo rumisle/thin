@@ -415,11 +415,10 @@ impl Book<'_> {
             return Ok(true);
         }
         if let Meeting::Atomic(flag) = self.meet(span.ground, store, id, apart) {
-            // (A flag that something else is written over in part is none.)
+            // (To see a part of a flag is to see it.)
             let (_, first) = span.lane(at.start);
-            let lanes = (first..at.end).step_by(span.each);
-            let whole = lanes.filter(|x| flag && *x >= at.start && x + span.each <= at.end);
-            let flags = whole.map(|x| (id, (span.ground, x as u64), store));
+            let lanes = (first..at.end).step_by(span.each).filter(|_| flag);
+            let flags = lanes.map(|x| (id, (span.ground, x as u64), store));
             self.waves[me as usize].flags.extend(flags);
             return Ok(false);
         }
