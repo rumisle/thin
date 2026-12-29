@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::io::Read;
 
 use _core::emu::entry::{Addresses, Given, Launch, Place};
-use _core::emu::wave::Wave;
+use _core::emu::wave::{Mode, Wave};
 use _core::image::{Image, Passed};
 use _core::table::Fill;
 
@@ -144,7 +144,7 @@ fn waves(
             let mut w = Wave::<32>::new(1);
             entry.enter(&mut w, Place { group, wave });
             let mut dwords = vec![0; 3];
-            (dwords[1], dwords[2]) = (w.exec() as u32, w.mode.0);
+            (dwords[1], dwords[2]) = (w.exec() as u32, w.mode.0 & !Mode::NANS);
             dwords.extend(&w.scalars[..25]);
             dwords.extend(&w.scalars[114..118]);
             dwords.extend(

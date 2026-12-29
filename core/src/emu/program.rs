@@ -223,7 +223,8 @@ where
             store,
             rides: false,
             scalar: op.unit == Unit::Smem,
-            in_order: op.unit == Unit::Vmem && (self.target.loads_in_order || op.is(Flag::Partial)),
+            in_order: matches!(op.unit, Unit::Vmem | Unit::Ds)
+                && (self.target.loads_in_order || op.is(Flag::Partial)),
             unordered: op.is(Flag::Unordered),
             counters: bit(op.counter) | bit(op.also),
             bytes: op.bytes,

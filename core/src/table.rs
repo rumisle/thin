@@ -592,8 +592,8 @@ pub struct Target {
     pub vector_align: u32,
     /// M0's operand code.
     pub m0: u32,
-    /// Whether loads of global memory and scratch write their registers in the order they were
-    /// issued, so that a later one may overwrite an earlier one's (LLVM: not on GFX12).
+    /// Whether loads of global memory and scratch, and those of LDS, write their registers in the
+    /// order they were issued, so that a later one may overwrite an earlier one's (LLVM: not on GFX12).
     pub loads_in_order: bool,
     /// Whether an op whose result has 16 bits clears the rest of its dword.
     pub half_clears: bool,
