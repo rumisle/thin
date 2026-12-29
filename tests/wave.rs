@@ -2,25 +2,29 @@
 
 mod common;
 
-use _core::emu::memory::Memory;
-use _core::emu::program::Program;
-use _core::emu::run::Machine;
+use _core::emu::program::{Do, Program};
 use _core::emu::semantics::{find, Sem};
 use _core::emu::wave::{step, Mode, Run, Size, Step, Wave, Work};
 use _core::emu::Fault;
 use _core::table::target;
 
-/// Runs a kernel in assembly on `wave`.
-fn run<const W: usize>(name: &str, wave: &mut Wave<W>, text: &str) -> Result<(), Fault>
+/// Runs the steps of a kernel in assembly on `wave`, whatever they jump over: why one is unknown.
+fn run<const W: usize>(name: &str, wave: &mut Wave<W>, text: &str) -> Result<(), String>
 where
     Wave<W>: Size<Run = Run<W>>,
 {
     let t = target(name).expect("a target");
-    let code = common::code(t, text);
-    let program = Program::new(t, &code, 0, [wave.vectors.len() - 1, 0]);
-    let memory = Memory::default();
-    let mut machine = Machine::new(&program, &memory);
-    machine.run(wave, 0).map_err(|(_, fault)| fault)
+    let program = Program::new(t, &common::program(t, text), [wave.vectors.len() - 1, 0]);
+    let mut work = Work::default();
+    for step in &program.steps {
+        match step {
+            Do::Compute(step) => (step.run)(wave, step, &mut work),
+            Do::End => break,
+            Do::Unknown(why) => return Err(why.clone()),
+            other => panic!("{other:?}"),
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -95,20 +99,19 @@ fn a_float_is_scaled_and_clamped_last() {
 
 #[test]
 fn what_is_not_known_is_refused_where_it_is_reached() {
-    let mut w = Wave::<32>::new(4);
-    let mut why = |text| run("gfx1201", &mut w, text);
-    let unknown = |why: &str| Err(Fault::Unknown(why.into()));
-    assert_eq!(
-        why("v_sin_f32 v0, v1"),
-        unknown("no row in `tables/semantics.rs`")
-    );
-    assert_eq!(
-        why("v_mad_u32_u24 v0, v1, v2, v3 clamp"),
-        unknown("its field `clamp`")
-    );
+    let t = target("gfx1201").expect("a target");
+    let why = |text| {
+        let outcome = common::emulate(t, text, &[], [1, 32], &|n| n);
+        outcome.stopped.into_iter().next().map(|s| s.why)
+    };
+    let unknown = |why: &str| Some(Fault::Unknown(why.into()));
+    let row = "it has no row in `tables/semantics.rs`";
+    assert_eq!(why("v_sin_f32 v0, v1"), unknown(row));
+    let clamp = "its field `clamp` is not modelled";
+    assert_eq!(why("v_mad_u32_u24 v0, v1, v2, v3 clamp"), unknown(clamp));
     assert_eq!(
         why("s_branch .L\n v_sin_f32 v0, v1\n .L:\n s_mov_b32 s0, 1"),
-        Ok(())
+        None
     );
 }
 
@@ -116,8 +119,7 @@ fn what_is_not_known_is_refused_where_it_is_reached() {
 fn another_mode_reaches_the_ones_that_take_it() {
     let t = target("gfx1201").expect("a target");
     let sem = _core::lanes!(|m, a: f32, b: f32| if m.is_default() { a + b } else { 0.0 });
-    let d = _core::decode::decode(t, &common::code(t, "v_add_f32 v0, 1.0, 1.0"), 0);
-    let i = &d.expect("an instruction").insts[0];
+    let i = &common::program(t, "v_add_f32 v0, 1.0, 1.0")[&0].insts[0];
     let add: Step<32> = step(t, i, &sem, 256).expect("known");
     let (mut w, mut work) = (Wave::new(1), Work::default());
     assert_eq!(add.compute.modes, 0);
