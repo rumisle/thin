@@ -54,5 +54,3 @@ extend-ignore-names = ["Diag"]
 "python/thin/codegen.py" = ["B039"]  # Options is frozen
 "tests/**" = ["D"]
 
-[tool.ruff.format]
-skip-magic-trailing-comma = true
