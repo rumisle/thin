@@ -189,9 +189,12 @@ where
         keep: 0,
         output: None,
     }));
+    // (What works on the wave looks at its operands itself, and a mask may go to several registers.)
     let across = matches!(sem.kernel, Kernel::Wave(..));
-    let fits = |n: usize, shapes: &[Shape], most: usize| n <= most && (across || n == shapes.len());
-    if !fits(from.len(), sem.takes, SOURCES) || !fits(to.len(), sem.gives, RESULTS) {
+    let one_mask = matches!(sem.gives, [Shape { mask: true, .. }]);
+    let takes = from.len() <= SOURCES && (across || from.len() == sem.takes.len());
+    let gives = to.len() <= RESULTS && (across || one_mask || to.len() == sem.gives.len());
+    if !takes || !gives {
         let (from, to) = (from.len(), to.len());
         return Err(format!(
             "its row is not for {from} operands and {to} results"
@@ -211,6 +214,7 @@ where
             keep: 0,
             output: None,
         }; RESULTS],
+        results: to.len(),
     };
     for (k, one) in from.iter_mut().enumerate() {
         let last = sem.takes.get(k).map_or(1, |shape| shape.dwords) as u16 - 1;

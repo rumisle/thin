@@ -8,7 +8,7 @@ use crate::diag::{Diag, Kind};
 use crate::emu::wave::{Mode, Wave, POISON};
 use crate::image::{Kernel, Passed};
 use crate::ir::{EXEC, M0, VCC};
-use crate::table::{Fill, Load, Target, LANE_IDS, MODE, PACKET, USER};
+use crate::table::{Fill, Load, Target, LANE_IDS, PACKET, USER};
 
 /// The most lanes a workgroup has on any chip.
 const LANES: u64 = 1024;
@@ -253,13 +253,14 @@ impl Launch<'_> {
             scalars: std::array::from_fn(|cell| if free(cell) { POISON } else { 0 }),
             differs: Vec::new(),
             dimensions: k.says("system_vgpr_workitem_id") as usize + 1,
-            mode: Mode(MODE.iter().fold(
-                Mode::DEFAULT.0,
-                |all, &(name, at, bits)| match k.said(name) {
-                    Some(value) => all & !(((1 << bits) - 1) << at) | value << at,
-                    None => all,
-                },
-            )),
+            mode: Mode(
+                Mode::DESCRIBED
+                    .iter()
+                    .fold(Mode::DEFAULT.0, |all, &(name, bits)| match k.said(name) {
+                        Some(value) => all & !bits | value << bits.trailing_zeros(),
+                        None => all,
+                    }),
+            ),
         };
         let free = entry.load(USER, 0);
         let from = k.says("user_sgpr_kernarg_preload_offset") as usize * 4;

@@ -247,8 +247,10 @@ pub struct Step<const W: usize> {
     pub from: [From; SOURCES],
     /// How many of these, the first, are what the results held.
     pub held: usize,
-    /// What it writes, in the same order.
+    /// What it writes, in the same order; what is past what its function gives gets the last.
     pub to: [To; RESULTS],
+    /// How many of these there are.
+    pub results: usize,
 }
 
 /// What an instruction computes, and what has to be known to run it.
@@ -461,8 +463,10 @@ fn run<const W: usize, const N: usize>(wave: &mut Wave<W>, step: &Step<W>, work:
         }
         kernel(wave.mode, &given, made);
     }
-    for (n, shape) in step.compute.gives.iter().enumerate() {
-        step.to[n].lanes(wave, &work.to, n, *shape);
+    let gives = step.compute.gives;
+    for (k, to) in step.to.iter().enumerate().take(step.results) {
+        let n = k.min(gives.len() - 1);
+        to.lanes(wave, &work.to, n, gives[n]);
     }
 }
 
@@ -868,12 +872,21 @@ pub const fn compute<F: Function>(_body: fn(Mode) -> F, kernel: Kernel, modes: u
     }
 }
 
-/// What an instruction computes in each lane, on its own. With MODE its loop is made twice, once for
-/// the default, a constant there.
+/// The kernel for an instruction of this name: `s_..` and `v_s_..` compute once, the others in each
+/// lane.
+pub const fn on(name: &str, scalar: Kernel, lanes: Kernel) -> Kernel {
+    match name.as_bytes() {
+        [b's', ..] | [b'v', b'_', b's', b'_', ..] => scalar,
+        _ => lanes,
+    }
+}
+
+/// What the instruction of a name computes. With MODE the loop of one in lanes is made twice, once
+/// for the default, a constant there. (Of the two kernels only the one it takes is compiled.)
 #[macro_export]
-macro_rules! lanes {
-    (|$m:ident, $($x:ident: $t:ty),+| $f:expr) => {{
-        use $crate::wave::{compute, typed, Function, Given, Kernel, Made, Mode};
+macro_rules! function {
+    ($name:expr, |$m:ident, $($x:ident: $t:ty),+| $f:expr) => {{
+        use $crate::wave::{compute, on, typed, Function, Given, Kernel, Made, Mode};
         #[inline(always)]
         fn body($m: Mode) -> impl Function {
             typed(move |$($x: $t),+| $f)
@@ -885,10 +898,11 @@ macro_rules! lanes {
                 body(mode).lanes(given, made);
             }
         }
-        compute(body, Kernel::Lanes(run), 0)
+        let once = Kernel::Scalar(|mode, given| body(mode).scalar(given));
+        compute(body, on($name, once, Kernel::Lanes(run)), 0)
     }};
-    ($f:expr) => {{
-        use $crate::wave::{compute, typed, Function, Given, Kernel, Made, Mode};
+    ($name:expr, $f:expr) => {{
+        use $crate::wave::{compute, on, typed, Function, Given, Kernel, Made, Mode};
         #[inline(always)]
         fn body(_: Mode) -> impl Function {
             typed($f)
@@ -896,27 +910,21 @@ macro_rules! lanes {
         fn run(mode: Mode, given: &Given, made: &mut Made) {
             body(mode).lanes(given, made);
         }
-        compute(body, Kernel::Lanes(run), Mode::FIELDS)
+        let once = Kernel::Scalar(|mode, given| body(mode).scalar(given));
+        compute(body, on($name, once, Kernel::Lanes(run)), Mode::FIELDS)
     }};
 }
 
-/// What an instruction computes once for the wave, on scalars.
+/// What is computed in each lane, on its own.
+#[macro_export]
+macro_rules! lanes {
+    ($($f:tt)+) => { $crate::function!("v", $($f)+) };
+}
+
+/// What is computed once.
 #[macro_export]
 macro_rules! scalar {
-    (|$m:ident, $($x:ident: $t:ty),+| $f:expr) => {{
-        use $crate::wave::{compute, typed, Function, Kernel, Mode};
-        fn body($m: Mode) -> impl Function {
-            typed(move |$($x: $t),+| $f)
-        }
-        compute(body, Kernel::Scalar(|mode, given| body(mode).scalar(given)), 0)
-    }};
-    ($f:expr) => {{
-        use $crate::wave::{compute, typed, Function, Kernel, Mode};
-        fn body(_: Mode) -> impl Function {
-            typed($f)
-        }
-        compute(body, Kernel::Scalar(|mode, given| body(mode).scalar(given)), Mode::FIELDS)
-    }};
+    ($($f:tt)+) => { $crate::function!("s", $($f)+) };
 }
 
 /// What an instruction computes across lanes: a function of the wave, the step and
@@ -944,6 +952,7 @@ where
             keep: 0,
             output: None,
         }; RESULTS],
+        results: 1,
     };
     for (one, row) in step.from.iter_mut().zip(from) {
         one.place = Place::Row(*row);
