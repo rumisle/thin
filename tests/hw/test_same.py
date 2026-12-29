@@ -4,7 +4,6 @@ import numpy as np
 
 from tests.emu import kernels
 from tests.emu.emulators import Launch
-from tests.hw import record
 from thin import codegen
 from thin.dsl import Args, O, ptr, u32
 from thin.target import targeting
@@ -34,14 +33,5 @@ def test_kernels_of_others(chip):
     """clang's and Triton's, and those whose workgroups just have room."""
     all_ = [w for w in kernels.kept() if w.gave and not w.name.startswith("abi")]
     why = dict(zip([w.name for w in all_], chip.differ([w.launch for w in all_]), strict=True))
-    wrong = {name: x for name, x in why.items() if x}
-    assert not wrong, f"{len(wrong)} of {len(why)}: {wrong}"
-
-
-def test_our_kernels(chip):
-    """The GEMMs, the library's kernels, aoc-in-thin: what `record` kept, but for what stores the
-    time."""
-    all_ = {name: x for name, x in record.kept().items() if "laps" not in name}
-    why = dict(zip(all_, chip.differ(list(all_.values())), strict=True))
     wrong = {name: x for name, x in why.items() if x}
     assert not wrong, f"{len(wrong)} of {len(why)}: {wrong}"

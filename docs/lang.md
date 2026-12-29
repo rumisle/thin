@@ -2234,11 +2234,7 @@ b.emit(O.op("v_lshlrev_b32", val, 3, val, abl=("tail",)))
 | `b.record()` | ends the kernel, and gives what it asks of a launch |
 | `b.need("co_resident", why)` | that every workgroup is there at once: `bind` refuses a grid that the GPU has no room for |
 | `b.needs` | the needs recorded |
-| `b.scope()` | the blocks and the lane regions the next instruction is in: what a library asks before it uses a value again |
 | `b.layout`, `b.entered`, `b.target`, `b.files`, `b.wave_reg`, `b.nwaves`, `b.by_wave` | the layout, the entry, the target, the files by letter, the wave index's register and count |
-
-`SPIN` is a comment that marks a bounded poll's round counter for who reads
-the listing.
 
 # 11. Compiling
 

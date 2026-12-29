@@ -3,13 +3,12 @@
 #
 #   THIN_GPU=host tools/gpu.sh [arguments of pytest]     or, after --, another command
 #
-# What was built there stays, so a second run takes seconds. Launches kept in ~/.cache/thin-next go too.
+# What was built there stays, so a second run takes seconds.
 set -e
 : "${THIN_GPU:?names the machine, as ssh knows it}"
 cd "$(dirname "$0")/.."
 to=.cache/thin-next
 [ "$1" = -- ] && shift || set -- pytest -q tests/hw "$@"
 rsync -a --mkpath --delete --filter=':- .gitignore' --exclude=.git ./ "$THIN_GPU:$to/tree/"
-[ ! -d ~/$to/hw ] || rsync -a --delete ~/$to/hw/ "$THIN_GPU:$to/hw/"
 quoted=$(printf " '%s'" "$@")
 exec ssh -tt "$THIN_GPU" "cd $to/tree && uv sync -q && exec uv run --no-sync $quoted" </dev/null

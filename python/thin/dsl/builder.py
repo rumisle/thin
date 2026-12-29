@@ -489,10 +489,6 @@ class Builder(Lowering):
         finally:
             self._raw -= 1
 
-    def scope(self) -> tuple:
-        """Where a value made now is written: the blocks some path goes around, the regions."""
-        return tuple(self._path), tuple(r.number for r in self._regions)
-
     # --- Waves
 
     def wave_index(self, reg: TypedValue, nwaves: int, by_wave: bool = False) -> None:

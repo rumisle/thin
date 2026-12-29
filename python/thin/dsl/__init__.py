@@ -10,12 +10,9 @@ from thin.dsl.types import *
 from thin.dsl.values import RegFile, TypedValue
 from thin.errors import ExprError
 
-SPIN = "[spin]"
-"""The comment that marks a bounded poll's round counter, for the emulator."""
-
 __all__ = [
     *expr.__all__,
     *types.__all__,
-    *"Address Builder Counter Entry ExprError Layout O Pointer RegFile Region SPIN".split(),
+    *"Address Builder Counter Entry ExprError Layout O Pointer RegFile Region".split(),
     *"TypedValue Xor compile_kernel".split(),
 ]

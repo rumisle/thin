@@ -11,6 +11,7 @@ import thin
 from tests import kernels
 from tests.hw.chip import NoChipError, _chip, alone
 from thin.errors import LaunchError
+from thin.lib import Laps
 
 
 def fails(why: str, does, *args, **more) -> None:
@@ -70,6 +71,38 @@ def workgroups_that_wait_for_each_other():
     here[0], out[:] = 0, 0
     kernel.bind(args={"here": here, "out": out}).run()
     assert (here[0], out.min()) == (8, 8)
+
+
+def the_library():
+    """What workgroups tell each other launch after launch is as on the emulator."""
+    for gen, given in (
+        (kernels.hand_over, {"data": 2112, "out": 1024, "round": 1}),
+        (kernels.arrivals, {"data": 4096, "out": 128}),
+    ):
+        kernel, outs = thin.compile(gen), {}
+        for run in ("emulate", "run"):
+            args = {n: np.zeros(size, np.uint32) for n, size in given.items()}
+            outs[run] = []
+            for n in range(1 if run == "emulate" and "round" not in args else 20):
+                if "round" in args:
+                    args["round"][:] = n + 1
+                getattr(kernel.bind(4, args | kernel.definition.meta["sizes"]), run)()
+                outs[run].append(args["out"].copy())
+        assert len({*map(bytes, outs["run"])}) == (20 if "round" in given else 1)
+        assert all(map(np.array_equal, outs["run"], outs["emulate"]))
+
+
+def laps():
+    """The clock of the waves is one that a GPU has, and laps are in order."""
+    laps = Laps(["begun", "even"], wgsize=256, records=4)
+    out = np.zeros(1024, np.uint32)
+    call = thin.compile(kernels.rounds, laps=laps).bind(4, {"n": 7, "out": out, **laps.sizes(4)})
+    call.emulate()
+    call.run()
+    t = laps.decode(call.owned["laps"], 4)
+    print(t)
+    assert (t.rounds == 7).all() and 300 < t.clock < 5000
+    assert (np.diff(t.laps["begun"]) > 0).all() and (t.phases()["even"] < 10_000).all()
 
 
 def wrong_uses():
@@ -174,7 +207,8 @@ def what_a_run_costs():
     assert again < driver + 5
 
 
-TESTS = (runs, arrays_that_overlap, own_memory, workgroups_that_wait_for_each_other, wrong_uses,
+TESTS = (runs, arrays_that_overlap, own_memory, workgroups_that_wait_for_each_other, the_library,
+         laps, wrong_uses,
          takes_too_long, tensors, workgroups_that_wait_in_a_graph, what_a_run_costs)  # fmt: skip
 
 

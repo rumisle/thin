@@ -100,8 +100,6 @@ not compiled here the place is an address, with the disassembly around it.
 - **Stale lines.** `stale-read` needs that a cache the reader goes through loaded the line, 128 bytes, earlier in this
   run. What another workgroup on the same unit loaded is not seen.
 - **Equal values.** A write of the value that is there already is no race: nobody can tell.
-- **16-byte pieces.** On gfx1201 an aligned access of up to 16 bytes, whose scope reaches the other wave, is taken to be
-  seen whole, so that a flag may be the last dword of its data. AMD promises 4 bytes. On CDNA it is 8, assumed too.
 - **Past the end of the LDS** a load gives 0, as the chip does, and is no finding. A store there is one.
 - **Never written** registers, LDS, scratch and what is between the arguments hold `0x7FC17FC1`, which spoils results.
   Reading it is no finding. SCC starts as 0.
@@ -168,7 +166,7 @@ the same for all and come by themselves.
   has *got as far* as another wave if the caches between them were written back, or need not be.
 - A wave **knows** of each other wave how far it is. A barrier tells all of a workgroup what each knew when it
   signalled. A flag tells whoever reads or swaps it what its writer knew when it stored it. A flag is an atomic, or a
-  plain access whose scope reaches the other wave: compilers write atomic loads and stores as plain ones.
+  plain access of 4 or 8 bytes whose scope reaches the other wave: compilers write atomic loads and stores as that.
 - Two accesses to one byte, one of which changes it, are in **order** if the wave of the later one knows that the
   earlier one landed and got as far as it. Two atomics need no order. All else is a race, even if the values are right.
 - To read what another wave wrote, a wave must also have **cleared** the caches between them after it learned of it.

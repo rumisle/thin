@@ -113,7 +113,6 @@ WORD = {
     # v[20:21] or v[20:23] to `{0}`, or v[24:25] or v[24:27] from there until the last is not 0.
     "tell_64": ("store_64 {0}, v[20:21], dev",) * 2,
     "tell_128": ("store_128 {0}, v[20:23], dev",) * 2,
-    "tell_halves": ("store_64 {0}, v[20:21], dev\nstore_64 {0}, v[22:23], 8, dev",) * 2,
     "hear_64": (
         ".L{n}:\nload_64 v[24:25], {0}, dev\nwait load\n"
         "v_mov_b32 v30, v25\nagain {n} s_cbranch_scc1 0",
@@ -121,11 +120,6 @@ WORD = {
     * 2,
     "hear_128": (
         ".L{n}:\nload_128 v[24:27], {0}, dev\nwait load\n"
-        "v_mov_b32 v30, v27\nagain {n} s_cbranch_scc1 0",
-    )
-    * 2,
-    "hear_halves": (
-        ".L{n}:\nload_64 v[24:25], {0}, dev\nload_64 v[26:27], {0}, 8, dev\nwait load\n"
         "v_mov_b32 v30, v27\nagain {n} s_cbranch_scc1 0",
     )
     * 2,

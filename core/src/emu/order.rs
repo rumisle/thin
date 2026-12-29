@@ -24,6 +24,10 @@ use crate::table::{Counter, Reach, Scopes};
 /// A byte: which memory, 0 for the LDS and then the launch's arrays, and where in it.
 pub type Place = (u32, u64);
 
+/// The most bytes that a load or store moves as one: LLVM compiles atomic ones of 64 bits to it, and
+/// refuses more.
+const WHOLE: u32 = 8;
+
 /// Two accesses that nothing orders.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Race {
@@ -451,7 +455,7 @@ impl Access<'_, '_> {
         let apart = waves.apart(waves.owner(a), waves.owner(self.id));
         let (a, b) = (waves.kind(a), self.kind);
         let (atomics, alike) = (a.atomic() && b.atomic(), a.bytes == b.bytes);
-        let far = |k: &Kind| k.bytes <= waves.scopes.whole && k.scope >= apart;
+        let far = |k: &Kind| k.bytes <= WHOLE && k.scope >= apart;
         let aligned = span.at % span.each.next_power_of_two() == 0;
         match span.ground {
             _ if apart == Reach::Wave => Meeting::Race,

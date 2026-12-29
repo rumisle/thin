@@ -456,8 +456,6 @@ pub struct Scopes {
     pub near: Reach,
     /// The widest circle whose stores need no write-back.
     pub shared: Reach,
-    /// The most bytes a lane moves that nobody sees a part of.
-    pub whole: u32,
 }
 
 /// A counter by index, and the lowest bit and the width of its count in a wait on several.

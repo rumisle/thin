@@ -1,6 +1,7 @@
 //! gfx1201's unit for reciprocals, roots, logarithms and powers of f32: cubics in fixed point, and
-//! the inputs on which the chip is one off from them. Measured on every one of the 2^32 inputs of
-//! each; gfx942 gives the same.
+//! the inputs on which the chip is one off from them. The coefficients are those of AMD's rocjitsu
+//! (MIT, see NOTICE). The inputs were found by running every one of the 2^32 of each on the chip;
+//! gfx942 gives the same.
 
 /// The coefficients of a cubic, from the constant up.
 pub type Cubic = [u32; 4];

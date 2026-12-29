@@ -18,12 +18,12 @@ import old
 import pytest
 
 RUN = """
-    test_gemm_family test_gemm_bf16 test_gemm_bf16_gfx950 test_gemm_api test_mk
-    test_lib test_lib_emulated test_decode_transforms test_peel test_wmma_model
+    test_gemm_bf16 test_gemm_bf16_gfx950 test_gemm_api
+    test_decode_transforms test_peel test_wmma_model
     test_dsl_emulated test_gfx942 test_gfx950 test_partial_writes test_closing_endpgm
     test_entry_moves test_load_invariant test_inst_prefetch test_occupancy
     test_runtime test_runtime_unit test_store_inputs test_emulated_codeobject
-    test_opspec test_opspec_unit test_profile test_verify metron
+    test_opspec test_opspec_unit test_verify metron
 """.split()
 
 OLD_RECORD = "reads the old core's record of a kernel, or its passes"
@@ -31,7 +31,8 @@ OLD_FACTS = "asks the old thin.target for forms and flags"
 BYTES = "compares whole files with the old core's"
 WORDS = "matches the words or the spelling of the old core, or where it refuses"
 CHILD = "imports thin in a process of its own, which this bridge is not in"
-STALE = "a row that another workgroup stored, eight to a cache line, is read with no invalidate"
+BUILDER = "says matrix instructions by methods that the Builder has no more"
+LIBRARY = "uses the old library, or asks a launch what nothing asks any more"
 EMULATOR = "asks the old emulator for what ours has no such thing as"
 
 SKIP = {
@@ -46,7 +47,8 @@ SKIP = {
     "thin_store|evict|processes|killed_holder|another_process|busy_folder|helpers_edit": CHILD,
     "poisoned_scratch|stale_read_the_flight|staged_copy_takes|past_what_the_chip": EMULATOR,
     "manifest_that_disagrees|overlapping_manifest|listing_(of|line)": EMULATOR,
-    r"test_mk\.py::test_handoff_emulated\[group": STALE,
+    "vadd_with_laps|atomics_and_xwg_gens|same_grid": LIBRARY,
+    "pass_aware_mfma_hazards|gfx942_hw_suite_compiles": BUILDER,
     "bank_|under_slow|gfx950_hw_suite|inputs_are_staged|refused_its_ipc": EMULATOR,
     "loads?_no|loads_only|root_exposes|reads?_nothing|reads_metadata": CHILD,
 }
