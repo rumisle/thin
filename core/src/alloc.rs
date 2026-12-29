@@ -270,7 +270,7 @@ fn no_room(f: &Func, rows: &Rows, order: &[Storage], s: &Storage) -> Diag {
         File::S => "SGPR",
         File::A => "AGPR",
     };
-    let (limit, name) = (f.limit(s.file), &f.values[s.value].name);
+    let (limit, name) = (f.limit(s.file), f.values[s.value].name());
     let message = match s.pin {
         Some(p) => format!("`{name}` is pinned to {kind} {p}, which another value holds"),
         None => format!("`{name}` does not fit in the {limit} {kind}s"),
@@ -282,7 +282,7 @@ fn no_room(f: &Func, rows: &Rows, order: &[Storage], s: &Storage) -> Diag {
             format!("the most are live here: {peak} {kind}s"),
         );
     for o in live.iter().take(8) {
-        let takes = format!("`{}` takes {}", f.values[o.value].name, o.n);
+        let takes = format!("`{}` takes {}", f.values[o.value].name(), o.n);
         diag = match o.pin {
             Some(_) => diag.note(format!("{takes} from the entry on")),
             None => diag.label(loc(o.first), takes),

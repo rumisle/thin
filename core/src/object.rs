@@ -4,7 +4,7 @@
 use std::fmt::Write;
 
 use crate::ir::{File, Func, VIRTUAL};
-use crate::table::Directive;
+use crate::table::{Datum, Fact};
 
 /// What a kernel takes, in registers: one past the highest of each file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -51,41 +51,37 @@ impl Usage {
     }
 }
 
-/// The value the tables name.
-fn fact(f: &Func, used: &Usage, code: usize, name: &str) -> u64 {
-    let object = &f.target.object;
-    let line = object.code_end.1 as usize;
-    u64::from(match name {
-        "lds" => f.lds,
-        "kernarg" => f.kernarg,
-        "wgsize" => f.wgsize,
-        "wgy" => f.wg - 1,
-        "preload" => f.preload,
-        "user" => 2 + f.preload,
-        "vgpr" => used.vectors(),
-        "agpr" => used.a,
-        "sgpr" => used.s,
-        "sgprs" => used.s + object.vcc_sgprs,
-        "accum" => used.split(),
-        "code_lines" => code.div_ceil(line).min(255) as u32,
-        number => number.parse().expect("a number or a fact's name"),
-    })
-}
-
-/// The bits a descriptor's value is stored as.
-fn stored(d: &Directive, value: u64) -> u64 {
-    let blocks = |(block, more): (u32, u32)| (value + u64::from(more)).div_ceil(block.into()) - 1;
-    d.blocks.map_or(value, blocks)
+/// The number a table asks for; `code` is the code's bytes.
+fn number(f: &Func, used: &Usage, code: usize, fact: Fact) -> u32 {
+    match fact {
+        Fact::Is(n) => n,
+        Fact::Lds => f.launch.lds,
+        Fact::Kernarg => f.launch.kernarg,
+        Fact::Preload => f.launch.preload,
+        Fact::UserSgprs => 2 + f.launch.preload,
+        Fact::IdY => f.launch.wg - 1,
+        Fact::Wgsize => f.launch.wgsize,
+        Fact::Vectors => used.vectors(),
+        Fact::Agprs => used.a,
+        Fact::AgprsFrom => used.split(),
+        Fact::Sgprs(more) => used.s + more,
+        Fact::CodeLines => code.div_ceil(f.target.object.code_end.1).min(255) as u32,
+    }
 }
 
 /// The kernel descriptor of `f`, whose code is `code` bytes.
 pub fn descriptor(f: &Func, used: &Usage, code: usize) -> [u8; 64] {
     let mut bytes = [0; 64];
-    for d in &f.target.object.descriptor {
-        let Some((at, width)) = d.at else { continue };
-        let v = stored(d, fact(f, used, code, d.value));
-        for i in 0..width {
-            bytes[(at + i) as usize / 8] |= (v >> i & 1) as u8 * (1 << ((at + i) % 8));
+    for d in f.target.object.descriptor {
+        let v = number(f, used, code, d.value);
+        let v = if d.block > 1 {
+            v.div_ceil(d.block) - 1
+        } else {
+            v
+        };
+        for i in 0..d.at.1 {
+            let at = d.at.0 + i;
+            bytes[at as usize / 8] |= ((v >> i & 1) as u8) << (at % 8);
         }
     }
     bytes
@@ -101,21 +97,15 @@ enum Meta {
 }
 
 fn metadata(f: &Func, used: &Usage) -> Meta {
-    let value = |v: &'static str| match v {
-        "name" => Meta::Text(f.symbol.clone()),
-        "symbol" => Meta::Text(format!("{}.kd", f.symbol)),
-        "true" | "false" => Meta::Bool(v == "true"),
-        _ if v.starts_with(char::is_uppercase) => Meta::Text(v.replace('_', " ")),
-        _ if v.contains(',') => Meta::List(
-            v.split(',')
-                .map(|n| Meta::Int(n.parse().expect("a number")))
-                .collect(),
-        ),
-        _ => Meta::Int(fact(f, used, 0, v)),
+    let value = |v: &Datum| match *v {
+        Datum::Fact(fact) => Meta::Int(number(f, used, 0, fact).into()),
+        Datum::Bool(v) => Meta::Bool(v),
+        Datum::Text(v) => Meta::Text(v.replace("{}", &f.symbol)),
+        Datum::Pair(a, b) => Meta::List(vec![Meta::Int(a.into()), Meta::Int(b.into())]),
     };
     let block = Meta::Map(vec![
         (".offset", Meta::Int(0)),
-        (".size", Meta::Int(f.kernarg.into())),
+        (".size", Meta::Int(f.launch.kernarg.into())),
         (".value_kind", Meta::Text("by_value".into())),
     ]);
     let mut kernel = vec![(".args", Meta::List(vec![block]))];
@@ -207,8 +197,19 @@ pub fn assembly(f: &Func, used: &Usage, body: &str) -> String {
          \t.type\t{name},@function\n{name}:\n{body}\
          \t.section\t.rodata,\"a\",@progbits\n\t.p2align\t6, 0x0\n\t.amdhsa_kernel {name}\n"
     );
-    for d in f.target.object.descriptor.iter().filter(|d| d.name != "-") {
-        let _ = writeln!(out, "\t\t.amdhsa_{} {}", d.name, fact(f, used, 0, d.value));
+    for d in f
+        .target
+        .object
+        .descriptor
+        .iter()
+        .filter(|d| !d.name.is_empty())
+    {
+        let _ = writeln!(
+            out,
+            "\t\t.amdhsa_{} {}",
+            d.name,
+            number(f, used, 0, d.value)
+        );
     }
     let _ = write!(
         out,
@@ -244,7 +245,7 @@ pub fn elf(f: &Func, used: &Usage, code: &[u8]) -> Vec<u8> {
     // An instruction prefetch may run past the code's end.
     let (end, line, lines) = f.target.object.code_end;
     let mut text = code.to_vec();
-    let full = (code.len().next_multiple_of(line as usize)) + (line * lines) as usize;
+    let full = (code.len().next_multiple_of(line)) + line * lines;
     while text.len() < full {
         text.extend(end.to_le_bytes());
     }

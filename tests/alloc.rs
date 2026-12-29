@@ -12,7 +12,7 @@ fn place(limits: [u32; 2], text: &str) -> Result<Func, String> {
         table::target("gfx1201").expect("a target"),
         text.trim_start(),
     );
-    f.limits = limits;
+    f.launch.limits = limits;
     common::unplaced(&mut f);
     let graphs = graphs(&f).expect("labels");
     alloc::place(&mut f, &graphs).map_err(|d| common::report(&d))?;
@@ -22,7 +22,7 @@ fn place(limits: [u32; 2], text: &str) -> Result<Func, String> {
 /// Whether two values share a register.
 fn share(f: &Func, a: &str, b: &str) -> bool {
     let cells = |name| {
-        let v = f.values.iter().find(|v| v.name == name).expect("a value");
+        let v = f.values.iter().find(|v| v.name() == name).expect("a value");
         v.cell..v.cell + v.n
     };
     let (a, b) = (cells(a), cells(b));

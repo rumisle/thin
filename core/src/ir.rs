@@ -5,6 +5,8 @@
 
 use std::ops::Range;
 
+use pyo3::FromPyObject;
+
 use crate::diag::Loc;
 use crate::table::{Op, Role, Target};
 
@@ -20,6 +22,8 @@ pub type Cell = u32;
 pub const VIRTUAL: Cell = 768;
 /// VCC's first cell.
 pub const VCC: Cell = 106;
+/// `null`'s cell: it reads as 0 and drops a write at any width.
+pub const NULL: Cell = 124;
 /// M0's cell.
 pub const M0: Cell = 125;
 /// EXEC's first cell.
@@ -69,20 +73,23 @@ pub struct Value {
     pub align: u32,
     /// The register that holds it at entry, if the hardware fills it.
     pub pin: Option<u32>,
-    /// Its name in messages and comments.
-    pub name: String,
+    /// Its name in messages and comments, or one for each dword.
+    pub names: Vec<String>,
     /// Its first cell; values that share storage share it.
     pub cell: Cell,
 }
 
 /// Dwords `lo..lo + n` of a value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, FromPyObject)]
 pub struct Reg {
     /// The value.
+    #[pyo3(item(0))]
     pub val: u32,
     /// The first dword.
+    #[pyo3(item(1))]
     pub lo: u32,
     /// The dwords.
+    #[pyo3(item(2))]
     pub n: u32,
 }
 
@@ -101,6 +108,13 @@ pub enum Arg {
     Label(String),
 }
 
+impl Arg {
+    /// Whether it is `off`: no register, where one may be left out.
+    pub fn is_off(&self) -> bool {
+        matches!(self, Arg::Named(_, 0))
+    }
+}
+
 /// An operand and its source modifiers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Operand {
@@ -113,7 +127,7 @@ pub struct Operand {
 }
 
 /// A field's value as written.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, FromPyObject)]
 pub enum Field {
     /// A flag or a number.
     Int(i64),
@@ -124,13 +138,16 @@ pub enum Field {
 }
 
 /// An LDS access of the kernel's layout.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, FromPyObject)]
 pub struct Access {
     /// The region's index in [`Func::regions`].
+    #[pyo3(item(0))]
     pub region: usize,
     /// The address as the author wrote it.
+    #[pyo3(item(1))]
     pub what: String,
     /// Why its order needs no proof; empty for none.
+    #[pyo3(item(2))]
     pub ordered: String,
 }
 
@@ -226,7 +243,8 @@ pub struct Item {
 }
 
 /// A region of the LDS layout.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, FromPyObject)]
+#[pyo3(from_item_all)]
 pub struct Region {
     /// Its name.
     pub name: String,
@@ -239,7 +257,8 @@ pub struct Region {
 }
 
 /// A kernel argument.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, FromPyObject)]
+#[pyo3(from_item_all)]
 pub struct Param {
     /// Its name.
     pub name: String,
@@ -255,23 +274,18 @@ pub struct Param {
     pub hi: Option<i64>,
 }
 
-/// A recorded kernel.
-#[derive(Clone, Debug)]
-pub struct Func {
-    /// Its target.
-    pub target: &'static Target,
-    /// Its symbol.
-    pub symbol: String,
-    /// Its values.
-    pub values: Vec<Value>,
-    /// Its stream.
-    pub items: Vec<Item>,
+/// What a kernel asks of its launch, and of the compiler.
+#[derive(Clone, Debug, Default, FromPyObject)]
+#[pyo3(from_item_all)]
+pub struct Launch {
     /// Its LDS regions.
     pub regions: Vec<Region>,
+    /// The regions' table, a line each.
+    pub layout: Vec<String>,
     /// Its LDS bytes.
     pub lds: u32,
     /// Its arguments.
-    pub params: Vec<Param>,
+    pub args: Vec<Param>,
     /// The argument block's bytes.
     pub kernarg: u32,
     /// Lanes a workgroup.
@@ -290,6 +304,23 @@ pub struct Func {
     pub limits: [u32; 2],
     /// Whether parts are ablated: checks an ablation breaks are off.
     pub ablated: bool,
+    /// Bytes of code between instruction prefetches, 0 for none.
+    pub inst_prefetch: usize,
+}
+
+/// A recorded kernel.
+#[derive(Clone, Debug)]
+pub struct Func {
+    /// Its target.
+    pub target: &'static Target,
+    /// Its symbol.
+    pub symbol: String,
+    /// Its values.
+    pub values: Vec<Value>,
+    /// Its stream.
+    pub items: Vec<Item>,
+    /// What it asks of its launch.
+    pub launch: Launch,
 }
 
 /// A register an instruction touches.
@@ -309,6 +340,28 @@ impl Touch {
 }
 
 impl Inst {
+    /// An instruction with no fields.
+    pub fn new(op: &'static Op, args: Vec<Arg>, loc: Loc, comment: &str) -> Inst {
+        let args = args.into_iter().map(|arg| Operand {
+            arg,
+            neg: false,
+            abs: false,
+        });
+        Inst {
+            op,
+            args: args.collect(),
+            fields: Vec::new(),
+            loc,
+            comment: comment.to_owned(),
+            auto: false,
+            droppable: false,
+            raw: false,
+            tag: None,
+            access: None,
+            waves: None,
+        }
+    }
+
     /// The operand a matrix op adds into: its destination where it reads that
     /// too, else its third source.
     pub fn accumulator(&self) -> usize {
@@ -318,6 +371,13 @@ impl Inst {
         } else {
             3
         }
+    }
+}
+
+impl Value {
+    /// Its name, or its dwords' names.
+    pub fn name(&self) -> String {
+        self.names.join(", ")
     }
 }
 
@@ -344,8 +404,8 @@ impl Func {
     /// How many registers of a file it may use.
     pub fn limit(&self, file: File) -> u32 {
         match file {
-            File::V => self.limits[0],
-            File::S => self.limits[1],
+            File::V => self.launch.limits[0],
+            File::S => self.launch.limits[1],
             File::A => self.target.files[2],
         }
     }
@@ -408,10 +468,11 @@ impl Func {
     /// Part of a value as the author writes it: `x`, `x[1]`, `x[0:2]`.
     pub fn reg_name(&self, r: Reg) -> String {
         let v = &self.values[r.val as usize];
-        match r.n {
-            n if n == v.n => v.name.clone(),
-            1 => format!("{}[{}]", v.name, r.lo),
-            n => format!("{}[{}:{}]", v.name, r.lo, r.lo + n),
+        match (&v.names[..], r.n) {
+            ([name], n) if n == v.n => name.clone(),
+            ([name], 1) => format!("{name}[{}]", r.lo),
+            ([name], n) => format!("{name}[{}:{}]", r.lo, r.lo + n),
+            (each, n) => each[r.lo as usize..][..n as usize].join(", "),
         }
     }
 
@@ -457,26 +518,9 @@ impl Func {
 impl Item {
     /// An instruction a pass inserts for the author's line `loc`.
     pub fn inst(op: &'static Op, args: Vec<Arg>, loc: Loc, comment: &str) -> Item {
-        let args = args.into_iter().map(|arg| Operand {
-            arg,
-            neg: false,
-            abs: false,
-        });
-        let inst = Inst {
-            op,
-            args: args.collect(),
-            fields: Vec::new(),
-            loc,
-            comment: comment.to_owned(),
-            auto: false,
-            droppable: false,
-            raw: false,
-            tag: None,
-            access: None,
-            waves: None,
-        };
+        let what = What::Inst(Box::new(Inst::new(op, args, loc, comment)));
         Item {
-            what: What::Inst(Box::new(inst)),
+            what,
             loc,
             text: String::new(),
         }

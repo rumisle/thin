@@ -2,7 +2,6 @@
 
 use std::fmt::Write;
 
-use crate::encode::is_modifier;
 use crate::ir::{Arg, Claim, Field, Func, Inst, Item, Operand, Reg, What};
 use crate::table::{BitField, Holds, Slot};
 
@@ -45,15 +44,14 @@ fn line(f: &Func, item: &Item, out: &mut String) {
 /// An instruction's line.
 pub fn inst(f: &Func, i: &Inst) -> String {
     let mut out = i.op.name.to_owned();
-    for (k, (o, slot)) in i.args.iter().zip(&i.op.slots).enumerate() {
+    for (k, (o, slot)) in i.args.iter().zip(i.op.slots).enumerate() {
         out += if k == 0 { " " } else { ", " };
         out += &operand(f, o, slot);
     }
     // In the order of the encoding with the most of them, the longest.
-    let class = &f.target.classes[i.op.encodings.last().expect("an encoding").class];
-    for field in class.fields.iter().filter(|f| is_modifier(f)) {
+    for field in i.op.encodings[i.op.encodings.len() - 1].0.modifiers {
         if let Some((_, v)) = i.fields.iter().find(|(name, _)| name == field.name) {
-            out += &modifier(f, field, v);
+            out += &modifier(field, v);
         }
     }
     out
@@ -62,7 +60,7 @@ pub fn inst(f: &Func, i: &Inst) -> String {
 fn operand(f: &Func, o: &Operand, slot: &Slot) -> String {
     let text = match &o.arg {
         Arg::Reg(r) => register(f, *r),
-        Arg::Named(_, 0) => "off".into(),
+        Arg::Named(..) if o.arg.is_off() => "off".into(),
         Arg::Named(cell, n) => {
             let named = f.target.named.iter().rfind(|r| (r.1, r.2) == (*cell, *n));
             named.map_or_else(|| format!("s{cell}"), |r| r.0.to_owned())
@@ -104,26 +102,14 @@ fn register(f: &Func, r: Reg) -> String {
     }
 }
 
-fn modifier(f: &Func, field: &BitField, value: &Field) -> String {
+fn modifier(field: &BitField, value: &Field) -> String {
     let name = field.name;
     match (field.holds, value) {
         (Holds::Flag | Holds::On, Field::Int(0)) => String::new(),
         (Holds::Flag, _) => format!(" {name}"),
         (Holds::Hex, Field::Int(v)) => format!(" {name}:{v:#x}"),
         (Holds::Count, Field::Int(v)) => format!(" {name}({v})"),
-        (Holds::Name(e), v) => {
-            let of = |v: &i64| f.target.enums[e].iter().find(|n| n.1 as i64 == *v);
-            let text = match v {
-                Field::Name(text) => text,
-                Field::Int(v) => of(v).map_or("", |n| n.0),
-                Field::Bits(_) => "",
-            };
-            // `row_shl:1` and `mul:2` are written without `dpp` and `omod`.
-            match text.contains(':') || text.starts_with("row_") {
-                true => format!(" {text}"),
-                false => format!(" {name}:{text}"),
-            }
-        }
+        (Holds::Control(_), Field::Name(text)) => format!(" {text}"),
         (_, Field::Int(v)) => format!(" {name}:{v}"),
         (_, Field::Name(text)) => format!(" {name}:{text}"),
         (_, Field::Bits(bits)) => {

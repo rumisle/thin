@@ -20,11 +20,11 @@ pub fn check(f: &Func, graphs: &[Cfg]) -> Vec<Diag> {
     for g in graphs {
         conditions(f, g, &mut found);
         masks(f, g, &mut found);
-        if !f.ablated {
+        if !f.launch.ablated {
             unwritten(f, g, &effects, &mut found);
         }
     }
-    if !f.ablated {
+    if !f.launch.ablated {
         // On one graph of every wave: what one class loses another may read.
         match Cfg::new(f, None) {
             Ok(g) => unread(f, &g, &effects, &mut found),
