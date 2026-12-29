@@ -8,6 +8,7 @@ import struct
 import numpy as np
 import pytest
 
+from tests.emu.objects import assemble
 from thin import codegen, emu
 from thin.dsl import Args, O, f32, first_lane, ptr, u32
 from thin.errors import LaunchError, RunError
@@ -181,3 +182,18 @@ def test_a_claim_is_checked_where_it_stands(target):
     got = error(claims("first", target), x, 4, grid=128)
     wave = 32 if target == "gfx1201" else 64
     assert f"`first` is {wave} here and 0 in wave 0, and is claimed to be the same" in got
+
+
+def test_parts_of_the_lds_are_arguments():
+    body = """
+        s_load_b128 s[4:7], s[0:1], 0
+        s_wait_kmcnt 0
+        v_mov_b32 v0, 0
+        v_mov_b32 v1, s6
+        v_mov_b32 v2, s7
+        global_store_b64 v0, v[1:2], s[4:5]
+        s_endpgm"""
+    kernel = emu.CodeObject(assemble("gfx1201", body, ("ptr", "lds", "lds"), lds=20)).kernel()
+    x = np.zeros(2, np.uint32)
+    kernel.launch(x, emu.Lds(40), emu.Lds(4000), grid=1, group=1)
+    assert x.tolist() == [32, 80]  # each at a multiple of 16
