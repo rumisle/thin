@@ -11,7 +11,7 @@ pub const BLOCK: usize = 128;
 #[derive(Debug, Default)]
 pub struct Blocks<T> {
     blocks: Vec<Block<T>>,
-    /// Those that anybody touched are among these.
+    /// The bytes that anybody touched are among these.
     used: Range<usize>,
     /// The places of the blocks that have some of their own.
     places: Vec<T>,
@@ -73,8 +73,8 @@ impl<T: Copy + Default + PartialEq> Blocks<T> {
         }
         let touched = at.start / BLOCK..at.end.div_ceil(BLOCK);
         self.used = match self.used.is_empty() {
-            true => touched.clone(),
-            false => self.used.start.min(touched.start)..self.used.end.max(touched.end),
+            true => at.clone(),
+            false => self.used.start.min(at.start)..self.used.end.max(at.end),
         };
         let whole = (at.start | at.end) % 4 == 0;
         for n in touched {
@@ -89,13 +89,14 @@ impl<T: Copy + Default + PartialEq> Blocks<T> {
             let bytes = BLOCK / places.len();
             let mut from = part.start;
             let some = (part.start - first) / bytes..(part.end - first) / bytes;
+            let changed = some.start;
             for alike in places[some].chunk_by_mut(|a, b| a == b) {
                 let to = from + alike.len() * bytes;
                 alike.fill(f(from..to, alike[0])?);
                 from = to;
             }
             let one = places[0];
-            if places.iter().all(|place| *place == one) {
+            if places[changed] == one && places.iter().all(|place| *place == one) {
                 block.alike = Some(one);
             }
         }
@@ -104,25 +105,37 @@ impl<T: Copy + Default + PartialEq> Blocks<T> {
 
     /// The bytes that anybody touched, and some others, and what they remember, in runs.
     pub fn runs(&self) -> impl Iterator<Item = (Range<usize>, &T)> {
-        self.used.clone().flat_map(|n| {
+        self.touched().flat_map(|n| {
             let places = self.blocks[n].places(&self.places);
-            let mut to = n * BLOCK;
-            places.chunk_by(|a, b| a == b).map(move |alike| {
-                let from = to;
-                to += alike.len() * BLOCK / places.len();
-                (from..to, &alike[0])
+            let bytes = BLOCK / places.len();
+            // (To look at a block for one place takes longer than all else about that.)
+            let first = n * BLOCK;
+            let from = self.used.start.saturating_sub(first) / bytes;
+            let to = places.len().min((self.used.end - first).div_ceil(bytes));
+            let mut at = first + from * bytes;
+            places[from..to].chunk_by(|a, b| a == b).map(move |alike| {
+                let from = at;
+                at += alike.len() * bytes;
+                (from..at, &alike[0])
             })
         })
     }
 
+    /// The blocks that anybody touched, and some between.
+    fn touched(&self) -> Range<usize> {
+        self.used.start / BLOCK..self.used.end.div_ceil(BLOCK)
+    }
+
     /// Forgets everything.
     pub fn clear(&mut self) {
-        for block in &mut self.blocks[std::mem::take(&mut self.used)] {
+        let touched = self.touched();
+        for block in &mut self.blocks[touched] {
             *block = Block {
                 alike: Some(T::default()),
                 ..Block::default()
             };
         }
+        self.used = 0..0;
         self.places.clear();
     }
 }

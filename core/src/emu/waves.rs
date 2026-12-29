@@ -316,6 +316,7 @@ impl<'a> Waves<'a> {
     }
 
     /// Whether a store of the wave of `id` told that it landed.
+    #[inline]
     pub fn is_told(&self, id: Id) -> bool {
         let last = self.waves[self.owner(id) as usize].moments.last();
         last.is_some_and(|(store, clock, _)| *store > id && clock.has(id, self.kind(id).counters))
@@ -373,11 +374,13 @@ impl<'a> Waves<'a> {
     }
 
     /// What an access does.
+    #[inline]
     pub fn kind(&self, id: Id) -> &'a Kind {
         &self.kinds[self.steps[id as usize] as usize]
     }
 
     /// The wave of an access.
+    #[inline]
     pub fn owner(&self, id: Id) -> u32 {
         self.owners[id as usize / CHUNK]
     }
@@ -394,6 +397,7 @@ impl<'a> Waves<'a> {
     }
 
     /// How far apart two waves are.
+    #[inline]
     pub fn apart(&self, a: u32, b: u32) -> Reach {
         let (x, y) = (&self.waves[a as usize], &self.waves[b as usize]);
         if a == b {
@@ -408,6 +412,7 @@ impl<'a> Waves<'a> {
     }
 
     /// A number for the cache that `id` goes through, from 1 up; the scalar caches are the last.
+    #[inline]
     pub fn cache(&self, id: Id) -> u32 {
         if self.kind(id).scalar {
             return u32::MAX;
@@ -420,6 +425,7 @@ impl<'a> Waves<'a> {
     }
 
     /// Whether `known` has it that `a` landed and got as far as a wave so far `apart` from its own.
+    #[inline]
     fn covers(&self, known: &Known, a: Id, apart: Reach) -> bool {
         let (kind, clock) = (self.kind(a), known.get(self.owner(a)));
         let far = kind.store && apart > self.scopes.shared;
@@ -430,6 +436,7 @@ impl<'a> Waves<'a> {
     }
 
     /// Whether the wave of `id` knows that `a`, of whichever wave, landed.
+    #[inline]
     pub fn knows(&self, id: Id, a: Id) -> bool {
         let w = &self.waves[self.owner(id) as usize];
         match self.apart(self.owner(a), self.owner(id)) {
@@ -440,6 +447,7 @@ impl<'a> Waves<'a> {
 
     /// Whether `a` is ordered before `id`. A wave's own accesses reach a place in their order, but in
     /// LDS those that are counted elsewhere, and everywhere a scalar store.
+    #[inline]
     pub fn before(&self, a: Id, id: Id, lds: bool) -> bool {
         let [first, then] = [a, id].map(|a| self.kind(a));
         let loose = [first, then].iter().any(|k| k.scalar && k.store);
@@ -448,6 +456,7 @@ impl<'a> Waves<'a> {
     }
 
     /// Whether whoever comes after `id` comes after `a` too, an access of its kind.
+    #[inline]
     pub fn hides(&self, id: Id, a: Id) -> bool {
         let [first, then] = [a, id].map(|a| self.kind(a));
         let alike = first.counters == then.counters && !first.unordered;
@@ -457,6 +466,7 @@ impl<'a> Waves<'a> {
 
     /// Whether load `id` sees store `a` if that is ordered before it: the caches on its way were
     /// cleared since.
+    #[inline]
     pub fn sees(&self, id: Id, a: Id, lds: bool) -> bool {
         let (kind, w) = (self.kind(id), &self.waves[self.owner(id) as usize]);
         let apart = self.apart(self.owner(a), self.owner(id));

@@ -84,8 +84,8 @@ fn what_two_waves_do_at_one_place() {
         1,
         "v_mov_b32 v1, 4\n ds_store_b32 v1, v0",
         "lds-race: nothing orders two waves of a workgroup at byte 4 of the LDS
-         5408: wave 1 of workgroup (0, 0, 0) writes it here
-         5408: wave 0 of workgroup (0, 0, 0) writes it here
+         5408: wave 1, workgroup (0, 0, 0) writes it here
+         5408: wave 0, workgroup (0, 0, 0) writes it here
          note: lane 0 of wave 1, workgroup (0, 0, 0): `v1` is 4
          help: order them: the first waits for its access to land, then both pass a barrier",
     );
@@ -93,8 +93,8 @@ fn what_two_waves_do_at_one_place() {
         1,
         "v_mov_b32 v1, 4\n global_store_b32 v1, v0, s[4:5]",
         "global-race: nothing orders two waves of a workgroup at `x` + 4
-         5408: wave 1 of workgroup (0, 0, 0) writes it here
-         5408: wave 0 of workgroup (0, 0, 0) writes it here
+         5408: wave 1, workgroup (0, 0, 0) writes it here
+         5408: wave 0, workgroup (0, 0, 0) writes it here
          note: lane 0 of wave 1, workgroup (0, 0, 0): `s[4:5]` is `x`, `v1` is 4
          help: order them: the first waits for its access to land, then both pass a barrier",
     );
@@ -147,4 +147,18 @@ fn what_stops_a_wave() {
          the barrier
          5424: wave 1, workgroup (0, 0, 0) waits here, going round its loop until memory changes",
     );
+}
+
+#[test]
+fn an_address_is_told_of_an_instruction_of_several_steps() {
+    let x: Vec<AtomicU32> = (0..16).map(|_| AtomicU32::new(0)).collect();
+    let text = "s_load_dwordx2 s[4:5], s[0:1], 0
+        s_waitcnt lgkmcnt(0)
+        s_mov_b32 m0, 0
+        v_mov_b32 v1, 64
+        global_load_lds_dword v1, s[4:5]";
+    let t = target("gfx950").expect("a target");
+    let said = common::said(&common::ran(t, text, &[&x], [1, 64], None, 1));
+    let note = "note: lane 0 of wave 0, workgroup (0, 0, 0): `s[4:5]` is `x`, `v1` is 64";
+    assert!(said.contains(note), "{said}");
 }

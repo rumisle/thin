@@ -28,6 +28,7 @@ impl Clock {
     }
 
     /// Whether access `id`, which is on these counters, has landed.
+    #[inline]
     pub fn has(&self, id: Id, counters: u8) -> bool {
         (0..COUNTERS).all(|c| counters >> c & 1 == 0 || id < self.landed[c])
     }
@@ -101,6 +102,7 @@ impl Known {
     }
 
     /// What is known of `wave`.
+    #[inline]
     pub fn get(&self, wave: u32) -> Option<&Clock> {
         let clock = &self.0.few(wave as usize / FEW)?[wave as usize % FEW];
         (*clock != Clock::default()).then_some(clock)

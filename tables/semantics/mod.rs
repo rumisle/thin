@@ -30,7 +30,7 @@
 
 use crate::sem::convert::{self, down, down_with_noise, floor, next_noise, part, to, toward_zero, up, with_noise, ONE};
 use crate::sem::divide::{fixup, fixup_half, fmas, scale};
-use crate::sem::float::{add, fma, fma_half, fract, frexp, is_class, ldexp, max, med3, min, mul, mul_zero_wins, neg, read, settle, whole, Bf16, Float, F16, NanRule::*};
+use crate::sem::float::{add, fma, fma_half, fract, frexp, is_class, ldexp, max, med3, min, mul, mul_zero_wins, neg, read, settle, whole, write, Bf16, Float, F16, NanRule::*};
 use crate::sem::format::{Format, E2M1, E2M3, E3M2, E4M3, E4M3_FNUZ, E5M2, E5M2_FNUZ};
 use crate::sem::int::{add_with, below, by_table, clipped, distance, distances, doubled, field, leading, leading_signs, low24, means, nonzero, pair, permuted, quads, shift_add, signed_field, sub_with, trailing, two, zip, zip3};
 use crate::sem::trans::{exp2, half, log2, log2_legacy, rcp, rough, rsq, sqrt};
