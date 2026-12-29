@@ -47,5 +47,7 @@ codegen-units = 256
 opt-level = 1
 
 [profile.bench]
+strip = false
+debug = "line-tables-only"
 lto = false
 codegen-units = 16

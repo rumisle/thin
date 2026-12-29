@@ -3,7 +3,7 @@
 mod common;
 
 use _core::emu::semantics::find;
-use _core::emu::wave::{step, Run, Size, Step, Wave, Work};
+use _core::emu::wave::{step, Mode, Run, Size, Step, Wave, Work};
 use _core::table::target;
 
 /// The steps of a kernel in assembly.
@@ -95,4 +95,27 @@ fn a_scalar_sum_sets_scc() {
     w.scalars[1] = u32::MAX;
     run(&mut w, &steps("gfx1201", "s_add_co_u32 s0, s1, 2"));
     assert_eq!((w.scalars[0], w.scalars[253]), (1, 1));
+}
+
+#[test]
+fn another_mode_reaches_the_ones_that_take_it() {
+    let sem = _core::lanes!(|m, a: f32, b: f32| if m == Mode::DEFAULT { a + b } else { 0.0 });
+    let f = common::read(
+        target("gfx1201").expect("a target"),
+        "v_add_f32 v0, 1.0, 1.0",
+    );
+    let add: Step<32> = step(&f, f.inst(0).expect("an instruction"), &sem, 256);
+    assert!(add.any_mode);
+    let mut w = Wave::new(1);
+    run(&mut w, std::slice::from_ref(&add));
+    assert_eq!(w.vectors[0][5], 2f32.to_bits());
+    w.mode = Mode(0);
+    run(&mut w, &[add]);
+    assert_eq!(w.vectors[0][5], 0);
+    // Without it a float op is for the default alone, one on integers for any.
+    let any = |name| find("gfx1201", name).expect("a row").sem.any_mode;
+    assert_eq!(
+        (any("v_add_f32"), any("v_add_nc_u32"), any("v_cmp_lt_f32")),
+        (false, true, false)
+    );
 }

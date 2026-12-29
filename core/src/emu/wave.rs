@@ -8,7 +8,7 @@
 //! wave itself, for what works across lanes. A function takes the operands the
 //! instruction reads in their order, then what it reads unwritten (VCC, SCC,
 //! M0; not EXEC), and gives what it writes in the same order. A mask of lanes, and
-//! SCC, are `bool`.
+//! SCC, are `bool`. One that depends on MODE takes it first: `|m, a: f32|`.
 
 use crate::encode;
 use crate::ir::{Arg, Cell, File, Func, Inst, EXEC, NULL};
@@ -21,12 +21,24 @@ const SOURCES: usize = 5;
 /// Results an instruction has at most.
 const RESULTS: usize = 2;
 
+/// How floats are rounded and which denormals are flushed: the low byte of the
+/// MODE register.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mode(pub u8);
+
+impl Mode {
+    /// To the nearest or the even one, and none flushed: as Rust does.
+    pub const DEFAULT: Mode = Mode(0xF0);
+}
+
 /// The registers of a wave of `W` lanes.
 pub struct Wave<const W: usize> {
     /// The SGPRs and the named scalars, by [`Cell`].
     pub scalars: [u32; 256],
     /// The VGPRs, then the AGPRs, a row each.
     pub vectors: Vec<[u32; W]>,
+    /// MODE, as far as it is about floats.
+    pub mode: Mode,
 }
 
 /// The rows of a value, its low dword's first.
@@ -55,6 +67,7 @@ impl<const W: usize> Wave<W> {
         let mut wave = Wave {
             scalars: [0; 256],
             vectors: vec![[0; W]; rows],
+            mode: Mode::DEFAULT,
         };
         wave.set_mask(EXEC as usize, Wave::<W>::ALL);
         wave
@@ -129,6 +142,8 @@ pub type Run<const W: usize> = fn(&mut Wave<W>, &Step<W>, &mut Work<W>);
 pub struct Step<const W: usize> {
     /// What it computes.
     pub run: Run<W>,
+    /// Whether that is right under any [`Mode`].
+    pub any_mode: bool,
     /// What it reads: its operands in order, then what it implies.
     pub from: [From; SOURCES],
     /// What it writes, in the same order.
@@ -142,6 +157,18 @@ pub struct Sem {
     pub w32: Run<32>,
     /// On 64.
     pub w64: Run<64>,
+    /// Whether it is right under any [`Mode`]; if not, only under the default.
+    pub any_mode: bool,
+}
+
+impl Sem {
+    /// This, for one on floats that MODE does not change.
+    pub const fn any_mode(self) -> Sem {
+        Sem {
+            any_mode: true,
+            ..self
+        }
+    }
 }
 
 /// A wave size: [`Wave<32>`] or [`Wave<64>`].
@@ -172,6 +199,8 @@ pub trait Value: Copy {
     const DWORDS: usize = 1;
     /// Whether it is one bit of a mask of lanes, or SCC.
     const MASK: bool = false;
+    /// Whether it is a float, so that MODE may matter.
+    const FLOAT: bool = false;
     /// From its low and its high dword.
     fn from_dwords(lo: u32, hi: u32) -> Self;
     /// Its dwords; bits past its own are 0.
@@ -179,9 +208,10 @@ pub trait Value: Copy {
 }
 
 macro_rules! values {
-    ($($t:ty, $dwords:expr, |$lo:ident, $hi:ident| $get:expr, |$x:ident| $put:expr;)*) => {$(
+    ($($t:ty, $float:expr, $dwords:expr, |$lo:ident, $hi:ident| $get:expr, |$x:ident| $put:expr;)*) => {$(
         impl Value for $t {
             const DWORDS: usize = $dwords;
+            const FLOAT: bool = $float;
             #[inline(always)]
             fn from_dwords($lo: u32, $hi: u32) -> $t { $get }
             #[inline(always)]
@@ -191,14 +221,14 @@ macro_rules! values {
 }
 
 values! {
-    u32, 1, |lo, _hi| lo, |x| [x, 0];
-    i32, 1, |lo, _hi| lo as i32, |x| [x as u32, 0];
-    f32, 1, |lo, _hi| f32::from_bits(lo), |x| [x.to_bits(), 0];
-    u16, 1, |lo, _hi| lo as u16, |x| [x.into(), 0];
-    i16, 1, |lo, _hi| lo as i16, |x| [(x as u16).into(), 0];
-    u64, 2, |lo, hi| u64::from(hi) << 32 | u64::from(lo), |x| [x as u32, (x >> 32) as u32];
-    i64, 2, |lo, hi| u64::from_dwords(lo, hi) as i64, |x| (x as u64).dwords();
-    f64, 2, |lo, hi| f64::from_bits(u64::from_dwords(lo, hi)), |x| x.to_bits().dwords();
+    u32, false, 1, |lo, _hi| lo, |x| [x, 0];
+    i32, false, 1, |lo, _hi| lo as i32, |x| [x as u32, 0];
+    f32, true, 1, |lo, _hi| f32::from_bits(lo), |x| [x.to_bits(), 0];
+    u16, false, 1, |lo, _hi| lo as u16, |x| [x.into(), 0];
+    i16, false, 1, |lo, _hi| lo as i16, |x| [(x as u16).into(), 0];
+    u64, false, 2, |lo, hi| u64::from(hi) << 32 | u64::from(lo), |x| [x as u32, (x >> 32) as u32];
+    i64, false, 2, |lo, hi| u64::from_dwords(lo, hi) as i64, |x| (x as u64).dwords();
+    f64, true, 2, |lo, hi| f64::from_bits(u64::from_dwords(lo, hi)), |x| x.to_bits().dwords();
 }
 
 impl Value for bool {
@@ -289,9 +319,11 @@ impl To {
             }
             Place::Scalar(cell) => {
                 let mut mask = 0;
-                for (part, row) in rows[0].chunks(32).enumerate() {
-                    let bits = (0..).zip(row).fold(0, |all, (l, x)| all | x << l);
-                    mask |= u64::from(bits) << (32 * part);
+                for (n, row) in rows[0].chunks_exact(8).enumerate() {
+                    // Eight bytes of 0 or 1: the product has their bits side by side on top.
+                    let bytes = u64::from_le_bytes(std::array::from_fn(|l| row[l] as u8));
+                    let bits = bytes.wrapping_mul(0x0102_0408_1020_4080) >> 56;
+                    mask |= bits << (8 * n);
                 }
                 wave.set_mask(cell as usize, mask & exec);
             }
@@ -313,6 +345,8 @@ impl To {
 pub trait Results: Copy {
     /// The dwords of each.
     const SHAPE: [usize; RESULTS];
+    /// Whether one is a float.
+    const FLOAT: bool;
     /// Their dwords.
     fn put(self) -> [[u32; DWORDS]; RESULTS];
     /// Writes what each lane was given.
@@ -323,6 +357,7 @@ pub trait Results: Copy {
 
 impl<T: Value> Results for T {
     const SHAPE: [usize; RESULTS] = [T::DWORDS, 0];
+    const FLOAT: bool = T::FLOAT;
     #[inline(always)]
     fn put(self) -> [[u32; DWORDS]; RESULTS] {
         [self.dwords(), [0; DWORDS]]
@@ -339,6 +374,7 @@ impl<T: Value> Results for T {
 
 impl<A: Value, B: Value> Results for (A, B) {
     const SHAPE: [usize; RESULTS] = [A::DWORDS, B::DWORDS];
+    const FLOAT: bool = A::FLOAT || B::FLOAT;
     #[inline(always)]
     fn put(self) -> [[u32; DWORDS]; RESULTS] {
         [self.0.dwords(), self.1.dwords()]
@@ -357,6 +393,8 @@ impl<A: Value, B: Value> Results for (A, B) {
 
 /// A function of `Args`, on any wave.
 pub trait Function<Args, R> {
+    /// Whether it takes or gives a float.
+    const FLOAT: bool;
     /// Computes every lane.
     fn lanes<const W: usize>(self, wave: &mut Wave<W>, step: &Step<W>, work: &mut Work<W>);
     /// Computes once, on scalars.
@@ -364,24 +402,31 @@ pub trait Function<Args, R> {
 }
 
 macro_rules! functions {
-    ($(($($t:ident $x:ident $n:tt),*))*) => {$(
+    ($(($($t:ident $lo:ident $hi:ident $n:tt),*))*) => {$(
         impl<F: Fn($($t),*) -> R, R: Results, $($t: Value),*> Function<($($t,)*), R> for F {
+            const FLOAT: bool = R::FLOAT $(|| $t::FLOAT)*;
             #[inline(always)]
             fn lanes<const W: usize>(self, wave: &mut Wave<W>, step: &Step<W>, work: &mut Work<W>) {
-                let [$($x,)* ..] = &mut work.from;
-                $(let $x = step.from[$n].rows::<$t, W>(wave, $x);)*
-                let to = &mut work.to;
-                for l in 0..W {
-                    let given = self($($t::from_dwords($x[0][l], $x[1][l])),*).put();
-                    for n in 0..RESULTS {
-                        for d in 0..DWORDS {
-                            if d < R::SHAPE[n] {
+                // (Rows that are arguments of their own do not overlap, by which the loop is
+                // made of vectors.)
+                #[inline(always)]
+                #[allow(clippy::too_many_arguments)]
+                fn each<const W: usize, F: Fn($($t),*) -> R, R: Results, $($t: Value),*>(
+                    f: F, to: &mut [Rows<W>; RESULTS], $($lo: &[u32; W], $hi: &[u32; W]),*
+                ) {
+                    for l in 0..W {
+                        let given = f($($t::from_dwords($lo[l], $hi[l])),*).put();
+                        for n in 0..RESULTS {
+                            for d in 0..R::SHAPE[n] {
                                 to[n][d][l] = given[n][d];
                             }
                         }
                     }
                 }
-                R::lanes(wave, &step.to, to);
+                let [$($lo,)* ..] = &mut work.from;
+                $(let [$lo, $hi] = step.from[$n].rows::<$t, W>(wave, $lo);)*
+                each(self, &mut work.to, $($lo, $hi),*);
+                R::lanes(wave, &step.to, &work.to);
             }
             #[inline(always)]
             fn scalar<const W: usize>(self, wave: &mut Wave<W>, step: &Step<W>) {
@@ -393,33 +438,56 @@ macro_rules! functions {
 }
 
 functions! {
-    (A a 0)
-    (A a 0, B b 1)
-    (A a 0, B b 1, C c 2)
-    (A a 0, B b 1, C c 2, D d 3)
-    (A a 0, B b 1, C c 2, D d 3, E e 4)
+    (A a a2 0)
+    (A a a2 0, B b b2 1)
+    (A a a2 0, B b b2 1, C c c2 2)
+    (A a a2 0, B b b2 1, C c c2 2, D d d2 3)
+    (A a a2 0, B b b2 1, C c c2 2, D d d2 3, E e e2 4)
+}
+
+/// Whether `f` takes or gives a float.
+pub const fn on_floats<Args, R, F: Function<Args, R> + Copy>(_f: &F) -> bool {
+    F::FLOAT
 }
 
 /// What an instruction computes in each lane, on its own.
 #[macro_export]
 macro_rules! lanes {
-    ($f:expr) => {
-        $crate::emu::wave::Sem {
-            w32: |w, s, k| $crate::emu::wave::Function::lanes($f, w, s, k),
-            w64: |w, s, k| $crate::emu::wave::Function::lanes($f, w, s, k),
-        }
-    };
+    ($($f:tt)*) => { $crate::sem!(lanes(work) $($f)*) };
 }
 
 /// What an instruction computes once for the wave, on scalars.
 #[macro_export]
 macro_rules! scalar {
-    ($f:expr) => {
-        $crate::emu::wave::Sem {
-            w32: |w, s, _| $crate::emu::wave::Function::scalar($f, w, s),
-            w64: |w, s, _| $crate::emu::wave::Function::scalar($f, w, s),
+    ($($f:tt)*) => { $crate::sem!(scalar() $($f)*) };
+}
+
+/// [`lanes!`] and [`scalar!`]: with MODE, once for the default, a constant there, and
+/// once for any other.
+#[macro_export]
+macro_rules! sem {
+    ($how:ident($($work:ident)?) |$m:ident, $($x:ident: $t:ty),+| $f:expr) => {{
+        use $crate::emu::wave::{Function, Mode, Sem, Step, Wave, Work};
+        fn run<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _work: &mut Work<W>) {
+            $(let $work = _work;)?
+            if wave.mode == Mode::DEFAULT {
+                let $m = Mode::DEFAULT;
+                Function::$how(|$($x: $t),+| $f, wave, step $(, $work)?);
+            } else {
+                let $m = wave.mode;
+                Function::$how(|$($x: $t),+| $f, wave, step $(, $work)?);
+            }
         }
-    };
+        Sem { w32: run::<32>, w64: run::<64>, any_mode: true }
+    }};
+    ($how:ident($($work:ident)?) $f:expr) => {{
+        use $crate::emu::wave::{on_floats, Function, Sem, Step, Wave, Work};
+        fn run<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _work: &mut Work<W>) {
+            $(let $work = _work;)?
+            Function::$how($f, wave, step $(, $work)?);
+        }
+        Sem { w32: run::<32>, w64: run::<64>, any_mode: !on_floats(&$f) }
+    }};
 }
 
 /// What an instruction computes across lanes: a function of the wave, the step and
@@ -430,6 +498,7 @@ macro_rules! wave {
         $crate::emu::wave::Sem {
             w32: $f::<32>,
             w64: $f::<64>,
+            any_mode: false,
         }
     };
 }
@@ -454,6 +523,7 @@ where
     };
     let mut step = Step {
         run: Wave::<W>::of(sem),
+        any_mode: sem.any_mode,
         from: [nowhere; SOURCES],
         to: [To {
             place: Place::Nowhere,

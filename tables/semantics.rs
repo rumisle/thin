@@ -14,8 +14,9 @@ pub static ROWS: &[Row] = &[
     row("v_add_u32", CDNA, lanes!(|a: u32, b: u32| a.wrapping_add(b)), Manual),
     row("v_add_f32", ALL, lanes!(|a: f32, b: f32| a + b), Manual),
     row("v_add_co_ci_u32", GFX1201, lanes!(|a: u32, b: u32, c: bool| {
-        let sum = u64::from(a) + u64::from(b) + u64::from(c);
-        (sum as u32, sum >> 32 != 0)
+        let (sum, over) = a.overflowing_add(b);
+        let (sum, again) = sum.overflowing_add(c.into());
+        (sum, over | again)
     }), Manual),
     row("v_cmp_lt_f32", ALL, lanes!(|a: f32, b: f32| a < b), Manual),
     row("v_fma_f64", ALL, lanes!(|a: f64, b: f64, c: f64| a.mul_add(b, c)), Manual),
