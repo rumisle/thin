@@ -1,6 +1,7 @@
 //! Memory instructions: where each lane goes, and what it moves there.
 
 use std::ops::Range;
+use std::sync::atomic::Ordering::Relaxed;
 
 use super::crowd::Crowd;
 use super::memory::{self, Memory, Words};
@@ -239,6 +240,17 @@ impl Access {
 /// Reads `span` into rows.
 fn load<const W: usize>(rows: &mut [[u32; W]], piece: &Piece<W>, span: &Span) {
     let first = span.at + piece.skew;
+    if (first | span.each) % 4 == 0 {
+        // Whole dwords, a row at once.
+        let (each, words) = (span.each / 4, &piece.words[first / 4..][..span.bytes / 4]);
+        for (n, row) in rows.iter_mut().enumerate().take(each) {
+            let from = words[n..].iter().step_by(each);
+            for (x, word) in row[span.lane..].iter_mut().zip(from) {
+                *x = word.load(Relaxed);
+            }
+        }
+        return;
+    }
     for (n, row) in rows.iter_mut().enumerate().take(span.each.div_ceil(4)) {
         let mask = u32::MAX >> (32 - 8 * (span.each - 4 * n).min(4));
         for (l, x) in row[span.lane..][..span.bytes / span.each]

@@ -37,12 +37,14 @@ fn peak() -> i64 {
     number.unwrap_or(0)
 }
 
+/// An array: its name, where in the arguments its address is, and its dwords before and after.
+type Held = (String, usize, [Vec<u32>; 2]);
+
 /// A launch and what its arrays hold after it.
 struct Saved {
     name: String,
     file: Vec<u8>,
-    /// Each array's name, where in the arguments its address is, and its dwords before and after.
-    arrays: Vec<(String, usize, [Vec<u32>; 2])>,
+    arrays: Vec<Held>,
     block: Vec<u8>,
     groups: [u32; 3],
     lanes: [u32; 3],
@@ -110,9 +112,8 @@ fn saved(at: &Path) -> Saved {
 impl Saved {
     /// Runs it on so many threads, and says how long that took and what was wrong.
     fn run(&self, threads: usize) {
-        let words = |x: &(String, usize, [Vec<u32>; 2])| -> Vec<AtomicU32> {
-            x.2[0].iter().copied().map(AtomicU32::new).collect()
-        };
+        let words =
+            |x: &Held| -> Vec<AtomicU32> { x.2[0].iter().copied().map(AtomicU32::new).collect() };
         let held: Vec<_> = self.arrays.iter().map(words).collect();
         // (So that the peak counts from now on.)
         let _ = std::fs::write("/proc/self/clear_refs", "5");
@@ -143,7 +144,7 @@ impl Saved {
             .run()
             .unwrap_or_else(|found| panic!("{}", common::report(&found)));
         let (took, more) = (start.elapsed(), peak() - before);
-        let wrong = |(x, words): (&(String, usize, [Vec<u32>; 2]), &Vec<AtomicU32>)| {
+        let wrong = |(x, words): (&Held, &Vec<AtomicU32>)| {
             let pairs = x.2[1].iter().zip(words);
             pairs.filter(|(a, b)| **a != b.load(Relaxed)).count()
         };
