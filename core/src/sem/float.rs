@@ -29,6 +29,11 @@ impl Mode {
         self.0 & Mode::FIELDS == Mode::DEFAULT.0
     }
 
+    /// This, but rounding to the nearest.
+    pub const fn nearest(self) -> Mode {
+        Mode(self.0 & !0xF)
+    }
+
     /// What it asks of an op on numbers of `f`.
     pub fn env(self, f: Format) -> Env {
         let by = if f == format::F16 || f == format::F64 {

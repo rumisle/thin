@@ -50,10 +50,10 @@ macro_rules! masks {
 
 /// On a mask and EXEC, which the result replaces: a register keeps what it was, or (`_wrexec`) is.
 macro_rules! exec_masks {
-    ($keep:expr; $($f:expr; $($name:literal)+),+ $(,)?) => {
+    ($keep:expr; $($f:expr; $name:literal $($other:literal)?),+ $(,)?) => {
         &[$(
-            row(concat!($($name, "_b32 "),+), ALL, { type T = u32; scalar!(|a: T, exec: T| $keep(exec, $f(a, exec))) }, Manual),
-            row(concat!($($name, "_b64 "),+), ALL, { type T = u64; scalar!(|a: T, exec: T| $keep(exec, $f(a, exec))) }, Manual),
+            row(concat!($name, "_b32"), ALL, { type T = u32; scalar!(|a: T, exec: T| $keep(exec, $f(a, exec))) }, Manual),
+            row(concat!($name, "_b64" $(, " ", $other, "_b64")?), ALL, { type T = u64; scalar!(|a: T, exec: T| $keep(exec, $f(a, exec))) }, Manual),
         )+]
     };
 }
@@ -160,7 +160,65 @@ macro_rules! wide {
     }};
 }
 
+/// What memory holds after an atomic, from what it held and the instruction's data in their order.
+/// LDS's have other names than global memory's, and others again where they return what it held.
+macro_rules! atomic {
+    ($targets:expr, $known:expr, $sem:expr; $op:literal $($s:literal $t:ty),+) => {
+        &[$(does(concat!("atomic.", $op, $s, " ", $op, $s, " ", $op, "rtn.", $s), $targets, Sem::Atomic({ type T = $t; $sem }), $known)),+]
+    };
+    ($targets:expr, $known:expr, $sem:expr; =$names:literal $t:ty) => {
+        &[does($names, $targets, Sem::Atomic({ type T = $t; $sem }), $known)]
+    };
+}
+
 pub static ROWS: &[&[Row]] = &[
+    // ------------------------------------------------------------ memory, by its name without the space
+    &[
+        does("load.u8 load.u16 load.b32 load.b64 load.b96 load.b128 load.b256 load.b512", ALL, Sem::Copy, Manual),
+        does("store.b8 store.b16 store.b32 store.b64 store.b96 store.b128", ALL, Sem::Copy, Manual),
+    ],
+    atomic!(ALL, Manual, scalar!(|old: T, x: T| old.wrapping_add(x)); "add." "u32" u32, "u64" u64),
+    atomic!(ALL, Manual, scalar!(|old: T, x: T| old.wrapping_sub(x)); "sub." "u32" u32, "u64" u64),
+    atomic!(ALL, Manual, scalar!(|old: T, x: T| old & x); "and." "b32" u32, "b64" u64),
+    atomic!(ALL, Manual, scalar!(|old: T, x: T| old | x); "or." "b32" u32, "b64" u64),
+    atomic!(ALL, Manual, scalar!(|old: T, x: T| old ^ x); "xor." "b32" u32, "b64" u64),
+    atomic!(ALL, Manual, scalar!(|old: T, x: T| old.min(x)); "min." "u32" u32, "u64" u64, "i32" i32, "i64" i64),
+    atomic!(ALL, Manual, scalar!(|old: T, x: T| old.max(x)); "max." "u32" u32, "u64" u64, "i32" i32, "i64" i64),
+    atomic!(ALL, Manual, scalar!(|old: T, x: T| if old >= x { 0 } else { old + 1 }); "inc." "u32" u32, "u64" u64),
+    atomic!(ALL, Manual, scalar!(|old: T, x: T| if old == 0 || old > x { x } else { old - 1 }); "dec." "u32" u32, "u64" u64),
+    atomic!(ALL, Manual, scalar!(|old: T, x: T| if old >= x { old - x } else { old }); "cond.sub." "u32" u32),
+    atomic!(ALL, Manual, scalar!(|old: T, x: T| old.saturating_sub(x)); "sub.clamp." "u32" u32),
+    atomic!(ALL, Manual, scalar!(|_old: T, x: T| x); ="atomic.swap.b32 storexchg.rtn.b32 wrxchg.rtn.b32" u32),
+    atomic!(ALL, Manual, scalar!(|_old: T, x: T| x); ="atomic.swap.b64 storexchg.rtn.b64 wrxchg.rtn.b64" u64),
+    atomic!(ALL, Manual, scalar!(|old: T, x: T, same: T| if old == same { x } else { old }); ="atomic.cmpswap.b32" u32),
+    atomic!(ALL, Manual, scalar!(|old: T, x: T, same: T| if old == same { x } else { old }); ="atomic.cmpswap.b64" u64),
+    atomic!(ALL, Manual, scalar!(|old: T, x: T, same: T| if old == same { x } else { old }); ="cmpstore.b32 cmpstore.rtn.b32" u32),
+    atomic!(ALL, Manual, scalar!(|old: T, x: T, same: T| if old == same { x } else { old }); ="cmpstore.b64 cmpstore.rtn.b64" u64),
+    atomic!(ALL, Manual, scalar!(|old: T, same: T, x: T| if old == same { x } else { old }); ="cmpst.b32 cmpst.rtn.b32" u32),
+    atomic!(ALL, Manual, scalar!(|old: T, same: T, x: T| if old == same { x } else { old }); ="cmpst.b64 cmpst.rtn.b64" u64),
+    // Of two NaNs the data's comes out (measured on gfx1201 for add). MODE has LDS flush subnormals
+    // and round nothing; global memory does not see it.
+    &[
+        does("atomic.add.f32", ALL, Sem::Atomic(scalar!(|old: f32, x: f32| add(Mode::DEFAULT, x, old)).any_mode()), Copied("gfx1201")),
+        does("atomic.add.f64", ALL, Sem::Atomic(scalar!(|old: f64, x: f64| add(Mode::DEFAULT, x, old)).any_mode()), Manual),
+        does("add.f32 add.rtn.f32", ALL, Sem::Atomic(scalar!(|m, old: f32, x: f32| add(m.nearest(), x, old))), Copied("gfx1201")),
+        does("add.f64 add.rtn.f64", ALL, Sem::Atomic(scalar!(|m, old: f64, x: f64| add(m.nearest(), x, old))), Manual),
+    ],
+    atomic!(ALL, Copied("gfx1201"), scalar!(|old: T, x: T| zip(x, old, |x, old| add(Mode::DEFAULT, x, old))); "pk.add." "f16" [F16; 2]),
+    atomic!(ALL, Copied("gfx1201"), scalar!(|old: T, x: T| zip(x, old, |x, old| settle(Bf16::nearest(x.wide() + old.wide()), [x, old]))); "pk.add." "bf16" [Bf16; 2]),
+    atomic!(GFX1201, Manual, scalar!(|old: T, x: T| min(Mode::DEFAULT, Number, x, old)); "min." "f32" f32),
+    atomic!(GFX1201, Manual, scalar!(|old: T, x: T| max(Mode::DEFAULT, Number, x, old)); "max." "f32" f32),
+    atomic!(CDNA, Manual, scalar!(|old: T, x: T| min(Mode::DEFAULT, Signals, x, old)); "min." "f32" f32, "f64" f64),
+    atomic!(CDNA, Manual, scalar!(|old: T, x: T| max(Mode::DEFAULT, Signals, x, old)); "max." "f32" f32, "f64" f64),
+
+    // ------------------------------------------------------------ control
+    &[
+        does("s_cbranch_scc0", ALL, Sem::Go(|scc| scc & 1 == 0), Manual),
+        does("s_cbranch_scc1", ALL, Sem::Go(|scc| scc & 1 == 1), Manual),
+        does("s_cbranch_vccz s_cbranch_execz", ALL, Sem::Go(|mask| mask == 0), Manual),
+        does("s_cbranch_vccnz s_cbranch_execnz", ALL, Sem::Go(|mask| mask != 0), Manual),
+        does("s_nop v_nop s_clause s_delay_alu s_wait_alu s_sleep s_setprio s_icache_inv s_ttracedata s_ttracedata_imm s_incperflevel s_decperflevel s_version", ALL, Sem::Nothing, Manual),
+    ],
     // ------------------------------------------------------------ scalar moves and bits
     &[
         row("s_mov_b32", ALL, scalar!(|a: u32| a), Manual),
@@ -174,6 +232,7 @@ pub static ROWS: &[&[Row]] = &[
         row("s_not_b32", ALL, scalar!(|a: u32| nonzero(!a)), Manual),
         row("s_not_b64", ALL, scalar!(|a: u64| nonzero(!a)), Manual),
         row("s_wqm_b32", ALL, scalar!(|a: u32| nonzero(int::doubled(int::doubled(int::quads(a.into()) as u32) as u32) as u32)), Manual),
+        row("s_wqm_b64", ALL, scalar!(|a: u64| nonzero(int::doubled(int::doubled(int::quads(a) as u32) as u32))), Manual),
         row("s_quadmask_b32", ALL, scalar!(|a: u32| nonzero(int::quads(a.into()) as u32)), Manual),
         row("s_quadmask_b64", ALL, scalar!(|a: u64| nonzero(int::quads(a))), Manual),
         row("s_bitreplicate_b64_b32", ALL, scalar!(|a: u32| int::doubled(a)), Manual),
@@ -285,6 +344,8 @@ pub static ROWS: &[&[Row]] = &[
     // ------------------------------------------------------------ moves and bits
     &[
         row("v_mov_b32 v_accvgpr_read_b32 v_accvgpr_write_b32 v_accvgpr_mov_b32", ALL, lanes!(|a: u32| a), Manual),
+        row("v_mov_b16", GFX1201, lanes!(|a: u16| a), Manual),
+        row("v_swap_b16", GFX1201, lanes!(|a: u16, b: u16| (b, a)), Manual),
         row("v_mov_b64", CDNA, lanes!(|a: u64| a), Manual),
         row("v_pk_mov_b32", CDNA, lanes!(|a: [u32; 2], b: [u32; 2]| [a[0], b[0]]), Manual),
         row("v_swap_b32", ALL, lanes!(|a: u32, b: u32| (b, a)), Manual),
@@ -563,6 +624,10 @@ pub static ROWS: &[&[Row]] = &[
         row("v_cvt_pk_u16_u32", ALL, lanes!(|a: u32, b: u32| [a.min(0xFFFF) as u16, b.min(0xFFFF) as u16]), Manual),
         row("v_cvt_pk_norm_i16_f32 v_cvt_pknorm_i16_f32", ALL, lanes!(|a: f32, b: f32| [part(a, true, 32767.0) as i16, part(b, true, 32767.0) as i16]), Copied("gfx942")),
         row("v_cvt_pk_norm_u16_f32 v_cvt_pknorm_u16_f32", ALL, lanes!(|a: f32, b: f32| [part(a, false, 65535.0) as u16, part(b, false, 65535.0) as u16]), Copied("gfx942")),
+        row("v_cvt_pk_norm_i16_f16 v_cvt_pknorm_i16_f16", ALL, lanes!(|a: F16, b: F16| [part(a, true, 32767.0) as i16, part(b, true, 32767.0) as i16]), Assumed("as from f32")),
+        row("v_cvt_pk_norm_u16_f16 v_cvt_pknorm_u16_f16", ALL, lanes!(|a: F16, b: F16| [part(a, false, 65535.0) as u16, part(b, false, 65535.0) as u16]), Assumed("as from f32")),
+        row("v_cvt_norm_i16_f16", ALL, lanes!(|a: F16| part(a, true, 32767.0) as i16), Assumed("as from f32")),
+        row("v_cvt_norm_u16_f16", ALL, lanes!(|a: F16| part(a, false, 65535.0) as u16), Assumed("as from f32")),
         row("v_cvt_pk_u8_f32", ALL, lanes!(|a: f32, at: u32, rest: u32| {
             let shift = 8 * (at & 3);
             rest & !(0xFF << shift) | u32::from(a.round_ties_even() as u8) << shift

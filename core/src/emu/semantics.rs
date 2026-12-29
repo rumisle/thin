@@ -3,14 +3,14 @@
 
 use super::across;
 use super::wave::{self, Compute};
-use crate::table::Op;
+use crate::table::{Flag, Op};
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
 #[path = "../../../tables/semantics.rs"]
 #[rustfmt::skip]
-mod rows;
+mod table;
 
 /// How we know what an instruction computes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -25,9 +25,6 @@ pub enum Known {
     Assumed(&'static str),
 }
 
-/// A dword or two of memory and the data an instruction has for it: what is there afterwards.
-pub type Rmw = fn([u32; 2], [u32; 4]) -> [u32; 2];
-
 /// What an instruction does.
 #[derive(Clone, Copy, Debug)]
 pub enum Sem {
@@ -35,8 +32,8 @@ pub enum Sem {
     Compute(Compute),
     /// Moves dwords between memory and registers, or a store its low bytes, as they are.
     Copy,
-    /// Changes memory at once.
-    Atomic(Rmw),
+    /// Changes memory at once, by a function of what it held and the instruction's data.
+    Atomic(Compute),
     /// Goes on elsewhere if this holds of what it reads.
     Go(fn(u64) -> bool),
     /// Nothing a program can see.
@@ -74,17 +71,27 @@ const fn does(name: &'static str, targets: &'static [&'static str], sem: Sem, kn
     }
 }
 
+/// Every row.
+pub fn rows() -> impl Iterator<Item = &'static Row> {
+    table::ROWS.iter().copied().flatten()
+}
+
 /// What `op` does on `target`.
 pub fn find(target: &str, op: &Op) -> Option<&'static Row> {
     static BY_NAME: LazyLock<HashMap<&str, Vec<&Row>>> = LazyLock::new(|| {
         let mut all = HashMap::<_, Vec<_>>::new();
-        for row in rows::ROWS.iter().copied().flatten() {
+        for row in rows() {
             let names = row.name.split_whitespace();
             names.for_each(|name| all.entry(name).or_default().push(row));
         }
         all
     });
-    let rows = |name| BY_NAME.get(name).into_iter().flatten();
-    let mut rows = rows(op.base).chain(rows(op.canon));
-    rows.find(|row| row.targets.contains(&target)).copied()
+    let reaches_memory = [Flag::Load, Flag::Store, Flag::Atomic].map(|f| op.is(f));
+    let name = match op.canon.split_once('.') {
+        // (`global.load.b32` is `load.b32`.)
+        Some((_, name)) if reaches_memory.contains(&true) => name,
+        _ => op.base,
+    };
+    let mut found = BY_NAME.get(name).into_iter().flatten();
+    found.find(|row| row.targets.contains(&target)).copied()
 }

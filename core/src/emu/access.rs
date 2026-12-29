@@ -1,7 +1,7 @@
 //! Memory instructions: where each lane goes, and what it moves there.
 
 use super::memory::{self, Memory, Words};
-use super::semantics::Rmw;
+use super::wave::Compute;
 use super::wave::Wave;
 use super::Fault;
 use crate::table::{By, Flag, Op, Unit};
@@ -78,7 +78,7 @@ pub enum Does {
     /// Writes rows from this one on.
     Store(u16),
     /// Both at once: the rows of its data, and of the old value if it is asked for.
-    Atomic(Rmw, u16, Option<u16>),
+    Atomic(&'static Compute, u16, Option<u16>),
 }
 
 /// A vector memory instruction, or one of the two places of an instruction with two.
@@ -196,7 +196,7 @@ impl Access {
                 let given = std::array::from_fn(|n| wave.vectors.get(data + n).map_or(0, |r| r[l]));
                 let mut was = [0; 2];
                 (0..dwords).for_each(|n| was[n] = memory::load(words, at[l] + 4 * n));
-                let new = f(was, given);
+                let new = f.change(wave.mode, was, given);
                 for n in 0..dwords {
                     memory::store(words, at[l] + 4 * n, 4, new[n]);
                     if let Some(old) = old {

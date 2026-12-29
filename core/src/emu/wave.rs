@@ -233,6 +233,20 @@ impl Compute {
         }
     }
 
+    /// What memory holds after this, from what it held and the instruction's data.
+    pub fn change(&self, mode: Mode, old: [u32; DWORDS], data: [u32; 4]) -> [u32; DWORDS] {
+        let Kernel::Scalar(kernel) = self.kernel else {
+            return old;
+        };
+        let mut given = [[0; DWORDS]; SOURCES];
+        given[0] = old;
+        let each = self.gives[0].dwords;
+        for (given, data) in given[1..].iter_mut().zip(data.chunks(each)) {
+            given[..each].copy_from_slice(data);
+        }
+        kernel(mode, &given)[0]
+    }
+
     /// This, for one that leaves the other half of its register as it is on every target.
     pub const fn keeps(self) -> Compute {
         Compute {

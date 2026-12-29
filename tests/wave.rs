@@ -98,12 +98,18 @@ fn what_is_not_known_is_refused_where_it_is_reached() {
     let mut w = Wave::<32>::new(4);
     let mut why = |text| run("gfx1201", &mut w, text);
     let unknown = |why: &str| Err(Fault::Unknown(why.into()));
-    assert_eq!(why("v_nop"), unknown("no row in `tables/semantics.rs`"));
     assert_eq!(
-        why("v_add_nc_u32 v0, v1, v2 clamp"),
+        why("v_sin_f32 v0, v1"),
+        unknown("no row in `tables/semantics.rs`")
+    );
+    assert_eq!(
+        why("v_mad_u32_u24 v0, v1, v2, v3 clamp"),
         unknown("its field `clamp`")
     );
-    assert_eq!(why("s_branch .L\n v_nop\n .L:\n s_mov_b32 s0, 1"), Ok(()));
+    assert_eq!(
+        why("s_branch .L\n v_sin_f32 v0, v1\n .L:\n s_mov_b32 s0, 1"),
+        Ok(())
+    );
 }
 
 #[test]
@@ -121,12 +127,15 @@ fn another_mode_reaches_the_ones_that_take_it() {
     (add.run)(&mut w, &add, &mut work);
     assert_eq!(w.vectors[0][5], 0);
     // Without it a float op is for the default alone, one on integers for any.
-    let any = |name| match find("gfx1201", t.op(name, 3, &[]).expect("an op")) {
+    let any = |name| match find(
+        "gfx1201",
+        t.ops.iter().find(|o| o.base == name).expect("an op"),
+    ) {
         Some(row) => matches!(row.sem, Sem::Compute(f) if f.modes == 0),
         None => panic!("no row for {name}"),
     };
     assert_eq!(
-        ["v_add_f32", "v_add_nc_u32", "v_cmp_lt_f32"].map(any),
-        [false, true, false]
+        ["v_fract_f32", "v_add_nc_u32", "v_add_f32"].map(any),
+        [false, true, true]
     );
 }
