@@ -304,7 +304,7 @@ impl Form {
             }
             for (row, sums) in sums.iter().enumerate().take(m) {
                 for (column, sum) in sums.iter().enumerate().take(n / 4) {
-                    let codes = sum.0.map(|x| elem_d.encode(x));
+                    let codes = sum.each(|x| elem_d.encode(x));
                     write(d, bits_d, place(row, column), codes);
                 }
             }
