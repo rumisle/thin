@@ -411,15 +411,14 @@ fn a_flag_orders_what_was_stored_before_it() {
 }
 
 #[test]
-fn a_part_of_a_flag_is_a_flag() {
-    let half = format!("{ADD}\n global_store_b16 v1, v4, s[4:5] offset:10 scope:SCOPE_DEV");
-    let load = "global_load_b32 v3, v1, s[4:5] offset:8 scope:SCOPE_DEV";
-    assert_eq!(flag(WAIT, &half, load, INV), (9, None));
-    // One dword of this one was there before, and the store is no less of one.
+fn a_flag_may_be_wide_but_not_of_two_widths() {
+    // One of its dwords was there before.
     let raise = "v_mov_b32 v8, 0\n v_mov_b32 v9, 1
         global_store_b64 v1, v[8:9], s[4:5] offset:8 scope:SCOPE_DEV";
     let poll = "global_load_b64 v[2:3], v1, s[4:5] offset:8 scope:SCOPE_DEV";
     assert_eq!(flag(WAIT, raise, poll, INV), (9, None));
+    let poll = "global_load_b32 v3, v1, s[4:5] offset:12 scope:SCOPE_DEV";
+    assert!(races(flag(WAIT, raise, poll, INV).1));
 }
 
 #[test]

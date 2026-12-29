@@ -295,8 +295,41 @@ impl Book<'_> {
         self.kinds[self.steps[id as usize] as usize]
     }
 
-    /// The number of the vector cache that `id` goes through.
+    /// Notes what the caches may hold of a line that `id` loads, or changes.
+    fn cached(&self, id: Id, page: &mut Page, line: usize, changed: bool) {
+        let (kind, cache) = (self.kind(id), self.cache(id));
+        let other = |by: u32| by != 0 && by != cache;
+        if changed {
+            for lines in &mut page.lines {
+                lines.old |= u32::from(other(lines.loaded[line])) << line;
+            }
+            page.stored[line] = id;
+        } else if !kind.store {
+            let lines = &mut page.lines[usize::from(kind.scalar)];
+            // (It may as well have been loaded before a store that is not known to be earlier.)
+            let store = page.stored[line];
+            let early =
+                store != 0 && other(self.cache(store)) && !self.knows(self.owner(id), store);
+            lines.old |= u32::from(early) << line;
+            let by = &mut lines.loaded[line];
+            *by = if other(*by) { MANY } else { cache };
+        }
+    }
+
+    /// Whether wave `me` knows that `a` landed and got as far as it.
+    fn knows(&self, me: u32, a: Id) -> bool {
+        let wave = &self.waves[me as usize];
+        match self.apart(self.owner(a), me) {
+            Reach::Wave => self.landed(&wave.clock, a),
+            apart => self.covers(&wave.view.knows, a, apart),
+        }
+    }
+
+    /// A number for the cache that `id` goes through: no store goes through a scalar cache.
     fn cache(&self, id: Id) -> u32 {
+        if self.kind(id).scalar {
+            return MANY;
+        }
         let wave = self.owner(id);
         match self.scopes.near {
             Reach::Wave => wave + 1,
@@ -376,16 +409,18 @@ impl Book<'_> {
         ground != 0 || alike || self.landed(clock, a)
     }
 
-    fn meet(&self, ground: u32, a: Id, b: Id, apart: Reach) -> Meeting {
+    fn meet(&self, span: &Span, a: Id, b: Id, apart: Reach) -> Meeting {
         let (a, b) = (self.kind(a), self.kind(b));
         let (atomics, alike) = (a.atomic() && b.atomic(), a.bytes == b.bytes);
         let far = |k: Kind| k.bytes <= self.scopes.whole && k.scope >= apart;
-        match ground {
+        let aligned = span.at % span.each.next_power_of_two() == 0;
+        let whole = alike && aligned && far(a) && far(b);
+        match span.ground {
             _ if apart == Reach::Wave => Meeting::Race,
             // (There are no scopes on the LDS.)
             0 if atomics => Meeting::Atomic(alike),
             0 => Meeting::Race,
-            _ if far(a) && far(b) => Meeting::Atomic(alike),
+            _ if whole => Meeting::Atomic(true),
             _ if atomics && alike && apart <= Reach::Agent => Meeting::Atomic(false),
             _ => Meeting::Race,
         }
@@ -418,7 +453,7 @@ impl Book<'_> {
         {
             return Ok(true);
         }
-        if let Meeting::Atomic(flag) = self.meet(span.ground, store, id, apart) {
+        if let Meeting::Atomic(flag) = self.meet(span, store, id, apart) {
             // (To see a part of a flag is to see it.)
             let (_, first) = span.lane(at.start);
             let lanes = (first..at.end).step_by(span.each).filter(|_| flag);
@@ -428,7 +463,7 @@ impl Book<'_> {
         }
         // It may have stored the same value itself.
         let mine = |a: Id| self.owner(a) == me && self.kind(a).store;
-        if self.members(readers).any(mine) {
+        if !self.kind(store).atomic() && self.members(readers).any(mine) {
             return Ok(true);
         }
         let stale = own && kind.scalar || self.covers(&wave.view.knows, store, apart);
@@ -443,8 +478,7 @@ impl Book<'_> {
         at: usize,
         [store, readers]: [Id; 2],
     ) -> Result<(), Race> {
-        let me = self.owner(id);
-        match self.after(me, span.ground, id, store) {
+        match self.after(span, id, store) {
             Some(true) if self.kind(id).load => {
                 let place = (span.ground, span.lane(at).1 as u64);
                 self.replaced.insert((place, id), store);
@@ -452,7 +486,7 @@ impl Book<'_> {
             Some(_) => {}
             None => return Err(self.race(span, at, store, false)),
         }
-        let before = |a: &Id| self.after(me, span.ground, id, *a).is_none();
+        let before = |a: &Id| self.after(span, id, *a).is_none();
         match self.members(readers).find(before) {
             Some(a) => Err(self.race(span, at, a, false)),
             None => Ok(()),
@@ -460,17 +494,18 @@ impl Book<'_> {
     }
 
     /// Whether store `id` of wave `me` may come after `a`; and whether it takes a flag's place.
-    fn after(&self, me: u32, ground: u32, id: Id, a: Id) -> Option<bool> {
+    fn after(&self, span: &Span, id: Id, a: Id) -> Option<bool> {
         if a == 0 {
             return Some(false);
         }
+        let me = self.owner(id);
         let apart = self.apart(self.owner(a), me);
         let knows = &self.waves[me as usize].view.knows;
-        let own = apart == Reach::Wave && self.follows_own(id, a, ground);
+        let own = apart == Reach::Wave && self.follows_own(id, a, span.ground);
         if own || self.covers(knows, a, apart) {
             return Some(false);
         }
-        match self.meet(ground, a, id, apart) {
+        match self.meet(span, a, id, apart) {
             Meeting::Atomic(flag) => Some(flag),
             Meeting::Race => None,
         }
@@ -499,6 +534,14 @@ impl Book<'_> {
         let mut left: Vec<Id> = self.members(readers).filter(|a| !gone(a)).collect();
         left.insert(0, id);
         left.iter().rev().fold(0, |set, a| self.set(set, *a))
+    }
+
+    /// What an atomic leaves for others to follow: another atomic need not follow it.
+    fn plain(&mut self, [store, readers]: [Id; 2]) -> Id {
+        let mut all: Vec<Id> = self.members(readers).collect();
+        all.extend((store != 0).then_some(store));
+        all.retain(|a| !self.kind(*a).atomic());
+        all.iter().rev().fold(0, |set, a| self.set(set, *a))
     }
 
     /// Lets `wave` know what the wave of the flag `store` at `place` knew then, and of those
@@ -535,45 +578,35 @@ struct Page {
     page: u32,
     /// A place has `1 << shift` bytes: 4, or fewer once a smaller access came.
     shift: u32,
-    /// The last access that changed it, and the set of those that read it since.
+    /// The last access that changed it, and the set of those that read it since; if that one was
+    /// atomic, those before it too that were not.
     places: Vec<[Id; 2]>,
     /// The places in use are among these.
     used: [usize; 2],
-    /// Its lines in the vector caches, and in the scalar cache.
+    /// Its lines, in the vector caches and in the scalar cache.
     lines: [Lines; 2],
+    /// By line, the last store that changed something in it.
+    stored: [Id; PAGE / LINE],
 }
 
-/// What caches may hold of a page.
+/// What the vector caches, or the scalar cache, may hold of a page's lines.
 #[derive(Clone, Copy, Debug, Default)]
 struct Lines {
     /// By line, the cache that loaded it, by a number: 0 is none, and [`MANY`] more than one.
     loaded: [u32; PAGE / LINE],
-    /// The lines that changed behind the back of a cache that had loaded them, a bit each.
+    /// The lines that a cache may hold as they were before a store that went another way, a bit
+    /// each.
     old: u32,
 }
 
 const MANY: u32 = u32::MAX;
-
-impl Lines {
-    /// Notes that `cache` loads or changes the lines `at`.
-    fn pass(&mut self, at: Range<usize>, cache: u32, [loads, changes]: [bool; 2]) {
-        for line in at {
-            let by = &mut self.loaded[line];
-            let other = ![0, cache].contains(by);
-            self.old |= u32::from(changes && other) << line;
-            if loads {
-                *by = if other { MANY } else { cache };
-            }
-        }
-    }
-}
 
 impl Page {
     /// Forgets what its places remember.
     fn wipe(&mut self) {
         let [from, to] = std::mem::replace(&mut self.used, [usize::MAX, 0]);
         self.places[from.min(to)..to].fill([0; 2]);
-        self.lines = Default::default();
+        (self.lines, self.stored) = Default::default();
     }
 
     /// Splits the places until none is larger than `1 << shift` bytes.
@@ -939,12 +972,7 @@ impl<'a> Order<'a> {
             page.used = [page.used[0].min(first), page.used[1].max(last)];
             let kind = book.kind(id);
             let lines = part.start % PAGE / LINE..(part.end - 1) % PAGE / LINE + 1;
-            for (scalar, all) in page.lines.iter_mut().enumerate() {
-                let loads = kind.load && !kind.store && kind.scalar == (scalar == 1);
-                // (No store goes through a scalar cache.)
-                let cache = if kind.scalar { MANY } else { book.cache(id) };
-                all.pass(lines.clone(), cache, [loads, changed]);
-            }
+            lines.for_each(|line| book.cached(id, page, line, changed));
             let old = page.lines[usize::from(kind.scalar)].old;
             let mut from = first;
             while from < last {
@@ -981,7 +1009,9 @@ impl<'a> Order<'a> {
                         now = [was[0], book.reader(was[1], id)];
                     } else if was != [0; 2] {
                         book.follows(id, span, at.start, was)?;
-                        again &= !kind.load;
+                        if kind.load {
+                            (now[1], again) = (book.plain(was), false);
+                        }
                         if let Some(step) = book.outside(was) {
                             let place = (table, here, page.shift);
                             pages.early.push((place, (run.clone(), step)));
