@@ -94,6 +94,7 @@ fn launch(
         .iter()
         .filter(|a| !matches!(a.kind, Passed::Hidden(_)))
         .collect();
+    let dynamic = slots.iter().any(|a| matches!(a.kind, Passed::Lds(_)));
     let mut given = Vec::new();
     if args.len() > 1 && slots.len() == 1 {
         // As one C struct.
@@ -129,6 +130,7 @@ fn launch(
         kernel,
         arrays,
         args: given,
+        lds: if dynamic { 0 } else { lds },
         groups,
         lanes,
         threads,
@@ -161,6 +163,7 @@ fn launch(
             ),
             Fault::Stuck(others) => ("deadlock", format!("{others:?}")),
             Fault::Unknown(why) => ("refused", why),
+            Fault::Unsignalled => ("deadlock", "without its signal".into()),
         };
         let who = format!(
             "{}: {why} (workgroup {}, wave {})",

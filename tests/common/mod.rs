@@ -157,6 +157,7 @@ pub fn emulate_on(
         kernel: None,
         arrays: &arrays,
         args: vec![emu::launch::Value::Bytes(vec![0; 8 * arrays.len()], places)],
+        lds: 0,
         groups: [groups, 1, 1],
         lanes: [lanes, 1, 1],
         threads,

@@ -43,6 +43,8 @@ pub struct Call<'a> {
     pub arrays: &'a [Array<'a>],
     /// Its arguments, but for the hidden ones.
     pub args: Vec<Value>,
+    /// Bytes of LDS beside what the kernel and its arguments take.
+    pub lds: u32,
     /// Workgroups, x first.
     pub groups: [u32; 3],
     /// Lanes of a workgroup, x first.
@@ -93,7 +95,7 @@ impl Call<'_> {
             kernel: &kernel,
             groups: self.groups,
             lanes: self.lanes,
-            lds: args.iter().map(added).sum(),
+            lds: self.lds + args.iter().map(added).sum::<u32>(),
             number: 0,
             at: Addresses::default(),
         };
