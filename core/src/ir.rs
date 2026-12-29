@@ -365,6 +365,14 @@ impl Inst {
         }
     }
 
+    /// A field that is a number or a flag, 0 if it is not given.
+    pub fn field(&self, name: &str) -> i64 {
+        match self.fields.iter().find(|x| x.0 == name) {
+            Some((_, Field::Int(n))) => *n,
+            _ => 0,
+        }
+    }
+
     /// The operand a matrix op adds into: its destination where it reads that
     /// too, else its third source.
     pub fn accumulator(&self) -> usize {

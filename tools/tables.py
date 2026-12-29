@@ -71,6 +71,42 @@ FLAGS = {
     "HwReg": "s_[gs]etreg",
     "DivFmas": "v_div_fmas",
 }
+# What an op makes of its operands, as `Calc` spells it: by their places, or `#` and a constant.
+CALCS = [
+    ("[sv].mov.b32", "Copy", "1"),
+    ("v.readfirstlane.b32", "First", "1"),
+    ("s.mov.b64|s.and.b64|s.and.saveexec.b(32|64)", "Masks", ""),
+    ("s.cselect.b32|v.cndmask.b32", "Pick", "1 2"),
+    ("[sv].add.[ui]32", "Add", "1 2"),
+    ("v.add3.u32", "Add", "1 2 3"),
+    ("[sv].sub.[ui]32", "Sub", "1 2"),
+    ("v.subrev.[ui]32", "Sub", "2 1"),
+    ("s.lshl.b32", "ShlAdd", "1 2"),
+    ("v.lshlrev.b32", "ShlAdd", "2 1"),
+    (r"s.lshl(\d).add.u32", "ShlAdd", r"1 #\1 2"),
+    ("v.lshl.add.u32", "ShlAdd", "1 2 3"),
+    ("v.add.lshl.u32", "AddShl", "1 2 3"),
+    ("s.mul.i32|v.mul.lo.u32", "Mul", "1 2"),
+    ("v.mul.u32.u24", "Mul24", "1 2"),
+    ("v.mad.u32.u24", "Mul24", "1 2 3"),
+    ("s.lshr.b32", "Shr", "1 2"),
+    ("v.lshrrev.b32", "Shr", "2 1"),
+    ("[sv].and.b32", "AndOr", "1 2"),
+    ("v.and.or.b32", "AndOr", "1 2 3"),
+    ("v.lshl.or.b32", "ShlOr", "1 2 3"),
+    ("[sv].or.b32", "Or", "1 2"),
+    ("v.or3.b32", "Or", "1 2 3"),
+    ("[sv].xor.b32", "Xor", "1 2"),
+    ("[sv].min.u32", "Min", "1 2"),
+    ("[sv].max.u32", "Max", "1 2"),
+    ("v.bfe.u32", "Bits", "1 2 3"),
+    ("s.bfe.u32", "PackedBits", "1 2"),
+    ("v.cmp.lt.([iu])32", r"Less(\1)", "1 2"),
+    ("v.cmp.le.([iu])32", r"LessEqual(\1)", "1 2"),
+    ("v.cmp.gt.([iu])32", r"Less(\1)", "2 1"),
+    ("v.cmp.ge.([iu])32", r"LessEqual(\1)", "2 1"),
+    ("v.cmp.eq.([iu])32", r"Equal(\1)", "1 2"),
+]
 # Ops that also read what they write.
 ACCUMULATES = r"v_(pk_)?(fmac|dot\d+c|dot.*acc|smfmac|swmmac|swap|permlane.*swap)"
 
@@ -224,6 +260,16 @@ def canon(name: str) -> str:
     return name.replace("_", ".")
 
 
+def calc(name: str) -> str:
+    """What the op makes of its operands, if the ranges follow it."""
+    for ops, how, places in CALCS:
+        if k := re.fullmatch(ops, canon(name)):
+            how = k.expand(how).replace("(i)", "(TOP / 2)").replace("(u)", "(TOP)")
+            of = [f"Just({p[1:]})" if p[0] == "#" else f"At({p})" for p in k.expand(places).split()]
+            return f".calc({how}, [{', '.join((of + ['Just(0)'] * 3)[:3])}])"
+    return ""
+
+
 def moved(name: str) -> int:
     """The bytes a memory op moves per lane, or a scalar load in all."""
     sizes = re.findall(r"[.][bui](\d+)", canon(name)) or re.findall(r"f(\d+)", name) or ["32"]
@@ -242,7 +288,7 @@ def passes(name: str) -> int:
 
 HEAD = """//! Written by tools/tables.py.
 
-use super::super::{{Flag::*, Holds::*, Num::*, Unit::*}};
+use super::super::{{Calc::*, Flag::*, Holds::*, Num::*, Source::*, Unit::*, TOP}};
 use super::*;
 
 const EXEC: Range<Cell> = 126..{exec};
@@ -450,6 +496,7 @@ class Table:
         if counter:
             facts += f".moves({moved(name) if unit != 'Salu' else 0}, {counter})"
         facts += f".passes({passes(name)})" if passes(name) else ""
+        facts += calc(name)
         for key, names in (("reads", rows[0]["uses"]), ("writes", rows[0]["defs"])):
             cells = ", ".join(n.removesuffix("_lo").upper().replace("VCC", "MASK") for n in names)
             facts += f".{key}(&[{cells}])" if cells else ""
