@@ -142,10 +142,10 @@ A finding ends its workgroup; the others go on, and all are raised together, one
 
 ```python
 co = emu.CodeObject(path_or_bytes)
-run = co.kernel("vadd").launch(x, y, z, n, grid=8192, group=256)   # numpy arrays, used in place
-run.counts        # how often each instruction ran
-run.unverified    # what it rests on that nobody checked
-emu.run([launch, ...])       # several ranks at once on one memory
+run = co.kernel("vadd").launch(x, y, z, n, grid=8192, group=256)  # numpy arrays, used in place
+run.counts  # how often each instruction ran
+run.unverified  # what it rests on that nobody checked
+emu.run([launch, ...])  # several ranks at once on one memory
 ```
 
 Few things, each typed; no option without a use in a test or a tool. `tests/old.py` puts it behind the old runtime's
