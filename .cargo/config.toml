@@ -1,0 +1,3 @@
+# The emulator's arithmetic is written for eight lanes at once and a fused multiply-add.
+[target.'cfg(target_arch = "x86_64")']
+rustflags = ["-C", "target-cpu=x86-64-v3"]

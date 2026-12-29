@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import io
 import re
 import struct
 
 import numpy as np
 import pytest
 
+import thin
 from thin import codegen
 from thin.dsl import Args, Builder, O, ptr, u32
 from thin.errors import Diag
@@ -115,3 +117,12 @@ def test_a_wait_may_end_a_lane_region():
 
     asm = codegen.build("k", Args(x=ptr, z=ptr), body, 64).asm
     assert re.search(r"global_load_b32.*\n\ts_wait_loadcnt 0.*\n(.*\n)?\ts_mov_b32 exec_lo", asm)
+
+
+def test_an_old_cpu_is_told_so(monkeypatch):
+    flags = "flags\t\t: fpu sse2 avx fma bmi2 {}\n"
+    assert thin._lacking("processor\t: 0\n" + flags.format("avx2")) == []
+    assert thin._lacking("Features\t: fp asimd\n") == []
+    monkeypatch.setattr("builtins.open", lambda _: io.StringIO(flags.format("")))
+    with pytest.raises(ImportError, match=r"this one has no AVX2$"):
+        thin._check_cpu()
