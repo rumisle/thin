@@ -447,10 +447,9 @@ where
             let (to, from) = match (sem, op.slots.len(), first) {
                 (Sem::Copy | Sem::Load(_), 3, _) if op.is(Flag::Load) => (first, None),
                 (Sem::Copy, 3, Some(cell)) if op.is(Flag::Store) => (None, Some((None, cell))),
-                (Sem::Atomic(f), 3, Some(cell)) => (
-                    first.filter(|_| i.bits("glc") == Some(1)),
-                    Some((Some(f), cell)),
-                ),
+                (Sem::Atomic(f), 3, Some(cell)) if i.bits("glc") != Some(1) => {
+                    (None, Some((Some(f), cell)))
+                }
                 _ => return Err("its operands are not modelled".into()),
             };
             if let Arg::Int(n) = i.args[2].arg {

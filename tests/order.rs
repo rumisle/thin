@@ -572,14 +572,17 @@ fn a_scalar_store_and_a_scalar_atomic() {
     let right = scalar(&format!("{store}\n {wait}\n {read}"));
     assert_eq!(right, (vec![3, 3, 7, 8], None));
     assert!(races(scalar(&format!("{store}\n {read}")).1));
-    // The register keeps what it had, or takes what memory had.
-    let decrease = |glc: &str| {
-        scalar(&format!(
-            "s_atomic_dec s8, s[4:5], 0 {glc}\n {wait}\n s_store_dword s8, s[4:5], 4"
-        ))
-    };
-    assert_eq!(decrease(""), (vec![3, 3, 7, 8], None));
-    assert_eq!(decrease("glc"), (vec![3, 5, 7, 8], None));
+    // Two of the same register are fine: nothing comes back to it.
+    let down = "s_atomic_dec s8, s[4:5], 0";
+    assert_eq!(scalar(&format!("{down}\n {wait}\n {down}")).0, [2, 6, 7, 8]);
+    assert_eq!(
+        scalar(&format!("{down}\n s_atomic_dec s8, s[4:5], 4")),
+        (vec![3, 3, 7, 8], None)
+    );
+    assert!(matches!(
+        scalar(&format!("{down} glc")).1,
+        Some(Fault::Unknown(_))
+    ));
     // What it compares is after what it puts there.
     let swap = "s_atomic_cmpswap s[8:9], s[4:5], 4";
     assert_eq!(scalar(swap), (vec![5, 3, 7, 8], None));

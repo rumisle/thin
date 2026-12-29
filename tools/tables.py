@@ -473,6 +473,8 @@ class Table:
         role, by, encoding, rdna = row["roles"][i], "", row["encoding"], self.family == RDNA
         if op.startswith("v_cmp") and "src" in field:
             role = "r"  # the rows of DPP have their first operand written, whatever it is
+        if re.match("s_(buffer_)?atomic", op):
+            role = "r"  # written with `glc` only, which nobody uses and the emulator refuses
         takes = TAKES.get(kind, "i")
         if "DPP" in cls and "v" in takes:
             takes = "v" if source == "src0" or i == 0 else takes.replace("k", "")
