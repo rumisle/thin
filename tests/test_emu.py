@@ -109,7 +109,10 @@ error[out-of-bounds]: `global_store_b32` writes past the end of `z`, which has 6
     [
         ((1, 2), "`scale` takes 4 arguments, not 2"),
         ((0, 0, 1.5, 1.0), "argument `n` is a whole number from 0 to 4294967295, not 1.5"),
-        ((0, 0, 1 << 32, 1.0), "argument `n` is a whole number from 0 to 4294967295, not 4294967296"),
+        (
+            (0, 0, 1 << 32, 1.0),
+            "argument `n` is a whole number from 0 to 4294967295, not 4294967296",
+        ),
         (("x", 0, 1, 1.0), "argument `x` is an array, not str"),
         ((np.ones((4, 4))[:, 0], 0, 1, 1.0), "argument `x` is not in one piece"),
     ],

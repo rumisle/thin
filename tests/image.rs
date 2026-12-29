@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use _core::emu::entry::{Addresses, Launch};
-use _core::image::{Image, Passed};
+use _core::image::Image;
 use _core::table::Flag;
 
 /// What is wrong with each kernel of a file; none if it is no code object for our targets.

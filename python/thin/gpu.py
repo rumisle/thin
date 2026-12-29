@@ -181,7 +181,7 @@ class Placed:
         # What HIP takes for a launch: the grid, the workgroup, its LDS, the stream, the arguments.
         held = ctypes.create_string_buffer(self.block, max(len(self.block), 1))
         size = c_size_t(len(self.block))
-        self._extra = (c_void_p * 5)(1, ctypes.addressof(held), 2, ctypes.addressof(size), 0)
+        self._extra = (c_void_p * 5)(1, ctypes.addressof(held), 2, ctypes.addressof(size), 3)
         self._one = (c_void_p * 1)(ctypes.addressof(held))
         self._held = held, size
         self._shape = self.function, *call.grid, *call.group, call.lds

@@ -245,7 +245,9 @@ class Call:
         # (What is between them reads as registers that nobody wrote do.)
         self._block = bytearray(b"\xc1\x7f" * cdiv(size, 2))
         needs = kernel.manifest and kernel.manifest.needs.get("co_resident")
-        if needs and self.workgroups > (most := kernel.manifest.resident * target(kernel.target).cus):
+        if needs and self.workgroups > (
+            most := kernel.manifest.resident * target(kernel.target).cus
+        ):
             what = f"`{kernel.name}` runs on {self.workgroups} workgroups, and the GPU has {most}"
             fail(LaunchError, "bad-launch", f"{what} at once", notes=[f"it needs that: {needs}"])
         if isinstance(values, bytes):
