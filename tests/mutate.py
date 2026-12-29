@@ -4,11 +4,14 @@
 
 The kernels are those that `tests/test_examples.py` compiles, each with the launches it makes there.
 A mutant is refused by the compiler, or found by the emulator in the test's launch, or found with
-one of 16 other orders of the waves (``seeds``), or gives other bytes, or the same: `docs/checks.md`.
+one of 16 other orders of the waves (``seeds``), or gives other bytes, or the same. `docs/checks.md`
+says what came out.
 """
 
 import collections
 import dataclasses
+import functools
+import hashlib
 import json
 import os
 import random
@@ -17,6 +20,7 @@ import signal
 import sys
 import time
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -261,7 +265,19 @@ def alone(what, seconds: int):
     return json.loads(answer) if answer else ("hang" if late else "crash", "")
 
 
-def main(each=100, processes=4, *what) -> None:
+def steady(known) -> bool:
+    """Whether a kernel as it is runs clean and fast, and in two orders to the same bytes."""
+    start = time.time()
+
+    def ran(seed):
+        code, out = run(known, known["given"][3], seed)
+        return code, [hashlib.md5(x).hexdigest() for x in out]
+
+    first, again = (alone(functools.partial(ran, seed), 10) for seed in (None, 1))
+    return first == again and first[0] is None and time.time() - start < SLOWEST
+
+
+def main(each: int = 100, processes: int = 4, *what) -> None:
     """Prints the table: so many mutants of each kind, each of a kernel by chance."""
     import pytest
 
@@ -270,45 +286,32 @@ def main(each=100, processes=4, *what) -> None:
     pytest.main(["-q", "-p", "no:cacheprovider", *(what or ["tests/test_examples.py"])], [gather])
     kernels = []
     for known in (k for k in gather.kernels.values() if k["calls"]):
-        items = known["given"][3]
-        start = time.time()
-        first, again = (alone(lambda s=s: digests(run(known, items, s)), 10) for s in (None, 1))
-        if first == again and first[0] is None and time.time() - start < SLOWEST:
+        if steady(known):
+            items = known["given"][3]
             kernels.append((known, run(known, items)[1], ways(items)))
     print(f"{len(kernels)} kernels")
-    table, codes = collections.defaultdict(collections.Counter), collections.Counter()
-    children = {}
+    broken = []
     for kind in sorted({k for _, _, all_ways in kernels for k in all_ways}):
         having = [k for k in kernels if kind in k[2]]
-        for _ in range(int(each)):
-            known, want, all_ways = chance.choice(having)
-            new = chance.choice(all_ways[kind])
-            read, write = os.pipe()
-            if not os.fork():
-                got = alone(lambda: judge(known, new(), want), 40)
-                os.write(write, json.dumps(got).encode())
-                os._exit(0)
-            os.close(write)
-            children[read] = kind
-            while len(children) >= int(processes) or _ == int(each) - 1 and children:
-                read = next(iter(children))
-                gate, code = json.loads(os.read(read, 1 << 12))
-                os.close(read)
-                os.wait()
-                table[children.pop(read)][gate] += 1
-                codes[gate, code] += 1
+        broken += [
+            (kind, *k[:2], chance.choice(k[2][kind])) for k in chance.choices(having, k=each)
+        ]
+
+    def gate(one):
+        _, known, want, new = one
+        return alone(lambda: judge(known, new(), want), 40)
+
+    with ThreadPoolExecutor(processes) as pool:
+        gates = list(pool.map(gate, broken))
+    table = collections.defaultdict(collections.Counter)
+    for (kind, *_), (found, _) in zip(broken, gates, strict=True):
+        table[kind][found] += 1
     print(f"{'':42}" + "".join(f"{g:>10}" for g in GATES))
     for kind, row in table.items():
         print(f"{kind:42}" + "".join(f"{row[g]:10}" for g in GATES))
-    print(*(f"{gate}: {code} {n}" for (gate, code), n in codes.most_common(20)), sep="\n")
-
-
-def digests(ran):
-    """What a run found, and the arrays in short."""
-    import hashlib
-
-    return ran[0], [hashlib.md5(x).hexdigest() for x in ran[1]]
+    codes = collections.Counter(f"{gate} {code}" for gate, code in gates)
+    print(*(f"{n:5} {code}" for code, n in codes.most_common(20)), sep="\n")
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    main(*map(int, sys.argv[1:3]), *sys.argv[3:])
