@@ -65,7 +65,7 @@ pub fn report(diags: &[Diag]) -> String {
             .chain(notes)
             .chain(help)
             .collect();
-        lines.join("\n")
+        lines.join("\n").trim_end().to_owned()
     };
     diags.iter().map(one).collect::<Vec<_>>().join("\n")
 }

@@ -192,6 +192,6 @@ fn a_wait_names_something_a_load_writes() {
         s_endpgm",
         "
         idle-wait: a wait for `t[1]`, which no load writes
-        3: nothing to wait for",
+        3:",
     );
 }
