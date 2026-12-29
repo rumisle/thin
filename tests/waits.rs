@@ -268,3 +268,18 @@ fn a_wait_lands_all_that_any_of_its_names_does() {
         s_endpgm",
     );
 }
+
+#[test]
+fn a_wait_before_a_loop_is_none_of_its_trips() {
+    check(
+        "gfx1201",
+        "
+        auto ds_bpermute_b32 v3, v0, v2
+        + s_wait_dscnt 0
+        .Lloop:
+        + s_wait_dscnt 0
+        auto ds_bpermute_b32 v4, v0, v3
+        s_cbranch_scc1 .Lloop
+        s_endpgm",
+    );
+}

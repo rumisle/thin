@@ -49,6 +49,8 @@ pub struct Flight<'a> {
     touches: Vec<Vec<Cells>>,
     /// Per item, the operations the Builder needs landed before it.
     asks: Vec<Vec<usize>>,
+    /// The loops, by their labels.
+    loops: BTreeMap<usize, Range<usize>>,
     /// Per item, what is waited for before it.
     plan: Vec<Counts>,
 }
@@ -112,6 +114,7 @@ impl<'a> Flight<'a> {
             of,
             touches: (0..n).map(touches).collect(),
             asks: vec![Vec::new(); n],
+            loops: BTreeMap::new(),
             plan: (0..n).map(|k| written(f, k)).collect(),
         }
     }
@@ -242,6 +245,7 @@ impl<'a> Flight<'a> {
                 .copied()
                 .collect();
             self.asks[l.items.start].extend(before);
+            self.loops.insert(l.items.start, l.items);
         }
     }
 }
@@ -271,7 +275,13 @@ impl Flow for Flight<'_> {
     fn step(&self, k: usize, state: &mut Since) {
         let mut counts = self.need(k, state);
         tighten(&mut counts, &self.plan[k]);
-        state.retain(|&op, age| !self.lands(op, *age, &counts));
+        // A wait at a loop's label is before it: its trips do not come by.
+        let own = |op| {
+            self.loops
+                .get(&k)
+                .is_some_and(|l| l.contains(&self.item(op)))
+        };
+        state.retain(|&op, age| own(op) || !self.lands(op, *age, &counts));
         for n in self.of[k].clone() {
             let new = &self.issues[n];
             // Of those nothing names, the last one stands for all.

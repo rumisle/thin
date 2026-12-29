@@ -140,6 +140,24 @@ fn a_permlane_after_a_cmpx_gets_a_copy_between() {
 }
 
 #[test]
+fn a_matrix_op_after_a_write_of_exec_needs_a_valu_op_before_it() {
+    let text = |between: &str, c: &str| {
+        format!(
+            "
+        v_wmma_f32_16x16x16_f16 v[16:23], v[0:3], v[4:7], v[8:15]
+        s_mov_b32 exec, -1
+        {between}
+        v_wmma_f32_16x16x16_f16 v[24:31], v[0:3], v[4:7], {c}
+        s_endpgm"
+        )
+    };
+    check("gfx1201", &text("+ v_nop", "v[8:15]"));
+    check("gfx1201", &text("v_mov_b32 v40, 0", "v[8:15]"));
+    // The chip is right without where C is another.
+    check("gfx1201", &text("s_nop 0", "v[32:39]"));
+}
+
+#[test]
 fn a_wmma_result_goes_straight_to_the_next_c_only() {
     check(
         "gfx1201",
