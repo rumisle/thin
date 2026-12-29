@@ -10,13 +10,15 @@ use std::ops::Range;
 
 use crate::decode::{self, Decoded};
 use crate::diag::{Diag, Kind};
-use crate::table::{Fill, Target, HIDDEN, TARGETS};
+use crate::table::{Fill, Target, HIDDEN, NO_ECC, TARGETS};
 
 /// A linked code object, loaded.
 #[derive(Clone, Debug)]
 pub struct Image {
     /// The target it is for.
     pub target: &'static Target,
+    /// Whether it may run where memory and registers have ECC.
+    pub ecc: bool,
     /// What a kernel may write; the rest is read-only.
     pub writable: Vec<Range<usize>>,
     /// Its functions and globals.
@@ -197,8 +199,10 @@ impl Image {
                 writable.push(to..end);
             }
         }
+        let [asks, no] = NO_ECC;
         let mut image = Image {
             target,
+            ecc: elf.int(48, 4)? as u32 & asks != no,
             writable,
             symbols: Vec::new(),
             kernels: Vec::new(),

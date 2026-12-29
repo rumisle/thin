@@ -20,7 +20,6 @@ macro_rules! atomic {
     ($op:literal $($s:literal $t:ty),+ => $($what:tt)+) => { atomic!(@all $op [$($what)+] $($s $t),+) };
 }
 
-const CLEARED: &str = "the other half is cleared";
 const NUMBER: &str = "a number wins over a quiet NaN: the guide's chapter on atomics says so, its program for this has one in memory stay";
 
 /// The sum of two bf16.
@@ -45,11 +44,9 @@ pub static ROWS: &[&[Row]] = &[
     op!("store.d16.hi.b8 store.d16.hi.b16" => Sem::Store(lanes!(|x: u32| x >> 16))),
     op!("load.i8 load.lds.i8 buffer.load.i8" i8, "load.i16 load.lds.i16 buffer.load.i16" i16 => Sem::Load(lanes!(|x: T| i32::from(x)))),
 
-    // Into half a register. CDNA's registers have ECC, and with it, LLVM says, the other half is lost.
-    op!("load.d16.u8" u8, "load.d16.i8" i8, "load.d16.b16 load.d16.u16" u16 => Sem::Load(lanes!(|x: T, old: [u16; 2]| [x as u16, old[1]])); on(GFX1201)),
-    op!("load.d16.hi.u8" u8, "load.d16.hi.i8" i8, "load.d16.hi.b16 load.d16.hi.u16" u16 => Sem::Load(lanes!(|x: T, old: [u16; 2]| [old[0], x as u16])); on(GFX1201)),
-    op!("load.d16.u8" u8, "load.d16.i8" i8, "load.d16.b16 load.d16.u16" u16 => Sem::Load(lanes!(|x: T| [x as u16, 0])); on(CDNA).assumed(CLEARED)),
-    op!("load.d16.hi.u8" u8, "load.d16.hi.i8" i8, "load.d16.hi.b16 load.d16.hi.u16" u16 => Sem::Load(lanes!(|x: T| [0, x as u16])); on(CDNA).assumed(CLEARED)),
+    // Into half a register. (Where registers have ECC `old` is 0: on CDNA, if the code object does not say no.)
+    op!("load.d16.u8" u8, "load.d16.i8" i8, "load.d16.b16 load.d16.u16" u16 => Sem::Load(lanes!(|x: T, old: [u16; 2]| [x as u16, old[1]]))),
+    op!("load.d16.hi.u8" u8, "load.d16.hi.i8" i8, "load.d16.hi.b16 load.d16.hi.u16" u16 => Sem::Load(lanes!(|x: T, old: [u16; 2]| [old[0], x as u16]))),
 
     // Rows of a matrix become columns: dwords a lane loads, bits of an element, lanes that hold a square
     // or, taken in turns, several. gfx1201's ignore EXEC (measured for b128), CDNA's need all lanes.

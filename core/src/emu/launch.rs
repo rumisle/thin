@@ -118,7 +118,8 @@ where
         memory.write(launch.at.kernarg, &block);
         memory.write(launch.at.packet, &launch.packet());
         let code = call.image.program(call.kernel);
-        program.add(&code, launch.at.image, launch.rows(), Some(call.listing));
+        let (at, rows) = (launch.at.image, launch.rows());
+        program.add(&code, at, rows, call.image.ecc, Some(call.listing));
         launches.push((launch, block));
     }
     let queued = calls.iter().zip(&launches);
