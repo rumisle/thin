@@ -867,7 +867,7 @@ where
     let mut left: Vec<&(String, Field)> = i.fields.iter().collect();
     let mut take = |name: &str| {
         let k = left.iter().position(|x| x.0 == name)?;
-        let field = i.op.modifiers().iter().find(|f| f.name == name)?;
+        let field = i.op.modifiers().into_iter().find(|f| f.name == name)?;
         field.code(&left.remove(k).1)
     };
     let given: Vec<u64> = sem
@@ -891,8 +891,7 @@ where
         Some(clamped) if take("clamp").is_some() => clamped,
         _ => sem,
     };
-    let modifiers = i.op.modifiers();
-    let has = |name: &str| modifiers.iter().any(|f| f.name == name);
+    let has = |name: &str| i.op.modifiers().iter().any(|f| f.name == name);
     let op_sel = take("op_sel").unwrap_or(0);
     // Both halves of a packed operand are chosen; where only the first of them is, the second is a
     // choice too: of an f16 or an f32.

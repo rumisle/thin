@@ -142,11 +142,6 @@ FIELDS = [
     (CDNA, "SMEM", "(?!s_(dcache|mem))", 'bits("glc", Flag, 16, 1)'),
     ("", "DS", f"(?!ds_nop|{DWORDS2})", 'bits("offset", Unsigned, 0, 16)'),
     ("", "DS", DWORDS2, 'bits("offset0", Unsigned, 0, 8)', 'bits("offset1", Unsigned, 8, 8)'),
-    (RDNA, "VOP[12]_DPP16", "", 'bits("dpp", DPP_RDNA4, 40, 9).must()'),
-    (CDNA, "VOP[12]_DPP16", "", 'bits("dpp", DPP_CDNA, 40, 9).must()'),
-    ("", "VOP[12]_DPP16", "", 'bits("row_mask", Hex, 60, 4)', 'bits("bank_mask", Hex, 56, 4)',
-        'bits("bound_ctrl", On, 51, 1)'),
-    (RDNA, "VOP[12]_DPP16", "", 'bits("fi", On, 50, 1)'),
     ("", ".*_SDWA.*", "", 'bits("src0_sel", SEL, 48, 3)', "sext 51 59"),
     ("", "VOP[2C]_SDWA.*", "", 'bits("src1_sel", SEL, 56, 3)'),
     ("", "VOP[12]_SDWA", "", 'bits("dst_sel", SEL, 40, 3)', 'bits("dst_unused", UNUSED, 43, 2)',
@@ -202,6 +197,7 @@ SETS = [
     (RDNA, "SOPP", r"s_waitcnt\(\)", "simm16", 0xFFF7),
     (CDNA, "SOPP", r"s_waitcnt\(\)", "simm16", 0xCF7F),
     ("", ".*_DPP16", "", "src0", 250),
+    ("", ".*_DPP8", "", "src0", 233),
     ("", ".*_SDWA.*", "", "src0", 249),
     ("", "VOP[12]_SDWA", "", "dst_sel", 6),
     ("", ".*_SDWA.*", "", "src0_sel", 6),
@@ -326,6 +322,19 @@ class Table:
         if self.family == RDNA:  # it runs, for what older chips' code meant by it
             plain = {"encoding": "ENC_SOPP", "slots": [], "roles": [], "uses": [], "defs": []}
             self.rows.append({"mnemonic": "s_waitcnt", "count": 0} | plain)
+            # What has a short form with DPP has a long one too, which the rows leave out.
+            dpp = [r["mnemonic"] for r in self.rows if r["mnemonic"].endswith("_dpp")]
+            short = {m.replace("_dpp", "_e64") for m in dpp}
+            self.rows += [
+                r | {"mnemonic": r["mnemonic"].replace("_e64", "_dpp"), "encoding": e + "_DPP16"}
+                for r in self.rows
+                if (e := r["encoding"].removeprefix("ENC_")).startswith("VOP3")
+                and r["mnemonic"].endswith("_e64")
+                and r["mnemonic"] in short
+            ]
+            for dpp in ("_DPP8", "_DPP16"):  # a mask where the others have their VGPR
+                w = self.fields["VOP3" + dpp] | {"vdst": self.fields["VOP3_SDST"]["vdst"]}
+                self.fields["VOP3_SDST" + dpp], self.bytes["VOP3_SDST" + dpp] = w, 12
         self.classes: dict[str, str] = {}
         for half, lit in product("xy", ["", "_LIT"] if self.family == RDNA else []):
             w, cls = self.fields["VOPD" + lit], f"VOPD_{half.upper()}{lit}"
@@ -333,15 +342,17 @@ class Table:
             self.fields[cls], self.bytes[cls] = own, self.bytes["VOPD" + lit]
 
     def matching(self, rules: list[tuple], cls: str, op: str) -> list:
-        """What the rules for an op say."""
+        """What the rules for an op say; those of the long forms hold for their DPP too."""
+        both = {cls, re.sub("(?<=VOP3)(.*)_DPP.*", r"\1", cls)}
         for family, classes, ops, *says in rules:
-            if family in ("", self.family) and re.fullmatch(classes, cls) and re.match(ops, op):
+            ours = family in ("", self.family) and any(re.fullmatch(classes, c) for c in both)
+            if ours and re.match(ops, op):
                 yield says
 
     def modifiers(self, cls: str, op: str, places: list[str], slots: list[tuple]) -> list[str]:
         """The fields an op takes beside its operands."""
         out, sources = [], sum("src" in f for f in places)
-        fields = [*chain(*self.matching(FIELDS, cls, op))]
+        fields = [*chain(*self.matching(FIELDS, cls, op)), *self.lanes(cls)]
         halves = {f: slot[2] == 16 for f, slot in zip(places, slots, strict=True)}
         opsel = self.fields[cls].keys() >= {"opsel"} and not cls.startswith("VOP3P")
         if self.family == RDNA and opsel and any(halves.values()):
@@ -357,6 +368,19 @@ class Table:
             out.append(field)
         return out
 
+    def lanes(self, cls: str) -> list[str]:
+        """The fields that say which lanes a DPP form reads."""
+        if "_DPP" not in cls:
+            return []
+        at = self.fields[cls]["vsrc0"]["lo"] + 8
+        if cls.endswith("DPP8"):
+            return [f'bits("dpp8", Eights, {at}, 24).must()']
+        control = "DPP_CDNA" if self.family == CDNA else "DPP_RDNA4"
+        masks = [f'bits("{x}_mask", Hex, {at + n}, 4)' for x, n in (("row", 20), ("bank", 16))]
+        flags = [f'bits("bound_ctrl", On, {at + 11}, 1)', f'bits("fi", On, {at + 10}, 1)']
+        flags = flags[: 1 if self.family == CDNA else 2]
+        return [f'bits("dpp", {control}, {at}, 9).must()', *masks, *flags]
+
     def free(self, cls: str, places: list[str]) -> int:
         """The bits that say nothing of the op: the other of a pair's, or sources it lacks."""
         w = self.fields[cls]
@@ -370,7 +394,7 @@ class Table:
     def cls(self, cls: str, op: str, free: int, operands: list, modifiers: list, sets: dict) -> str:
         """The name of the class with these fields."""
         w = self.fields[cls]
-        sets = sets | {f: v for f, v in self.matching(SETS, cls, op) if f in w}
+        sets = {f: v for f, v in self.matching(SETS, cls, op) if f in w} | sets
         base = sum(sets.get(f, w[f]["value"]) << w[f]["lo"] for f in w)
         bus = 0 if not cls.startswith("VOP") else 1 if self.family == CDNA else 2
         if re.match("v_(lshl|lshr|ashr)rev_[bi]64", op):
@@ -440,9 +464,11 @@ class Table:
         kind, size = row["slots"][i][0][4:], row["slots"][i][1]
         source = field.replace("vsrc", "src")
         role, by, encoding, rdna = row["roles"][i], "", row["encoding"], self.family == RDNA
+        if op.startswith("v_cmp") and "src" in field:
+            role = "r"  # the rows of DPP have their first operand written, whatever it is
         takes = TAKES.get(kind, "i")
-        if cls.endswith("DPP16") and "v" in takes:
-            takes = "v"
+        if "DPP" in cls and "v" in takes:
+            takes = "v" if source == "src0" or i == 0 else takes.replace("k", "")
         if "SDWA" in cls and "v" in takes:
             takes = "vs" if "src" in field else "v"
         num = next(n for f, n in NUMS if re.fullmatch(f, fmt) or not f)
@@ -483,14 +509,16 @@ class Table:
     def forms(self, name: str, row: dict) -> list[tuple]:
         """The (bytes, class, opcode, slots) a row is encoded as."""
         encoding, kinds = row["encoding"], [s[0][4:] for s in row["slots"]]
-        long = encoding in ("ENC_VOP3", "VOP3_SDST_ENC")
-        short, form = re.fullmatch("(.*?)(_dpp|_sdwa|)", name).groups()
+        long = encoding.startswith(("ENC_VOP3", "VOP3_"))
+        short, form = re.fullmatch("(.*?)(?:_e64)?(_dpp|_sdwa|)", name).groups()
         isa = self.isa.get(short + ("_e64" if long else "_e32")) or self.isa.get(short)
-        if isa is None or (form == "_dpp" and isa["class"] not in ("VOP1", "VOP2")):
+        if isa is None or (form == "_dpp" and isa["class"] + "_DPP16" not in self.fields):
             return []
         cls, code = isa["class"] + {"_dpp": "_DPP16", "_sdwa": "_SDWA", "": ""}[form], isa["opcode"]
         formats = {o["field"]: o["format"].removeprefix("FMT_NUM_") for o in isa["operands"]}
         classes = [cls]
+        if cls.endswith("_DPP16") and self.family == RDNA:
+            classes.insert(0, cls.replace("DPP16", "DPP8"))
         if encoding.endswith("SDWA_SDST_ENC"):
             classes, formats["sdst"] = [cls + "_SDST"], "B64"
         if cls.startswith("VOPD"):  # the first of a pair has fewer to choose from
@@ -530,6 +558,10 @@ class Table:
             free = self.free(cls, places)
             more = self.modifiers(cls, op, places, slots)
             ways = [(operands, more, {})]
+            if cls.endswith("DPP8"):  # another code for its first source says that lanes off count
+                lo = self.fields[cls]["src0"]["lo"]
+                fi = f'pieces("fi", On, &[(NOT | {lo}, 1)]).must()'
+                ways.insert(0, (operands, [*more, fi], {"src0": 234}))
             if "SMEM_OFFSET" in kinds:
                 ways = [
                     ([*operands[:-1], at], more + given, sets) for at, given, sets in self.offsets()
@@ -551,7 +583,7 @@ class Table:
             text.append(f'{role}({num}, {size}, "{takes}"){f".by({by})" * bool(by)}')
         lds, rtn = rows[0]["encoding"].endswith(" lds"), rows[0]["mnemonic"].endswith("+rtn")
         unit = next(u for u, p in UNITS if re.match(p, name))
-        plain = re.sub("_dual|_dpp$|_sdwa$", "", name)
+        plain = re.sub("_dual|(_e64)?_dpp$|_sdwa$", "", name)
         named = {name + "+lds" * lds, plain + "+lds" * lds}
         flags = [f for f, p in FLAGS.items() if any(re.match(p, n) for n in named)]
         if name == "s_waitcnt" and self.family == RDNA:
@@ -576,7 +608,7 @@ class Table:
             of = f'.of("{plain}")' * (name + suffix != plain)
             return f"    {head}, &[{', '.join(text)}], &[{encodings}]){of}{facts},"
 
-        both = unit == "Valu" and len(forms) > 1
+        both = unit == "Valu" and len(forms) > 1 and "_dpp" not in name
         pair = [line("_e32", forms[:1]), line("_e64", forms[1:])]
         return [line("", forms), *(pair if both else [])]
 
@@ -593,6 +625,8 @@ class Table:
         groups: dict[tuple, list] = {}
         for row in self.rows:
             m, _, rtn = row["mnemonic"].partition("+")
+            if row["encoding"].startswith("VOP3") and m.endswith("_dpp"):
+                m = m.replace("_dpp", "_e64_dpp")
             bare = re.match("s_wait(?!cnt$|_alu$|_idle$)", m) and not row["count"]
             if bare:
                 continue

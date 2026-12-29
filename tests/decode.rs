@@ -118,6 +118,25 @@ fn the_high_half_of_a_register_reads_the_same_in_every_form() {
     }
 }
 
+/// Forms that no code object we have uses, as llvm-mc writes them.
+const DPP: &str = "\
+gfx1201\t010055d6e906100402c9d6fe\tv_add3_u32_e64_dpp\n\
+gfx1201\t010055d6ea02110402c9d6fe\tv_add3_u32_e64_dpp\n\
+gfx1201\t010055d6fa061200025201ff\tv_add3_u32_e64_dpp\n\
+gfx1201\t010055d6fa060602025201ff\tv_add3_u32_e64_dpp\n\
+gfx1201\t010055d6fa061000025201ff\tv_add3_u32_e64_dpp\n\
+gfx1201\t7e0098d4e904024001c9d6fe\tv_cmpx_u_f32_e64_dpp\n\
+gfx1201\t014013cce906121c02c9d6fe\tv_dot2_f32_f16_e64_dpp\n\
+gfx1201\t014022cce906120c02c9d6fe\tv_fma_mixhi_f16_e64_dpp\n\
+gfx1201\t010220ccfa061224025201ff\tv_fma_mix_f32_e64_dpp\n\
+gfx1201\t010400d7e906020002c9d6fe\tv_add_co_u32_e64_dpp\n\
+gfx1201\t018231d6e906122c02c9d6fe\tv_med3_num_f32_e64_dpp\n\
+gfx1201\te902027e02773905\tv_mov_b32_dpp\n\
+gfx1201\tea06020602c9d6fe\tv_add_f32_dpp\n\
+gfx1201\te906025602c9d6fe\tv_fmac_f32_dpp\n\
+gfx1201\te906020202c9d6fe\tv_cndmask_b32_dpp\n\
+gfx1201\t010003d5e906000002c9d6fe\tv_add_f32_e64_dpp\n";
+
 #[test]
 fn an_instruction_encodes_back_to_its_bytes() {
     let mut text = String::new();
@@ -127,6 +146,7 @@ fn an_instruction_encodes_back_to_its_bytes() {
             let file = std::fs::File::open("tests/data/decode.tsv.gz").expect("the instructions");
             let mut lines = flate2::read::GzDecoder::new(file);
             lines.read_to_string(&mut text).expect("text");
+            text += DPP;
         }
     }
     let mut bad: BTreeMap<String, Vec<String>> = BTreeMap::new();
