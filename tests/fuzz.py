@@ -265,8 +265,12 @@ def buffers() -> tuple:
 
 def serve() -> None:
     """Answers programs with what the core of this process makes of them."""
+    from thin import emu
     from thin.emu import EmuError, codeobject, hunting
+    from thin.emu.memory import Memory
     from thin.runtime.args import pack
+
+    emu.Memory = Memory  # (Both run on the old emulator, which looks for its own there.)
 
     def run(target, code) -> dict:
         try:

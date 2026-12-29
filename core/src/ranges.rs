@@ -339,6 +339,37 @@ impl<'a> Ranges<'a> {
                 ..Value::from(span)
             });
         }
+        // A multiple of one and another: the lanes follow without their spans.
+        let sum = match (
+            calc,
+            a.span.one(),
+            b.span.one(),
+            &a.lanes,
+            &b.lanes,
+            &c.lanes,
+        ) {
+            (Calc::Add, _, _, _, _, None) => Some((&a, 1, &b.lanes)),
+            (Calc::ShlAdd, _, Some(n @ 0..32), _, None, _) => Some((&a, 1 << n, &c.lanes)),
+            (Calc::Mul, _, Some(n), _, None, _) => Some((&a, n, &c.lanes)),
+            (Calc::Mul, Some(n), _, None, _, _) => Some((&b, n, &c.lanes)),
+            _ => None,
+        };
+        if let Some((x, by, y)) = sum {
+            let at = |lanes: &Option<Rc<[i64]>>, l| lanes.as_ref().map_or(0, |all| all[l]);
+            let lane = |l| match (at(&x.lanes, l), at(y, l)) {
+                (OFF, _) | (_, OFF) => OFF,
+                (x, y) => x.saturating_mul(by).saturating_add(y),
+            };
+            let lanes: Rc<[i64]> = (0..self.lanes).map(lane).collect();
+            let span = compute(calc, [a.span, b.span, c.span])?;
+            if lanes.iter().all(|&l| l == OFF || l.abs() <= FAR) {
+                return Some(Value {
+                    lanes: Some(lanes),
+                    made,
+                    ..Value::from(span)
+                });
+            }
+        }
         let mut followed = true;
         let value = Value::of((0..self.lanes).map(|l| {
             let made = compute(calc, [a.lane(l)?, b.lane(l)?, c.lane(l)?]);
