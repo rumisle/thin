@@ -89,14 +89,14 @@ def test_what_is_wrong_in_foreign_code_is_at_its_address():
         got
         == """\
 error[out-of-bounds]: `global_store_b32` writes past the end of `z`, which has 64 bytes
-      --> scale:0x15c0
+      --> scale:0x1540
        |
-0x15ac | global_load_b32 v1, v0, s[4:5]
-0x15b8 | s_wait_loadcnt 0
-0x15bc | v_mul_f32_e32 v1, s9, v1
-0x15c0 | global_store_b32 v0, v1, s[6:7]
+0x152c | global_load_b32 v1, v0, s[4:5]
+0x1538 | s_wait_loadcnt 0
+0x153c | v_mul_f32_e32 v1, s3, v1
+0x1540 | global_store_b32 v0, v1, s[6:7]
        | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `z` + 64: 4 bytes
-0x15cc | s_endpgm
+0x154c | s_endpgm
        |
        = note: lane 16 of wave 0, workgroup (0, 0, 0): `s[6:7]` is `z`, `v0` is 64
        = note: the same in 3 more workgroups"""

@@ -9,7 +9,7 @@ use super::memory::Memory;
 use super::order::{cells, Kind};
 use super::program::{Do, Program};
 use super::run::{Outcome, Stopped};
-use super::Fault;
+use super::{Awaited, Fault};
 use crate::diag::{Diag, Kind as Class};
 use crate::foreign;
 use crate::ir::{Cell, Func, Inst};
@@ -43,8 +43,9 @@ impl<const W: usize> Seen<'_, W> {
                 Fault::Unmapped { address, .. } => [0, self.near(s.step, *address).0 as u32],
                 Fault::InFlight(load) => [1, *load],
                 Fault::Race(race) => [2, race.other[0]],
-                Fault::Stuck => [3, 0],
-                Fault::Unknown(_) => [4, 0],
+                Fault::Unsignalled => [3, 0],
+                Fault::Stuck(_) => [4, 0],
+                Fault::Unknown(_) => [5, 0],
             };
             match known.entry((s.step, cause)) {
                 Entry::Vacant(new) => {
@@ -104,11 +105,35 @@ impl<const W: usize> Seen<'_, W> {
                 self.race(&what)
                     .note(format!("{}{}", who(Some(race.lane)), self.made(s)))
             }
-            Fault::Stuck => {
-                let what = format!("`{op}` waits for ever");
-                Diag::new(Class::Run, "deadlock", self.loc(s.step), what)
-                    .here("no wave is left that could wake it")
-                    .note(who(None))
+            Fault::Unsignalled => {
+                let what = format!("`{op}` waits for a barrier that this wave did not signal");
+                Diag::new(Class::Run, "deadlock", self.loc(s.step), what).note(who(None))
+            }
+            Fault::Stuck(all) => {
+                let what = "no wave gets any further";
+                let mut diag = Diag::new(Class::Run, "deadlock", self.loc(s.step), what);
+                for (n, w) in all.iter().enumerate() {
+                    let first = self.who(None, (w.first[0], Some(w.first[1])));
+                    let waves = match w.waves {
+                        1 => format!("{first} waits here"),
+                        n => format!("{n} waves wait here, the first {first}"),
+                    };
+                    let text = match w.what {
+                        Awaited::Barrier => {
+                            ", until the others of its workgroup signal the barrier"
+                        }
+                        Awaited::Memory => ", going round its loop until memory changes",
+                        Awaited::Unknown => {
+                            ", going round a loop, and memory has not changed for long"
+                        }
+                    };
+                    let text = waves + text;
+                    diag = match n {
+                        0 => diag.here(text),
+                        _ => diag.label(self.loc(w.step), text),
+                    };
+                }
+                diag
             }
             Fault::Unknown(why) => {
                 let what = match op {
@@ -180,7 +205,7 @@ impl<const W: usize> Seen<'_, W> {
     /// is, and what may have made it.
     fn near(&self, step: u32, address: u64) -> (usize, String, String, Option<&'static str>) {
         let space = match &self.program.steps[step as usize] {
-            Do::Access(access) => access.space,
+            Do::Access(access, _) => access.space,
             _ => Space::Global,
         };
         if space != Space::Global {
@@ -243,7 +268,14 @@ impl<const W: usize> Seen<'_, W> {
             let Some(held) = at.and_then(|k| s.holds.get(k..k + n as usize)) else {
                 continue;
             };
-            let value = held.iter().rev().fold(0, |v, h| v << 32 | u64::from(h.1));
+            // (A buffer's descriptor starts with its address, of 48 bits.)
+            let held = held.iter().take(2).rev();
+            let value = held.fold(0, |v, h| v << 32 | u64::from(h.1));
+            let value = if n == 4 {
+                value & 0xFFFF_FFFF_FFFF
+            } else {
+                value
+            };
             let name = self.listing.f.name(self.item(s.step), &(first..first + n));
             let value = match n {
                 1 => value.to_string(),
@@ -321,17 +353,15 @@ struct Meeting {
 
 /// The registers that make the address of a memory instruction: the first cell and how many.
 fn addressed(f: &Func, i: &Inst) -> Vec<(Cell, u32)> {
-    let reads = i.args.iter().zip(i.op.slots).enumerate();
-    let mut reads = reads
-        .filter(|(_, (_, slot))| slot.role != Role::W)
-        .map(|x| x.0);
-    let args: Vec<usize> = match (i.op.unit, reads.next()) {
-        (Unit::Smem, at) => at.into_iter().chain(reads).collect(),
-        (_, Some(at)) => match i.op.slots[at].by {
+    let reads = (0..i.args.len()).filter(|k| i.op.slots[*k].role != Role::W);
+    let by = |k: &usize| i.op.slots[*k].by;
+    let args: Vec<usize> = match reads.clone().find(|k| by(k) != By::Nothing) {
+        Some(at) => match by(&at) {
             By::Base(base) => vec![base, at],
-            _ => vec![at],
+            _ => reads.filter(|k| *k >= at).collect(), // a buffer's: its data are before these
         },
-        _ => Vec::new(),
+        None if i.op.unit == Unit::Smem => reads.collect(),
+        None => reads.take(1).collect(),
     };
     let cells = args.into_iter().filter_map(|k| f.cells_of(&i.args[k].arg));
     cells.map(|c| (c.start, c.end - c.start)).collect()

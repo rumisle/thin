@@ -337,3 +337,32 @@ fn a_barrier_and_a_flag_hand_on_what_another_wave_stored() {
     assert_eq!(relay(WAIT), (9, None));
     assert!(races(relay("").1));
 }
+
+#[test]
+fn a_wait_without_an_end_is_found() {
+    use _core::emu::Awaited::{Barrier, Memory, Unknown};
+    let what = |found: Option<Fault>| match found {
+        Some(Fault::Stuck(all)) => all.iter().map(|w| (w.what, w.waves)).collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    // One wave ends its loop never, the other waits for it at a barrier.
+    let poll = |count: &str| {
+        format!(
+            ".Lpoll:
+            {count}
+            global_load_b32 v3, v1, s[4:5] scope:SCOPE_DEV
+            s_wait_loadcnt 0
+            v_readfirstlane_b32 s7, v3
+            s_cmp_eq_u32 s7, 0
+            s_cbranch_scc1 .Lpoll"
+        )
+    };
+    let found = what(two(false, &poll(""), BARRIER).1);
+    assert_eq!(found, [(Memory, 1), (Barrier, 1)]);
+    let found = what(two(false, &poll("s_add_co_u32 s8, s8, 1"), BARRIER).1);
+    assert_eq!(found, [(Unknown, 1), (Barrier, 1)]);
+    // A wave that ended signals no barrier, and is not waited for.
+    assert_eq!(two(false, "", BARRIER).1, None);
+    let unsignalled = two(false, "s_barrier_wait 0xffff", "").1;
+    assert_eq!(unsignalled, Some(Fault::Unsignalled));
+}

@@ -134,6 +134,7 @@ impl Call<'_> {
             groups: self.groups,
             waves: launch.waves(),
             lds,
+            scratch: kernel.says("private_segment_fixed_size"),
             one_unit: W == 32 && kernel.says("workgroup_processor_mode") == 0,
             resident: chip.cus * chip.holds(launch.waves(), launch.vectors(), lds).0.max(1),
             threads: self.threads,
@@ -150,7 +151,7 @@ impl Call<'_> {
         let ran = counts.iter().flat_map(|c| self.listing.insts(c.0));
         let mut unverified = BTreeMap::new();
         for op in ran.filter_map(|k| Some(self.listing.f.inst(k)?.op)) {
-            let why = match known(launch.target.name, op) {
+            let why = match known(launch.target.name, op, entry.mode) {
                 Some(Known::Copied(chip)) => format!("as {chip} does it"),
                 Some(Known::Assumed(what)) => what.to_owned(),
                 _ => continue,

@@ -65,7 +65,7 @@ fn an_address_outside_its_array() {
          v_add_nc_u32 v4, 0x20, s4
          global_load_b32 v3, v[4:5], off",
         "out-of-bounds: `global_load_b32` reads 4 GiB below `x` + 32
-         5408: 0x100100000000: 4 bytes
+         5416: 0x100100000000: 4 bytes
          note: lane 0 of wave 0, workgroup (0, 0, 0): `v[4:5]` is 0x100100000000
          help: its address was made in 32 bits: the high dword needs the carry",
     );
@@ -123,21 +123,28 @@ fn what_stops_a_wave() {
     );
     check(
         1,
-        "v_readfirstlane_b32 s6, v0
-         s_cmp_eq_u32 s6, 0
-         s_cbranch_scc0 .Lend
-         s_barrier_signal -1
-         .Lend:
-         s_barrier_wait 0xffff",
-        "deadlock: `s_barrier_wait` waits for ever
-         5420: no wave is left that could wake it
-         note: wave 1, workgroup (0, 0, 0)",
+        "s_barrier_wait 0xffff",
+        "deadlock: `s_barrier_wait` waits for a barrier that this wave did not signal
+         5404:
+         note: wave 0, workgroup (0, 0, 0)",
     );
     check(
         1,
-        "s_barrier_wait 0xffff",
-        "deadlock: `s_barrier_wait` waits for ever
-         5404: no wave is left that could wake it
-         note: wave 0, workgroup (0, 0, 0)",
+        "v_cmp_lt_u32 vcc_lo, 31, v0
+         s_cbranch_vccnz .Lpoll
+         s_barrier_signal -1
+         s_barrier_wait 0xffff
+         s_branch .Lend
+         .Lpoll:
+         v_mov_b32 v1, 0
+         global_load_b32 v3, v1, s[4:5]
+         s_wait_loadcnt 0
+         v_cmp_ne_u32 vcc_lo, 0, v3
+         s_cbranch_vccz .Lpoll
+         .Lend:",
+        "deadlock: no wave gets any further
+         5416: wave 0, workgroup (0, 0, 0) waits here, until the others of its workgroup signal \
+         the barrier
+         5424: wave 1, workgroup (0, 0, 0) waits here, going round its loop until memory changes",
     );
 }
