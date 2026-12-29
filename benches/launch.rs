@@ -7,7 +7,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::Instant;
 
-use _core::emu::entry::Given;
 use _core::emu::launch::{self, Call};
 use _core::emu::memory::Memory;
 use _core::image::Image;
@@ -188,7 +187,7 @@ impl Saved {
             image: &image,
             kernel: &kernel,
             listing: &Listing::of(image.target, &image.program(&kernel)),
-            args: &[Given::Bytes(block.clone())],
+            args: &block,
             groups: self.groups,
             lanes: self.lanes,
             lds: 0,

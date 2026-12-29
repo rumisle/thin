@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::entry::{Addresses, Given, Launch};
+use super::entry::{Addresses, Launch};
 use super::memory::Memory;
 use super::program::Program;
 use super::report::{Found, Seen};
@@ -24,8 +24,8 @@ pub struct Call<'a> {
     pub kernel: &'a Kernel,
     /// What stands where in its code.
     pub listing: &'a Listing,
-    /// Its arguments, but for the hidden ones.
-    pub args: &'a [Given],
+    /// The bytes of its arguments, but for the hidden ones.
+    pub args: &'a [u8],
     /// Workgroups, x first.
     pub groups: [u32; 3],
     /// Lanes of a workgroup, x first.
@@ -84,16 +84,12 @@ where
     let mut program = Program::<W>::new(target);
     let mut launches = Vec::new();
     for (n, call) in calls.iter().enumerate() {
-        let added = call.args.iter().map(|given| match given {
-            Given::Lds { bytes } => *bytes,
-            _ => 0,
-        });
         let mut launch = Launch {
             target,
             kernel: call.kernel,
             groups: call.groups,
             lanes: call.lanes,
-            lds: call.lds + added.sum::<u32>(),
+            lds: call.lds + Launch::parts(call.kernel, call.args),
             number: calls[..n].iter().filter(|x| x.rank == call.rank).count() as u64,
             at: Addresses::default(),
         };

@@ -4,8 +4,6 @@
 //! Where each value goes is a row of a table, [`Load`] for registers,
 //! [`crate::table::HIDDEN`] for arguments, [`PACKET`] for the packet. Here is what each is.
 
-use pyo3::FromPyObject;
-
 use crate::diag::{Diag, Kind};
 use crate::emu::wave::{Mode, Wave, POISON};
 use crate::image::{Kernel, Passed};
@@ -46,20 +44,6 @@ pub struct Addresses {
     pub packet: u64,
     /// By name, buffers without a byte: a kernel that uses one is told so.
     pub guards: Vec<(&'static str, u64)>,
-}
-
-/// What an argument is given, from Python too.
-#[derive(Clone, Debug, FromPyObject)]
-pub enum Given {
-    /// A part of the launch's LDS.
-    Lds {
-        /// So large.
-        bytes: u32,
-    },
-    /// A buffer's address.
-    Address(u64),
-    /// Its bytes.
-    Bytes(Vec<u8>),
 }
 
 /// What a wave is, for the values that differ between waves.
@@ -198,66 +182,45 @@ impl Launch<'_> {
         self.kernel.code.start + self.target.object.skip as usize * usize::from(preloads)
     }
 
-    /// The argument block, from what each argument that is not hidden is given, in order.
-    pub fn arguments(&self, given: &[Given]) -> Result<Vec<u8>, Diag> {
+    /// The argument block, with what the launch itself puts there: `given` are the bytes of the
+    /// arguments that are not hidden, and of a part of the LDS how many it has.
+    pub fn arguments(&self, given: &[u8]) -> Result<Vec<u8>, Diag> {
         let k = self.kernel;
-        let refuse = |what: String| Diag::new(Kind::Launch, "bad-argument", 0, what);
         // (What is between its arguments, and past them, nobody says.)
         let poison = POISON.to_le_bytes().into_iter().cycle();
         let mut block: Vec<u8> = poison.take(self.kernarg()).collect();
         let mut lds = k.says("group_segment_fixed_size");
-        let mut left = given.iter();
-        for (n, arg) in k.args.iter().enumerate() {
-            let called = match &arg.name[..] {
-                "" => format!("argument {n} of `{}`", k.name),
-                name => format!("argument `{name}` of `{}`", k.name),
-            };
-            let mut next = || {
-                left.next()
-                    .ok_or_else(|| refuse(format!("{called} is missing")))
+        for arg in &k.args {
+            let (Some(place), given) = (block.get_mut(arg.at.clone()), given.get(arg.at.clone()))
+            else {
+                let what = format!(
+                    "argument `{}` of `{}` is past the block's end",
+                    arg.name, k.name
+                );
+                return Err(Diag::new(Kind::Launch, "bad-argument", 0, what));
             };
             let bytes = match arg.kind {
-                Passed::Hidden(fill) => self.value(fill, Place::default()).to_le_bytes().to_vec(),
-                Passed::Value => match next()? {
-                    Given::Bytes(bytes) if bytes.len() == arg.at.len() => bytes.clone(),
-                    Given::Bytes(bytes) => {
-                        let what =
-                            format!("{called} has {} bytes, not {}", arg.at.len(), bytes.len());
-                        return Err(refuse(what));
-                    }
-                    _ => return Err(refuse(format!("{called} is a value, not a buffer"))),
-                },
-                Passed::Buffer { .. } => match next()? {
-                    Given::Address(address) => address.to_le_bytes().to_vec(),
-                    _ => return Err(refuse(format!("{called} is a buffer"))),
-                },
-                Passed::Lds(align) => match next()? {
-                    Given::Lds { bytes } => {
-                        let first = lds.next_multiple_of(align);
-                        lds = first + bytes;
-                        u64::from(first).to_le_bytes().to_vec()
-                    }
-                    _ => {
-                        return Err(refuse(format!(
-                            "{called} is a part of the LDS: give its bytes"
-                        )))
-                    }
-                },
+                Passed::Hidden(fill) => &self.value(fill, Place::default()).to_le_bytes(),
+                Passed::Lds(align) => {
+                    let first = lds.next_multiple_of(align);
+                    lds = first.saturating_add(part(given));
+                    &u64::from(first).to_le_bytes()
+                }
+                Passed::Value | Passed::Buffer { .. } => given.unwrap_or_default(),
             };
-            let place = block.get_mut(arg.at.clone());
-            let place = place.ok_or_else(|| refuse(format!("{called} is past the block's end")))?;
             let n = place.len().min(bytes.len());
             place[..n].copy_from_slice(&bytes[..n]);
         }
-        match left.len() {
-            0 => Ok(block),
-            n => Err(refuse(format!(
-                "`{}` takes {} arguments, not {}",
-                k.name,
-                given.len() - n,
-                given.len()
-            ))),
-        }
+        Ok(block)
+    }
+
+    /// The bytes of LDS that its arguments ask for.
+    pub fn parts(kernel: &Kernel, given: &[u8]) -> u32 {
+        let lds = kernel
+            .args
+            .iter()
+            .filter(|a| matches!(a.kind, Passed::Lds(_)));
+        lds.map(|a| part(given.get(a.at.clone()))).sum()
     }
 
     /// The dispatch packet.
@@ -353,6 +316,12 @@ impl Launch<'_> {
         };
         number.into()
     }
+}
+
+/// How much LDS an argument asks for.
+fn part(given: Option<&[u8]>) -> u32 {
+    let bytes = given.and_then(|bytes| bytes.first_chunk());
+    bytes.map_or(0, |bytes| u32::from_le_bytes(*bytes))
 }
 
 /// How the waves of a launch start.

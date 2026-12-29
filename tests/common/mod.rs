@@ -20,7 +20,6 @@ use std::sync::atomic::AtomicU32;
 use _core::decode::{self, Decoded};
 use _core::diag::Diag;
 use _core::emu::{
-    entry::Given,
     launch::{self, Call, Ran},
     memory::Memory,
     program::{Do, Program},
@@ -191,7 +190,6 @@ pub fn ranks(
         let listing = Listing::of(target, &image.program(&kernel));
         loaded.push((rank, image, kernel, listing));
     }
-    let args = [Given::Bytes(block.clone())];
     let calls: Vec<Call> = loaded
         .iter()
         .map(|(rank, image, kernel, listing)| Call {
@@ -199,7 +197,7 @@ pub fn ranks(
             image,
             kernel,
             listing,
-            args: &args,
+            args: &block,
             groups: [groups, 1, 1],
             lanes: [lanes, 1, 1],
             lds: 0,

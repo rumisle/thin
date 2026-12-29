@@ -7,7 +7,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use _core::emu::entry::{Addresses, Given, Launch};
+use _core::emu::entry::{Addresses, Launch};
 use _core::image::{Image, Passed};
 use _core::table::Flag;
 
@@ -107,13 +107,7 @@ fn a_damaged_file_is_refused_or_read() {
                     number: 0,
                     at: Addresses::default(),
                 };
-                let zeros = vec![0; 1 << 16];
-                let given = kernel.args.iter().map(|a| match a.kind {
-                    Passed::Value => Given::Bytes(zeros[..a.at.len().min(1 << 16)].to_vec()),
-                    Passed::Lds(_) => Given::Lds { bytes: 64 },
-                    _ => Given::Address(0),
-                });
-                let block = launch.arguments(&given.collect::<Vec<_>>());
+                let block = launch.arguments(&[0; 256][..next(256)]);
                 if let (true, Ok(block)) = (launch.check().is_empty(), block) {
                     launch.entry(&block);
                 }
