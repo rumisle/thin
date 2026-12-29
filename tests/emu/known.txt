@@ -36,6 +36,10 @@ tt_layernorm # no way to launch with LDS that no argument has
 tt_matmul # `v_mov_b16_e32`: its field `op_sel` is not modelled
 
 == bugs
-gfx1201, All waves count in one word, without `barrier` # a plain access and an atomic one, in the LDS
-gfx942, All waves count in one word, without `barrier` # a plain access and an atomic one, in the LDS
-gfx950, All waves count in one word, without `barrier` # a plain access and an atomic one, in the LDS
+gfx1201, All waves count in one word, without `barrier` # an atomic after another wave's plain store, in the LDS
+gfx942, All waves count in one word, without `barrier` # an atomic after another wave's plain store, in the LDS
+gfx950, All waves count in one word, without `barrier` # an atomic after another wave's plain store, in the LDS
+gfx1201, A value and its flag in one piece of 16 bytes # 16 bytes come as one on gfx1201
+gfx1201, Nobody loaded the line before the store # the cache had not loaded the line
+gfx942, Nobody loaded the line before the store # the cache had not loaded the line
+gfx950, Nobody loaded the line before the store # the cache had not loaded the line

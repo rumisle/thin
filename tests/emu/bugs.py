@@ -31,6 +31,12 @@ SIZE = "b32", "dword"
 WORD = {
     "load": ("global_load_b32 {}, {}, s[4:5]{at}", "global_load_dword {}, {}, s[4:5]{at}"),
     "load_64": ("global_load_b64 {}, {}, s[4:5]{at}", "global_load_dwordx2 {}, {}, s[4:5]{at}"),
+    "load_128": ("global_load_b128 {}, {}, s[4:5]{at}", "global_load_dwordx4 {}, {}, s[4:5]{at}"),
+    "store_64": ("global_store_b64 {}, {}, s[4:5]{at}", "global_store_dwordx2 {}, {}, s[4:5]{at}"),
+    "store_128": (
+        "global_store_b128 {}, {}, s[4:5]{at}",
+        "global_store_dwordx4 {}, {}, s[4:5]{at}",
+    ),
     "store": ("global_store_b32 {}, {}, s[4:5]{at}", "global_store_dword {}, {}, s[4:5]{at}"),
     "store_8": ("global_store_b8 {}, {}, s[4:5]{at}", "global_store_byte {}, {}, s[4:5]{at}"),
     "store_16": ("global_store_b16 {}, {}, s[4:5]{at}", "global_store_short {}, {}, s[4:5]{at}"),
@@ -90,6 +96,25 @@ WORD = {
     "spin": (".L{n}:\nfetch_add v30, v10, v10, {}, dev\nagain {n} s_cbranch_scc1 0",) * 2,
     "spin_load": (".L{n}:\nload v30, v10{more}\nagain {n} s_cbranch_scc1 0",) * 2,
     "turn": (".L{n}:\nfetch_add v30, v10, v10, {}, dev\nagain {n} s_cbranch_scc0 s7",) * 2,
+    # v[20:21] or v[20:23] to `{0}`, or v[24:25] or v[24:27] from there until the last is not 0.
+    "tell_64": ("store_64 {0}, v[20:21], dev",) * 2,
+    "tell_128": ("store_128 {0}, v[20:23], dev",) * 2,
+    "tell_halves": ("store_64 {0}, v[20:21], dev\nstore_64 {0}, v[22:23], 8, dev",) * 2,
+    "hear_64": (
+        ".L{n}:\nload_64 v[24:25], {0}, dev\nwait load\n"
+        "v_mov_b32 v30, v25\nagain {n} s_cbranch_scc1 0",
+    )
+    * 2,
+    "hear_128": (
+        ".L{n}:\nload_128 v[24:27], {0}, dev\nwait load\n"
+        "v_mov_b32 v30, v27\nagain {n} s_cbranch_scc1 0",
+    )
+    * 2,
+    "hear_halves": (
+        ".L{n}:\nload_64 v[24:25], {0}, dev\nload_64 v[26:27], {0}, 8, dev\nwait load\n"
+        "v_mov_b32 v30, v27\nagain {n} s_cbranch_scc1 0",
+    )
+    * 2,
     # From 0 to 1, by the one who finds the 0.
     "take": (".L{n}:\nfetch_cas v30, v10, v[20:21], {}, dev\nagain {n} s_cbranch_scc0 0",) * 2,
     "again": ("wait load\nv_readfirstlane_b32 s20, v30\ns_cmp_eq_u32 s20, {2}\n{1} .L{0}",) * 2,
@@ -188,7 +213,7 @@ class Assembler:
             if x in SCOPES:
                 at += f" scope:{SCOPES[x][0]}" if not self.cdna else ""
                 # (On CDNA an atomic's scope is what is written back, but for the system's.)
-                at += f" {SCOPES[x][1]}" if self.cdna and name in ("load", "store") else ""
+                at += f" {SCOPES[x][1]}" if self.cdna and name.startswith(("load", "store")) else ""
             else:
                 at += f" offset:{x}"
         self.labels += "{n}" in text
@@ -261,6 +286,9 @@ def read() -> list[Bug]:
             numbers = {"lanes": 32 if target == "gfx1201" else 64}
             settings, words = {}, {}
             for name, _, value in (g.partition("=") for g in given if "=" in g):
+                if name == "finds":
+                    settings[name] = value
+                    continue
                 value = eval(value.strip("{}"), {}, numbers)
                 if name.startswith("out"):
                     words[eval(name[4:-1].strip("{}"), {}, numbers)] = value
@@ -288,7 +316,8 @@ def _ways(title: str, target: str, lines: list[str], settings: dict) -> list[Bug
                 marks.append((len(right), added, line[2:] if added else other, codes, name))
         if not added:
             right.append(line)
-    out = [Bug(title, target, "", set(), right, **settings)]
+    finds = {settings.pop("finds")} if "finds" in settings else set()
+    out = [Bug(title, target, "", finds, right, **settings)]
     for at, added, new, codes, name in marks:
         wrong = [*right[:at], *([new] if new else []), *right[at if added else at + 1 :]]
         out.append(Bug(title, target, name, set(codes.split("|")), wrong, **settings))

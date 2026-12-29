@@ -8,7 +8,7 @@ A kernel a section: right as it stands, and wrong in each way its marks say.
 
 `bugs.py` has the words that differ by target (`load`, `store`, `barrier`, ..) and what the registers
 hold at the start. `:` before the first line says the launch and what the words of the output are
-after the right one.
+after the right one; with `finds=code` the section is wrong as it stands.
 
 
 == A register is read after its load landed
@@ -552,6 +552,87 @@ end
 when group 2
 spin 12
 acquire dev
+load v2, v10
+wait load
+store v10, v2, 4
+end
+
+== A value and its flag in one piece of 8 bytes
+: groups=2 waves=1 out[16]=9
+one
+when group 0
+v_mov_b32 v20, 9
+v_mov_b32 v21, 1
+tell_64 v10
+end
+when group 1
+hear_64 v10
+store v10, v24, 64
+end
+
+== A value and its flag in one piece of 16 bytes
+: gfx1201 groups=2 waves=1 out[32]=9
+one
+v_mov_b32 v13, 16               ! global-race -> v_mov_b32 v13, 8
+when group 0
+v_mov_b32 v20, 9
+v_mov_b32 v21, 0
+v_mov_b32 v22, 0
+v_mov_b32 v23, 1
+tell_128 v13                    ! global-race -> tell_halves v13
+end
+when group 1
+hear_128 v13                    ! global-race -> hear_halves v13
+store v10, v24, 128
+end
+
+== Only 8 of the 16 bytes come as one
+: gfx942 gfx950 groups=2 waves=1 finds=global-race
+one
+when group 0
+v_mov_b32 v20, 9
+v_mov_b32 v21, 0
+v_mov_b32 v22, 0
+v_mov_b32 v23, 1
+tell_128 v10
+end
+when group 1
+hear_128 v10
+store v10, v24, 128
+end
+
+== The line was loaded before the store
+: groups=2 waves=1 out[1]=9
+one
+when group 0
+spin 512
+acquire dev
+store v10, v12
+release dev
+add v10, v11, 516, dev
+end
+when group 1
+load v2, v10
+wait load
+release dev
+add v10, v11, 512, dev
+spin 516
+acquire dev                     ! stale-read
+load v2, v10
+wait load
+store v10, v2, 4
+end
+
+== Nobody loaded the line before the store
+: groups=2 waves=1 out[1]=9
+one
+when group 0
+store v10, v12
+release dev                     ! global-race
+add v10, v11, 512, dev
+end
+when group 1
+spin 512
 load v2, v10
 wait load
 store v10, v2, 4
