@@ -98,10 +98,10 @@ def test_token_fp8(tokens, width):
     assert (np.abs(got - exact) < np.abs(best - exact) + 6e-5).all()
 
 
-# The GEMM family. M 13 takes the skinny kernel, 75 the tiled one: neither fills its last tile, nor
-# does N, and K is of two groups.
+# The GEMM family. M 13 takes the skinny kernel, 75 the tiled one with the tiles' K split among
+# workgroups, 140 the tiled one. None fills its last tile, nor does N, and K is of two groups.
 
-N, K = 96, 1024
+N, K = 160, 1024
 
 
 def multiply(rng, m, packed, weights, tol=1e-2, half="f16", **more):
@@ -111,7 +111,7 @@ def multiply(rng, m, packed, weights, tol=1e-2, half="f16", **more):
     near(layout.values(api.linear(x, packed, half=half, **more), half), want, tol)
 
 
-@pytest.mark.parametrize("m", [13, 75])
+@pytest.mark.parametrize("m", [13, 75, 140])
 @pytest.mark.parametrize("half", ["f16", "bf16"])
 def test_linear(half, m):
     rng = np.random.default_rng(3)
@@ -120,7 +120,7 @@ def test_linear(half, m):
     multiply(rng, m, packed, layout.values(w, half), 1e-2 if half == "f16" else 3e-2, half)
 
 
-@pytest.mark.parametrize("m", [13, 75])
+@pytest.mark.parametrize("m", [13, 75, 140])
 @pytest.mark.parametrize("dtype", ["i8", "fp8"])
 def test_linear_8bit(dtype, m):
     """With an epilogue. x becomes 8 bits a value too, by each token's largest."""
@@ -140,7 +140,7 @@ def test_linear_8bit(dtype, m):
     near(layout.values(got, "f16"), y / (1 + np.exp(-y)), 3e-2)
 
 
-@pytest.mark.parametrize("m", [13, 75])
+@pytest.mark.parametrize("m", [13, 140])
 @pytest.mark.parametrize(
     ("form", "pack", "decode"),
     [
@@ -163,7 +163,7 @@ def test_linear_gguf(form, pack, decode, m):
     multiply(rng, m, pack(form, raw), exact)
 
 
-@pytest.mark.parametrize("m", [13, 75])
+@pytest.mark.parametrize("m", [13, 75, 140])
 def test_linear_gptq(m):
     """Four bits a weight, its columns in the order of their groups: x is gathered first."""
     rng = np.random.default_rng(6)
