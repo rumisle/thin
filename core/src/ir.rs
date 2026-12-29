@@ -29,6 +29,8 @@ pub fn meet(a: &Cells, b: &Cells) -> bool {
 pub const VIRTUAL: Cell = 768;
 /// VCC's first cell.
 pub const VCC: Cell = 106;
+/// The trap handler's registers, of which a kernel reads those that a launch fills.
+pub const TTMP: Range<Cell> = 108..124;
 /// `null`'s cell: it reads as 0 and drops a write at any width.
 pub const NULL: Cell = 124;
 /// M0's cell.

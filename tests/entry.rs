@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::io::Read;
 
 use _core::emu::entry::{Addresses, Given, Launch, Place};
-use _core::emu::wave::{Mode, Wave};
+use _core::emu::wave::{Mode, Wave, POISON};
 use _core::image::{Image, Passed};
 use _core::table::Fill;
 
@@ -141,7 +141,7 @@ fn waves(
             n / groups[0] / groups[1],
         ];
         for wave in 0..launch.waves() {
-            let mut w = Wave::<32>::new(1);
+            let mut w = Wave::<32>::new([1, 102, 0]);
             entry.enter(&mut w, Place { group, wave });
             let mut dwords = vec![0; 3];
             (dwords[1], dwords[2]) = (w.exec() as u32, w.mode.0 & !Mode::NANS);
@@ -187,16 +187,14 @@ fn arguments_in_registers_are_there_and_their_loads_skipped() {
             ..Addresses::default()
         },
     };
-    let block: Vec<u8> = (0..24).collect();
-    assert_eq!(
-        launch
-            .arguments(&[Given::Bytes(block.clone())])
-            .expect("a block"),
-        block
-    );
+    let given: Vec<u8> = (0..24).collect();
+    let block = launch.arguments(&[Given::Bytes(given.clone())]);
+    let block = block.expect("a block");
+    assert_eq!(block[..24], given);
+    assert_eq!(block[24..], [POISON.to_le_bytes(); 2].concat());
     assert_eq!(launch.start(), kernel.code.start + 256);
     assert!(image.program(&kernel).contains_key(&launch.start()));
-    let mut w = Wave::<64>::new(1);
+    let mut w = Wave::<64>::new([1, 102, 0]);
     let at = Place {
         group: [2, 3, 0],
         wave: 1,

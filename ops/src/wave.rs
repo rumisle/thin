@@ -40,6 +40,8 @@ pub struct Wave<const W: usize> {
     /// The VGPRs, then the AGPRs, a row each, then some that operands pass through on their way
     /// from or to them.
     pub vectors: Vec<[u32; W]>,
+    /// How many it has: VGPRs, SGPRs, AGPRs.
+    pub files: [u32; 3],
     /// The MODE register.
     pub mode: Mode,
     /// Its clock.
@@ -130,9 +132,11 @@ impl<const W: usize> Default for Work<W> {
 pub const POISON: u32 = 0x7FC1_7FC1;
 
 impl<const W: usize> Wave<W> {
-    /// A wave with every lane on and `rows` VGPRs and AGPRs, all 0.
-    pub fn new(rows: usize) -> Wave<W> {
+    /// A wave with every lane on and so many VGPRs, SGPRs and AGPRs, all 0.
+    pub fn new(files: [u32; 3]) -> Wave<W> {
+        let rows = (files[0] + files[2]) as usize;
         let mut wave = Wave {
+            files,
             scalars: [0; 256],
             vectors: vec![[0; W]; rows + SPARE],
             mode: Mode::DEFAULT,

@@ -22,7 +22,7 @@ mod table;
 #[rustfmt::skip]
 mod matrix_table;
 
-pub use table::codes::{lane_of, part_of, Buffer};
+pub use table::codes::{lane_of, part_of, Buffer, Buffers, CDNA_BUFFERS, RDNA4_BUFFERS};
 
 /// How we know what an instruction computes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -70,6 +70,8 @@ pub enum Sem {
     Far,
     /// Goes on elsewhere if this holds of what it reads.
     Go(fn(u64) -> bool),
+    /// This message gives the VGPRs back, which nothing may use after it.
+    Last(u64),
     /// Nothing a program can see.
     Nothing,
 }

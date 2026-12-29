@@ -9,12 +9,16 @@ use super::forms::{self, Form, Lanes, Part, Put};
 use super::semantics::{find, Cache, Sem};
 use super::wave::{self, Compute, Exec, Place, Run, Size, Step, Wave};
 use super::waves::{self, Kind, Registers};
+use super::Fault;
 use crate::decode::Decoded;
-use crate::ir::{Arg, Cell, File, Inst, EXEC, M0, NULL, VCC, VIRTUAL};
+use crate::encode::{self, Why};
+use crate::foreign;
+use crate::ir::{Arg, Cell, File, Func, Inst, Operand, EXEC, M0, NULL, TTMP};
 use crate::listing::{Claimed, Listing};
 use crate::table::{
     lds_load_apart, By, Flag, Op, Reach, Role, Target, Unit, APERTURES, COUNTERS, LDS_LOAD_FROM,
 };
+use crate::verify;
 
 /// A condition on the two scalars from a cell on.
 pub type When = (fn(u64) -> bool, u8);
@@ -49,6 +53,8 @@ pub enum Do<const W: usize> {
     Jump(u8, Option<(u8, u64)>),
     /// Goes to a step, always or where the condition holds.
     Go(Option<When>, usize),
+    /// Goes to this address, always or where the condition holds, but no instruction is there.
+    Nowhere(Option<When>, u64),
     /// Goes to a step where MODE passes over vector instructions, as the next is.
     Skip(usize),
     /// Waits until at most so many are in flight, by counter.
@@ -81,12 +87,15 @@ pub struct Program<const W: usize> {
 }
 
 /// A kernel's code, for what its instructions become.
-struct Code {
+struct Code<'a> {
+    /// Its instructions.
+    code: &'a BTreeMap<usize, Decoded>,
     /// The address its code is at in memory.
     base: u64,
-    /// Rows of its waves: VGPRs, then AGPRs; and the row of the first of those.
-    rows: usize,
-    agprs: usize,
+    /// The registers its waves have, by [`File`].
+    files: [u32; 3],
+    /// A function without an instruction, as [`encode::word`] asks for one.
+    none: Func,
     /// Whether it may add to the numbers of vector registers.
     indexes: bool,
 }
@@ -108,52 +117,64 @@ where
         }
     }
 
-    /// Adds a kernel's code, which is at `base` in memory, after all there is. `rows` are its VGPRs
-    /// and AGPRs, and `listing` what its author claims.
+    /// Adds a kernel's code, which is at `base` in memory, after all there is. `files` are the
+    /// registers it was allotted, by [`File`], and `listing` what its author claims.
     pub fn add(
         &mut self,
         code: &BTreeMap<usize, Decoded>,
         base: u64,
-        rows: [usize; 2],
+        files: [u32; 3],
         listing: Option<&Listing>,
     ) {
         let claims = listing.map(Listing::claims).unwrap_or_default();
         let of = Code {
+            code,
             base,
-            rows: rows[0] + rows[1],
-            agprs: rows[0],
+            files,
+            none: foreign::stream(self.target, code, std::iter::empty()),
             indexes: code.values().any(|d| d.insts[0].op.is(Flag::Indexes)),
         };
         let skips = code.values().any(|d| d.insts[0].op.is(Flag::Skips));
         let vector = |op: &Op| !matches!(op.unit, Unit::Salu | Unit::Smem);
         let from = self.steps.len();
-        let (mut first, mut end) = (BTreeMap::new(), base);
+        let mut first = BTreeMap::new();
         for (&at, d) in code {
             let address = base + at as u64;
             let [past, here] = claims.get(&(at as u32)).cloned().unwrap_or_default();
             let claim = |(item, claim, cells): &Claimed| {
-                Do::Claim(Checked::new(*item as u32, claim, cells, rows[0]))
+                Do::Claim(Checked::new(*item as u32, claim, cells, files[0] as usize))
             };
             self.push(address, past.iter().map(claim).collect(), None);
             first.insert(at, self.steps.len());
             self.push(address, here.iter().map(claim).collect(), None);
+            let skip = self.steps.len();
             if skips && vector(d.insts[0].op) {
-                self.push(address, vec![Do::Skip(at + d.size)], None);
+                self.push(address, vec![Do::Skip(skip)], None);
             }
-            let steps = self.steps(&of, d, at);
-            let steps = steps.unwrap_or_else(|why| vec![Do::Unknown(why)]);
-            self.push(address, steps, Some(d));
-            end = address + d.size as u64;
+            match self.steps(&of, d, at) {
+                Ok(steps) => self.push(address, steps, Some(d)),
+                Err(why) => self.push(address, vec![Do::Unknown(why)], None),
+            }
+            let past = self.steps.len();
+            if let Some(Do::Skip(to)) = self.steps.get_mut(skip) {
+                *to = past;
+            }
+            // (Its bytes may be no instruction, or in the middle of one that a branch goes into.)
+            let next = at + d.size;
+            let after = code.range(at + 1..).next().map(|after| *after.0);
+            if after != Some(next) && !d.insts[0].op.is(Flag::Always) {
+                self.push(address, vec![Do::Go(None, next)], None);
+            }
         }
         // A branch was given the address it goes to.
-        let nowhere = self.steps.len();
         for step in &mut self.steps[from..] {
-            if let Do::Go(_, to) | Do::Skip(to) = step {
-                *to = first.get(to).copied().unwrap_or(nowhere);
+            if let Do::Go(when, to) = step {
+                *step = match first.get(to) {
+                    Some(to) => Do::Go(*when, *to),
+                    None => Do::Nowhere(*when, base + *to as u64),
+                };
             }
         }
-        let none = Do::Unknown("there is no instruction".into());
-        self.push(end, vec![none], None);
     }
 
     /// Adds steps, those of `d` if there is one, and what the checks ask of them.
@@ -175,10 +196,10 @@ where
         }
     }
 
-    /// What the registers that the instruction of step `k` uses hold in lane `lane` of `wave`, whose AGPRs start at row
-    /// `agprs`.
-    pub fn holds(&self, k: usize, wave: &Wave<W>, agprs: usize, lane: u32) -> Vec<(Cell, u32)> {
-        let value = |cell| match wave::place(cell, agprs) {
+    /// What the registers that the instruction of step `k` uses hold in lane `lane` of
+    /// `wave`.
+    pub fn holds(&self, k: usize, wave: &Wave<W>, lane: u32) -> Vec<(Cell, u32)> {
+        let value = |cell| match wave::place(cell, wave.files[0] as usize) {
             Place::Scalar(cell) => wave.scalars[cell as usize],
             Place::Row(row) => wave.vectors[row as usize][lane as usize],
             _ => 0,
@@ -193,14 +214,11 @@ where
         cells.map(|cell| (cell, value(cell))).collect()
     }
 
-    /// The first step of the instruction at `address`; the last of all, which is none, if there is
-    /// no instruction.
-    pub fn step_at(&self, address: u64) -> usize {
+    /// The first step of the instruction at `address`, if there is one.
+    pub fn step_at(&self, address: u64) -> Result<usize, Fault> {
         let k = self.at.partition_point(|x| *x < address);
-        match self.at.get(k) {
-            Some(at) if *at == address => k,
-            _ => self.steps.len() - 1,
-        }
+        let there = self.at.get(k).is_some_and(|at| *at == address);
+        there.then_some(k).ok_or(Fault::Nowhere(address))
     }
 
     /// Whether workgroups may tell each other something: an atomic or a scope reaches past one.
@@ -282,11 +300,21 @@ fn kind<const W: usize>(t: &Target, step: &Do<W>, i: &Inst) -> Kind {
     }
 }
 
-impl Code {
+impl Code<'_> {
+    /// The row of the first AGPR.
+    fn agprs(&self) -> usize {
+        self.files[File::V as usize] as usize
+    }
+
+    /// The first row that is no register.
+    fn rows(&self) -> usize {
+        self.agprs() + self.files[File::A as usize] as usize
+    }
+
     /// Where operand `k` of `i` is, if it is a register.
     fn place(&self, i: &Inst, k: usize) -> Option<Place> {
         match i.args[k].arg {
-            Arg::Named(cell, 1..) if cell != NULL => Some(wave::place(cell, self.agprs)),
+            Arg::Named(cell, 1..) if cell != NULL => Some(wave::place(cell, self.agprs())),
             _ => None,
         }
     }
@@ -303,32 +331,64 @@ impl<const W: usize> Program<W>
 where
     Wave<W>: Size<Run = Run<W>>,
 {
-    /// Whether what is in every register that `i` names is known.
-    fn known(&self, i: &Inst) -> Result<(), String> {
-        for o in &i.args {
+    /// Whether `i` is as the compiler would have it, of registers the kernel was allotted, and what
+    /// is in those with a name is known.
+    fn known(&self, of: &Code, i: &Inst) -> Result<(), String> {
+        for (o, slot) in i.args.iter().zip(i.op.slots) {
             let Arg::Named(cell, n @ 1..) = o.arg else {
                 continue;
             };
+            let name = || self.target.register_name(cell, n);
+            let file = File::of(cell);
+            let at = cell - file.base();
+            if at < self.target.files[file as usize] {
+                match of.files[file as usize] {
+                    room if at + n <= room => continue,
+                    room => {
+                        let which = verify::files(file, room);
+                        return Err(format!(
+                            "the kernel asked for {which}, and `{}` is past",
+                            name()
+                        ));
+                    }
+                }
+            }
+            if slot.role.has(Role::W) && TTMP.contains(&cell) {
+                return Err(format!("only a trap handler writes `{}`", name()));
+            }
             let named = |c: Cell| {
                 let mut all = self.target.registers.iter();
                 all.any(|(name, first, _)| *first == c && !["vccz", "execz"].contains(name))
             };
             let aperture = APERTURES.iter().any(|(first, _)| *first == cell);
-            let plain = |c: Cell| c < VCC + 2 || (File::V.base()..VIRTUAL).contains(&c);
             let known = match aperture {
                 true => matches!(i.op.unit, Unit::Salu | Unit::Valu),
-                false => (cell..cell + n).all(|c| plain(c) || named(c)),
+                false => (cell..cell + n).all(named),
             };
             if !known {
-                let name = self.target.register_name(cell, n);
-                return Err(format!("nobody says what `{name}` holds there"));
+                return Err(format!("nobody says what `{}` holds there", name()));
             }
         }
-        Ok(())
+        // (A field that it was decoded with is one it has.)
+        let faults = encode::word(&of.none, i).err().unwrap_or_default();
+        let mut faults = faults.into_iter();
+        Err(
+            match faults.find(|f| !matches!(f, encode::Fault::Field(_))) {
+                None => return Ok(()),
+                Some(encode::Fault::At(k, Why::Align(n))) => {
+                    format!("its operand {k} starts at no multiple of {n}")
+                }
+                Some(encode::Fault::At(k, _)) => format!("its operand {k} is none that it takes"),
+                Some(encode::Fault::Bus(most, _)) => {
+                    format!("it reads more than {most} scalars and literals")
+                }
+                Some(_) => "its fields do not go together".into(),
+            },
+        )
     }
 
     fn steps(&self, of: &Code, d: &Decoded, at: usize) -> Steps<W> {
-        d.insts.iter().try_for_each(|i| self.known(i))?;
+        d.insts.iter().try_for_each(|i| self.known(of, i))?;
         let [i] = &d.insts[..] else {
             return self.pair(of, &d.insts);
         };
@@ -373,6 +433,16 @@ where
                     _ => Err("where does it go?".into()),
                 }
             }
+            Sem::Last(message) => {
+                let next = of.code.get(&(at + d.size));
+                let ends = next.is_some_and(|d| d.insts[0].op.is(Flag::End));
+                match i.args[..] {
+                    [Operand {
+                        arg: Arg::Int(x), ..
+                    }] if x as u64 & 0xFF == *message && ends => one(Do::Nothing),
+                    _ => Err("only VGPRs given back as the wave ends are modelled".into()),
+                }
+            }
             Sem::Cache(cache) => one(Do::Cache(*cache)),
             Sem::Barrier([signals, waits]) => {
                 if i.args
@@ -400,11 +470,11 @@ where
 
     /// An instruction that computes, in whatever form.
     fn compute(&self, of: &Code, i: &Inst, f: &Compute) -> Steps<W> {
-        let mut step = wave::step(self.target, &forms::plain(i, f.fields), f, of.agprs)?;
+        let mut step = wave::step(self.target, &forms::plain(i, f.fields), f, of.agprs())?;
         if of.indexes {
             step = step.indexed();
         }
-        Ok(match forms::form(i, &mut step, of.rows)? {
+        Ok(match forms::form(i, &mut step, of.rows())? {
             None => vec![Do::Compute(step)],
             Some(Form::Lanes(lanes)) => {
                 let exec = i.op.writes.iter().any(|cells| cells.start == EXEC);
@@ -423,6 +493,11 @@ where
     /// Two instructions of which both read before either writes: the first one's result goes where
     /// it belongs once the second one ran.
     fn pair(&self, of: &Code, insts: &[Inst]) -> Steps<W> {
+        if let (Some(rules), [x, y]) = (&self.target.pairs, insts) {
+            if let Some(diag) = foreign::unpaired(rules, [x, y]) {
+                return Err(diag.message);
+            }
+        }
         let mut steps = Vec::new();
         for i in insts {
             let Sem::Compute(f) = self.row(i.op)? else {
@@ -431,7 +506,7 @@ where
             steps.append(&mut self.compute(of, i, f)?);
         }
         if let Do::Compute(step) = &mut steps[0] {
-            let put = forms::later(step, of.rows).ok_or("its result is no vector register")?;
+            let put = forms::later(step, of.rows()).ok_or("its result is no vector register")?;
             steps.push(Do::Put(put));
         }
         Ok(steps)
@@ -503,6 +578,7 @@ where
                 descriptor = Some(Descriptor {
                     cell: of.scalar(i, table).ok_or("its descriptor is no register")?,
                     index: index.then_some(first),
+                    says: self.target.buffers,
                 });
                 Space::Global
             }
@@ -526,7 +602,7 @@ where
         };
         let into_lds = op.unit == Unit::Vmem && op.is(Flag::Lds);
         // What is smaller than a dword, or on its way into LDS, passes through rows of its own.
-        let through = of.rows as u16;
+        let through = of.rows() as u16;
         let (dwords, made) = (op.bytes.div_ceil(4) as u16, |f, from: &[u16], to| {
             Some(Box::new(wave::between(f, from, to)))
         });

@@ -1,6 +1,6 @@
 //! Which row of `tables/semantics/` says what an instruction computes, and how we know it.
 
-pub use ops::{lane_of, part_of, rows, Buffer, Cache, Known, Row, Sem};
+pub use ops::{lane_of, part_of, rows, Buffer, Buffers, Cache, Known, Row, Sem};
 
 use super::wave::{Compute, Mode};
 use crate::table::{Flag, Op};

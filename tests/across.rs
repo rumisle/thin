@@ -40,7 +40,7 @@ where
 {
     let t = target(name).expect("a target");
     let mut program = Program::new(t);
-    program.add(code, 0, [wave.vectors.len() - 1, 0], None);
+    program.add(code, 0, wave.files, None);
     let mut work = Work::default();
     for step in &program.steps {
         match step {
@@ -55,7 +55,7 @@ where
 
 /// A wave whose v0 has each lane's number and v1 ten times that.
 fn numbered<const W: usize>() -> Wave<W> {
-    let mut w = Wave::new(16);
+    let mut w = Wave::new([16, 102, 0]);
     for l in 0..W {
         w.vectors[0][l] = l as u32;
         w.vectors[1][l] = 10 * l as u32;
@@ -159,7 +159,7 @@ fn mode_and_clocks() {
 
 #[test]
 fn numbers_in_six_bits() {
-    let mut w = Wave::<64>::new(48);
+    let mut w = Wave::<64>::new([48, 102, 0]);
     let ones = |n: usize| (n as f32 / 8.0).to_bits();
     for (n, row) in w.vectors[..32].iter_mut().enumerate() {
         *row = [ones(n % 16); 64];

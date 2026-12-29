@@ -9,7 +9,7 @@ use pyo3::FromPyObject;
 use crate::diag::{Diag, Kind};
 use crate::emu::wave::{Mode, Wave, POISON};
 use crate::image::{Kernel, Passed};
-use crate::ir::{EXEC, M0, VCC};
+use crate::ir::{Cell, EXEC, M0, TTMP};
 use crate::table::{Fill, Load, Target, LANE_IDS, PACKET, USER};
 
 /// The most lanes a workgroup has on any chip.
@@ -151,9 +151,17 @@ impl Launch<'_> {
         own.saturating_add(self.lds)
     }
 
+    /// The bytes of its argument block, which the runtime allots in units of 16.
+    pub fn kernarg(&self) -> usize {
+        self.kernel.kernarg.next_multiple_of(16) as usize
+    }
+
     /// The bytes of scratch of a lane.
     pub fn scratch(&self) -> u32 {
-        self.kernel.says("private_segment_fixed_size")
+        match self.kernel.says("enable_private_segment") {
+            0 => 0,
+            _ => self.kernel.says("private_segment_fixed_size"),
+        }
     }
 
     /// The rows of a wave's vector registers.
@@ -161,14 +169,19 @@ impl Launch<'_> {
         self.kernel.says("next_free_vgpr")
     }
 
-    /// The same by file: the VGPRs, and the AGPRs after them.
-    pub fn rows(&self) -> [usize; 2] {
+    /// The registers of a wave, by [`File`].
+    pub fn files(&self) -> [u32; 3] {
         let all = self.vectors();
-        let first = match self.kernel.says("accum_offset") {
+        let vgprs = match self.kernel.says("accum_offset") {
             0 => all,
             n => n.min(all),
         };
-        [first, all - first].map(|n| n as usize)
+        // (Where the descriptor does not say how many SGPRs, a wave has them all.)
+        let sgprs = match self.kernel.says("GRANULATED_WAVEFRONT_SGPR_COUNT") {
+            0 => u32::MAX,
+            n => n,
+        };
+        [vgprs, sgprs.min(self.target.files[1]), all - vgprs]
     }
 
     /// How many of its workgroups the chip holds at once.
@@ -188,7 +201,9 @@ impl Launch<'_> {
     pub fn arguments(&self, given: &[Given]) -> Result<Vec<u8>, Diag> {
         let k = self.kernel;
         let refuse = |what: String| Diag::new(Kind::Launch, "bad-argument", 0, what);
-        let mut block = vec![0; k.kernarg as usize];
+        // (What is between its arguments, and past them, nobody says.)
+        let poison = POISON.to_le_bytes().into_iter().cycle();
+        let mut block: Vec<u8> = poison.take(self.kernarg()).collect();
         let mut lds = k.says("group_segment_fixed_size");
         let mut left = given.iter();
         for (n, arg) in k.args.iter().enumerate() {
@@ -273,7 +288,13 @@ impl Launch<'_> {
     /// What every wave of it starts with; `block` is the argument block.
     pub fn entry(&self, block: &[u8]) -> Entry<'_> {
         let k = self.kernel;
-        let free = |cell| cell < VCC as usize + 2 || cell == M0 as usize;
+        // (A target that fills none of the trap handler's registers has them read as 0.)
+        let system = self.target.object.system;
+        let trap = system.iter().any(|load| load.cell.is_some());
+        let free = |cell: usize| match cell as Cell {
+            cell if TTMP.contains(&cell) => trap,
+            cell => cell < TTMP.start || cell == M0,
+        };
         let mut entry = Entry {
             launch: self,
             scalars: std::array::from_fn(|cell| if free(cell) { POISON } else { 0 }),
@@ -352,7 +373,11 @@ impl Entry<'_> {
     /// Fills what the descriptor asks for of `loads`, the free SGPRs from `next` on. Gives the
     /// first one still free.
     fn load(&mut self, loads: &[Load], mut next: usize) -> usize {
-        for load in loads.iter().filter(|load| self.launch.has(load)) {
+        let asked = || loads.iter().filter(|load| self.launch.has(load));
+        for cell in asked().filter_map(|load| load.cell) {
+            self.scalars[cell as usize] = 0;
+        }
+        for load in asked() {
             let first = load.cell.map_or(next, |cell| cell as usize);
             if load.cell.is_none() {
                 self.scalars[first..first + load.dwords as usize].fill(0);

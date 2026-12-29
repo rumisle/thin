@@ -6,7 +6,7 @@ use std::mem::discriminant;
 
 use super::access::Space;
 use super::crowd::Clash;
-use super::memory::Memory;
+use super::memory::{self, Memory};
 use super::program::{Do, Program};
 use super::run::{Outcome, Queued, Stopped};
 use super::semantics::Buffer;
@@ -54,7 +54,8 @@ impl<const W: usize> Seen<'_, W> {
                 Fault::InFlight(load) => *load,
                 Fault::Race(race) => race.other[0],
                 Fault::False(claim) => claim.item,
-                Fault::Unsignalled | Fault::Stuck(_) | Fault::Unknown(_) => 0,
+                Fault::Nowhere(address) => *address as u32,
+                Fault::Odd { .. } | Fault::Unsignalled | Fault::Stuck(_) | Fault::Unknown(_) => 0,
             };
             match known.entry((s.step, discriminant(&s.why), with)) {
                 Entry::Vacant(new) => {
@@ -121,6 +122,33 @@ impl<const W: usize> Seen<'_, W> {
                     .here(format!("{} + {}", b.name, address - b.base))
                     .note(format!("{}{}", who(Some(*lane)), self.made(s)))
                     .help("pass a copy of the array, if the kernel is to write it")
+            }
+            Fault::Odd { lane, address } => {
+                let bytes = self.program.kinds[s.step as usize].bytes;
+                let what = format!("`{op}` is atomic, and its address no multiple of {bytes}");
+                Diag::new(Class::Run, "misaligned", self.loc(s.step), what)
+                    .here(self.address(*address))
+                    .note(format!("{}{}", who(Some(*lane)), self.made(s)))
+            }
+            Fault::Nowhere(address) => {
+                let image = self.launches[self.launch(s.step)].entry.launch.at.image;
+                let code = &self.memory.buffers[self.memory.below(image).expect("it is one")];
+                let at = address.wrapping_sub(image);
+                let bytes = (at..code.len).step_by(4).take(2);
+                let bytes = bytes.map(|at| memory::load(code.words(), at as usize));
+                let bytes: Vec<_> = bytes.map(|x| format!("{x:#010x}")).collect();
+                let what = match &bytes[..] {
+                    [] => "the code goes on outside of its code object".into(),
+                    _ => {
+                        format!("the code goes on at {at:#x}, where no instruction is that we know")
+                    }
+                };
+                let diag = Diag::new(Class::Run, "not-modelled", self.loc(s.step), what);
+                let diag = match &bytes[..] {
+                    [] => diag.here(format!("to {address:#x}")),
+                    _ => diag.here(format!("there: {}", bytes.join(" "))),
+                };
+                diag.note(who(None))
             }
             Fault::InFlight(load) => {
                 let [kind, old] = [s.step, *load].map(|k| &self.program.kinds[k as usize]);
@@ -195,10 +223,7 @@ impl<const W: usize> Seen<'_, W> {
                 diag.here(item.text.clone()).note(who(Some(claim.lane)))
             }
             Fault::Unknown(why) => {
-                let what = match op {
-                    "" => "the code goes on where there is no instruction".into(),
-                    op => format!("the emulator does not know `{op}`: {why}"),
-                };
+                let what = format!("the emulator does not know `{op}`: {why}");
                 Diag::new(Class::Run, "not-modelled", self.loc(s.step), what).note(who(None))
             }
         }

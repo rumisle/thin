@@ -133,7 +133,7 @@ fn a_buffer_gives_0_past_its_end() {
             "s_mov_b32 s8, s4
             s_mov_b32 s9, s5
             s_mov_b32 s10, 64
-            s_mov_b32 s11, 0
+            s_mov_b32 s11, 0x30004000
             v_lshlrev_b32 v2, 2, v0
             global_store_b32 v2, v0, s[4:5]
             s_wait_storecnt 0
@@ -148,7 +148,8 @@ fn a_buffer_gives_0_past_its_end() {
     let offset = load("", "v2, s[8:11], null offen:1");
     assert_eq!(offset, by(|l| if l < 16 { l } else { 0 }));
     // By records of 8 bytes, 8 of them.
-    let records = "s_mov_b32 s12, 0x80000\n s_or_b32 s9, s9, s12\n s_mov_b32 s10, 8";
+    let records =
+        "s_mov_b32 s12, 0x80000\n s_or_b32 s9, s9, s12\n s_mov_b32 s10, 8\n s_mov_b32 s11, 0x4000";
     let index = load(records, "v0, s[8:11], null idxen:1 offset:4");
     assert_eq!(index, by(|l| if l < 8 { 2 * l + 1 } else { 0 }));
     // A load over its own address: v4 is the second dword.
@@ -225,7 +226,7 @@ fn a_load_can_write_lds() {
             "s_mov_b32 s8, s4
             s_mov_b32 s9, s5
             s_mov_b32 s10, 32
-            s_mov_b32 s11, 0
+            s_mov_b32 s11, 0x20000
             s_mov_b32 m0, 0
             buffer_load_ubyte v2, s[8:11], 0 offen:1 lds:1
             {}",
@@ -364,8 +365,8 @@ fn pair(code: &[u8]) -> [f32; 4] {
     let t = target("gfx1201").expect("a target");
     let code = _core::decode::program(t, code, std::iter::once(0..code.len()));
     let mut program = Program::<32>::new(t);
-    program.add(&code, 0, [6, 0], None);
-    let (mut wave, mut work) = (Wave::new(6), Work::default());
+    program.add(&code, 0, [6, 102, 0], None);
+    let (mut wave, mut work) = (Wave::new([6, 102, 0]), Work::default());
     (0..4).for_each(|n| wave.vectors[n] = [(n as f32 + 1.0).to_bits(); 32]);
     for step in &program.steps[..3] {
         match step {

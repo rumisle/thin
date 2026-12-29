@@ -33,12 +33,12 @@ fn main() {
             "v_wmma_i32_16x16x16_iu8 v[8:15], v[0:1], v[4:5], v[8:15]",
         ] {
             let mut program: Program<32> = Program::new(t);
-            program.add(&common::program(t, text), 0, [16, 0], None);
+            program.add(&common::program(t, text), 0, [16, 102, 0], None);
             let Do::Compute(step) = &program.steps[0] else {
                 panic!("{:?}", program.steps[0]);
             };
             let steps = vec![step.clone(); 64];
-            let (mut wave, mut work) = (Wave::<32>::new(16), Work::default());
+            let (mut wave, mut work) = (Wave::<32>::new([16, 102, 0]), Work::default());
             wave.set_mask(126, exec);
             let start = Instant::now();
             let mut count = 0;

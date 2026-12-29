@@ -118,7 +118,9 @@ pub static ROWS: &[&[Row]] = &[
     op!("s_cbranch_vccnz s_cbranch_execnz" => Sem::Go(|mask| mask != 0)),
     // Waits that change no result, hints, and what goes with stores through the scalar cache, which are
     // refused.
-    op!("s_nop v_nop s_clause s_delay_alu s_wait_alu s_sleep s_sleep_var s_wakeup s_setprio s_version" => Sem::Nothing),
+    op!("s_nop v_nop s_clause s_delay_alu s_wait_alu s_sleep_var s_wakeup s_setprio s_version" => Sem::Nothing),
+    // (With the high bit set it is without end.)
+    op!("s_sleep" => across nothing; about(|x| x < 0x8000)),
     op!("s_prefetch_inst s_prefetch_inst_pc_rel s_prefetch_data s_prefetch_data_pc_rel s_buffer_prefetch_data s_icache_inv" => Sem::Nothing),
     op!("s_ttracedata s_ttracedata_imm s_incperflevel s_decperflevel s_dcache_wb s_dcache_wb_vol" => Sem::Nothing),
 ];

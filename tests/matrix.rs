@@ -43,7 +43,7 @@ where
 {
     let parts: Vec<&str> = head.splitn(6, ' ').collect();
     let [given, first, rows] = [2, 3, 4].map(|k| parts[k].parse::<usize>().unwrap());
-    let mut wave = Wave::<W>::new(256);
+    let mut wave = Wave::<W>::new([256, 102, 0]);
     let mut count = (0, 0);
     for one in dwords.chunks(W * (given + rows)) {
         let row = |k: usize| -> [u32; W] { one[W * k..][..W].try_into().unwrap() };
@@ -95,7 +95,7 @@ fn integers<const W: usize>(name: &str, text: &str, [a, b, c]: [u32; 3]) -> u32
 where
     Wave<W>: Size<Run = Run<W>>,
 {
-    let mut wave = Wave::<W>::new(8);
+    let mut wave = Wave::<W>::new([8, 102, 0]);
     wave.vectors[..4].copy_from_slice(&[[a; W], [b; W], [c; W], [c; W]]);
     run(name, &mut wave, text).unwrap();
     assert_eq!(wave.vectors[3], [wave.vectors[3][0]; W]);
@@ -136,7 +136,7 @@ fn integers_have_their_sign_and_their_range() {
 fn a_reserved_format_is_refused() {
     let one = |rest: &str| {
         let text = format!("v_mfma_f32_16x16x128_f8f6f4 v[16:19], v[0:{rest}");
-        run("gfx950", &mut Wave::<64>::new(20), &text)
+        run("gfx950", &mut Wave::<64>::new([20, 102, 0]), &text)
     };
     assert_eq!(one("7], v[8:11], 0 cbsz:1 blgp:4"), Ok(()));
     let reserved = Err("its `cbsz` or `blgp` is reserved".into());
@@ -149,7 +149,7 @@ fn sums<const W: usize>(name: &str, text: &str, [a, b]: [u32; 2], mode: u32) -> 
 where
     Wave<W>: Size<Run = Run<W>>,
 {
-    let mut wave = Wave::<W>::new(16);
+    let mut wave = Wave::<W>::new([16, 102, 0]);
     wave.mode = Mode(mode);
     (wave.vectors[0], wave.vectors[1]) = ([a; W], [b; W]);
     run(name, &mut wave, text).unwrap();

@@ -84,18 +84,79 @@ pub struct Buffer {
     pub stride: u32,
     /// Its records, or its bytes if it has none.
     pub records: u32,
-    /// Whether its records lie apart, or the lane is added to the index.
-    pub swizzled: bool,
+}
+
+/// What else a target's descriptors say.
+#[derive(Debug)]
+pub struct Buffers {
+    /// Which bits of which dword are not modelled, and what the buffer is if one of them is set.
+    pub not: &'static [(usize, u32, &'static str)],
+    /// The bits of the last dword that are its format: without one there is no buffer.
+    pub format: u32,
+    /// Whether two bits of the last dword say how a place past the end is told, as [`Buffers::has`]
+    /// has them. Without, the index alone counts if there is one, and the offset if not.
+    pub says_end: bool,
+}
+
+/// What a descriptor of the RDNA4 guide's table 57 may say. (Not here: the two bits that allow
+/// compression, and what only formatted and swizzled accesses look at.)
+pub const RDNA4_BUFFERS: Buffers = Buffers {
+    not: &[
+        (1, 3 << 30, "swizzled"),
+        (3, 3 << 18, "one whose stride has a scale"),
+        (3, 1 << 23, "one that adds the lane to the index"),
+        (3, 3 << 26, "compressed"),
+        (3, 3 << 30, "no buffer"),
+    ],
+    format: 0x3F << 12,
+    says_end: true,
+};
+/// The same of the CDNA4 guide's table 48. (Not here: how a cache lays it out, and non-volatile.)
+pub const CDNA_BUFFERS: Buffers = Buffers {
+    not: &[
+        (1, 1 << 31, "swizzled"),
+        (3, 3 << 19, "one of a tiled heap"),
+        (3, 1 << 23, "one that adds the lane to the index"),
+        (3, 0x37 << 24, "one with reserved bits"),
+        (3, 3 << 30, "no buffer"),
+    ],
+    format: 0xF << 15,
+    says_end: false,
+};
+
+impl Buffers {
+    /// What the buffer of a descriptor is, if it is not one that is modelled.
+    pub fn refuses(&self, d: [u32; 4]) -> Option<&'static str> {
+        let not = self.not.iter().find(|(n, bits, _)| d[*n] & bits != 0);
+        let formless = (d[3] & self.format == 0).then_some("one without a format");
+        not.map(|row| row.2).or(formless)
+    }
+
+    /// Whether the buffer of a descriptor has the byte before offset `end` of a record.
+    pub fn has(&self, d: [u32; 4], index: Option<u32>, end: u64) -> bool {
+        let Buffer { stride, records, .. } = Buffer::new(d);
+        let check = match index {
+            _ if self.says_end => d[3] >> 28 & 3,
+            Some(_) => 1,
+            None => 3,
+        };
+        let index = index.unwrap_or(0);
+        match check {
+            0 => index < records && end <= stride.into(),
+            1 => index < records,
+            2 => records > 0,
+            _ => end <= records.into(),
+        }
+    }
 }
 
 impl Buffer {
     /// Reads them.
-    pub fn new([a, b, records, d]: [u32; 4]) -> Buffer {
+    pub fn new([a, b, records, _]: [u32; 4]) -> Buffer {
         Buffer {
             base: (b as u64 & 0xFFFF) << 32 | a as u64,
             stride: b >> 16 & 0x3FFF,
             records,
-            swizzled: b >> 30 != 0 || d >> 23 & 1 == 1,
         }
     }
 }

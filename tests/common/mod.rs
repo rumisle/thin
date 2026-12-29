@@ -124,6 +124,7 @@ pub fn object(target: &'static Target, text: &str, lanes: u32, arrays: usize) ->
     let image = Image::read(&file, None).expect("an image");
     let descriptor = image.kernel(None).expect("a kernel").descriptor;
     file[descriptor + 4] = 64;
+    file[descriptor + 52] |= 1;
     let key = b".private_segment_fixed_size";
     let at = file.windows(key.len()).position(|x| x == key);
     file[at.expect("its metadata") + key.len() + 4] = 64;
@@ -216,7 +217,7 @@ where
     let t = table::target(name).expect("a target");
     let code = program(t, text);
     let mut program = Program::new(t);
-    program.add(&code, 0, [wave.vectors.len() - 1, 0], None);
+    program.add(&code, 0, wave.files, None);
     let mut work = Work::default();
     for step in &program.steps {
         match step {

@@ -61,6 +61,15 @@ pub enum Fault {
         /// Its address.
         address: u64,
     },
+    /// The address of an atomic is no multiple of its bytes.
+    Odd {
+        /// The lane.
+        lane: u32,
+        /// Its address.
+        address: u64,
+    },
+    /// The code goes on at this address, where no instruction is that we know.
+    Nowhere(u64),
     /// It uses a register that the load of this step has not landed in.
     InFlight(u32),
     /// Nothing orders it and an earlier access.
@@ -79,7 +88,9 @@ impl Fault {
     /// The lane it is about.
     fn lane(&self) -> u32 {
         match self {
-            Fault::Unmapped { lane, .. } | Fault::Fixed { lane, .. } => *lane,
+            Fault::Unmapped { lane, .. } | Fault::Fixed { lane, .. } | Fault::Odd { lane, .. } => {
+                *lane
+            }
             Fault::Race(race) => race.lane,
             Fault::False(claim) => claim.lane,
             _ => 0,

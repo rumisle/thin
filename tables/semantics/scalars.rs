@@ -107,5 +107,5 @@ pub static ROWS: &[&[Row]] = &[
     op!("s_memrealtime" => across read_clock(20, 2)),
     op!("s_sendmsg_rtn_b32" => across read_clock(20, 1); about(|x| x == codes::GET_REALTIME)),
     op!("s_sendmsg_rtn_b64" => across read_clock(20, 2); about(|x| x == codes::GET_REALTIME)),
-    op!("s_sendmsg" => across nothing; about(|x| x & 0xFF == codes::DEALLOC_VGPRS)),
+    op!("s_sendmsg" => Sem::Last(codes::DEALLOC_VGPRS)),
 ];

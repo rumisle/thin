@@ -455,7 +455,7 @@ const INLINE: &str =
     "the constants with a code of their own are -16 to 64, 0.5, 1.0, 2.0, 4.0, their negatives and 1/(2π)";
 
 /// `n` registers of `file`.
-fn files(file: File, n: u32) -> String {
+pub fn files(file: File, n: u32) -> String {
     match (n, file) {
         (1, File::V) => "a VGPR".into(),
         (1, File::S) => "an SGPR".into(),

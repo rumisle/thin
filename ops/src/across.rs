@@ -4,7 +4,7 @@ use crate::sem::convert;
 use crate::sem::float::{Float, Mode};
 use crate::sem::format::Format;
 use crate::table::codes;
-use crate::wave::{From, Place, Run, Shape, Size, Step, To, Wave, Work, M0, SPARE};
+use crate::wave::{From, Place, Run, Shape, Size, Step, To, Wave, Work, M0};
 
 type Row<const W: usize> = [u32; W];
 
@@ -123,25 +123,37 @@ pub fn swap_halves<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, half: usi
     step.to[1].row(wave, &new);
 }
 
-/// Moves a row with something added to the numbers of its registers, the source's and the result's:
-/// what `by` makes of M0.
-pub fn move_row<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, by: fn(u32) -> [u32; 2]) {
-    let [from, to] = by(scalar(wave, step, 1)).map(|by| by as usize);
-    let x = match step.from[0].place {
-        // (Past the last register it is the first.)
-        place @ Place::Row(_) => *row(wave, place, from).unwrap_or(&wave.vectors[0]),
-        _ => source(wave, step, 0),
+/// `place` with `by` added to its number, if the wave has the `dwords` registers from there on.
+fn further<const W: usize>(wave: &Wave<W>, place: Place, by: u32, dwords: usize) -> Option<Place> {
+    let [vgprs, sgprs, _] = wave.files;
+    let moved = |n: u32, room: u32| {
+        let last = u64::from(n) + u64::from(by) + dwords as u64;
+        (last <= room.into()).then_some(n + by)
     };
-    if let Place::Row(first) = step.to[0].place {
-        if row(wave, step.to[0].place, to).is_some() {
-            let place = Place::Row(first + to as u16);
-            To {
-                place,
-                ..step.to[0]
-            }
-            .row(wave, &x);
-        }
+    Some(match place {
+        Place::Row(n) if u32::from(n) < vgprs => Place::Row(moved(n.into(), vgprs)? as u16),
+        Place::Scalar(n) => Place::Scalar(moved(n.into(), sgprs)? as u8),
+        place => place,
+    })
+}
+
+/// Moves a row with something added to the numbers of its registers, the source's and the result's:
+/// what `by` makes of M0. Past the last register a source is the first, and a result is dropped.
+pub fn move_row<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, by: fn(u32) -> [u32; 2]) {
+    let [from, to] = by(scalar(wave, step, 1));
+    let place = further(wave, step.from[0].place, from, 1).unwrap_or(Place::Row(0));
+    let from = From {
+        place,
+        rows: None,
+        ..step.from[0]
+    };
+    let x = *from.rows(wave, &mut [[0; W]; 2], ONE)[0];
+    let place = further(wave, step.to[0].place, to, 1).unwrap_or(Place::Nowhere);
+    To {
+        place,
+        ..step.to[0]
     }
+    .row(wave, &x);
 }
 
 /// How 32 numbers of a lane become codes of six bits.
@@ -337,18 +349,14 @@ pub fn move_scalar<const W: usize>(
     dwords: usize,
     by: fn(u32) -> [u32; 2],
 ) {
-    let moved = |place: Place, by: u32| match place {
-        Place::Scalar(cell) => Place::Scalar(cell.wrapping_add(by as u8)),
-        place => place,
-    };
     let [from, to] = by(scalar(wave, step, 1));
-    let place = moved(step.from[0].place, from);
+    let place = further(wave, step.from[0].place, from, dwords).unwrap_or(Place::Scalar(0));
     let x = From {
         place,
         ..step.from[0]
     }
     .scalar(&wave.scalars, dwords);
-    let place = moved(step.to[0].place, to);
+    let place = further(wave, step.to[0].place, to, dwords).unwrap_or(Place::Nowhere);
     To {
         place,
         ..step.to[0]
@@ -397,12 +405,10 @@ where
         return run(wave, step, work);
     }
     let m0 = wave.scalars[M0 as usize];
-    let by = (m0 & codes::INDEX) as u16;
-    let last = (wave.vectors.len() - SPARE - 1) as u16;
+    let by = m0 & codes::INDEX;
     let indexed = |n: usize| (m0 & codes::INDEXED) >> codes::INDEXED.trailing_zeros() >> n & 1 == 1;
     let (held, mut moved) = (step.held, step.clone());
-    // (Past the last register it is the first.)
-    let add = |row: u16| if row + by > last { 0 } else { row + by };
+    let dwords = |shapes: &[Shape], n: usize| shapes.get(n).map_or(1, |shape| shape.dwords);
     for (n, from) in moved.from.iter_mut().enumerate() {
         // The sources have a bit each, and the result the fourth, read or written.
         let bit = if n < held {
@@ -412,17 +418,17 @@ where
         } else {
             4
         };
-        if let (true, Place::Row(row)) = (indexed(bit), from.place) {
-            from.place = Place::Row(add(row));
-            from.rows = from.rows.map(|rows| rows.map(add));
+        if let (true, Place::Row(_)) = (indexed(bit), from.place) {
+            // (Past the last register it is the first.)
+            let further = further(wave, from.place, by, dwords(step.compute.takes, n));
+            from.place = further.unwrap_or(Place::Row(0));
+            from.rows = None;
         }
     }
-    if let (true, Place::Row(row)) = (indexed(3), step.to[0].place) {
-        moved.to[0].place = if row + by > last {
-            Place::Nowhere
-        } else {
-            Place::Row(row + by)
-        };
+    let to = &mut moved.to[0];
+    if let (true, Place::Row(_)) = (indexed(3), to.place) {
+        let further = further(wave, to.place, by, dwords(step.compute.gives, 0));
+        to.place = further.unwrap_or(Place::Nowhere);
     }
     run(wave, &moved, work);
 }

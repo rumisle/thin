@@ -169,7 +169,7 @@ fn ports(i: &Inst, second_move: bool) -> [Option<u32>; 3] {
 }
 
 /// Why the hardware does not run a pair, if it does not.
-fn unpaired(rules: &Pairs, [x, y]: [&Inst; 2]) -> Option<Diag> {
+pub fn unpaired(rules: &Pairs, [x, y]: [&Inst; 2]) -> Option<Diag> {
     let moves = x.args.len() == 2 && y.args.len() == 2;
     let (mut wrong, mut shared) = (Vec::new(), false);
     let both = ports(x, false).into_iter().zip(ports(y, moves));

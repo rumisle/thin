@@ -7,7 +7,7 @@ use super::blocks::PAGE;
 use super::crowd::Crowd;
 use super::memory::{self, Memory, Words};
 use super::order::{Id, Order, Span};
-use super::semantics::Buffer;
+use super::semantics::{Buffer, Buffers};
 use super::wave::{pack, Compute, Mode, Wave};
 use super::Fault;
 use crate::ir::EXEC;
@@ -82,6 +82,8 @@ pub struct Descriptor {
     pub cell: u8,
     /// The row of each lane's index, if it counts in records.
     pub index: Option<u16>,
+    /// What else one says.
+    pub says: &'static Buffers,
 }
 
 impl Descriptor {
@@ -92,23 +94,17 @@ impl Descriptor {
         bytes: u32,
         to: &mut [u64; W],
     ) -> Result<u64, Fault> {
-        let buffer = Buffer::new(std::array::from_fn(|n| {
-            wave.scalars[self.cell as usize + n]
-        }));
-        if self.index.is_some() && (buffer.swizzled || buffer.stride == 0) {
-            let why = "a swizzled buffer, or one of records of 0 bytes, is not modelled";
-            return Err(Fault::Unknown(why.into()));
+        let said = std::array::from_fn(|n| wave.scalars[self.cell as usize + n]);
+        let buffer = Buffer::new(said);
+        let endless = (self.index.is_some() && buffer.stride == 0).then_some("records of 0 bytes");
+        if let Some(what) = self.says.refuses(said).or(endless) {
+            return Err(Fault::Unknown(format!("its buffer is {what}")));
         }
         let mut on = 0;
         for (l, to) in to.iter_mut().enumerate() {
-            let inside = match self.index {
-                Some(row) => {
-                    let index = wave.vectors[usize::from(row)][l];
-                    *to += u64::from(buffer.stride) * u64::from(index);
-                    index < buffer.records
-                }
-                None => *to + u64::from(bytes) <= buffer.records.into(),
-            };
+            let index = self.index.map(|row| wave.vectors[usize::from(row)][l]);
+            let inside = self.says.has(said, index, *to + u64::from(bytes));
+            *to += u64::from(buffer.stride) * u64::from(index.unwrap_or(0));
             on |= u64::from(inside) << l;
             *to = to.wrapping_add(buffer.base);
         }
@@ -294,6 +290,11 @@ impl Access {
                         }
                     }
                     Does::Atomic(f, data, old) => {
+                        let address = to[span.lane];
+                        if address % span.each as u64 != 0 {
+                            let lane = span.lane as u32;
+                            return Err(Fault::Odd { lane, address });
+                        }
                         let changed = atomic(wave, &piece, &span, (f, data, old));
                         touch(all, changed)?;
                     }

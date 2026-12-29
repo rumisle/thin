@@ -101,12 +101,10 @@ where
         if !found.is_empty() {
             return Err(found);
         }
-        // (The runtime allots the argument block in units of 16 bytes.)
-        let size = call.kernel.kernarg.next_multiple_of(16);
         let guards: Vec<_> = launch.guards().collect();
         launch.at = Addresses {
             image: memory.own("the code object", call.image.at(0).len()),
-            kernarg: memory.own("the argument block", size as usize),
+            kernarg: memory.own("the argument block", launch.kernarg()),
             packet: memory.own("the dispatch packet", 64),
             guards: guards
                 .into_iter()
@@ -118,7 +116,7 @@ where
         memory.write(launch.at.kernarg, &block);
         memory.write(launch.at.packet, &launch.packet());
         let code = call.image.program(call.kernel);
-        program.add(&code, launch.at.image, launch.rows(), Some(call.listing));
+        program.add(&code, launch.at.image, launch.files(), Some(call.listing));
         launches.push((launch, block));
     }
     let queued = calls.iter().zip(&launches);

@@ -10,6 +10,7 @@ use std::ops::Range;
 
 use crate::ir::{Arg, Cell, Field, File, Inst};
 use crate::object::{Directive, Meta};
+use ops::{Buffers, CDNA_BUFFERS, RDNA4_BUFFERS};
 
 #[path = "../../tables/targets.rs"]
 #[rustfmt::skip]
@@ -627,6 +628,8 @@ pub struct Target {
     pub scopes: Scopes,
     /// Its hazard rules.
     pub hazards: Hazards,
+    /// What its buffers' descriptors say.
+    pub buffers: &'static Buffers,
     /// Its named registers: name, first cell and dwords.
     pub registers: &'static [(&'static str, Cell, u32)],
     /// Its hardware registers and their numbers.

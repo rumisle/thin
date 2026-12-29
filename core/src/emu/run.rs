@@ -401,7 +401,7 @@ where
         }
         let mut group = self.spare[k].pop().unwrap_or_else(|| {
             let runner = |_| Runner {
-                wave: Wave::new(launch.rows().iter().sum()),
+                wave: Wave::new(launch.files()),
                 at: 0,
                 scratch: (0..W * launch.scratch().div_ceil(4) as usize)
                     .map(|_| AtomicU32::new(0))
@@ -439,7 +439,8 @@ where
         let start = self
             .job
             .program
-            .step_at(launch.at.image + launch.start() as u64);
+            .step_at(launch.at.image + launch.start() as u64)
+            .expect("the image has its first instruction");
         for (n, w) in (0..).zip(&mut group.waves) {
             w.wave.vectors.fill([POISON; W]);
             w.scratch.iter_mut().for_each(|x| *x.get_mut() = POISON);
@@ -475,12 +476,7 @@ where
                     group: group.number,
                     wave: n as u32,
                     step: w.at as u32,
-                    holds: self.job.program.holds(
-                        w.at,
-                        &w.wave,
-                        self.job.launches[group.launch].entry.launch.rows()[0],
-                        why.lane(),
-                    ),
+                    holds: self.job.program.holds(w.at, &w.wave, why.lane()),
                     why,
                 });
             }
@@ -560,7 +556,7 @@ where
                 }
                 Do::Pc(cell, at) => keep(&mut w.wave.scalars, *cell, *at),
                 Do::Jump(from, back) => {
-                    next = program.step_at(pair(&w.wave.scalars, *from));
+                    next = program.step_at(pair(&w.wave.scalars, *from))?;
                     if let Some((cell, at)) = back {
                         keep(&mut w.wave.scalars, *cell, *at);
                     }
@@ -614,6 +610,11 @@ where
                 Do::Go(when, to) => {
                     if when.is_none_or(|(holds, cell)| holds(w.wave.mask(cell.into()))) {
                         next = *to;
+                    }
+                }
+                Do::Nowhere(when, to) => {
+                    if when.is_none_or(|(holds, cell)| holds(w.wave.mask(cell.into()))) {
+                        return Err(Fault::Nowhere(*to));
                     }
                 }
                 Do::Land(most) => order.waves.land(me, most),

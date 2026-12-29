@@ -71,6 +71,7 @@ pub static GFX1201: Target = Target {
         vgpr_granule: 24,
     },
     hazards: Hazards::Rdna4,
+    buffers: &RDNA4_BUFFERS,
     registers: &[
         ("off", 0, 0),
         ("vcc", 106, 1),
@@ -249,6 +250,7 @@ const CDNA: Target = Target {
         vgpr_granule: 8,
     },
     hazards: Hazards::Cdna3,
+    buffers: &CDNA_BUFFERS,
     registers: &[
         ("off", 0, 0),
         ("vcc", 106, 2),
