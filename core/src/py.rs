@@ -14,7 +14,9 @@ use crate::facts::facts;
 use crate::ir::{
     Arg, Cell, Claim, Field, File, Func, Inst, Item, Launch, Operand, Value, What, VIRTUAL,
 };
+use crate::profile::Plan;
 use crate::table::{self, Target};
+use crate::trace::costs;
 use crate::{compile, verify};
 
 create_exception!(
@@ -238,6 +240,8 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Object>()?;
     m.add_class::<PyKernel>()?;
     m.add_class::<PyListing>()?;
+    m.add_class::<Plan>()?;
+    m.add_function(wrap_pyfunction!(costs, m)?)?;
     m.add("TARGETS", table::TARGETS.map(|t| t.name).to_vec())?;
     m.add("Refused", m.py().get_type::<Refused>())
 }

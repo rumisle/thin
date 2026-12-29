@@ -16,11 +16,12 @@ from thin.emu import Memory
 from thin.errors import LaunchError, fail
 from thin.kernel import Call, Kernel, is_tensor
 
-__all__ = ["Gpu", "Placed", "Room", "gpu", "run", "time"]
+__all__ = ["Gpu", "Placed", "Room", "gpu", "place", "run", "time"]
 
 CALLS = {
     "hipGetDevice": [c_void_p],
     "hipDeviceGetName": [c_char_p, c_int, c_int],
+    "hipDeviceGetPCIBusId": [c_char_p, c_int, c_int],
     "hipModuleLoadData": [c_void_p, c_char_p],
     "hipModuleGetFunction": [c_void_p, c_void_p, c_char_p],
     "hipModuleUnload": [c_void_p],
@@ -52,7 +53,7 @@ class Gpu:
         names = "libamdhip64.so", "libamdhip64.so.7", "/opt/rocm/lib/libamdhip64.so"
         for name in [str(own)] if own.is_file() else names:
             try:
-                self._lib = ctypes.CDLL(name)
+                self.library = ctypes.CDLL(name)
                 break
             except OSError as e:
                 why = e
@@ -60,9 +61,9 @@ class Gpu:
             what = "there is no HIP library here, which a run on the GPU needs"
             fail(LaunchError, "no-gpu", what, notes=[str(why)], help=["emulate() needs none"])
         for name, takes in CALLS.items():
-            getattr(self._lib, name).argtypes = takes
-        self._lib.hipGetErrorString.restype = c_char_p
-        self.launch = self._lib.hipModuleLaunchKernel
+            getattr(self.library, name).argtypes = takes
+        self.library.hipGetErrorString.restype = c_char_p
+        self.launch = self.library.hipModuleLaunchKernel
         self.torch = torch
         self.lost = ""
         """Why this process can no longer use the GPU, if it cannot."""
@@ -71,14 +72,14 @@ class Gpu:
 
     def call(self, name: str, *args, of: str) -> None:
         """Calls HIP for the kernel ``of``."""
-        code = getattr(self._lib, name)(*args)
+        code = getattr(self.library, name)(*args)
         if code:
             self.refuse(name, code, of)
 
     def refuse(self, name: str, code: int, of: str) -> None:
         """An error of HIP's."""
-        said = self._lib.hipGetErrorString(code).decode()
-        self._lib.hipGetLastError()  # (or torch would report it as its own)
+        said = self.library.hipGetErrorString(code).decode()
+        self.library.hipGetLastError()  # (or torch would report it as its own)
         what = {
             NO_CODE: f"`{of}` is for another GPU than `{self.name()}`",
             NO_MEMORY: f"the GPU has no memory left for `{of}`",
@@ -99,9 +100,16 @@ class Gpu:
 
     def name(self) -> str:
         """What the device is called."""
-        name = ctypes.create_string_buffer(256)
-        self.call("hipDeviceGetName", name, 256, self.device(), of="a kernel")
-        return name.value.decode()
+        return self._said("hipDeviceGetName")
+
+    def pci(self) -> str:
+        """Where on the bus it is, as sysfs has it."""
+        return self._said("hipDeviceGetPCIBusId")
+
+    def _said(self, what: str) -> str:
+        out = ctypes.create_string_buffer(256)
+        self.call(what, out, 256, self.device(), of="a kernel")
+        return out.value.decode()
 
     def function(self, kernel: Kernel) -> int:
         """The kernel's code on the device, loaded as long as the kernel lives."""
@@ -116,8 +124,8 @@ class Gpu:
         return kernel.kept[key]
 
     def _unload(self, module: int) -> None:
-        self._lib.hipDeviceSynchronize()
-        self._lib.hipModuleUnload(module)
+        self.library.hipDeviceSynchronize()
+        self.library.hipModuleUnload(module)
 
     def mark(self, stream: int | None, of: str) -> int:
         """An event after all that is on a stream."""
@@ -128,13 +136,17 @@ class Gpu:
     def wait(self, event: int, seconds: float, of: str) -> None:
         """Waits for an event, and gives up on it."""
         late = clock.perf_counter() + seconds
-        while code := self._lib.hipEventQuery(event):
+        while code := self.library.hipEventQuery(event):
             if code != NOT_READY:
                 self.refuse("hipEventQuery", code, of)
             if clock.perf_counter() > late:
-                self.lost = f"`{of}` still ran on it after {seconds} s"
-                self.usable()
+                self.lose(f"`{of}` still ran on it after {seconds} s")
             clock.sleep(20e-6)
+
+    def lose(self, why: str) -> None:
+        """Gives up on the GPU."""
+        self.lost = why
+        self.usable()
 
     def usable(self) -> None:
         """Refuses to go on after a kernel that did not end."""
@@ -162,15 +174,15 @@ class Room:
         self.size, self._on = size, on
         flags = UNCACHED if uncached else 0
         self.address = on.made("hipExtMallocWithFlags", max(size, 256), flags, of=of)
-        _at_end(self, on._lib.hipFree, self.address)
+        _at_end(self, on.library.hipFree, self.address)
 
     def write(self, array: np.ndarray, of: str) -> None:
         """Copies an array there."""
         self._on.call("hipMemcpyHtoD", self.address, array.ctypes.data, array.nbytes, of=of)
 
-    def read(self, array: np.ndarray, of: str) -> None:
-        """Copies it into an array."""
-        self._on.call("hipMemcpyDtoH", array.ctypes.data, self.address, array.nbytes, of=of)
+    def read(self, array: np.ndarray, of: str, start: int = 0) -> None:
+        """Copies it into an array, from byte ``start`` on."""
+        self._on.call("hipMemcpyDtoH", array.ctypes.data, self.address + start, array.nbytes, of=of)
 
 
 class Placed:
@@ -252,7 +264,7 @@ class Placed:
         return None
 
 
-def _place(call: Call) -> tuple[Placed, bool]:
+def place(call: Call) -> tuple[Placed, bool]:
     """A call on the GPU, and whether its arrays are torch's."""
     on, placed = gpu(), call.placed
     if placed is None:
@@ -306,7 +318,7 @@ def _stream(call: Call) -> int:
 
 def run(call: Call, seconds: float) -> None:
     """Runs a call: see `Call.run`."""
-    placed, tensors = _place(call)
+    placed, tensors = place(call)
     if tensors:
         return placed.launch(_stream(call))
     placed.there()
@@ -317,7 +329,7 @@ def run(call: Call, seconds: float) -> None:
 
 def time(call: Call, iters: int, seconds: float) -> float:
     """The mean microseconds of a run after a first one: see `Call.time`."""
-    placed, tensors = _place(call)
+    placed, tensors = place(call)
     on, of = placed.on, call.kernel.name
     if type(iters) is not int or iters < 1:
         fail(LaunchError, "bad-argument", f"time(iters={iters!r}): a whole number from 1 on")

@@ -326,6 +326,15 @@ class Call:
 
         return gpu.time(self, iters, seconds)
 
+    def profile(self, counters=None, *, seconds: float = 10):
+        """Runs it once on the GPU between counters, and says where its clocks went, by line.
+
+        ``counters`` are read instead of the standard ones: see `profile.Profile`.
+        """
+        from thin import profile
+
+        return profile.profile(self, counters or profile.STANDARD, seconds=seconds)
+
 
 FIRST = {"kept": 0, "carried": 0, "gens": (1 << 32) - 3, "mapped": 0}
 """What each kind of memory that stays holds before its first run."""

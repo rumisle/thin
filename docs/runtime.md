@@ -34,7 +34,7 @@ call = kernel(x=x, y=y, z=z, n=n)                # its host's binding, or kernel
 call.emulate()                                   # on the CPU
 call.run()                                       # on the GPU
 call.time(iters=20)                              # microseconds of a run, from the GPU's clock
-call.profile(counters=[..], trace=True)          # a run between counters
+print(call.profile())                           # on the GPU: where the clocks of its waves went, by line
 ```
 
 - **No cache.** The compiler takes 50 ms for the largest kernel there is. `compile` always runs the generator, so no
@@ -57,7 +57,7 @@ call.profile(counters=[..], trace=True)          # a run between counters
 | `python/thin/gpu.py` | the GPU by HIP: code objects, memory, streams, launches, time | 200 |
 | `python/thin/lib/` | `xwg`, `laps`, `comm`, `bf16_sum`: written in the DSL, by the target's facts in `tables/` | 450 |
 | `python/thin/formats.py` and a function in Rust | numbers to and from every format of `sem/format.rs`; MX blocks and scales | 120 |
-| `python/thin/profile/` | counters and thread traces of a run: HSA queue, PM4, decoding | 450 and its table |
+| `python/thin/profile/`, `core/src/{profile,trace}.rs`, `tables/profile.rs` | counters and thread traces of a run: HSA queue, power state, packets, a trace followed through the listing | 450 and its table |
 
 What `emu.py` does with arguments, memory and launches is the same as what `kernel.py` needs: they share it.
 
