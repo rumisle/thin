@@ -9,7 +9,7 @@ use super::order::{self, Kind, Registers};
 use super::semantics::{find, Cache, Sem};
 use super::wave::{self, Compute, Place, Run, Size, Step, Wave};
 use crate::decode::Decoded;
-use crate::ir::{meet, Arg, Cell, Inst, EXEC, M0, NULL};
+use crate::ir::{Arg, Cell, Inst, EXEC, M0, NULL};
 use crate::table::{
     lds_load_apart, By, Flag, Op, Reach, Role, Target, Unit, COUNTERS, LDS_LOAD_FROM,
 };
@@ -317,40 +317,20 @@ where
         Ok(())
     }
 
-    /// Binds two instructions of which both read before either writes.
+    /// Binds two instructions of which both read before either writes: the first one's result goes
+    /// where it belongs once the second one ran.
     fn pair(&mut self, insts: &[Inst]) -> Result<(), String> {
-        let cells = |i: &Inst, role: Role| {
-            let args = i
-                .args
-                .iter()
-                .zip(i.op.slots)
-                .filter(|(_, s)| s.role.has(role));
-            let named = args.filter_map(|(o, _)| match o.arg {
-                Arg::Named(cell, n) => Some(cell..cell + n),
-                _ => None,
-            });
-            named.collect::<Vec<_>>()
-        };
-        let spoils = |a: &Inst, b: &Inst| {
-            let writes = cells(a, Role::W);
-            cells(b, Role::R)
-                .iter()
-                .any(|r| writes.iter().any(|w| meet(w, r)))
-        };
-        let [x, y] = insts else {
-            return Err("three instructions in one word".into());
-        };
-        let order = match (spoils(x, y), spoils(y, x)) {
-            (false, _) => [x, y],
-            (_, false) => [y, x],
-            _ => return Err("a pair that reads each other's results is not modelled".into()),
-        };
-        for i in order {
+        let first = self.steps.len();
+        for i in insts {
             let row = find(self.target.name, i.op).ok_or("it has no row in `tables/semantics/`")?;
             let Sem::Compute(f) = &row.sem else {
                 return Err("its row does not fit it".into());
             };
             self.compute(i, f)?;
+        }
+        if let Do::Compute(step) = &mut self.steps[first] {
+            let put = forms::later(step, self.rows).ok_or("its result is no vector register")?;
+            self.steps.push(Do::Put(put));
         }
         Ok(())
     }

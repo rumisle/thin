@@ -118,6 +118,19 @@ impl Put {
     }
 }
 
+/// Sends the result of `step`, a dword, to row `spare`; and what brings it from there to its place.
+pub fn later<const W: usize>(step: &mut Step<W>, spare: usize) -> Option<Put> {
+    let Place::Row(to) = std::mem::replace(&mut step.to[0].place, Place::Row(spare as u16)) else {
+        return None;
+    };
+    Some(Put {
+        from: spare as u16,
+        to,
+        part: (0, 32),
+        rest: Rest::Zero,
+    })
+}
+
 /// What a form does before and after the plain instruction.
 #[derive(Clone, Debug)]
 pub enum Form {
