@@ -118,6 +118,23 @@ def test_an_argument_that_does_not_fit_is_refused(args, why):
         emu.CodeObject(build()).kernel().launch(*args, grid=64)
 
 
+def test_an_array_that_numpy_says_is_read_only():
+    x, z = np.ones(64, np.float32), np.zeros(64, np.float32)
+    fixed = np.frombuffer(x.tobytes(), np.float32)
+    kernel = emu.CodeObject(build()).kernel()
+    kernel.launch(fixed, z, 64, 2.0, grid=64)
+    assert (z == 2).all()
+    got = error(kernel, x, fixed, 64, 2.0, grid=64)
+    assert got.startswith("error[read-only]: `global_store_b32` writes `z`, which nobody may")
+
+
+def test_some_workgroups_alone_and_lds_beside_the_kernels():
+    x, z = np.ones(256, np.float32), np.zeros(256, np.float32)
+    kernel = emu.CodeObject(build()).kernel()
+    kernel.launch(x, z, 256, 2.0, grid=256, only=[(2, 0, 0)], lds=64)
+    assert np.flatnonzero(z).tolist() == list(range(128, 192))
+
+
 def test_arrays_that_share_part_of_their_memory():
     memory, x = emu.Memory(), np.ones(64, np.float32)
     whole = memory.add(x, "x")

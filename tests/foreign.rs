@@ -65,6 +65,8 @@ fn what_is_missing_is_found_and_what_is_there_counts() {
         (vec![v4, s4, "9dff88bf", v4], sgpr),
         (vec![v4, s4, "9eff88bf", v4], ""),
         (vec![v4, s4, "010200f4000000f8", v4], ""),
+        // The same as a number, with bits that mean nothing: s_wait_alu 0xf1fe.
+        (vec![v4, s4, "fef188bf", v4], ""),
         // v_dual_mul_f32 v0, v2, v3 :: v_dual_add_f32 v1, v6, v4, and the same of s2 and s3.
         (
             vec!["0207c8c806090000"],

@@ -19,9 +19,8 @@ where
 {
     let mut left: Vec<&(String, Field)> = i.fields.iter().collect();
     let mut take = |name: &str| {
-        let k = left.iter().position(|x| x.0 == name)?;
-        let field = i.op.modifiers().into_iter().find(|f| f.name == name)?;
-        field.code(&left.remove(k).1)
+        left.remove(left.iter().position(|x| x.0 == name)?);
+        i.bits(name)
     };
     let given: Vec<u64> = sem
         .fields
@@ -50,7 +49,7 @@ where
     // choice too: of an f16 or an f32.
     let packed = has("op_sel_hi");
     let mixed = packed && !has("neg_lo");
-    let high = take("op_sel_hi").unwrap_or(!0);
+    let high = take("op_sel_hi").or(i.bits("op_sel_hi")).unwrap_or(!0);
     let [neg_lo, neg_hi] = ["neg_lo", "neg_hi"].map(|name| take(name).unwrap_or(0));
     let byte = take("byte_sel").unwrap_or(op_sel & 3) as u8;
     let (mut output, mut clamps) = (None, false);

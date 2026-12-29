@@ -48,13 +48,12 @@ class Memory:
         self._end = 0
 
     def add(self, array: np.ndarray, name: str = "") -> int:
-        """The address of an array, which the kernel uses in place."""
+        """The address of an array, which the kernel uses in place: one numpy says is read-only, it
+        may only read."""
         array = np.asarray(array)
-        if not array.flags.c_contiguous or not array.flags.writeable:
-            how = "np.ascontiguousarray(..)" if array.flags.writeable else "..copy()"
-            kind = "in one piece" if array.flags.writeable else "writable"
-            what = f"{name or 'an array'} is not {kind}, and a kernel uses it in place"
-            fail(LaunchError, "bad-argument", what, help=[f"pass {how}"])
+        if not array.flags.c_contiguous:
+            what = f"{name or 'an array'} is not in one piece, and a kernel uses it in place"
+            fail(LaunchError, "bad-argument", what, help=["pass np.ascontiguousarray(..)"])
         here, size = array.ctypes.data, array.nbytes
         for known, at, _, there, len_ in self._arrays:
             if size and there < here + size and here < there + len_:
@@ -139,7 +138,10 @@ class Kernel:
             random.Random(seed).shuffle(order)
         memory = memory or Memory()
         given = self._given(args, memory)
-        arrays = [(name, at, here, size) for name, at, _, here, size in memory._arrays]
+        arrays = [
+            (name, at, here, size, not array.flags.writeable)
+            for name, at, array, here, size in memory._arrays
+        ]
         threads = threads or len(os.sched_getaffinity(0))
         found, counts, unverified = _refused(
             self._core.run, arrays, given, shape, lds, order, threads, sites=self._sites

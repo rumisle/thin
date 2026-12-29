@@ -6,8 +6,8 @@ use std::sync::Arc;
 use pyo3::prelude::*;
 
 use super::entry::Given;
-use super::launch::{Array, Call};
-use super::memory;
+use super::launch::Call;
+use super::memory::{self, Array};
 use crate::foreign;
 use crate::image::{Image, Kernel, Passed};
 use crate::listing::Listing;
@@ -115,12 +115,13 @@ impl PyKernel {
     }
 
     /// Runs it, all workgroups or those of `order`, with `lds` bytes of LDS that no argument has.
-    /// An array is its name, its address there and here, and its bytes.
+    /// An array is its name, its address there and here, its bytes, and whether
+    /// nobody may write it.
     #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
         py: Python,
-        arrays: Vec<(String, u64, usize, u64)>,
+        arrays: Vec<(String, u64, usize, u64, bool)>,
         args: Vec<Value>,
         shape: [[u32; 3]; 2],
         lds: u32,
@@ -130,12 +131,13 @@ impl PyKernel {
         let [groups, lanes] = shape;
         let arrays: Vec<Array> = arrays
             .iter()
-            .map(|(name, at, here, len)| Array {
+            .map(|(name, at, here, len, fixed)| Array {
                 name,
                 at: *at,
                 words: words(*here, *len),
                 skew: here % 4,
                 len: *len,
+                fixed: *fixed,
             })
             .collect();
         let args: Vec<Given> = args

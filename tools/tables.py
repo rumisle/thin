@@ -382,9 +382,11 @@ class Table:
         flags = flags[: 1 if self.family == CDNA else 2]
         return [f'bits("dpp", {control}, {at}, 9).must()', *masks, *flags]
 
-    def free(self, cls: str, places: list[str]) -> int:
-        """The bits that say nothing of the op: the other of a pair's, or sources it lacks."""
+    def free(self, cls: str, op: str, places: list[str]) -> int:
+        """The bits that say nothing of the op: of the other of a pair, or of what it lacks."""
         w = self.fields[cls]
+        if op.startswith("s_wait_alu()"):
+            return 0x60
         if cls.startswith("VOPD"):
             both = self.fields["VOPD" + cls[6:]]
             unread = [f for f in both.values() if f not in w.values()]
@@ -556,7 +558,7 @@ class Table:
                     operands.append(
                         self.register(cls, "vsrc0" if form and f == "src0" else f, slot[3])
                     )
-            free = self.free(cls, places)
+            free = self.free(cls, op, places)
             more = self.modifiers(cls, op, places, slots)
             ways = [(operands, more, {})]
             if cls.endswith("DPP8"):  # another code for its first source says that lanes off count
