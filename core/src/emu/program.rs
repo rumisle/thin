@@ -309,9 +309,8 @@ where
     /// Binds an instruction that reaches memory.
     fn memory(&mut self, i: &Inst, sem: &'static Sem) -> Result<(), String> {
         let op = i.op;
-        let known = [
-            "offset", "offen", "idxen", "scope", "th", "sc0", "sc1", "nt", "glc",
-        ];
+        let known = "offset offset0 offset1 offen idxen scope th sc0 sc1 nt glc";
+        let known: Vec<&str> = known.split(' ').collect();
         if let Some(x) = i.fields.iter().find(|x| !known.contains(&x.0.as_str())) {
             return Err(format!("its field `{}` is not modelled", x.0));
         }
