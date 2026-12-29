@@ -41,7 +41,7 @@ mk.gptoss (gpt-oss-20b), from their GGUF files (mk.gguf).
 
 from dataclasses import dataclass
 
-from examples.gfx1201.gemm import launch, model, skinny
+from examples.gfx1201.gemm import model, skinny
 from thin import KernelDef
 from thin.dsl import Args, Counter, O, ptr, select, u32
 from thin.dsl import max as vmax
@@ -313,10 +313,13 @@ class _Entry:
 # ---- the kernel --------------------------------------------------------------------------------
 
 
+SIMD_VGPRS, VGPR_GRANULE = 1536, 24  # a SIMD's, for each lane, and how many it allots at once
+
+
 def vgpr_budget(wgs=WGS, w=W):
     """The VGPRs a wave may hold so that wgs workgroups of w lanes are resident at once."""
     per_simd = -(-wgs * (w // 32) // (model.WGPS * SIMDS_A_WGP))
-    return min(256, launch.SIMD_VGPRS // per_simd // launch.VGPR_GRANULE * launch.VGPR_GRANULE)
+    return min(256, SIMD_VGPRS // per_simd // VGPR_GRANULE * VGPR_GRANULE)
 
 
 def plan(stages):
@@ -521,7 +524,7 @@ def compile(gen, **params):
 
 def check(kern):
     """Refuses a compiled kernel whose occupancy does not hold the grid at once."""
-    per_wgp = launch.occupancy(kern)
+    per_wgp = kern.manifest.resident
     if per_wgp * model.WGPS < WGS:
         raise ValueError(
             f"{kern.name}: {per_wgp} workgroups a WGP x {model.WGPS} WGPs < the grid's {WGS}: "

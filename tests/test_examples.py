@@ -204,7 +204,6 @@ def errors(capsys):
     return {name: float(x) for name, x in re.findall(r"^(\w+) +rel err (\S+)$", out, re.M)}
 
 
-@pytest.mark.skip(reason="not seen to finish yet: more than a minute")
 def test_llama_layer(tmp_path, capsys):
     rng = np.random.default_rng(7)
     h, ffn = llama.H, llama.FFN
@@ -215,8 +214,8 @@ def test_llama_layer(tmp_path, capsys):
     for name, (n, k) in shapes.items():
         form = "q6_k" if name in ("attn_v", "ffn_down") else "q4_k"
         tensors[f"blk.0.{name}.weight"] = form, (n, k), {0: convert.random_gguf(rng, form, n, k)}
-    for name in ("attn_norm", "ffn_norm"):
-        tensors[f"blk.0.{name}.weight"] = "F32", (h,), {0: np.ones((1, h), np.float32)}
+    for name, x in ("attn_norm", 1), ("ffn_norm", 0.03):  # (so that no f16 overflows)
+        tensors[f"blk.0.{name}.weight"] = "F32", (h,), {0: np.full((1, h), x, np.float32)}
     tensors["rope_freqs.weight"] = "F32", (32,), {0: np.ones((1, 32), np.float32)}
     tensors["token_embd.weight"] = (
         "q6_k",
@@ -226,4 +225,4 @@ def test_llama_layer(tmp_path, capsys):
     write_gguf(tmp_path / "llama.gguf", {"llama.rope.freq_base": 5e5}, tensors)
     check_llama.main([str(tmp_path / "llama.gguf"), "--emulate"])
     got = errors(capsys)
-    assert len(got) == 9 and max(got.values()) < 2e-2, got
+    assert len(got) == 9 and all(e < 2e-2 for e in got.values()), got

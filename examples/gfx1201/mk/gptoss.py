@@ -280,9 +280,11 @@ class Attention(mk.Stage):
             kw, vw = v.u32(n=4, name="akw"), v.u32(n=4, name="avw")
             j = s.u32(0, name="aj")
 
-            def issue():  # trip j's cache rows (this position's replaced from registers)
+            before = s.u32(pos - start, name="abefore")
+
+            def issue():  # trip j's cache rows (this position's is in registers, and stored below)
                 rel = v.u32(j * span + lw * 4 + pg, name="arel")
-                with b.lanes(rel < npos):
+                with b.lanes(rel < before):
                     off = v.u32(cbase + (start + rel) * row + kvh * HD * 2 + dc * 16, name="aoff")
                     b.emit(O.global_load(kw, off, kc))
                     b.emit(O.global_load(vw, off, vc))
