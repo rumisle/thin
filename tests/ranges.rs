@@ -22,7 +22,8 @@ fn bytes(target: &str, text: &str) -> Vec<Vec<(i64, i64)>> {
     let proof = prove(target, text);
     assert_eq!(common::report(&proof.found), "");
     let last = proof.bytes.keys().max().expect("known bytes");
-    proof.bytes[last].clone()
+    let ends = |w: &Vec<ranges::Bytes>| w.iter().map(|b| (b.from.lo, b.end())).collect();
+    proof.bytes[last].iter().map(ends).collect()
 }
 
 #[test]
@@ -146,7 +147,9 @@ fn a_loop_s_counter_is_not_known_but_its_phase_is() {
         s_add_co_u32 i, i, 4
         s_cmp_lt_u32 i, d
         s_cbranch_scc1 .L";
-    assert_eq!(bytes("gfx1201", text), [[(0, 256)]]);
+    // Lane l at 4 l or 128 on, and nowhere between.
+    let lanes: Vec<_> = (0..32).map(|l| (l * 4, l * 4 + 132)).collect();
+    assert_eq!(bytes("gfx1201", text), [lanes]);
     let grows = text.replace("v0\n", "i\n");
     assert!(prove("gfx1201", &grows).bytes.is_empty());
 }

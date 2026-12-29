@@ -2,8 +2,8 @@
 //! their LDS region, and factors that fit in 24 bits.
 //!
 //! A value is an integer, which the register holds modulo 2^32: exact for each
-//! lane of the workgroup as far as it comes from the lane's number, plus an
-//! interval for what is not known. So the waves need no run of their own.
+//! lane of the workgroup as far as it comes from the lane's number, plus one of
+//! a [`Span`] for what is not known. So the waves need no run of their own.
 
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -12,94 +12,8 @@ use crate::diag::{Diag, Kind};
 use crate::flow::{visit, Bits, Cfg, Flow, Way};
 use crate::ir::{Arg, Cell, Claim, File, Func, Inst, What, EXEC, M0};
 use crate::live::vectors;
+use crate::span::{compute, Span, ANY, FAR};
 use crate::table::{By, Calc, Flag, Role, Source, Unit, TOP};
-
-/// The least and the greatest of a set of integers.
-pub type Span = (i64, i64);
-
-/// What may be any u32.
-const ANY: Span = (0, TOP);
-/// Past this, how far counts no more.
-const FAR: i64 = 1 << 60;
-
-fn plus(a: Span, b: Span) -> Span {
-    (a.0 + b.0, a.1 + b.1)
-}
-
-fn hull(a: Span, b: Span) -> Span {
-    (a.0.min(b.0), a.1.max(b.1))
-}
-
-fn times(a: Span, b: Span) -> Span {
-    let by = |x: i64| (x.saturating_mul(b.0), x.saturating_mul(b.1));
-    let by = |x| hull((by(x).0, by(x).0), (by(x).1, by(x).1));
-    hull(by(a.0), by(a.1))
-}
-
-/// As a u32, if the register wraps none or all of it by as much.
-fn low(s: Span) -> Option<Span> {
-    let turn = s.0 & !TOP;
-    (s.1 - turn <= TOP).then_some((s.0 - turn, s.1 - turn))
-}
-
-/// What `calc` makes of `v`, none if it is not followed. Where a part that
-/// wraps counts, it may come to anything.
-fn compute(calc: Calc, [a, b, c]: [Span; 3]) -> Option<Span> {
-    let power = |s: Span| (s.0 == s.1 && (0..32).contains(&s.0)).then_some((1 << s.0, 1 << s.0));
-    let lost = (0, FAR);
-    let whole = |s| low(s).unwrap_or(lost);
-    let (lo, hi) = match calc {
-        Calc::Copy | Calc::First => a,
-        Calc::Pick => hull(a, b),
-        Calc::Add => plus(plus(a, b), c),
-        Calc::Sub => (a.0 - b.1, a.1 - b.0),
-        Calc::ShlAdd => plus(times(a, power(b)?), c),
-        Calc::AddShl => times(plus(a, b), power(c)?),
-        Calc::Mul => plus(times(a, b), c),
-        Calc::Mul24 => plus(times(whole(a), whole(b)), c),
-        Calc::ShlOr => compute(Calc::Or, [times(a, power(b)?), (0, 0), c])?,
-        Calc::PackedBits => {
-            let n = (b.0 >> 16 & 127).min(32);
-            let first = b.0 & 31;
-            compute(Calc::Bits, [a, (first, first), (n, n)]).filter(|_| b.0 == b.1)?
-        }
-        // Outside a mask or a field nothing of the value counts, known or not.
-        Calc::AndOr | Calc::Bits => {
-            let mask = |s| low(s).unwrap_or(ANY);
-            bits(calc, mask(a), mask(b), low(c)?)
-        }
-        _ => match (low(a), low(b), low(c)) {
-            (Some(a), Some(b), Some(c)) => bits(calc, a, b, c),
-            _ => lost,
-        },
-    };
-    Some((lo.clamp(-FAR, FAR), hi.clamp(-FAR, FAR)))
-}
-
-/// What a calculation that is no sum makes of u32s.
-fn bits(calc: Calc, a: Span, b: Span, c: Span) -> Span {
-    let field = |n: i64| (1i64 << n.clamp(0, 32)) - 1;
-    let below = |s: i64| field(64 - i64::from(s.leading_zeros()));
-    let exact = a.0 == a.1 && b.0 == b.1 && c.0 == c.1;
-    let (x, y, z) = (a.0, b.0, c.0);
-    let one = |x| (x, x);
-    match calc {
-        Calc::Min => (a.0.min(b.0), a.1.min(b.1)),
-        Calc::Max => (a.0.max(b.0), a.1.max(b.1)),
-        Calc::Shr => (a.0 >> b.1.min(31), a.1 >> b.0.min(31)),
-        Calc::AndOr if exact => one(x & y | z),
-        Calc::Or if exact => one(x | y | z),
-        Calc::Xor if exact => one(x ^ y),
-        Calc::Bits if exact => one(x >> (y & 31) & field(z)),
-        Calc::AndOr if c == (0, 0) => (0, a.1.min(b.1)),
-        Calc::AndOr => (c.0, below(a.1.min(b.1) | c.1)),
-        Calc::Or => (a.0.max(b.0).max(c.0), below(a.1 | b.1 | c.1)),
-        Calc::Xor => (0, below(a.1 | b.1)),
-        Calc::Bits if b.0 == b.1 => (0, (a.1 >> (y & 31)).min(field(c.1))),
-        Calc::Bits => (0, a.1.min(field(c.1))),
-        _ => ANY,
-    }
-}
 
 /// What a dword holds in each lane: `lanes`, if they differ, plus something in
 /// `span`.
@@ -131,20 +45,21 @@ impl From<Span> for Value {
 impl Value {
     /// From what each lane holds, none where it is off.
     fn of(spans: impl Iterator<Item = Option<Span>>) -> Value {
-        let mut width = 0;
+        // What is added to the lanes.
+        let mut rest = Span::at(0);
         let lane = |s: Option<Span>| match s {
             Some(s) => {
-                width = width.max(s.1 - s.0);
-                s.0
+                rest = rest.or(s.plus(Span::at(-s.lo)));
+                s.lo
             }
             None => OFF,
         };
         let lanes: Rc<[i64]> = spans.map(lane).collect();
         match lanes.iter().all(|&l| l == lanes[0]) && lanes[0] != OFF {
-            true => Value::from((lanes[0], lanes[0] + width)),
+            true => Value::from(rest.plus(Span::at(lanes[0]))),
             false => Value {
                 lanes: Some(lanes),
-                ..Value::from((0, width))
+                ..Value::from(rest)
             },
         }
     }
@@ -152,7 +67,7 @@ impl Value {
     /// What lane `l` holds, none if it is off.
     fn lane(&self, l: usize) -> Option<Span> {
         let base = self.lanes.as_ref().map_or(0, |lanes| lanes[l]);
-        (base != OFF).then(|| (base + self.span.0, base + self.span.1))
+        (base != OFF).then(|| self.span.plus(Span::at(base)))
     }
 
     /// What the lanes that are on hold, none if all are off.
@@ -161,19 +76,19 @@ impl Value {
             return Some(self.span);
         };
         let on = || lanes.iter().filter(|&&l| l != OFF);
-        Some(plus((*on().min()?, *on().max()?), self.span))
+        Some(self.span.plus(Span::new(*on().min()?, *on().max()?)))
     }
 
     /// Whether it may be more than a u32 holds, by no one multiple of 2^32.
     fn wraps(&self) -> bool {
-        self.span.1 - self.span.0 > TOP
+        self.span.hi - self.span.lo > TOP
     }
 
     /// Any of what this and `other` hold.
     fn or(&self, other: &Value) -> Value {
         let joined = if self.lanes == other.lanes {
             Value {
-                span: hull(self.span, other.span),
+                span: self.span.or(other.span),
                 ..self.clone()
             }
         } else {
@@ -183,7 +98,7 @@ impl Value {
                 .or(other.lanes.as_ref())
                 .map_or(0, |l| l.len());
             Value::of((0..n).map(|l| match (self.lane(l), other.lane(l)) {
-                (Some(a), Some(b)) => Some(hull(a, b)),
+                (Some(a), Some(b)) => Some(a.or(b)),
                 (a, b) => a.or(b),
             }))
         };
@@ -200,10 +115,9 @@ impl Value {
         }
     }
 
-    /// Off in the lanes, of `n`, where it is not in `keep`.
-    fn within(&self, keep: Span, n: usize) -> Value {
-        let cut = |s: Span| Some((s.0.max(keep.0), s.1.min(keep.1))).filter(|s| s.0 <= s.1);
-        let cut = Value::of((0..n).map(|l| self.lane(l).and_then(cut)));
+    /// Off in the lanes, of `n`, where it is not from the one to the other.
+    fn within(&self, keep: (i64, i64), n: usize) -> Value {
+        let cut = Value::of((0..n).map(|l| self.lane(l)?.within(keep)));
         Value {
             made: self.made,
             trips: self.trips,
@@ -212,12 +126,12 @@ impl Value {
     }
 }
 
-/// `x` is in `keep` in every lane a mask has on.
+/// `x` is from the one of `keep` to the other in every lane a mask has on.
 #[derive(Clone, Debug, PartialEq)]
 struct Fact {
     mask: Cell,
     x: Cell,
-    keep: Span,
+    keep: (i64, i64),
 }
 
 type Values = BTreeMap<Cell, Value>;
@@ -279,9 +193,9 @@ impl<'a> Ranges<'a> {
     fn argument(&self, at: i64) -> Option<Value> {
         let mut args = self.f.launch.args.iter();
         let span = args.find_map(|p| match at - i64::from(p.offset) {
-            0 if p.kind == "u32" => Some((p.lo?, p.hi?)),
+            0 if p.kind == "u32" => Some(Span::new(p.lo?, p.hi?)),
             // A divisor: the number, its inverse and that one's shift.
-            8 if p.divisor => Some((0, 31)),
+            8 if p.divisor => Some(Span::new(0, 31)),
             _ => None,
         });
         span.map(Value::from)
@@ -296,7 +210,7 @@ impl<'a> Ranges<'a> {
     /// What operand `n` of `i` holds.
     fn operand(&self, known: &Known, i: &Inst, n: usize) -> Option<Value> {
         match i.args.get(n).filter(|o| !o.neg && !o.abs)?.arg {
-            Arg::Int(v) => Some(Value::from((v, v))),
+            Arg::Int(v) => Some(Value::from(Span::at(v))),
             _ => known.values.get(&self.cell(i, n)?).cloned(),
         }
     }
@@ -322,7 +236,7 @@ impl<'a> Ranges<'a> {
         let (calc, from) = i.op.calc.filter(|_| i.field("clamp") == 0)?;
         let mut v = from.map(|from| match from {
             Source::At(n) => self.operand(known, i, n),
-            Source::Just(n) => Some(Value::from((n, n))),
+            Source::Just(n) => Some(Value::from(Span::at(n))),
         });
         let bounded = match calc {
             Calc::AndOr => v[0].is_some() || v[1].is_some(),
@@ -374,7 +288,7 @@ impl<'a> Ranges<'a> {
         let of = |l: usize| {
             let from = l / wave * wave;
             let all = (from..self.lanes.min(from + wave)).filter_map(|l| v.lane(l));
-            all.reduce(hull)
+            all.reduce(Span::or)
         };
         let all: Option<Vec<_>> = (0..self.lanes).map(|l| of(l).map(Some)).collect();
         Some(Value {
@@ -403,14 +317,14 @@ impl<'a> Ranges<'a> {
         let side = |from| match from {
             Source::At(n) => {
                 let span = self.operand(known, i, n)?.hull()?;
-                (span.0 >= 0 && span.1 <= most).then(|| (self.cell(i, n), span))
+                (span.lo >= 0 && span.hi <= most).then(|| (self.cell(i, n), span))
             }
             Source::Just(_) => None,
         };
         let ((a, of_a), (b, of_b)) = (side(from[0])?, side(from[1])?);
-        let (mut keep_a, mut keep_b) = ((0, of_b.1 - strict), (of_a.0 + strict, TOP));
+        let (mut keep_a, mut keep_b) = ((0, of_b.hi - strict), (of_a.lo + strict, TOP));
         if let Calc::Equal(_) = calc {
-            (keep_a, keep_b) = (of_b, of_a);
+            (keep_a, keep_b) = ((of_b.lo, of_b.hi), (of_a.lo, of_a.hi));
         }
         let fact = |x: Option<Cell>, keep| x.map(|x| Fact { mask, x, keep });
         Some(
@@ -430,13 +344,13 @@ impl Flow for Ranges<'_> {
         let (f, l) = (self.f, &self.f.launch);
         let grid = |d: usize| {
             let most = *l.max_grid.get(d).filter(|_| d < l.wg as usize)?;
-            Some(Value::from((0, most as i64 - 1)))
+            Some(Value::from(Span::new(0, most as i64 - 1)))
         };
         let ids = f.target.wgids.iter().enumerate();
         let ids = ids.filter_map(|(d, id)| Some((f.target.register(id)?.0, grid(d)?)));
         let arguments = 2..2 + l.preload;
         let at_entry = |v: &crate::ir::Value| match (v.file, v.pin?) {
-            (File::V, 0) => Some(Value::of((0..l.wgsize.into()).map(|l| Some((l, l))))),
+            (File::V, 0) => Some(Value::of((0..l.wgsize.into()).map(|l| Some(Span::at(l))))),
             (File::S, p) if arguments.contains(&p) => self.argument(4 * i64::from(p - 2)),
             (File::S, p) if p >= arguments.end && f.target.wgids.is_empty() => {
                 grid((p - arguments.end) as usize)
@@ -473,7 +387,7 @@ impl Flow for Ranges<'_> {
                     let both = before.map(|v| v.within((*lo, *hi), self.lanes));
                     known
                         .values
-                        .insert(c, both.unwrap_or(Value::from((*lo, *hi))));
+                        .insert(c, both.unwrap_or(Value::from(Span::new(*lo, *hi))));
                 }
             }
             What::Enter => {
@@ -527,14 +441,36 @@ fn join(into: &mut Values, from: &Values, closes: bool) -> bool {
     changed
 }
 
+/// So many bytes from one of these on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Bytes {
+    /// The first.
+    pub from: Span,
+    /// How many.
+    pub size: i64,
+}
+
+impl Bytes {
+    /// One past the last.
+    pub fn end(&self) -> i64 {
+        self.from.hi + self.size
+    }
+
+    /// Every byte from `lo` to `end`.
+    pub fn all(lo: i64, end: i64) -> Bytes {
+        let from = Span::new(lo, end - 1);
+        Bytes { from, size: 1 }
+    }
+}
+
 /// What the ranges prove.
 #[derive(Debug, Default)]
 pub struct Proof {
     /// What is wrong.
     pub found: Vec<Diag>,
-    /// The bytes `[from, to)` that each LDS access may touch, wave by wave and
-    /// in order, where they are known. They are in its region.
-    pub bytes: HashMap<usize, Vec<Vec<Span>>>,
+    /// The bytes each LDS access may touch, wave by wave and in order, where they
+    /// are known. They are in its region.
+    pub bytes: HashMap<usize, Vec<Vec<Bytes>>>,
     /// How many addresses stay in 32 bits, and how many may not for all that is
     /// known.
     pub addresses: [usize; 2],
@@ -558,7 +494,7 @@ impl Ranges<'_> {
     fn factors(&self, known: &Known, k: usize, i: &Inst) -> Vec<Diag> {
         let wide = |n: usize| {
             let value = self.operand(known, i, n)?;
-            if low(value.hull()?).is_some_and(|s| s.1 < 1 << 24) {
+            if value.hull()?.whole().is_some_and(|s| s.hi < 1 << 24) {
                 return None;
             }
             let name = self.name(k, n);
@@ -581,10 +517,10 @@ impl Ranges<'_> {
                 proof.addresses[1] += 1;
                 continue;
             };
-            let Some((lo, hi)) = value.hull() else {
+            let Some(hull) = value.hull() else {
                 continue;
             };
-            if value.wraps() || lo < 0 || hi > TOP {
+            if value.wraps() || hull.lo < 0 || hull.hi > TOP {
                 let message = format!("the address of `{}` may pass 32 bits", i.op.name);
                 let diag = Diag::new(Kind::Range, "address-wrap", i.loc, message);
                 proof
@@ -603,10 +539,10 @@ impl Ranges<'_> {
     }
 
     /// The bytes an LDS access touches from offset `start`, wave by wave.
-    fn bytes(&self, i: &Inst, start: &Value, dma: bool) -> Result<Vec<Vec<Span>>, Box<Diag>> {
+    fn bytes(&self, i: &Inst, start: &Value, dma: bool) -> Result<Vec<Vec<Bytes>>, Box<Diag>> {
         let access = i.access.as_ref().expect("an LDS access");
         let region = &self.f.launch.regions[access.region];
-        let (base, end) = (i64::from(region.base), i64::from(region.base + region.size));
+        let base = i64::from(region.base);
         let size = i64::from(i.op.bytes);
         let apart = if i.op.is(Flag::Stride64) {
             64 * size
@@ -628,27 +564,31 @@ impl Ranges<'_> {
         let mut waves = vec![Vec::new(); self.lanes.div_ceil(wave)];
         for l in 0..self.lanes {
             let Some(from) = start.lane(l) else { continue };
-            let from = plus(from, (shift, shift + size));
             for by in [0, second] {
-                let by = by + (l % wave) as i64 * each;
-                let (a, z) = plus(from, (by, by));
-                if a < base || z > end {
+                let from = from.plus(Span::at(shift + by + (l % wave) as i64 * each));
+                let (a, z) = (from.lo - base, from.hi + size - base);
+                if a < 0 || z > i64::from(region.size) {
                     let message = format!("`{}` may leave `{}`", access.what, region.name);
-                    let (a, z) = (a - base, z - base);
                     let here =
                         format!("lane {l} may touch bytes {a} to {z} of its {}", region.size);
                     let diag = Diag::new(Kind::Range, "outside-region", i.loc, message);
                     return Err(Box::new(diag.here(here)));
                 }
-                waves[l / wave].push((a, z));
+                // With no gaps between, bytes like any others.
+                waves[l / wave].push(match from.step <= size {
+                    true => Bytes::all(from.lo, from.hi + size),
+                    false => Bytes { from, size },
+                });
             }
         }
-        for spans in &mut waves {
-            spans.sort_unstable();
-            spans.dedup_by(|next, s| {
-                let joins = next.0 <= s.1;
-                s.1 = if joins { s.1.max(next.1) } else { s.1 };
-                joins
+        for all in &mut waves {
+            all.sort_unstable();
+            all.dedup_by(|next, b| {
+                let joins = b.from.step <= b.size && next.from.lo <= b.end();
+                if joins {
+                    *b = Bytes::all(b.from.lo, b.end().max(next.end()));
+                }
+                joins || next == b
             });
         }
         Ok(waves)
@@ -660,10 +600,10 @@ impl Ranges<'_> {
             return diag;
         };
         let (name, hull) = (self.name(k, 0), value.hull().unwrap_or(ANY));
-        let most = if hull.1 >= FAR {
+        let most = if hull.hi >= FAR {
             "anything".into()
         } else {
-            hull.1.to_string()
+            hull.hi.to_string()
         };
         let source = (1..i.args.len()).find(|&n| matches!(i.args[n].arg, Arg::Reg(_)));
         let source = source.map_or(name.clone(), |n| self.name(k, n));

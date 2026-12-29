@@ -13,7 +13,7 @@ use crate::diag::{Diag, Kind};
 use crate::flow::{paths, solve, visit, Bits, Cfg, Flow, Last, Way};
 use crate::ir::{Access, Claim, Func, Inst, Region, What};
 use crate::live::vectors;
-use crate::ranges::{Proof, Span};
+use crate::ranges::{Bytes, Proof};
 use crate::table::{Flag, Unit};
 use crate::waits::Flight;
 
@@ -203,9 +203,9 @@ struct Op<'a> {
     /// The waves that run it, a bit each.
     waves: u64,
     /// Its bytes, wave by wave, where they are known.
-    bytes: Option<&'a Vec<Vec<Span>>>,
+    bytes: Option<&'a Vec<Vec<Bytes>>>,
     /// From the first to the last that any wave may touch.
-    whole: [Span; 1],
+    whole: [Bytes; 1],
 }
 
 impl Op<'_> {
@@ -222,12 +222,12 @@ impl Op<'_> {
         format!("{} {}", self.i.op.name, self.access.what)
     }
 
-    fn bytes(&self, wave: u32) -> &[Span] {
+    fn bytes(&self, wave: u32) -> &[Bytes] {
         self.bytes.map_or(&self.whole, |b| &b[wave as usize])
     }
 
     /// The bytes that one wave's run of this and one of `other` may both touch.
-    fn meets<'s>(&'s self, other: &'s Op) -> impl Iterator<Item = (u32, u32, Span)> + 's {
+    fn meets<'s>(&'s self, other: &'s Op) -> impl Iterator<Item = (u32, u32, (i64, i64))> + 's {
         let waves = |on: u64| (0..64).filter(move |w| on >> w & 1 == 1);
         let all = waves(self.waves).flat_map(move |x| waves(other.waves).map(move |y| (x, y)));
         let near = shared(&self.whole, &other.whole).map(|_| all);
@@ -252,7 +252,7 @@ impl Op<'_> {
 
     /// Two waves that may run this and `other` in either order, though it
     /// counts, and the bytes.
-    fn clash(&self, other: &Op) -> Option<(u32, u32, Span)> {
+    fn clash(&self, other: &Op) -> Option<(u32, u32, (i64, i64))> {
         let counts =
             (self.writes() || other.writes()) && matches!(self.order(other), "apart" | "region");
         let mut both = counts.then(|| self.meets(other)).into_iter().flatten();
@@ -279,8 +279,12 @@ impl<'a> Lds<'a> {
             let region = &f.launch.regions[access.region];
             let bytes = proof.bytes.get(&k);
             let known = bytes.into_iter().flatten().flatten().copied();
-            let whole = known.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
-            let whole = [whole.unwrap_or((region.base.into(), (region.base + region.size).into()))];
+            let whole = known.reduce(|a, b| Bytes {
+                from: a.from.or(b.from),
+                ..a
+            });
+            let base = i64::from(region.base);
+            let whole = [whole.unwrap_or(Bytes::all(base, base + i64::from(region.size)))];
             let waves = 0;
             of[k] = Some(ops.len());
             ops.push(Op {
@@ -462,15 +466,22 @@ impl<'a> Lds<'a> {
     }
 }
 
-/// The bytes that two ordered lists of spans first share.
-fn shared(a: &[Span], b: &[Span]) -> Option<Span> {
-    let (mut i, mut j) = (0, 0);
-    while let (Some(x), Some(y)) = (a.get(i), b.get(j)) {
-        let both = (x.0.max(y.0), x.1.min(y.1));
-        if both.0 < both.1 {
-            return Some(both);
+/// The first bytes that two lists may share, each in order by its starts and so
+/// by its ends.
+fn shared(a: &[Bytes], b: &[Bytes]) -> Option<(i64, i64)> {
+    let mut from = 0;
+    for x in a {
+        from += b[from..]
+            .iter()
+            .take_while(|y| y.end() <= x.from.lo)
+            .count();
+        let near = b[from..].iter().take_while(|y| y.from.lo < x.end());
+        let both = near
+            .into_iter()
+            .find(|y| x.from.meets(x.size, y.from, y.size));
+        if let Some(y) = both {
+            return Some((x.from.lo.max(y.from.lo), x.end().min(y.end())));
         }
-        (i, j) = if x.1 <= y.1 { (i + 1, j) } else { (i, j + 1) };
     }
     None
 }

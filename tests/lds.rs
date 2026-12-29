@@ -171,3 +171,25 @@ fn an_access_names_its_region() {
         10: what it touches is not known",
     );
 }
+
+#[test]
+fn a_field_of_each_row_is_apart_from_the_others() {
+    // Which of two rows is not known, but no word of one is another's.
+    let text = |other: u32| {
+        format!(
+            "
+        let row: s
+        let at: v
+        s_and_b32 row, s9, 1
+        s_lshl_b32 row, row, 4
+        v_mov_b32 at, row
+        skip 2 s_cbranch_scc0 .L
+        ds_store_b32 at, x offset:4 @R
+        .L:
+        ds_load_b32 y, at offset:{other} @R"
+        )
+    };
+    accept(&text(8));
+    assert!(found(&text(4)).starts_with("lds-race"));
+    assert!(found(&text(20)).starts_with("lds-race"));
+}
