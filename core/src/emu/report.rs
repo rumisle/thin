@@ -2,13 +2,15 @@
 //! and what its address was made of.
 
 use std::collections::hash_map::{Entry, HashMap};
+use std::mem::discriminant;
 
 use super::access::Space;
 use super::crowd::Clash;
 use super::memory::Memory;
-use super::order::{cells, Kind};
+use super::order::cells;
 use super::program::{Do, Program};
 use super::run::{Outcome, Queued, Stopped};
+use super::semantics::Buffer;
 use super::{Awaited, Fault};
 use crate::diag::{Diag, Kind as Class};
 use crate::foreign;
@@ -46,19 +48,15 @@ impl<const W: usize> Seen<'_, W> {
         let mut found: Vec<(&Stopped, u32)> = Vec::new();
         let mut known = HashMap::new();
         for s in &outcome.stopped {
-            let cause = match &s.why {
-                Fault::Unmapped { address, .. } => [0, self.near(s.step, *address).0 as u32],
-                Fault::InFlight(load) => [1, *load],
-                Fault::Race(race) => [2, race.other[0]],
-                Fault::Unsignalled => [3, 0],
-                Fault::Stuck(_) => [4, 0],
-                Fault::Unknown(_) => [5, 0],
-                Fault::False(claim) => [7, claim.item],
-                Fault::Fixed { address, .. } => {
-                    [6, self.memory.below(*address).unwrap_or(0) as u32]
-                }
+            let with = match &s.why {
+                Fault::Unmapped { address, .. } => self.near(s.step, *address).0 as u32,
+                Fault::Fixed { address, .. } => self.memory.below(*address).unwrap_or(0) as u32,
+                Fault::InFlight(load) => *load,
+                Fault::Race(race) => race.other[0],
+                Fault::False(claim) => claim.item,
+                Fault::Unsignalled | Fault::Stuck(_) | Fault::Unknown(_) => 0,
             };
-            match known.entry((s.step, cause)) {
+            match known.entry((s.step, discriminant(&s.why), with)) {
                 Entry::Vacant(new) => {
                     new.insert(found.len());
                     found.push((s, 0));
@@ -82,14 +80,11 @@ impl<const W: usize> Seen<'_, W> {
         });
         let clashes = outcome.clashes.iter();
         let clashes = clashes.map(|c| (self.clash(c), vec![c.steps[1], c.steps[0]]));
-        let of = |steps: Vec<u32>| steps.iter().map(|k| self.launch(*k)).collect();
-        let found = stopped.chain(clashes);
-        found
-            .map(|(diag, steps)| Found {
-                diag,
-                of: of(steps),
-            })
-            .collect()
+        let found = stopped.chain(clashes).map(|(diag, steps)| Found {
+            diag,
+            of: steps.iter().map(|k| self.launch(*k)).collect(),
+        });
+        found.collect()
     }
 
     /// The launch that a step is of: their code is in this order in memory.
@@ -105,7 +100,8 @@ impl<const W: usize> Seen<'_, W> {
 
     fn stopped(&self, s: &Stopped) -> Diag {
         let op = self.op(s.step);
-        let who = |lane| self.who(lane, (s.step, s.group, Some(s.wave)));
+        let me = (s.step, s.group, Some(s.wave));
+        let who = |lane| self.who(lane, me);
         match &s.why {
             Fault::Unmapped { lane, address } => {
                 let (_, over, place, help) = self.near(s.step, *address);
@@ -141,8 +137,7 @@ impl<const W: usize> Seen<'_, W> {
             Fault::Race(race) => {
                 let [step, group, wave] = race.other;
                 let what = Meeting {
-                    steps: [step, s.step],
-                    who: [(step, group, Some(wave)), (s.step, s.group, Some(s.wave))],
+                    who: [(step, group, Some(wave)), me],
                     place: self.place(race.place.0, race.place.1),
                     lds: race.place.0 == 0,
                     stale: race.stale,
@@ -214,8 +209,7 @@ impl<const W: usize> Seen<'_, W> {
         let more = c.bytes - 1;
         let place = self.place(c.array as u32 + 1, c.offset);
         let meeting = Meeting {
-            steps: c.steps,
-            who: c.groups.map(|g| (c.steps[0], g, None)),
+            who: [0, 1].map(|n| (c.steps[n], c.groups[n], None)),
             place: place.clone(),
             lds: false,
             stale: false,
@@ -228,25 +222,14 @@ impl<const W: usize> Seen<'_, W> {
     }
 
     fn race(&self, m: &Meeting) -> Diag {
-        let kind = |k: u32| self.program.kinds[k as usize];
-        let does = m.steps.map(|k| match kind(k) {
-            Kind { store: true, .. } => "writes",
-            _ => "reads",
-        });
-        let [a, b] = m.who.map(|(step, group, wave)| {
-            let group = self.group(step, group);
-            match wave {
-                Some(wave) => format!("wave {wave} of workgroup {group}"),
-                None => format!("workgroup {group}"),
-            }
-        });
-        let [one, other] = m.who.map(|(step, group, _)| (self.launch(step), group));
-        let group = one == other;
+        let [first, then] = m.who;
+        let group = (self.launch(first.0), first.1) == (self.launch(then.0), then.1);
+        let here = |who: Who| format!("{} {} it here", self.who(None, who), self.does(who.0));
         let Meeting { place, .. } = m;
         let (code, what, help) = match (m.stale, m.lds, group) {
             (true, ..) => (
                 "stale-read",
-                format!("`{}` may read what {place} held before", self.op(m.steps[1])),
+                format!("`{}` may read what {place} held before", self.op(then.0)),
                 "drop what this wave's cache holds after it learns of the write, and before it reads",
             ),
             (_, lds, true) => (
@@ -261,9 +244,9 @@ impl<const W: usize> Seen<'_, W> {
                  tell the other by an atomic that is released and acquired",
             ),
         };
-        Diag::new(Class::Run, code, self.loc(m.steps[1]), what)
-            .here(format!("{b} {} it here", does[1]))
-            .label(self.loc(m.steps[0]), format!("{a} {} it here", does[0]))
+        Diag::new(Class::Run, code, self.loc(then.0), what)
+            .here(here(then))
+            .label(self.loc(first.0), here(first))
             .help(help)
     }
 
@@ -337,13 +320,11 @@ impl<const W: usize> Seen<'_, W> {
             let Some(held) = at.and_then(|k| s.holds.get(k..k + n as usize)) else {
                 continue;
             };
-            // (A buffer's descriptor starts with its address, of 48 bits.)
-            let held = held.iter().take(2).rev();
-            let value = held.fold(0, |v, h| v << 32 | u64::from(h.1));
-            let value = if n == 4 {
-                value & 0xFFFF_FFFF_FFFF
-            } else {
-                value
+            let value = match *held {
+                [(_, x)] => x.into(),
+                [a, b, c, d] => Buffer::new([a, b, c, d].map(|h| h.1)).base,
+                [low, high, ..] => u64::from(high.1) << 32 | u64::from(low.1),
+                [] => continue,
             };
             let name = self
                 .listing(s.step)
@@ -422,7 +403,6 @@ impl<const W: usize> Seen<'_, W> {
 
 /// Two accesses that nothing orders, the earlier one first.
 struct Meeting {
-    steps: [u32; 2],
     who: [Who; 2],
     place: String,
     lds: bool,
