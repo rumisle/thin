@@ -8,7 +8,7 @@ use crate::flow::{self, Cfg};
 use crate::ir::{Func, Item, What};
 use crate::object::Usage;
 use crate::table::{Flag, Unit};
-use crate::{alloc, encode, hazards, object, print, verify, waits};
+use crate::{alloc, check, encode, hazards, object, print, verify, waits};
 
 /// What the compiler passes on and does not read, but for the layout as JSON.
 #[derive(Clone, Debug, Default)]
@@ -40,6 +40,7 @@ pub fn compile(f: &mut Func, notes: &Notes) -> Result<Output, Vec<Diag>> {
     let graphs = flow::graphs(f)?;
     step(waits::place(f, &graphs))?;
     let graphs = flow::graphs(f)?;
+    step(check::check(f, &graphs))?;
     alloc::place(f, &graphs)?;
     let used = Usage::of(f);
     let fit = Fit::of(f, &used);
