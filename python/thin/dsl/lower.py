@@ -58,6 +58,9 @@ UNIT = {"add": 0, "sub": 0, "or": 0, "xor": 0, "shl": 0, "shr": 0, "mul": 1, "an
 
 NOTHING = Tree("", u32, "s", ())
 
+SIGN_BIT = {1: ("v.xor.b32", 1 << 31), 2: ("v.and.b32", M32 >> 1), 3: ("v.or.b32", 1 << 31)}
+"""A float's modifiers as instructions: negated, absolute, both."""
+
 INLINE = {0.0, 0.5, 1.0, 2.0, 4.0, -0.5, -1.0, -2.0, -4.0}
 
 
@@ -75,14 +78,13 @@ def constant(c, ty):
             fail(ExprError, "bad-constant", f"{c} is past the largest f32")
         return float(c)
     if type(c) is float:
-        if ty is None:
-            return c
-        fail(ExprError, "bad-constant", f"{c} is a float where a {ty} is computed")
-    if ty is not None and ty.sort == "wide":
-        if not -(1 << 63) <= c < 1 << 64:
-            fail(ExprError, "bad-constant", f"{text(c)} is outside the u64 range")
-        return (c + (1 << 63)) % (1 << 64) - (1 << 63)
-    return c if -(1 << 31) <= c < 1 << 32 else c & M32
+        if ty is not None:
+            fail(ExprError, "bad-constant", f"{c} is a float where a {ty} is computed")
+        return c
+    bits = 64 if ty is not None and ty.sort == "wide" else 32
+    if not -(1 << bits - 1) <= c < 1 << bits:
+        fail(ExprError, "bad-constant", f"{text(c)} does not fit in {bits} bits")
+    return c
 
 
 def half(r, k: int):
@@ -395,41 +397,23 @@ class Lowering:
 
     def _neg(self, x, d):
         r = self.operand(x)
-        if type(r) is not tuple:
+        if type(r) is not tuple or not r[3]:
             self.mov(d, r)
             return
-        parts = [(d, r)] if d[2] == 1 else [(half(d, k), half(r, k)) for k in (0, 1)]
-        op, bits = {
-            1: ("v.xor.b32", 1 << 31),
-            2: ("v.and.b32", M32 >> 1),
-            3: ("v.or.b32", 1 << 31),
-            0: (None, 0),
-        }[r[3]]
-        for to, y in parts:
-            y = (*y[:3], 0)
-            if op is None:
-                self.mov(to, y)
-            else:
-                self.valu(op, to, [bits, y], op)
+        op, bits = SIGN_BIT[r[3]]
+        for to, y in [(d, r)] if d[2] == 1 else [(half(d, k), half(r, k)) for k in (0, 1)]:
+            self.valu(op, to, [bits, (*y[:3], 0)], op)
 
     _abs = _neg
 
     def _packed(self, x, d):
-        op = {
-            "add": "v.pk.add.f32",
-            "sub": "v.pk.add.f32",
-            "mul": "v.pk.mul.f32",
-            "fma": "v.pk.fma.f32",
-        }[x.op]
         srcs = [self.operand(a) for a in x.args]
         flip = [r[3] & 1 for r in srcs]
         if x.op == "sub":
             flip[1] ^= 1
-        self.ins(
-            op,
-            (d, *((*r[:3], 0) for r in srcs)),
-            {"neg_lo": flip, "neg_hi": flip} if any(flip) else None,
-        )
+        op = "add" if x.op == "sub" else x.op
+        fields = {"neg_lo": flip, "neg_hi": flip} if any(flip) else None
+        self.ins(f"v.pk.{op}.f32", (d, *((*r[:3], 0) for r in srcs)), fields)
 
     def _pair(self, x, d):
         a, b = x.args
@@ -497,12 +481,14 @@ class Lowering:
         self.ins("v.writelane.b32", (d, s, k))
 
     def _rank(self, x, d):
-        m, base = self.lane_mask(x.args[0]), self.operand(x.args[1], u32)
-        if self.target.wave == 32:
-            self.valu("v.mbcnt.lo.u32.b32", d, [m, base])
-            return
-        low = self.valu("v.mbcnt.lo.u32.b32", self.temp("v"), [half(m, 0), base])
-        self.valu("v.mbcnt.hi.u32.b32", d, [half(m, 1), low])
+        self._below(d, self.lane_mask(x.args[0]), self.operand(x.args[1], u32))
+
+    def _below(self, d, m, base):
+        """In each lane, ``base`` and the lanes below it in the mask ``m``."""
+        if self.target.wave == 64:
+            base = self.valu("v.mbcnt.lo.u32.b32", self.temp("v"), [half(m, 0), base])
+            return self.valu("v.mbcnt.hi.u32.b32", d, [half(m, 1), base])
+        return self.valu("v.mbcnt.lo.u32.b32", d, [m, base])
 
     def _from_lane(self, d, address, x):
         """Each lane reads ``x`` of the lane whose number times 4 is ``address``."""
@@ -531,8 +517,7 @@ class Lowering:
             self.ins("v.permlanex16.b32", (t, d, low, high))
             self.valu(op, d, [d, t], op)
         elif lanes >= 32:
-            low = self.valu("v.mbcnt.lo.u32.b32", self.temp("v"), [-1, 0])
-            lane = self.valu("v.mbcnt.hi.u32.b32", self.temp("v"), [-1, low])
+            lane = self._below(self.temp("v"), -1, 0)
             here = self.valu("v.lshlrev.b32", self.temp("v"), [2, lane])
             for far in (64, 128)[: lanes // 32]:
                 there = self.valu("v.xor.b32", self.temp("v"), [far, here])

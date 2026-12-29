@@ -66,16 +66,10 @@ class Expr:
         )
 
 
-for _op, _name in (
-    ("add", "add"),
-    ("sub", "sub"),
-    ("mul", "mul"),
-    ("and", "and"),
-    ("or", "or"),
-    ("xor", "xor"),
-    ("shl", "lshift"),
-    ("shr", "rshift"),
-):
+METHODS = {op: op for op in INFIX if op not in MIRROR}
+METHODS |= {"shl": "lshift", "shr": "rshift", "div": "floordiv"}
+"""What Python calls an operator's method."""
+for _op, _name in METHODS.items():
     setattr(Expr, f"__{_name}__", _forward(_op))
     setattr(Expr, f"__r{_name}__", _backward(_op))
 for _op in MIRROR:
@@ -83,8 +77,6 @@ for _op in MIRROR:
 Expr.__invert__ = lambda self: _invert(self)
 Expr.__neg__ = lambda self: Tree("neg", _operation("neg", self), "v", (self,))
 Expr.__abs__ = lambda self: Tree("abs", _operation("abs", self), "v", (self,))
-Expr.__floordiv__ = lambda self, d: _divide("div", self, d)
-Expr.__mod__ = lambda self, d: _divide("mod", self, d)
 
 
 class Named(Expr):
@@ -211,6 +203,8 @@ def file_of(*xs) -> str:
 
 def binary(op: str, a, b) -> Tree:
     """``a op b``."""
+    if op in ("div", "mod"):
+        return _divide(op, a, b)
     t = _operation(op, a, b)
     if t.sort == "lanes":
         return Tree(op, cond, "v" if by_lane(a) or by_lane(b) else "s", (a, b))

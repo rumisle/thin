@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import itertools
 from types import MappingProxyType
 
 from thin.errors import FormError, fail
@@ -136,6 +135,10 @@ _RECORD = {
 }
 
 
+def _end(record: dict) -> int:
+    return record["offset"] + record["bytes"]
+
+
 class Args:
     """A kernel's argument block: a record an argument, in keyword order."""
 
@@ -144,28 +147,25 @@ class Args:
     def __init__(self, at: dict | None = None, **kinds):
         self._records: dict = {}
         at, end = at or {}, 0
-        for name, kind in kinds.items():
-            if not isinstance(kind, (Kind, DslType)):
+        for name in {**kinds, **at}:
+            kind = kinds.get(name)
+            kind = kind.kind if isinstance(kind, DslType) else kind
+            if not isinstance(kind, Kind):
                 fail(FormError, "argument-kind", f"argument {name} is no kind: {kind!r}")
-            facts = (kind if isinstance(kind, Kind) else kind.kind).facts
-            align = min(facts["bytes"], 8)
+            size = kind.facts["bytes"]
+            align = min(size, 8)
             offset = at.get(name, -(-end // align) * align)
-            if offset % align:
-                fail(FormError, "argument-place", f"{name} at byte {offset} is not {align}-aligned")
-            end = offset + facts["bytes"]
-            self._records[name] = {"name": name, "offset": offset, **_RECORD, **facts}
-        for name in at:
-            if name not in kinds:
-                fail(FormError, "argument-place", f"at= places {name}, which is no argument")
-        placed = sorted(self._records.values(), key=lambda a: a["offset"])
-        for a, b in itertools.pairwise(placed):
-            if b["offset"] < a["offset"] + a["bytes"]:
-                fail(FormError, "argument-place", f"arguments {a['name']} and {b['name']} overlap")
+            end = offset + size
+            clash = [r["name"] for r in self.records() if r["offset"] < end and offset < _end(r)]
+            if offset % align or clash:
+                why = f"overlaps {clash[0]}" if clash else f"is not {align}-aligned"
+                fail(FormError, "argument-place", f"argument {name} at byte {offset} {why}")
+            self._records[name] = {"name": name, "offset": offset, **_RECORD, **kind.facts}
 
     @property
     def size(self) -> int:
         """The block's bytes."""
-        return max((a["offset"] + a["bytes"] for a in self._records.values()), default=0)
+        return max(map(_end, self.records()), default=0)
 
     def names(self) -> list[str]:
         """Every argument."""

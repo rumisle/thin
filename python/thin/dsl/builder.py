@@ -92,10 +92,10 @@ class Builder(Lowering):
         self._at()
         if (x.abl or abl) and self.ablated((*x.abl, *abl)):
             return
-        args, fields, self._note, extra = x.args, x.fields, x.comment, x.extra
+        args, fields, note, extra = x.args, x.fields, x.comment, x.extra
         if not ADDRESSES.isdisjoint(map(type, args)):
             args, fields, note, extra = place(self, x)
-            self._note = note
+        self._note = note
         self.ins(x.op, tuple(args), fields, extra)
 
     def temp(self, file: str, dwords: int = 1) -> tuple:
