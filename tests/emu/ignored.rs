@@ -25,7 +25,13 @@ where
 {
     let mut program = Program::<W>::new(t);
     let agprs = if W == 64 { 256 } else { 0 };
-    program.add(&BTreeMap::from([(0, d.clone())]), 0, [256, agprs], None);
+    program.add(
+        &BTreeMap::from([(0, d.clone())]),
+        0,
+        [256, agprs],
+        true,
+        None,
+    );
     // (The last says that nothing follows.)
     program.steps.pop();
     let refused = |step: &Do<W>| matches!(step, Do::Unknown(_));

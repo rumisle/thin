@@ -88,9 +88,9 @@ static VOP2_LIT_4A: Class = class(8, 0x0, 25, 1, &[at(Vector, 17, 8), at(Source,
 static VOP2_SDWA_3: Class = class(8, 0x6060600000000f9, 25, 1, &[at(Vector, 17, 8), at(Vector, 32, 8).mark(Neg, 52).mark(Abs, 53).mark(Sgpr, 55), at(Vector, 9, 8).mark(Neg, 60).mark(Abs, 61).mark(Sgpr, 63)], &[bits("src0_sel", SEL, 48, 3), pieces("sext", List, &[(51, 1), (59, 1)]), bits("src1_sel", SEL, 56, 3), bits("dst_sel", SEL, 40, 3), bits("dst_unused", UNUSED, 43, 2), bits("clamp", Flag, 45, 1), bits("omod", OMOD, 46, 2)]);
 static VOP2_SDWA_3A: Class = class(8, 0x6060600000000f9, 25, 1, &[at(Vector, 17, 8), at(Vector, 32, 8).mark(Sgpr, 55), at(Vector, 9, 8).mark(Sgpr, 63)], &[bits("src0_sel", SEL, 48, 3), pieces("sext", List, &[(51, 1), (59, 1)]), bits("src1_sel", SEL, 56, 3), bits("dst_sel", SEL, 40, 3), bits("dst_unused", UNUSED, 43, 2), bits("clamp", Flag, 45, 1), bits("omod", OMOD, 46, 2)]);
 static VOP2_SDWA_3B: Class = class(8, 0x6060600000000f9, 25, 1, &[at(Vector, 17, 8), at(Vector, 32, 8).mark(Neg, 52).mark(Abs, 53).mark(Sgpr, 55), at(Vector, 9, 8).mark(Sgpr, 63)], &[bits("src0_sel", SEL, 48, 3), pieces("sext", List, &[(51, 1), (59, 1)]), bits("src1_sel", SEL, 56, 3), bits("dst_sel", SEL, 40, 3), bits("dst_unused", UNUSED, 43, 2), bits("clamp", Flag, 45, 1), bits("omod", OMOD, 46, 2)]);
-static VOP2_SDWA_4: Class = class(8, 0x6060600000000f9, 25, 1, &[at(Vector, 17, 8), at(Vector, 32, 8).mark(Neg, 52).mark(Abs, 53).mark(Sgpr, 55), at(Vector, 9, 8).mark(Neg, 60).mark(Abs, 61).mark(Sgpr, 63), VCC], &[bits("src0_sel", SEL, 48, 3), pieces("sext", List, &[(51, 1), (59, 1)]), bits("src1_sel", SEL, 56, 3), bits("dst_sel", SEL, 40, 3), bits("dst_unused", UNUSED, 43, 2), bits("clamp", Flag, 45, 1), bits("omod", OMOD, 46, 2)]);
-static VOP2_SDWA_SDST_4: Class = class(8, 0x6060000000000f9, 25, 1, &[at(Vector, 17, 8), at(Scalar, 40, 7).mark(Given, 47), at(Vector, 32, 8).mark(Sgpr, 55), at(Vector, 9, 8).mark(Sgpr, 63)], &[bits("src0_sel", SEL, 48, 3), pieces("sext", List, &[(51, 1), (59, 1)]), bits("src1_sel", SEL, 56, 3)]);
-static VOP2_SDWA_SDST_5: Class = class(8, 0x6060000000000f9, 25, 1, &[at(Vector, 17, 8), at(Scalar, 40, 7).mark(Given, 47), at(Vector, 32, 8).mark(Sgpr, 55), at(Vector, 9, 8).mark(Sgpr, 63), VCC], &[bits("src0_sel", SEL, 48, 3), pieces("sext", List, &[(51, 1), (59, 1)]), bits("src1_sel", SEL, 56, 3)]);
+static VOP2_SDWA_4: Class = class(8, 0x6060600000000f9, 25, 1, &[at(Vector, 17, 8), VCC, at(Vector, 32, 8).mark(Sgpr, 55), at(Vector, 9, 8).mark(Sgpr, 63)], &[bits("src0_sel", SEL, 48, 3), pieces("sext", List, &[(51, 1), (59, 1)]), bits("src1_sel", SEL, 56, 3), bits("dst_sel", SEL, 40, 3), bits("dst_unused", UNUSED, 43, 2), bits("clamp", Flag, 45, 1), bits("omod", OMOD, 46, 2)]);
+static VOP2_SDWA_4A: Class = class(8, 0x6060600000000f9, 25, 1, &[at(Vector, 17, 8), at(Vector, 32, 8).mark(Neg, 52).mark(Abs, 53).mark(Sgpr, 55), at(Vector, 9, 8).mark(Neg, 60).mark(Abs, 61).mark(Sgpr, 63), VCC], &[bits("src0_sel", SEL, 48, 3), pieces("sext", List, &[(51, 1), (59, 1)]), bits("src1_sel", SEL, 56, 3), bits("dst_sel", SEL, 40, 3), bits("dst_unused", UNUSED, 43, 2), bits("clamp", Flag, 45, 1), bits("omod", OMOD, 46, 2)]);
+static VOP2_SDWA_5: Class = class(8, 0x6060600000000f9, 25, 1, &[at(Vector, 17, 8), VCC, at(Vector, 32, 8).mark(Sgpr, 55), at(Vector, 9, 8).mark(Sgpr, 63), VCC], &[bits("src0_sel", SEL, 48, 3), pieces("sext", List, &[(51, 1), (59, 1)]), bits("src1_sel", SEL, 56, 3), bits("dst_sel", SEL, 40, 3), bits("dst_unused", UNUSED, 43, 2), bits("clamp", Flag, 45, 1), bits("omod", OMOD, 46, 2)]);
 static VOP3P_2: Class = class(8, 0x18000000d3804000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9)], &[]).free(0x7fffe0000000000);
 static VOP3P_3: Class = class(8, 0x18000000d3804000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9), at(Source, 41, 9)], &[pieces("op_sel", List, &[(11, 1), (12, 1)]), pieces("op_sel_hi", List, &[(59, 1), (60, 1)]), pieces("neg_lo", List, &[(61, 1), (62, 1)]), pieces("neg_hi", List, &[(8, 1), (9, 1)]), bits("clamp", Flag, 15, 1)]).free(0x7fc000000000000);
 static VOP3P_4: Class = class(8, 0x18000000d3804000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9), at(Source, 41, 9), at(Source, 50, 9)], &[pieces("neg_lo", List, &[(61, 1), (62, 1), (63, 1)]), pieces("neg_hi", List, &[(8, 1), (9, 1), (10, 1)]), bits("clamp", Flag, 15, 1)]);
@@ -1145,7 +1145,7 @@ pub static OPS: &[Op] = &[
     op("v_add_co_u32_dpp", "v.add.co.u32.dpp", Valu, &[CrossLane, Partial, Dpp], WI32V_WI64S_RI32V_RI32V, &[(&VOP2_DPP16_4, 25)]).of("v_add_co_u32").reads(&[EXEC]),
     op("v_add_co_u32_e32", "v.add.co.u32", Valu, &[], WI32V_WI64S_RI32VSCK_RI32VSC, &[(&VOP2_4, 25)]).of("v_add_co_u32").reads(&[EXEC]),
     op("v_add_co_u32_e64", "v.add.co.u32", Valu, &[], WI32V_WI64S_RI32VSCK_RI32VSC, &[(&VOP3SD_4, 281)]).of("v_add_co_u32").reads(&[EXEC]),
-    op("v_add_co_u32_sdwa", "v.add.co.u32.sdwa", Valu, &[Foreign, Partial], WI32V_WI64S_RI32VS_RI32VS, &[(&VOP2_SDWA_SDST_4, 25)]).of("v_add_co_u32").reads(&[EXEC]),
+    op("v_add_co_u32_sdwa", "v.add.co.u32.sdwa", Valu, &[Foreign, Partial], WI32V_WI64S_RI32VS_RI32VS, &[(&VOP2_SDWA_4, 25)]).of("v_add_co_u32").reads(&[EXEC]),
     op("v_add_f16", "v.add.f16", Valu, &[Partial], WF16V_RF16VSCKNM_RF16VSCNM, &[(&VOP2_3, 31), (&VOP3_3, 287)]).reads(&[EXEC]),
     op("v_add_f16_dpp", "v.add.f16.dpp", Valu, &[CrossLane, Partial, Dpp], WF16V_RF16VNM_RF16VNM, &[(&VOP2_DPP16_3, 31)]).of("v_add_f16").reads(&[EXEC]),
     op("v_add_f16_e32", "v.add.f16", Valu, &[Partial], WF16V_RF16VSCKNM_RF16VSCNM, &[(&VOP2_3, 31)]).of("v_add_f16").reads(&[EXEC]),
@@ -1174,7 +1174,7 @@ pub static OPS: &[Op] = &[
     op("v_addc_co_u32_dpp", "v.addc.co.u32.dpp", Valu, &[CrossLane, Partial, Dpp], WI32V_WI64S_RI32V_RI32V_RI64S, &[(&VOP2_DPP16_5, 28)]).of("v_addc_co_u32").reads(&[EXEC]),
     op("v_addc_co_u32_e32", "v.addc.co.u32", Valu, &[], WI32V_WI64S_RI32VSCK_RI32VSC_RI64S, &[(&VOP2_5, 28)]).of("v_addc_co_u32").reads(&[EXEC]),
     op("v_addc_co_u32_e64", "v.addc.co.u32", Valu, &[], WI32V_WI64S_RI32VSCK_RI32VSC_RI64S, &[(&VOP3SD_5, 284)]).of("v_addc_co_u32").reads(&[EXEC]),
-    op("v_addc_co_u32_sdwa", "v.addc.co.u32.sdwa", Valu, &[Foreign, Partial], WI32V_WI64S_RI32VS_RI32VS_RI64S, &[(&VOP2_SDWA_SDST_5, 28)]).of("v_addc_co_u32").reads(&[EXEC]),
+    op("v_addc_co_u32_sdwa", "v.addc.co.u32.sdwa", Valu, &[Foreign, Partial], WI32V_WI64S_RI32VS_RI32VS_RI64S, &[(&VOP2_SDWA_5, 28)]).of("v_addc_co_u32").reads(&[EXEC]),
     op("v_alignbit_b32", "v.alignbit.b32", Valu, &[], WI32V_RI32VSC_RI32VSC_RI32VSC, &[(&VOP3_4A, 462)]).reads(&[EXEC]),
     op("v_alignbyte_b32", "v.alignbyte.b32", Valu, &[], WI32V_RI32VSC_RI32VSC_RI32VSC, &[(&VOP3_4A, 463)]).reads(&[EXEC]),
     op("v_and_b32", "v.and.b32", Valu, &[], WI32V_RI32VSCK_RI32VSC, &[(&VOP2_3, 19), (&VOP3_3B, 275)]).calc(AndOr, [At(1), At(2), Just(0)]).reads(&[EXEC]),
@@ -1951,7 +1951,7 @@ pub static OPS: &[Op] = &[
     op("v_cndmask_b32_dpp", "v.cndmask.b32.dpp", Valu, &[CrossLane, Partial, Dpp], WI32V_RI32VNM_RI32VNM_RI64S, &[(&VOP2_DPP16_4A, 0)]).of("v_cndmask_b32").reads(&[EXEC]),
     op("v_cndmask_b32_e32", "v.cndmask.b32", Valu, &[], WI32V_RI32VSCKNM_RI32VSCNM_RI64S, &[(&VOP2_4A, 0)]).of("v_cndmask_b32").calc(Pick, [At(1), At(2), Just(0)]).reads(&[EXEC]),
     op("v_cndmask_b32_e64", "v.cndmask.b32", Valu, &[], WI32V_RI32VSCKNM_RI32VSCNM_RI64S, &[(&VOP3_4B, 256)]).of("v_cndmask_b32").calc(Pick, [At(1), At(2), Just(0)]).reads(&[EXEC]),
-    op("v_cndmask_b32_sdwa", "v.cndmask.b32.sdwa", Valu, &[Foreign, Partial], WI32V_RI32VSNM_RI32VSNM_RI64S, &[(&VOP2_SDWA_4, 0)]).of("v_cndmask_b32").reads(&[EXEC]),
+    op("v_cndmask_b32_sdwa", "v.cndmask.b32.sdwa", Valu, &[Foreign, Partial], WI32V_RI32VSNM_RI32VSNM_RI64S, &[(&VOP2_SDWA_4A, 0)]).of("v_cndmask_b32").reads(&[EXEC]),
     op("v_cos_f16", "v.cos.f16", Valu, &[Trans, Partial], WF16V_RF16VSCKNM, &[(&VOP1_2, 74), (&VOP3_2A, 394)]).reads(&[EXEC]),
     op("v_cos_f16_dpp", "v.cos.f16.dpp", Valu, &[CrossLane, Partial, Trans, Dpp], WF16V_RF16VNM, &[(&VOP1_DPP16_2A, 74)]).of("v_cos_f16").reads(&[EXEC]),
     op("v_cos_f16_e32", "v.cos.f16", Valu, &[Trans, Partial], WF16V_RF16VSCKNM, &[(&VOP1_2, 74)]).of("v_cos_f16").reads(&[EXEC]),
@@ -2621,7 +2621,7 @@ pub static OPS: &[Op] = &[
     op("v_sub_co_u32_dpp", "v.sub.co.u32.dpp", Valu, &[CrossLane, Partial, Dpp], WI32V_WI64S_RI32V_RI32V, &[(&VOP2_DPP16_4, 26)]).of("v_sub_co_u32").reads(&[EXEC]),
     op("v_sub_co_u32_e32", "v.sub.co.u32", Valu, &[], WI32V_WI64S_RI32VSCK_RI32VSC, &[(&VOP2_4, 26)]).of("v_sub_co_u32").reads(&[EXEC]),
     op("v_sub_co_u32_e64", "v.sub.co.u32", Valu, &[], WI32V_WI64S_RI32VSCK_RI32VSC, &[(&VOP3SD_4, 282)]).of("v_sub_co_u32").reads(&[EXEC]),
-    op("v_sub_co_u32_sdwa", "v.sub.co.u32.sdwa", Valu, &[Foreign, Partial], WI32V_WI64S_RI32VS_RI32VS, &[(&VOP2_SDWA_SDST_4, 26)]).of("v_sub_co_u32").reads(&[EXEC]),
+    op("v_sub_co_u32_sdwa", "v.sub.co.u32.sdwa", Valu, &[Foreign, Partial], WI32V_WI64S_RI32VS_RI32VS, &[(&VOP2_SDWA_4, 26)]).of("v_sub_co_u32").reads(&[EXEC]),
     op("v_sub_f16", "v.sub.f16", Valu, &[Partial], WF16V_RF16VSCKNM_RF16VSCNM, &[(&VOP2_3, 32), (&VOP3_3, 288)]).reads(&[EXEC]),
     op("v_sub_f16_dpp", "v.sub.f16.dpp", Valu, &[CrossLane, Partial, Dpp], WF16V_RF16VNM_RF16VNM, &[(&VOP2_DPP16_3, 32)]).of("v_sub_f16").reads(&[EXEC]),
     op("v_sub_f16_e32", "v.sub.f16", Valu, &[Partial], WF16V_RF16VSCKNM_RF16VSCNM, &[(&VOP2_3, 32)]).of("v_sub_f16").reads(&[EXEC]),
@@ -2648,17 +2648,17 @@ pub static OPS: &[Op] = &[
     op("v_subb_co_u32_dpp", "v.subb.co.u32.dpp", Valu, &[CrossLane, Partial, Dpp], WI32V_WI64S_RI32V_RI32V_RI64S, &[(&VOP2_DPP16_5, 29)]).of("v_subb_co_u32").reads(&[EXEC]),
     op("v_subb_co_u32_e32", "v.subb.co.u32", Valu, &[], WI32V_WI64S_RI32VSCK_RI32VSC_RI64S, &[(&VOP2_5, 29)]).of("v_subb_co_u32").reads(&[EXEC]),
     op("v_subb_co_u32_e64", "v.subb.co.u32", Valu, &[], WI32V_WI64S_RI32VSCK_RI32VSC_RI64S, &[(&VOP3SD_5, 285)]).of("v_subb_co_u32").reads(&[EXEC]),
-    op("v_subb_co_u32_sdwa", "v.subb.co.u32.sdwa", Valu, &[Foreign, Partial], WI32V_WI64S_RI32VS_RI32VS_RI64S, &[(&VOP2_SDWA_SDST_5, 29)]).of("v_subb_co_u32").reads(&[EXEC]),
+    op("v_subb_co_u32_sdwa", "v.subb.co.u32.sdwa", Valu, &[Foreign, Partial], WI32V_WI64S_RI32VS_RI32VS_RI64S, &[(&VOP2_SDWA_5, 29)]).of("v_subb_co_u32").reads(&[EXEC]),
     op("v_subbrev_co_u32", "v.subbrev.co.u32", Valu, &[], WI32V_WI64S_RI32VSCK_RI32VSC_RI64S, &[(&VOP2_5, 30), (&VOP3SD_5, 286)]).reads(&[EXEC]),
     op("v_subbrev_co_u32_dpp", "v.subbrev.co.u32.dpp", Valu, &[CrossLane, Partial, Dpp], WI32V_WI64S_RI32V_RI32V_RI64S, &[(&VOP2_DPP16_5, 30)]).of("v_subbrev_co_u32").reads(&[EXEC]),
     op("v_subbrev_co_u32_e32", "v.subbrev.co.u32", Valu, &[], WI32V_WI64S_RI32VSCK_RI32VSC_RI64S, &[(&VOP2_5, 30)]).of("v_subbrev_co_u32").reads(&[EXEC]),
     op("v_subbrev_co_u32_e64", "v.subbrev.co.u32", Valu, &[], WI32V_WI64S_RI32VSCK_RI32VSC_RI64S, &[(&VOP3SD_5, 286)]).of("v_subbrev_co_u32").reads(&[EXEC]),
-    op("v_subbrev_co_u32_sdwa", "v.subbrev.co.u32.sdwa", Valu, &[Foreign, Partial], WI32V_WI64S_RI32VS_RI32VS_RI64S, &[(&VOP2_SDWA_SDST_5, 30)]).of("v_subbrev_co_u32").reads(&[EXEC]),
+    op("v_subbrev_co_u32_sdwa", "v.subbrev.co.u32.sdwa", Valu, &[Foreign, Partial], WI32V_WI64S_RI32VS_RI32VS_RI64S, &[(&VOP2_SDWA_5, 30)]).of("v_subbrev_co_u32").reads(&[EXEC]),
     op("v_subrev_co_u32", "v.subrev.co.u32", Valu, &[], WI32V_WI64S_RI32VSCK_RI32VSC, &[(&VOP2_4, 27), (&VOP3SD_4, 283)]).reads(&[EXEC]),
     op("v_subrev_co_u32_dpp", "v.subrev.co.u32.dpp", Valu, &[CrossLane, Partial, Dpp], WI32V_WI64S_RI32V_RI32V, &[(&VOP2_DPP16_4, 27)]).of("v_subrev_co_u32").reads(&[EXEC]),
     op("v_subrev_co_u32_e32", "v.subrev.co.u32", Valu, &[], WI32V_WI64S_RI32VSCK_RI32VSC, &[(&VOP2_4, 27)]).of("v_subrev_co_u32").reads(&[EXEC]),
     op("v_subrev_co_u32_e64", "v.subrev.co.u32", Valu, &[], WI32V_WI64S_RI32VSCK_RI32VSC, &[(&VOP3SD_4, 283)]).of("v_subrev_co_u32").reads(&[EXEC]),
-    op("v_subrev_co_u32_sdwa", "v.subrev.co.u32.sdwa", Valu, &[Foreign, Partial], WI32V_WI64S_RI32VS_RI32VS, &[(&VOP2_SDWA_SDST_4, 27)]).of("v_subrev_co_u32").reads(&[EXEC]),
+    op("v_subrev_co_u32_sdwa", "v.subrev.co.u32.sdwa", Valu, &[Foreign, Partial], WI32V_WI64S_RI32VS_RI32VS, &[(&VOP2_SDWA_4, 27)]).of("v_subrev_co_u32").reads(&[EXEC]),
     op("v_subrev_f16", "v.subrev.f16", Valu, &[Partial], WF16V_RF16VSCKNM_RF16VSCNM, &[(&VOP2_3, 33), (&VOP3_3, 289)]).reads(&[EXEC]),
     op("v_subrev_f16_dpp", "v.subrev.f16.dpp", Valu, &[CrossLane, Partial, Dpp], WF16V_RF16VNM_RF16VNM, &[(&VOP2_DPP16_3, 33)]).of("v_subrev_f16").reads(&[EXEC]),
     op("v_subrev_f16_e32", "v.subrev.f16", Valu, &[Partial], WF16V_RF16VSCKNM_RF16VSCNM, &[(&VOP2_3, 33)]).of("v_subrev_f16").reads(&[EXEC]),

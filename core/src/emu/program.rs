@@ -8,7 +8,9 @@ use super::claims::Claimed as Checked;
 use super::forms::{self, Form, Lanes, Part, Put};
 use super::order::{self, Kind, Registers};
 use super::semantics::{find, Cache, Sem};
-use super::wave::{self, Compute, Exec, Place, Run, Size, Step, Wave};
+use super::wave::{self, Compute, Exec, From, Mode, Place, Run, Size, Step, Wave, NOWHERE};
+use ops::TTMPS;
+
 use crate::decode::Decoded;
 use crate::ir::{Arg, Cell, File, Inst, EXEC, M0, NULL, VCC, VIRTUAL};
 use crate::listing::{Claimed, Listing};
@@ -90,6 +92,8 @@ struct Code {
     /// Rows of its waves: VGPRs, then AGPRs; and the row of the first of those.
     rows: usize,
     agprs: usize,
+    /// Whether a load of half a register clears the other half.
+    clears: bool,
     /// Whether it may add to the numbers of vector registers.
     indexes: bool,
 }
@@ -113,22 +117,29 @@ where
     }
 
     /// Adds a kernel's code, which is at `base` in memory, after all there is. `rows` are its VGPRs
-    /// and AGPRs, and `listing` what its author claims.
+    /// and AGPRs, `ecc` whether registers have that, and `listing` what its author claims.
     pub fn add(
         &mut self,
         code: &BTreeMap<usize, Decoded>,
         base: u64,
         rows: [usize; 2],
+        ecc: bool,
         listing: Option<&Listing>,
     ) {
         let claims = listing.map(Listing::claims).unwrap_or_default();
+        // Whether some instruction is one of these, or writes this bit of MODE.
+        let any = |flag: Flag, bit: u32| {
+            let mut all = code.values().map(|d| &d.insts[0]);
+            all.any(|i| i.op.is(flag) || of_mode(i).is_some_and(|bits| bits & bit != 0))
+        };
         let of = Code {
             base,
             rows: rows[0] + rows[1],
             agprs: rows[0],
-            indexes: code.values().any(|d| d.insts[0].op.is(Flag::Indexes)),
+            clears: self.target.half_clears && ecc,
+            indexes: any(Flag::Indexes, Mode::INDEXES),
         };
-        let skips = code.values().any(|d| d.insts[0].op.is(Flag::Skips));
+        let skips = any(Flag::Skips, Mode::SKIPS);
         let vector = |op: &Op| !matches!(op.unit, Unit::Salu | Unit::Smem);
         let from = self.steps.len();
         let (mut first, mut end) = (BTreeMap::new(), base);
@@ -353,7 +364,17 @@ where
         if let (true, true, Some(to)) = (op.is(Flag::Branch), op.is(Flag::Always), d.to) {
             return one(Do::Go(None, to));
         }
-        match self.row(op)? {
+        let sem = self.row(op)?;
+        let mut args = i.args.iter().zip(op.slots);
+        let ttmp = |cell| TTMPS.contains(&cell);
+        if !matches!(sem, Sem::Compute(_))
+            && args.any(|(o, s)| {
+                s.role.has(Role::W) && matches!(o.arg, Arg::Named(cell, _) if ttmp(cell))
+            })
+        {
+            return Err("only a trap handler writes these registers".into());
+        }
+        match sem {
             Sem::Compute(f) => self.compute(of, i, f),
             Sem::Go(when) => match (op.reads, d.to) {
                 ([Range { start, .. }], Some(to)) => one(Do::Go(Some((*when, *start as u8)), to)),
@@ -533,7 +554,14 @@ where
         // What is smaller than a dword, or on its way into LDS, passes through rows of its own.
         let through = of.rows as u16;
         let (dwords, made) = (op.bytes.div_ceil(4) as u16, |f, from: &[u16], to| {
-            Some(Box::new(wave::between(f, from, to)))
+            let mut step = wave::between(f, from, to);
+            if from.len() > 1 && of.clears {
+                step.from[1] = From {
+                    place: Place::Constant(0),
+                    ..NOWHERE
+                };
+            }
+            Some(Box::new(step))
         });
         // What it does at the `n`th of its places, and what makes its result or its data.
         let does = |n: u16| -> Result<_, String> {
@@ -607,6 +635,15 @@ where
             Do::Restore,
         ])
     }
+}
+
+/// The bits of MODE that an instruction writes by the number of the register.
+fn of_mode(i: &Inst) -> Option<u32> {
+    let mut args = i.args.iter().zip(i.op.slots);
+    args.find_map(|(o, slot)| match o.arg {
+        Arg::Int(code) if slot.role == Role::W => ops::of_mode(code as u64),
+        _ => None,
+    })
 }
 
 /// Whether every field of an instruction that reaches memory is known.

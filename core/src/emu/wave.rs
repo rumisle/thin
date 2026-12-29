@@ -3,9 +3,10 @@
 pub use ops::wave::*;
 
 use crate::encode;
-use crate::ir::{Arg, Cell, Field, File, Inst, NULL};
+use crate::ir::{Arg, Cell, Field, File, Inst, NULL, SCC};
 use crate::table::{Num, Role, Slot, Target, Unit, APERTURES};
 use ops::sem::float::{Bf16, Float, F16};
+use ops::TTMPS;
 
 /// Resolves the operands of a decoded instruction for the function of `sem`. `agprs`: the row of
 /// the first AGPR. If there is something in it that this does not know, says what.
@@ -18,12 +19,14 @@ pub fn step<const W: usize>(
 where
     Wave<W>: Size<Run = Run<W>>,
 {
-    let asked = Asked::new(i, sem)?;
+    let asked = Asked::new(i, sem, t.scales_always)?;
     let (sem, parts) = (asked.sem, &asked.parts);
     let sources = i.op.slots.iter().filter(|s| s.role.has(Role::R)).count();
     // Which bits of `op_sel` choose something.
     let mut chosen = 0;
     let (mut from, mut to) = (Vec::new(), Vec::new());
+    // Whether a result goes to a register that only a trap handler writes.
+    let mut ignored = false;
     for (k, (o, slot)) in i.args.iter().zip(i.op.slots).enumerate() {
         if slot.role.has(Role::W) {
             // Its choice is after those of the sources.
@@ -42,6 +45,10 @@ where
             to.push(To {
                 place: match register(&o.arg) {
                     Some(NULL) => Place::Nowhere,
+                    Some(cell) if TTMPS.contains(&cell) => {
+                        ignored = true;
+                        Place::Nowhere
+                    }
                     Some(cell) => place(cell, agprs),
                     // (A register of the hardware, by its number.)
                     None => Place::Constant(constant(i, &o.arg, slot, What::Whole, None)?),
@@ -86,7 +93,10 @@ where
         output: None,
     };
     to.extend(i.op.writes.iter().map(|cells| To {
-        place: place(cells.start, agprs),
+        place: match cells.start {
+            SCC if ignored => Place::Nowhere,
+            cell => place(cell, agprs),
+        },
         ..NONE
     }));
     // (What works on the wave looks at its operands itself, and a mask may go to several registers.)
@@ -136,7 +146,8 @@ struct Asked<'a> {
 }
 
 impl<'a> Asked<'a> {
-    fn new(i: &Inst, sem: &'a Compute) -> Result<Asked<'a>, String> {
+    /// `always`: see [`Output`].
+    fn new(i: &Inst, sem: &'a Compute, always: bool) -> Result<Asked<'a>, String> {
         // A field that the row asks for is its own.
         let mut left: Vec<&(String, Field)> = i.fields.iter().collect();
         let mut take = |name: &str| {
@@ -174,10 +185,11 @@ impl<'a> Asked<'a> {
         if let Some(modify) = sem.output {
             let asked = Output {
                 scale: take("omod").unwrap_or(0) as u8,
+                always,
                 clamp: take("clamp").is_some(),
             };
             clamps = asked.clamp;
-            output = (asked != Output::default()).then_some((modify, asked));
+            output = (asked.scale != 0 || clamps).then_some((modify, asked));
         }
         if sem.gives.iter().all(|shape| shape.mask) {
             // It asks a comparison for exceptions.

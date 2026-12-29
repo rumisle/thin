@@ -3,7 +3,7 @@
 mod common;
 
 use _core::emu::semantics::{find, Sem};
-use _core::emu::wave::{step, Mode, Step, Wave, Work};
+use _core::emu::wave::{step, Mode, Step, Wave, Work, Run, Size};
 use _core::emu::Fault;
 use _core::table::target;
 use common::run;
@@ -67,15 +67,33 @@ fn a_scalar_sum_sets_scc() {
 }
 
 #[test]
-fn a_float_is_scaled_and_clamped_last() {
+fn a_float_is_clamped_last() {
     let mut w = Wave::<64>::new(4);
     let mut one = |text| {
         run("gfx942", &mut w, text).expect("known");
         f32::from_bits(w.vectors[0][3])
     };
-    assert_eq!(one("v_add_f32_e64 v0, 1.0, 2.0 omod:mul:4"), 12.0);
     assert_eq!(one("v_add_f32_e64 v0, 1.0, 2.0 clamp:1"), 1.0);
     assert_eq!(one("v_add_f32_e64 v0, 1.0, -2.0 clamp:1"), 0.0);
+}
+
+/// `omod` works on gfx1201, on CDNA only where subnormals are flushed and it is not IEEE mode.
+#[test]
+fn a_result_is_scaled() {
+    fn doubled<const W: usize>(name: &str, mode: u32) -> f32
+    where
+        Wave<W>: Size<Run = Run<W>>,
+    {
+        let mut w = Wave::<W>::new(4);
+        w.vectors[0] = [3f32.to_bits(); W];
+        w.mode = Mode(mode);
+        run(name, &mut w, "v_mul_f32_e64 v1, v0, 1.0 omod:1").expect("known");
+        f32::from_bits(w.vectors[1][0])
+    }
+    assert_eq!(doubled::<32>("gfx1201", Mode::DEFAULT.0), 6.0);
+    let of = |mode| doubled::<64>("gfx942", mode);
+    let modes = [0, Mode::CLAMPS, 0x10, 0x20, Mode::SIGNALS];
+    assert_eq!(modes.map(of), [6.0, 6.0, 6.0, 3.0, 3.0]);
 }
 
 #[test]

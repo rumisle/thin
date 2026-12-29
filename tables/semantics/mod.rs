@@ -24,9 +24,10 @@
 //! **How we know.** AMD's guides say it, unless the row says that it is as another chip does it
 //! (`copied`), or that nobody says (`assumed`). A name in `measured.rs` was compared with that chip.
 //!
-//! **What no row says** is the same for every instruction: signs, `op_sel`, `clamp` and `omod`, the
-//! forms DPP and SDWA, that lanes which are off write nothing, and that CDNA clears the half of a
-//! register that a 16-bit result does not fill.
+//! **What no row says** is the same for every instruction: signs, `op_sel` and `clamp`, the forms DPP and
+//! SDWA, that lanes which are off write nothing, and that CDNA clears the half of a register that a 16-bit
+//! result does not fill. `omod` scales on gfx1201, and makes +0 of a subnormal result and of -0. On CDNA it
+//! does nothing while MODE keeps subnormals or is in IEEE mode, as it is in nearly all compute kernels.
 
 use crate::sem::convert::{self, down, down_with_noise, floor, next_noise, part, to, toward_zero, up, with_noise, ONE};
 use crate::sem::divide::{fixup, fixup_half, fmas, scale};
