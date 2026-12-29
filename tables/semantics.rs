@@ -224,10 +224,12 @@ pub static ROWS: &[&[Row]] = &[
     // ------------------------------------------------------------ memory, by its name without the space
     &[
         does("load.u8 load.u16 load.b32 load.b64 load.b96 load.b128 load.b256 load.b512", ALL, Sem::Copy, Manual),
+        does("load.lds.u8 load.lds.u16 load.lds.b32 load.lds.b96 load.lds.b128", CDNA, Sem::Copy, Manual),
+        does("buffer.load.b32 buffer.load.b64 buffer.load.b96 buffer.load.b128 buffer.load.b256 buffer.load.b512", ALL, Sem::Copy, Manual),
         does("load.2addr.b32 load.2addr.b64 load.2addr.stride64.b32 load.2addr.stride64.b64", ALL, Sem::Copy, Manual),
         does("store.2addr.b32 store.2addr.b64 store.2addr.stride64.b32 store.2addr.stride64.b64", ALL, Sem::Copy, Manual),
-        does("load.i8", ALL, Sem::Load(lanes!(|x: i8| i32::from(x))), Manual),
-        does("load.i16", ALL, Sem::Load(lanes!(|x: i16| i32::from(x))), Manual),
+        does("load.i8 load.lds.i8", ALL, Sem::Load(lanes!(|x: i8| i32::from(x))), Manual),
+        does("load.i16 load.lds.i16", ALL, Sem::Load(lanes!(|x: i16| i32::from(x))), Manual),
         does("load.d16.u8", GFX1201, Sem::Load(lanes!(|x: u8, old: [u16; 2]| [x.into(), old[1]])), Manual),
         does("load.d16.i8", GFX1201, Sem::Load(lanes!(|x: i8, old: [u16; 2]| [i16::from(x) as u16, old[1]])), Manual),
         does("load.d16.b16 load.d16.u16", GFX1201, Sem::Load(lanes!(|x: u16, old: [u16; 2]| [x, old[1]])), Manual),
@@ -295,6 +297,7 @@ pub static ROWS: &[&[Row]] = &[
         does("s_barrier_signal", GFX1201, Sem::Barrier([true, false]), Manual),
         does("s_barrier_wait", GFX1201, Sem::Barrier([false, true]), Manual),
         does("s_barrier", CDNA, Sem::Barrier([true, true]), Manual),
+        does("s_getpc_b64 s_setpc_b64 s_swappc_b64 s_call_b64", ALL, Sem::Far, Manual),
         does("s_cbranch_scc0", ALL, Sem::Go(|scc| scc & 1 == 0), Manual),
         does("s_cbranch_scc1", ALL, Sem::Go(|scc| scc & 1 == 1), Manual),
         does("s_cbranch_vccz s_cbranch_execz", ALL, Sem::Go(|mask| mask == 0), Manual),

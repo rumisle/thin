@@ -131,6 +131,130 @@ fn a_buffer_gives_0_past_its_end() {
     assert_eq!(index, by(|l| if l < 8 { 2 * l + 1 } else { 0 }));
 }
 
+/// v1 of each lane after `text`, on a CDNA target. An array has 8 n in dword n: its address is in
+/// s[4:5]. v2 is 4 times the lane.
+fn loaded(name: &str, text: &str) -> (Vec<u32>, Option<Fault>) {
+    let t = target(name).expect("a target");
+    let given: Vec<AtomicU32> = (0..256).map(|n| AtomicU32::new(8 * n)).collect();
+    let out: Vec<AtomicU32> = (0..t.wave).map(|_| AtomicU32::new(0)).collect();
+    let text = format!(
+        "s_load_dwordx4 s[4:7], s[0:1], 0
+        s_waitcnt lgkmcnt(0)
+        v_mov_b32 v1, -1
+        v_lshlrev_b32 v2, 2, v0
+        {text}
+        global_store_dword v2, v1, s[6:7]"
+    );
+    let outcome = common::emulate(t, &text, &[&given, &out], [1, t.wave], &|n| n);
+    let found = outcome.stopped.into_iter().next().map(|s| s.why);
+    (out.iter().map(|x| x.load(Relaxed)).collect(), found)
+}
+
+#[test]
+fn a_load_can_write_lds() {
+    let read = |offset: u32| {
+        format!(
+            "s_waitcnt vmcnt(0)
+            ds_read_b32 v1, v2 offset:{offset}
+            s_waitcnt lgkmcnt(0)"
+        )
+    };
+    let by = |f: fn(u32) -> u32| (0..64).map(f).collect::<Vec<_>>();
+    // A dword a lane, from M0 and the offset on, which is for both memories.
+    let (out, found) = loaded(
+        "gfx950",
+        &format!(
+            "s_mov_b32 m0, 64
+            ds_write_b32 v2, v1
+            s_waitcnt lgkmcnt(0)
+            global_load_lds_dword v2, s[4:5] offset:16
+            {}",
+            read(0)
+        ),
+    );
+    assert_eq!(found, None);
+    assert_eq!(out, by(|l| if l < 20 { !0 } else { 8 * (l - 20 + 4) }));
+    // Four dwords a lane, 16 bytes apart; lanes past the end of LDS load nothing.
+    let (out, found) = loaded(
+        "gfx950",
+        &format!(
+            "s_mov_b32 m0, 960
+            ds_write_b32 v2, v1 offset:768
+            s_waitcnt lgkmcnt(0)
+            v_lshlrev_b32 v3, 4, v0
+            global_load_lds_dwordx4 v3, s[4:5]
+            {}",
+            read(768)
+        ),
+    );
+    assert_eq!(found, None);
+    assert_eq!(out, by(|l| if l < 48 { !0 } else { 8 * (l - 48) }));
+    // From a buffer, a byte a lane, with 0 past its end.
+    let (out, found) = loaded(
+        "gfx950",
+        &format!(
+            "s_mov_b32 s8, s4
+            s_mov_b32 s9, s5
+            s_mov_b32 s10, 32
+            s_mov_b32 s11, 0
+            s_mov_b32 m0, 0
+            buffer_load_ubyte v2, s[8:11], 0 offen:1 lds:1
+            {}",
+            read(0)
+        ),
+    );
+    assert_eq!(found, None);
+    assert_eq!(out, by(|l| if l < 8 { 8 * l } else { 0 }));
+}
+
+#[test]
+fn what_a_load_writes_to_lds_is_there_once_it_was_waited_for() {
+    let text = "s_mov_b32 m0, 0
+        global_load_lds_dword v2, s[4:5]
+        ds_read_b32 v1, v2
+        s_waitcnt 0";
+    let found = loaded("gfx950", text).1;
+    assert!(matches!(found, Some(Fault::Race(_))), "{found:?}");
+}
+
+#[test]
+fn a_scalar_load_takes_a_buffer_and_an_offset_in_a_register() {
+    let text = "s_mov_b32 s8, s4
+        s_mov_b32 s9, s5
+        s_mov_b32 s10, 24
+        s_mov_b32 s11, 0
+        s_mov_b32 s12, 8
+        s_buffer_load_dwordx4 s[8:11], s[8:11], s12
+        s_load_dword s13, s[4:5], s12 offset:4
+        s_waitcnt lgkmcnt(0)
+        s_add_u32 s8, s8, s9
+        s_add_u32 s8, s8, s10
+        s_add_u32 s8, s8, s11
+        s_lshl_b32 s13, s13, 16
+        s_add_u32 s8, s8, s13
+        v_mov_b32 v1, s8";
+    let (out, found) = loaded("gfx950", text);
+    // Dwords 2 to 5 are in the buffer, whose end cuts none; dword 3 comes by itself.
+    assert_eq!((found, out[0]), (None, 8 * (2 + 3 + 4 + 5) + (24 << 16)));
+    let (out, found) = loaded("gfx942", &text.replace("s10, 24", "s10, 19"));
+    assert_eq!((found, out[0]), (None, 8 * (2 + 3) + (24 << 16)));
+}
+
+#[test]
+fn a_kernel_can_call_a_function_it_has_the_address_of() {
+    let text = "s_getpc_b64 s[8:9]
+        s_add_u32 s8, s8, 20
+        s_addc_u32 s9, s9, 0
+        v_mov_b32 v1, 3
+        s_swappc_b64 s[10:11], s[8:9]
+        s_branch .Lend
+        v_add_u32 v1, v1, v1
+        s_setpc_b64 s[10:11]
+        .Lend:";
+    let (out, found) = loaded("gfx950", text);
+    assert_eq!((found, out[5]), (None, 6));
+}
+
 #[test]
 fn scratch_is_each_lanes_own() {
     let text = "s_mov_b32 s7, 8

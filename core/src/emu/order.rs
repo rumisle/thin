@@ -31,6 +31,8 @@ pub struct Kind {
     pub load: bool,
     /// Writes memory.
     pub store: bool,
+    /// Lands with the one before it.
+    pub rides: bool,
     /// Goes through the scalar cache.
     pub scalar: bool,
     /// Writes its registers after older ones of its kind, or other halves of them.
@@ -308,10 +310,23 @@ impl Book<'_> {
             return false;
         };
         let (clock, kind) = (&known[k].1, self.kind(a));
-        let landed = (0..COUNTERS).all(|c| kind.counters >> c & 1 == 0 || a < clock.landed[c]);
+        let landed = self.landed(clock, a);
         let level = usize::from(apart == Reach::System);
         let back = !kind.store || apart <= self.scopes.shared || a < clock.written[level];
         landed && back || a == clock.flag
+    }
+
+    fn landed(&self, clock: &Clock, a: Id) -> bool {
+        let on = self.kind(a).counters;
+        (0..COUNTERS).all(|c| on >> c & 1 == 0 || a < clock.landed[c])
+    }
+
+    /// Whether access `id` of a wave comes after its own `a`. (In LDS, what is counted elsewhere got
+    /// there another way.)
+    fn follows_own(&self, id: Id, a: Id, ground: u32) -> bool {
+        let alike = self.kind(a).counters & self.kind(id).counters != 0;
+        let clock = &self.waves[self.owner(id) as usize].clock;
+        ground != 0 || alike || self.landed(clock, a)
     }
 
     fn meet(&self, ground: u32, a: Id, b: Id, apart: Reach) -> Meeting {
@@ -320,9 +335,9 @@ impl Book<'_> {
         let far = |k: Kind| k.bytes <= 8 && k.scope >= apart;
         match ground {
             // (There are no scopes on the LDS: what meets an atomic is taken for one.)
+            _ if apart == Reach::Wave => Meeting::Race,
             0 if a.atomic() || b.atomic() => Meeting::Atomic(alike),
             0 => Meeting::Race,
-            _ if apart == Reach::Wave => Meeting::Race,
             _ if far(a) && far(b) => Meeting::Atomic(alike),
             _ if atomics && alike && apart <= Reach::Agent => Meeting::Atomic(false),
             _ => Meeting::Race,
@@ -347,7 +362,10 @@ impl Book<'_> {
             (_, true) => &wave.sees[0],
             _ => &wave.knows,
         };
-        if apart == Reach::Wave && !kind.scalar || self.covers(sees, store, apart) {
+        let own = apart == Reach::Wave;
+        if own && !kind.scalar && self.follows_own(id, store, span.ground)
+            || self.covers(sees, store, apart)
+        {
             return Ok(true);
         }
         if let Meeting::Atomic(flag) = self.meet(span.ground, store, id, apart) {
@@ -364,7 +382,7 @@ impl Book<'_> {
         if self.members(readers).any(mine) {
             return Ok(true);
         }
-        let stale = apart == Reach::Wave || self.covers(&wave.knows, store, apart);
+        let stale = own && kind.scalar || self.covers(&wave.knows, store, apart);
         Err(self.race(span, at.start, store, stale))
     }
 
@@ -398,7 +416,9 @@ impl Book<'_> {
             return Some(false);
         }
         let apart = self.apart(self.owner(a), me);
-        if apart == Reach::Wave || self.covers(&self.waves[me as usize].knows, a, apart) {
+        let knows = &self.waves[me as usize].knows;
+        let own = apart == Reach::Wave && self.follows_own(id, a, ground);
+        if own || self.covers(knows, a, apart) {
             return Some(false);
         }
         match self.meet(ground, a, id, apart) {
@@ -632,7 +652,7 @@ impl<'a> Order<'a> {
         // One whose counter is full waits.
         for (c, counter) in self.book.counters.iter().enumerate() {
             let flights = &self.book.waves[wave as usize].flights;
-            if kind.counters >> c & 1 == 1 && flights.len() >= counter.max as usize {
+            if !kind.rides && kind.counters >> c & 1 == 1 && flights.len() >= counter.max as usize {
                 let mut most = [u8::MAX; COUNTERS];
                 most[c] = counter.max as u8 - 1;
                 self.land(wave, &most);
@@ -654,11 +674,13 @@ impl<'a> Order<'a> {
             w.moments.push((id, w.clock, w.knows.clone()));
         }
         add(&mut w.flying, &book.uses[step][1]);
-        w.flights.push(Flight {
-            id,
-            on: kind.counters,
-            back: None,
-        });
+        if !kind.rides {
+            w.flights.push(Flight {
+                id,
+                on: kind.counters,
+                back: None,
+            });
+        }
         id
     }
 

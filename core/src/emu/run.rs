@@ -413,6 +413,24 @@ where
                     w.exec = w.wave.exec();
                     lanes.run(&mut w.wave);
                 }
+                Do::Clip(access) => {
+                    w.exec = w.wave.exec();
+                    let on = access.in_lds(&w.wave, &group.lds);
+                    w.wave.set_mask(EXEC as usize, on);
+                }
+                Do::Pc(cell, at) => keep(&mut w.wave.scalars, *cell, program.base + u64::from(*at)),
+                Do::Jump(from, back) => {
+                    let to = pair(&w.wave.scalars, *from).wrapping_sub(program.base);
+                    if let Some((cell, at)) = back {
+                        keep(&mut w.wave.scalars, *cell, program.base + u64::from(*at));
+                    }
+                    self.found.counts[at] += 1;
+                    w.at = program.step_at(usize::try_from(to).unwrap_or(usize::MAX));
+                    if w.at <= at && w.laps(order.news) {
+                        return Ok(());
+                    }
+                    continue;
+                }
                 Do::Restore => w.wave.set_mask(EXEC as usize, w.exec),
                 Do::Part(part) => part.run(&mut w.wave),
                 Do::Put(put) => put.run(&mut w.wave),
@@ -447,11 +465,7 @@ where
                     }
                 }
                 Do::Go(when, to) => {
-                    let holds = when.is_none_or(|(holds, cell)| {
-                        let cell = cell as usize;
-                        let [lo, hi] = [w.wave.scalars[cell], w.wave.scalars[cell + 1]];
-                        holds(u64::from(hi) << 32 | u64::from(lo))
-                    });
+                    let holds = when.is_none_or(|(holds, cell)| holds(pair(&w.wave.scalars, cell)));
                     self.found.counts[at] += 1;
                     w.at = if holds { *to } else { at + 1 };
                     if w.at <= at && w.laps(order.news) {
@@ -523,4 +537,15 @@ fn stuck<const W: usize>(groups: &mut [Group<W>]) -> Option<Stopped> {
         step: first.step,
         why: Fault::Stuck(all),
     })
+}
+
+/// The number in the scalars from `cell` on.
+fn pair(scalars: &[u32; 256], cell: u8) -> u64 {
+    let [lo, hi] = [scalars[cell as usize], scalars[cell as usize + 1]];
+    u64::from(hi) << 32 | u64::from(lo)
+}
+
+fn keep(scalars: &mut [u32; 256], cell: u8, x: u64) {
+    scalars[cell as usize] = x as u32;
+    scalars[cell as usize + 1] = (x >> 32) as u32;
 }

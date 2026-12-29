@@ -121,7 +121,8 @@ impl Call<'_> {
         let entry = launch.entry(&block);
         let rows = [launch.split(), launch.vectors() - launch.split()];
         let code = self.image.program(&kernel);
-        let program = Program::<W>::new(launch.target, &code, rows.map(|n| n as usize));
+        let mut program = Program::<W>::new(launch.target, &code, rows.map(|n| n as usize));
+        program.base = launch.at.image;
         let chip = &launch.target.chip;
         let lds = kernel.says("group_segment_fixed_size") + launch.lds;
         let run = run::Launch {
