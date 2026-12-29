@@ -62,6 +62,10 @@ class Launch:
     """Bytes of LDS beside those the kernel says."""
     trusted: bool = False
     """Only what it computes is asked for: hazards are not."""
+    ranks: int = 1
+    """So many run it at once, each given its number after the other arguments."""
+    seed: int | None = None
+    """Turns by chance, or each wave as far as it goes. (Not on the old one.)"""
 
 
 @dataclasses.dataclass
@@ -192,6 +196,9 @@ def old(launch: Launch) -> Run:
 
     run, before = Run([a for a in launch.args if isinstance(a, np.ndarray)]), forget()
     start = time.perf_counter()
+    if launch.ranks > 1:
+        run.refused = Finding("refused", "several ranks: not asked of the old one")
+        return run
     try:
         co = codeobject.CodeObject.read(launch.image)
         kernel, args, buffers = co.kernel(launch.kernel), launch.args, []
@@ -239,22 +246,26 @@ def new(launch: Launch) -> Run:
     run, before = Run([a for a in launch.args if isinstance(a, np.ndarray)]), forget()
     start = time.perf_counter()
     try:
-        kernel, args = emu.CodeObject(launch.image).kernel(launch.kernel), []
+        kernel = emu.CodeObject(launch.image).kernel(launch.kernel)
         memory, slots = emu.Memory(), kernel._core.args
-        packed = len(launch.args) > 1 and len(slots) == 1
-        for k, a in enumerate(launch.args):
-            # (Some hand their pointers over as numbers, and none as 0.)
-            buffer = not packed and slots[k][1] == "buffer"
-            if a.ndim and not buffer:
-                a = np.uint64(memory.add(a, slots[not packed and k][0]))
-            args.append(int(a) if buffer and not a.ndim else a)
-        if packed:
-            args = [block(args).ljust(slots[0][4], b"\0")]
         group = three(launch.group)
         grid = [n * g for n, g in zip(three(launch.grid), group, strict=True)]
+        shape = {"grid": grid, "group": group, "memory": memory, "lds": launch.dynamic_lds}
+        ranks = []
+        for rank in range(launch.ranks):
+            given = [*launch.args, *([np.uint32(rank)] if launch.ranks > 1 else [])]
+            packed, args = len(given) > 1 and len(slots) == 1, []
+            for k, a in enumerate(given):
+                # (Some hand their pointers over as numbers, and none as 0.)
+                buffer = not packed and slots[k][1] == "buffer"
+                if a.ndim and not buffer:
+                    a = np.uint64(memory.add(a, slots[not packed and k][0]))
+                args.append(int(a) if buffer and not a.ndim else a)
+            if packed:
+                args = [block(args).ljust(slots[0][-1], b"\0")]
+            ranks.append([emu.Launch(kernel, *args, **shape)])
         threads = int(os.environ.get("RAYON_NUM_THREADS", 0)) or None
-        more = {"memory": memory, "threads": threads, "lds": launch.dynamic_lds}
-        kernel.launch(*args, grid=grid, group=group, **more)
+        emu.run(*ranks, seed=launch.seed, threads=threads)
         if not launch.trusted:
             kernel.check()
     except Diag as e:
