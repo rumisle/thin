@@ -14,7 +14,7 @@ use crate::ir::{Arg, Cell, Claim, File, Func, Inst, Touch, What, EXEC, M0};
 use crate::table::{By, Calc, Flag, Role, Source, Unit, TOP};
 
 /// The least and the greatest of a set of integers.
-type Span = (i64, i64);
+pub type Span = (i64, i64);
 
 /// What may be any u32.
 const ANY: Span = (0, TOP);

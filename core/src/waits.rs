@@ -126,7 +126,8 @@ impl<'a> Flight<'a> {
         (w.counters.is_empty() || w.counters.contains(&issue.counter))
             && (all
                 || w.regs.iter().any(lands)
-                || (i.access.as_ref()).is_some_and(|a| w.regions.contains(&a.region))
+                || (i.access.as_ref())
+                    .is_some_and(|a| w.regions.iter().any(|&r| self.f.within(a.region, r)))
                 || i.tag.as_ref().is_some_and(|t| w.tags.contains(t)))
     }
 
@@ -391,8 +392,17 @@ impl Flight<'_> {
                 };
                 (one, format!("the tag `{t}`, which no operation has"))
             });
+            let regions = w.regions.iter().map(|&r| {
+                let one = Wait {
+                    regions: vec![r],
+                    ..Wait::default()
+                };
+                let name = &f.launch.regions[r].name;
+                (one, format!("`{name}`, which no LDS operation touches"))
+            });
             for (_, what) in regs
                 .chain(tags)
+                .chain(regions)
                 .filter(|(one, _)| !f.launch.ablated && !done(one.clone()))
             {
                 let message = format!("a wait for {what}");

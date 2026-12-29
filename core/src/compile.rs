@@ -9,7 +9,7 @@ use crate::ir::{Func, Item, What};
 use crate::object::Usage;
 use crate::ranges::Proof;
 use crate::table::{Flag, Unit};
-use crate::{alloc, check, encode, hazards, object, prefetch, print, ranges, verify, waits};
+use crate::{alloc, check, encode, hazards, lds, object, prefetch, print, ranges, verify, waits};
 
 /// A compiled kernel.
 #[derive(Clone, Debug)]
@@ -37,6 +37,7 @@ pub fn compile(f: &mut Func) -> Result<Output, Vec<Diag>> {
     step(check::check(f, &graphs))?;
     let mut proof = ranges::check(f, &Cfg::new(f, None)?);
     step(std::mem::take(&mut proof.found))?;
+    step(lds::check(f, &graphs, &proof)?)?;
     alloc::place(f, &graphs)?;
     let used = Usage::of(f);
     let fit = Fit::of(f, &used);

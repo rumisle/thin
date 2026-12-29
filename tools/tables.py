@@ -69,6 +69,7 @@ FLAGS = {
     "HalvesPasses": "v_mfma_.*f8f6f4",
     "Half": "v_fma_mix(lo|hi)|v_cvt_scalef32_sr_pk_fp4",
     "HwReg": "s_[gs]etreg",
+    "PerWave": "s_(getreg|memtime|memrealtime|sendmsg_rtn)",
     "DivFmas": "v_div_fmas",
 }
 # What an op makes of its operands, as `Calc` spells it: by their places, or `#` and a constant.

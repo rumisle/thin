@@ -256,6 +256,20 @@ pub struct Region {
     pub within: Vec<String>,
 }
 
+impl Region {
+    /// Whether the two share a byte.
+    pub fn meets(&self, other: &Region) -> bool {
+        self.base < other.base + other.size && other.base < self.base + self.size
+    }
+
+    /// Whether the two share bytes for different uses: neither is part of the
+    /// other.
+    pub fn rivals(&self, other: &Region) -> bool {
+        let root = |r: &Region| r.within.first().unwrap_or(&r.name).clone();
+        self.meets(other) && root(self) != root(other)
+    }
+}
+
 /// A kernel argument.
 #[derive(Clone, Debug, Default, PartialEq, Eq, FromPyObject)]
 #[pyo3(from_item_all)]
@@ -410,6 +424,12 @@ impl Func {
     pub fn cells(&self, r: Reg) -> Range<Cell> {
         let first = self.values[r.val as usize].cell + r.lo;
         first..first + r.n
+    }
+
+    /// Whether two LDS regions, by number, are one, or part of the other.
+    pub fn within(&self, a: usize, b: usize) -> bool {
+        let (a, b) = (&self.launch.regions[a], &self.launch.regions[b]);
+        a.meets(b) && !a.rivals(b)
     }
 
     /// How many registers of a file it may use.
