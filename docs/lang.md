@@ -2036,16 +2036,19 @@ it. The LDS proof reads the bytes each wave may touch (from `tid`, the
 workgroup size, the lane regions and the wave blocks) and refuses:
 
 - **Races.** In one epoch two waves may touch the same bytes, a write
-  among them. Where an address cannot be bounded, the whole region counts.
+  among them. Where an address cannot be bounded, the whole region counts;
+  one known but for a row, such as `R.at(side, 1)` with `side` 0 or 1, is
+  still known by its step, so words of different columns are apart.
   `ordered=why` on a DS family exempts an access whose order the author
-  guarantees, and atomics that commute with each other need no order.
+  guarantees. Two atomics never race: the LDS runs one after the other.
 - **Barriers too early.** An op may be in flight at a barrier, and another
   wave touches its bytes after it (`b.wait(R)` before the barrier).
 - **Barriers not for all.** A barrier in a branch or a loop whose condition
   may differ between waves: the others would wait for a wave that never
   comes. `b.uniform(x, why=)` says that every wave holds the same `x`.
-- **Unions.** A region is read where its bytes may hold what was stored to
-  another arm of its union.
+- **Unions.** A region is read where another arm of its union has been
+  stored over it and no store of its own reaches the read. If one does on
+  some path, the emulator checks the rest.
 
 ```python
 k = b.entry(Args(), wgsize=64)

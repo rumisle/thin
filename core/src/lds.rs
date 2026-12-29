@@ -446,8 +446,13 @@ impl<'a> Lds<'a> {
                 return;
             };
             let stores = stores.iter().map(|n| &self.ops[n as usize]);
-            let mut others = stores.filter(|s| s.region.rivals(read.region));
-            let Some(store) = others.find(|s| s.meets(read).next().is_some()) else {
+            let (rivals, own): (Vec<&Op>, Vec<&Op>) =
+                stores.partition(|s| s.region.rivals(read.region));
+            // One of its own that reaches it on some path may be all it reads.
+            if own.iter().any(|s| s.region.meets(read.region)) {
+                return;
+            }
+            let Some(store) = rivals.iter().find(|s| s.meets(read).next().is_some()) else {
                 return;
             };
             let (of, by) = (&read.region.name, &store.region.name);

@@ -161,6 +161,11 @@ fn a_read_of_a_union_wants_its_own_region_s_store() {
         11: `B` is stored over it
         note: `A` and `B` share bytes",
     );
+    // One of its own reaches it past the branch: the emulator sees the rest.
+    accept(&format!(
+        "ds_store_b32 a, x {at} @B\n s_cmp_eq_u32 s9, 0\n s_cbranch_scc0 .L
+         ds_store_b32 a, x {at} @A\n .L:\n ds_load_b32 y, a {at} @A"
+    ));
     accept(&format!(
         ".L:\n ds_store_b32 a, x {at} @A\n ds_load_b32 y, a {at} @A\n {BARRIER}
          ds_store_b32 a, x {at} @B\n ds_load_b32 y, a {at} @B\n {BARRIER}
