@@ -1,0 +1,942 @@
+A kernel a section: right as it stands, and wrong in each way its marks say.
+
+    line                        ! code            without the line, the emulator must find `code`
+    line                        ! code -> other   with `other` in its place
+    + line                      ! code            with the line, which the right one lacks
+
+`spoiled` is no finding: the line gone, the output is not as it says.
+
+`bugs.py` has the words that differ by target (`load`, `store`, `barrier`, ..) and what the registers
+hold at the start. `:` before the first line says the launch and what the words of the output are
+after the right one.
+
+
+== A register is read after its load landed
+: out[5]=30
+load v2, v1, 1024
+wait load                       ! missing-wait
+v_mul_u32_u24 v5, 3, v2
+v_mul_u32_u24 v5, 2, v5
+store v1, v5
+
+== A register is overwritten after its load landed
+load v2, v1, 1024
+wait load                       ! missing-wait
+v_mov_b32 v2, 3
+store v1, v2
+
+== An address comes from memory
+load v2, v1, 1024
+wait load                       ! missing-wait
+v_and_b32 v2, 0xfc, v2
+load v5, v2, 1024
+wait load                       ! missing-wait
+store v1, v5
+
+== The load just before is an address
+load v2, v1, 1024
+wait load                       ! missing-wait
+load v5, v2, 1024
+wait load
+store v1, v5
+
+== Loaded data is stored
+load v2, v1, 1024
+wait load                       ! missing-wait
+store v1, v2
+
+== A scalar load lands on its own counter
+: out[0]=1
+sload s8, 1028
+wait scalar                     ! missing-wait
+v_mov_b32 v2, s8
+store v1, v2
+
+== A scalar load is waited for as one
+: out[0]=1
+sload s8, 1028
+wait scalar                     ! missing-wait -> wait load
+v_mov_b32 v2, s8
+store v1, v2
+
+== An LDS load lands on its own counter
+: lds=512 out[3]=3
+lds_store v1, v0
+wait lds
+lds_load v2, v1
+wait lds                        ! missing-wait -> wait load
+store v1, v2
+
+== The old value of an atomic lands like a load
+fetch_add v2, v1, v11, 0, dev
+wait load                       ! missing-wait
+store v1, v2, 2048
+
+== The old value of an LDS atomic lands like a load
+: lds=512
+lds_store v1, v0
+wait lds
+lds_fetch_add v2, v1, v11
+wait lds                        ! missing-wait
+store v1, v2
+
+== A count left in flight is of the last ones
+: out[2]=2
+load v2, v1, 1024
+load v5, v1, 1028
+wait load 1                     ! missing-wait
+store v1, v2
++ store v1, v5, 1024            ! missing-wait
+wait load
+store v1, v5, 2048
+
+== Each path waits for itself
+load v2, v1, 1024
+when wave 0
+wait load                       ! missing-wait
+else
+wait load                       ! missing-wait
+end
+store v1, v2
+
+== Only the lanes that are off keep what a load writes
+load v2, v1, 1024
+wait load                       ! missing-wait
+one
+v_mov_b32 v2, 5
+all
+store v1, v2
+
+== A full counter waits by itself
+: gfx942 gfx950 lds=512
+lds_store v1, v0
+wait lds
+repeat 16 lds_load v{20+n}, v1
+v_mov_b32 v5, v20
++ v_mov_b32 v5, v21             ! missing-wait
+wait lds
+store v1, v5
+
+== A flat load counts as one of either memory
+: out[7]=7
+address v[8:9], v1, 1024
+flat_load v2, v[8:9]
+wait flat                       ! missing-wait
+store v1, v2
+
+== Two waves pass a word through the LDS
+: lds=512 out[0]={lanes} out[{lanes}]=0
+lds_store v1, v0
+wait lds                        ! lds-race
+barrier                         ! lds-race
+lds_load v2, v4
+wait lds
+store v1, v2
+
+== A word is overwritten after the other wave read it
+: lds=512 out[0]={lanes}
+lds_store v1, v0
+wait lds
+barrier
+lds_load v2, v4
+wait lds                        ! lds-race
+barrier                         ! lds-race
+lds_store v1, v3
+wait lds
+store v1, v2
+
+== Two waves write one word, one after the other
+: lds=512
+v_and_b32 v5, {bytes-1}, v1
+when wave 0
+lds_store v5, v0
+wait lds                        ! lds-race
+end
+barrier                         ! lds-race
+when wave 1
+lds_store v5, v0
+end
+
+== Two waves write one word the same
+: lds=512 out[0]=7
+v_and_b32 v5, {bytes-1}, v1
+lds_store v5, v3                ! lds-race -> lds_store v5, v0
+wait lds
+barrier
+lds_load v2, v5
+wait lds
+store v1, v2
+
+== A word that was there is written again beside a reader
+: lds=512
+lds_store v1, v10
+wait lds
+barrier
+when wave 0
+lds_store v4, v10               ! lds-race -> lds_store v4, v3
+else
+lds_load v2, v1
+end
+
+== Two waves write the two halves of a word
+: lds=512
+v_and_b32 v5, {bytes-1}, v1
+v_lshl_add_u32 v5, v7, 1, v5
+lds_store_16 v5, v0
+wait lds
+barrier
+lds_load v2, v5
+
+== Four waves write the four bytes of a word
+: waves=4 lds=512
+v_and_b32 v5, {bytes-1}, v1
+v_add_u32 v5, v5, v7
+lds_store_8 v5, v0
+
+== A halfword and the byte in it
+: lds=512
+when wave 0
+lds_store_16 v1, v0
+wait lds
+end
+barrier                         ! lds-race
+when wave 1
+v_and_b32 v5, {bytes-1}, v1
+v_add_u32 v5, 1, v5
+lds_store_8 v5, v0
+end
+
+== All waves count in one word
+: waves=4 lds=512 out[0]={4*lanes+9}
+when wave 0
+lds_store v10, v12
+wait lds
+end
+barrier                         ! lds-race
+lds_add v10, v11
+wait lds                        ! lds-race
+barrier                         ! lds-race
+lds_load v2, v10
+wait lds
+store v1, v2
+
+== An atomic and a plain store
+: lds=512
+when wave 0
+lds_add v1, v11
+wait lds
+end
+barrier                         ! lds-race
+when wave 1
+lds_store v4, v3
+end
+
+== One wave needs no barrier
+: waves=1 lds=512 out[0]={lanes-1}
+lds_store v1, v0
+v_sub_u32 v5, {bytes-4}, v1
+lds_load v2, v5
+wait lds
+store v1, v2
+
+== What was read two barriers ago
+: lds=512
+lds_store v1, v0
+wait lds
+barrier
+barrier
+lds_load v2, v4
+wait lds
+barrier
+lds_store v1, v3
+
+== A barrier in two parts orders what was before the signal
+: gfx1201 lds=512 out[0]=32
+lds_store v1, v0
+wait lds
+s_barrier_signal -1
++ lds_store v1, v3              ! lds-race
+s_barrier_wait -1               ! lds-race
+lds_load v2, v4
+wait lds
+store v1, v2
+
+== The word beside the one another wave stores
+: lds=1024
+v_lshlrev_b32 v5, 3, v0
+when wave 0
+lds_store v5, v0
+else
+v_xor_b32 v5, {2*bytes}, v5
+lds_load v2, v5, 4              ! lds-race -> lds_load v2, v5
+end
+
+== A wide store covers the words after it
+: lds=2048
+v_lshlrev_b32 v5, 4, v0         ! lds-race -> v_lshlrev_b32 v5, 2, v0
+v_mov_b32 v20, v0
+v_mov_b32 v21, v0
+v_mov_b32 v22, v0
+v_mov_b32 v23, v0
+lds_store_128 v5, v[20:23]
+
+== A store to global memory before the barrier, a load after it
+: out[1]=9
+when wave 0
+store_one v10, v12
+release group                   ! global-race
+end
+barrier                         ! global-race
+when wave 1
+acquire group                   ! stale-read gfx1201
+one
+load v2, v10
+wait load
+store v10, v2, 4
+end
+
+== A load before the barrier, a store after it
+when wave 0
+one
+load v2, v10, 1024
+wait load                       ! global-race
+end
+barrier                         ! global-race
+when wave 1
+store_one v10, v12, 1024
+end
+
+== A scalar load after a vector store
+: out[1]=9
+when wave 0
+store_one v10, v12
+release group                   ! global-race
+end
+barrier                         ! global-race
+when wave 1
+s_dcache_inv                    ! stale-read
+sload s8, 0
+wait scalar
+v_mov_b32 v2, s8
+store_one v10, v2, 4
+end
+
+== A wave reads its own store
+: waves=1 out[3]=3
+store v1, v0
+load v2, v1
+wait load
+store v1, v2, 1024
+
+== A wave loads as a scalar what it stored
+: waves=1 out[1]=9
+one
+store v10, v12
+release group                   ! stale-read
+s_dcache_inv                    ! stale-read
+sload s8, 0
+wait scalar
+v_mov_b32 v2, s8
+store v10, v2, 4
+
+== Each workgroup has its own words
+: groups=4 waves=1
+v_mul_u32_u24 v5, {bytes}, v6   ! global-race -> v_mul_u32_u24 v5, {bytes-4}, v6
+v_add_u32 v5, v5, v1
+v_add_u32 v2, v0, v6
+store v5, v2
+
+== Every workgroup sets one flag
+: groups=8 out[0]=1
+store_one v10, v11              ! global-race -> store_one v10, v6
+
+== Every workgroup sets a flag that is set
+: groups=8 out[256]=0
+store_one v10, v10, 1024        ! global-race -> store_one v10, v6, 1024
+
+== Every wave of every workgroup writes a constant table
+: groups=8 waves=4 out[3]=7
+v_and_b32 v5, {bytes-1}, v1
+store v5, v3
+
+== Workgroups write neighbouring bytes of a word
+: groups=4 waves=1 out[0]=0x03020100
+one
+store_8 v6, v6                  ! global-race -> store_16 v6, v6
+
+== Workgroups write neighbouring halves of a word
+: groups=2 waves=1 out[0]=0x00010000
+one
+v_lshlrev_b32 v5, 1, v6
+store_16 v5, v6
+
+== Workgroups read one table
+: groups=4 waves=2
+load v2, v1, 1024
+wait load
+v_mul_u32_u24 v5, {2*bytes}, v6
+v_add_u32 v5, v5, v1
+store v5, v2, 2048
+
+== Workgroups count in one word
+: groups=8 out[0]=16
+one
+add v10, v11, 0, dev
+
+== Two atomics on one word are no race, whatever they do
+: groups=4 waves=1
+one
+when group 0
+add v10, v11, 0, dev
+else
+fetch_max v2, v10, v12, 0, dev
+end
+
+== A plain store beside an atomic
+: groups=2 waves=1
+one
+when group 0
+store v10, v12, 16              ! global-race -> store v10, v12
+else
+add v10, v11, 0, dev
+end
+
+== A flag set by an atomic, and read by one
+: groups=2 waves=1 out[1]=9
+one
+when group 0
+store v10, v12
+release dev                     ! global-race
+add v10, v11, 8, dev            ! deadlock
+else
+spin 8
+acquire dev                     ! stale-read
+load v2, v10
+wait load
+store v10, v2, 4
+end
+
+== A flag's fences reach as far as its readers
+: gfx1201 groups=2 waves=1 out[1]=9
+one
+when group 0
+store v10, v12
+release dev
+add v10, v11, 8, dev            ! global-race -> add v10, v11, 8, group
+else
+spin 8
+acquire dev                     ! stale-read -> acquire group
+load v2, v10
+wait load
+store v10, v2, 4
+end
+
+== A flag's fences reach as far as its readers, on CDNA
+: gfx942 gfx950 groups=2 waves=1 out[1]=9
+one
+when group 0
+store v10, v12
+release dev                     ! global-race -> release group
+add v10, v11, 8, dev
+else
+spin 8
+acquire dev                     ! stale-read -> buffer_inv sc0
+load v2, v10
+wait load
+store v10, v2, 4
+end
+
+== A flag that is a plain store and a plain load, as LLVM writes atomic ones
+: groups=2 waves=1 out[1]=9
+one
+when group 0
+store v10, v12
+release dev                     ! global-race
+store v10, v11, 8, dev
+else
+spin_load 8, dev
+acquire dev                     ! stale-read
+load v2, v10
+wait load
+store v10, v2, 4
+end
+
+== A flag between the waves of a workgroup
+: out[1]=9
+one
+when wave 0
+store v10, v12
+release group                   ! global-race
+store v10, v11, 8, group
+else
+spin_load 8, group
+acquire group                   ! stale-read gfx1201
+load v2, v10
+wait load
+store v10, v2, 4
+end
+
+== The reader is told when it has read
+: groups=2 waves=1
+one
+when group 0
+load v2, v10, 1024
+release dev                     ! global-race
+add v10, v11, 8, dev
+else
+spin 8
+acquire dev
+store v10, v12, 1024
+end
+
+== A store carried by a barrier, then by a flag of another wave
+: groups=2 waves=2 out[1]=9
+one
+when group 0
+when wave 1
+store v10, v12
+release group                   ! global-race
+end
+barrier                         ! global-race
+when wave 0
+release dev                     ! global-race cdna
+add v10, v11, 8, dev
+end
+else
+when wave 0
+spin 8
+acquire dev                     ! stale-read
+load v2, v10
+wait load
+store v10, v2, 4
+end
+end
+
+== A flag, then a barrier to the other wave
+: groups=2 waves=2 out[1]=9
+one
+when group 0
+when wave 0
+store v10, v12
+release dev
+add v10, v11, 8, dev
+end
+else
+when wave 0
+spin 8
+acquire dev
+end
+barrier                         ! global-race
+when wave 1
+acquire group
+load v2, v10
+wait load
+store v10, v2, 4
+end
+end
+
+== A flag passed on by a second one
+: groups=3 waves=1 out[1]=9
+one
+when group 0
+store v10, v12
+release dev
+add v10, v11, 8, dev
+end
+when group 1
+spin 8
+acquire dev
+release dev
+add v10, v11, 12, dev
+end
+when group 2
+spin 12
+acquire dev
+load v2, v10
+wait load
+store v10, v2, 4
+end
+
+== The last workgroup to finish adds up
+: groups=4 waves=1 out[1]=46
+one
+v_lshlrev_b32 v5, 2, v6
+v_add_u32 v8, 10, v6
+store v5, v8, 1024
+release dev                     ! global-race
+fetch_add v2, v10, v11, 0, dev
+wait load
+when v2 3
+acquire dev                     ! stale-read
+load v20, v10, 1024
+load v21, v10, 1028
+load v22, v10, 1032
+load v23, v10, 1036
+wait load
+v_add_u32 v20, v20, v21
+v_add_u32 v22, v22, v23
+v_add_u32 v20, v20, v22
+store v10, v20, 4
+end
+
+== A ticket gives each workgroup a place
+: groups=8 waves=1
+one
+fetch_add v2, v10, v11, 0, dev
+wait load
+v_lshlrev_b32 v2, 2, v2         ! global-race -> v_mov_b32 v2, 4
+store v2, v6, 1024
+
+== A lock around plain memory
+: groups=6 waves=1 out[1]=6
+one
+v_mov_b32 v20, 1
+v_mov_b32 v21, 0
+take 0
+acquire dev                     ! stale-read
+load v2, v10, 4
+wait load
+v_add_u32 v2, 1, v2
+store v10, v2, 4
+release dev                     ! global-race
+store v10, v10, 0, dev
+
+== A turn passed from workgroup to workgroup
+: groups=5 waves=1 out[1]=5
+one
+turn 0
+acquire dev                     ! stale-read
+load v2, v10, 4
+wait load
+v_add_u32 v2, 1, v2
+store v10, v2, 4
+release dev                     ! global-race
+add v10, v11, 0, dev
+
+== A store inside the buffer
+store v1, v0                    ! out-of-bounds -> store v1, v0, 4092
+
+== A load inside the buffer
+load v2, v1, 1024               ! out-of-bounds -> load v2, v1, 4092
+wait load
+store v1, v2
+
+== A load before the buffer
+v_mov_b32 v5, 0                 ! out-of-bounds -> v_mov_b32 v5, -4
+load v2, v5
+wait load
+store v1, v2, 1024
+
+== A wide load across the end
+v_mov_b32 v5, 0xff8             ! out-of-bounds -> v_mov_b32 v5, 0xffc
+load_64 v[20:21], v5
+wait load
+store v1, v20
+
+== Lanes past the end are off
+v_lshlrev_b32 v5, 6, v0
+v_cmp_gt_u32 vcc, 64, v0
+mask vcc                        ! out-of-bounds gfx942 gfx950
+store v5, v0
+
+== An atomic inside the buffer
+add v1, v11                     ! out-of-bounds -> add v1, v11, 4092
+
+== A scalar load inside the buffer
+sload s8, 4092                  ! out-of-bounds -> sload s8, 4096
+wait scalar
+v_mov_b32 v2, s8
+store v1, v2
+
+== An address some buffer has
+address v[8:9], v1, 0
+v_mov_b32 v9, v9                ! out-of-bounds -> v_mov_b32 v9, 0
+flat_store v[8:9], v0
+
+== The LDS the kernel asked for
+: lds=512
+lds_store v1, v0                ! out-of-bounds -> lds_store v1, v0, 512
+wait lds
+lds_load v2, v1
+wait lds
+store v1, v2
+
+== The scratch the kernel asked for
+: private=16 out[5]=5
+scratch_store 12, v0            ! out-of-bounds -> scratch_store 16, v0
+wait store
+scratch_load v2, 12
+wait load
+store v1, v2
+
+== A flag somebody sets
+: groups=2 waves=1
+one
+when group 0
+add v10, v11, 8, dev            ! deadlock
+else
+spin 8
+end
+
+== Two flags in one order
+: groups=2 waves=1
+one
+when group 0
+add v10, v11, 0, dev            ! deadlock
+spin 4
+else
+spin 0
+add v10, v11, 4, dev            ! deadlock
+end
+
+== The wait of a barrier has its signal
+: gfx1201
+s_barrier_signal -1             ! deadlock
+s_barrier_wait -1
+
+== A wave that has ended is waited for by none
+: out[0]=7
+when wave 0
+barrier
+store_one v10, v3
+end
+
+== A register is written before it is read
+: out[0]=5
+v_mov_b32 v20, 5                ! spoiled
+store v1, v20
+
+== A scalar is written before it is read
+: out[0]=5
+s_mov_b32 s20, 5                ! spoiled
+v_mov_b32 v2, s20
+store v1, v2
+
+== The LDS is written before it is read
+: waves=1 lds=512 out[1]=1
+lds_store v1, v0                ! spoiled
+wait lds
+lds_load v2, v1
+wait lds
+store v1, v2
+
+== A lane is written before it is read
+: out[1]=0
+one
+v_mov_b32 v20, 5
+all
++ store v1, v20                 ! spoiled
+one
+store v1, v20
+
+== A mask the VALU read, wrote and reads again
+: gfx1201
+s_mov_b32 s8, 5
+v_mov_b32 v2, s8
+v_cmp_gt_u32 s8, 5, v0
+s_wait_alu depctr_va_sdst(0)    ! hazard
+v_cndmask_b32_e64 v2, 0, 1, s8
+store v1, v2
+
+== A scalar the VALU read is written, then read again
+: gfx1201
+s_mov_b32 s8, 5
+v_mov_b32 v2, s8
+s_mov_b32 s8, 6
+s_wait_alu depctr_sa_sdst(0)    ! hazard
+v_mov_b32 v5, s8
+v_add_u32 v2, v2, v5
+store v1, v2
+
+== A lane read into M0's place before an LDS copy
+: gfx942 gfx950 lds=512
+s_mov_b32 m0, 0
+s_nop 0                         ! hazard
+global_load_lds_dword v1, s[4:5]
+wait load                       ! lds-race|missing-wait
+lds_load v2, v1
+wait lds
+store v1, v2
+
+== A scalar the VALU wrote is the base of a load
+: gfx942 gfx950 out[3]=3
+v_mov_b32 v8, s4
+v_mov_b32 v9, s5
+v_readfirstlane_b32 s8, v8
+v_readfirstlane_b32 s9, v9
+s_nop 4                         ! hazard
+global_load_dword v2, v1, s[8:9] offset:1024
+wait load
+store v1, v2
+
+== VCC before the division
+: gfx942 gfx950
+v_cmp_gt_u32 vcc, 5, v0
+s_nop 3                         ! hazard
+v_div_fmas_f32 v2, v12, v12, v12
+store v1, v2
+
+== EXEC from the VALU before a DPP move
+: gfx942 gfx950
+v_mov_b32 v2, 0
+v_cmpx_gt_u32 vcc, {lanes}, v0
+s_nop 4                         ! hazard
+v_mov_b32_dpp v2, v0 quad_perm:[1,1,1,1] row_mask:0xf bank_mask:0xf
+s_mov_b64 exec, -1
+store v1, v2
+
+== A matrix product before it is read
+: gfx942 gfx950
+s_nop 1
+v_mfma_f32_4x4x1_16b_f32 v[20:23], v12, v12, 0
+s_nop 4                         ! hazard
+store v1, v20
+
+== An LDS copy lands before the barrier
+: gfx942 gfx950 lds=512 out[0]={lanes}
+s_lshl_b32 m0, s6, 8
+v_add_u32 v5, 0x400, v1
+global_load_lds_dword v5, s[4:5]
+wait load                       ! lds-race
+barrier                         ! lds-race
+lds_load v2, v4
+wait lds
+store v1, v2
+
+== An LDS copy over what another wave has read (library 9653)
+: gfx942 gfx950 lds=512 out[0]={lanes}
+lds_store v1, v0
+wait lds
+barrier
+lds_load v2, v4
+wait lds                        ! lds-race
+barrier                         ! lds-race
+s_lshl_b32 m0, s6, 8
+v_add_u32 v5, 0x500, v1
+global_load_lds_dword v5, s[4:5]
+wait load
+store v1, v2
+
+== A count as large as what is in flight (library 9655)
+: lds=512
+lds_store v1, v0
+wait lds
+repeat 4 lds_load v{20+n}, v1
+repeat 4 lds_load v{24+n}, v1
+wait lds 4                      ! missing-wait -> wait lds 8
+v_add_u32 v20, v20, v23
+store v1, v20
+
+== The oldest of many loads (library 7631)
+load v2, v1, 1024
+repeat 18 load v{20+n}, v1, 1024
+wait load 18                    ! missing-wait -> wait load 19
+store v1, v2
+
+== A matrix op reads what a load gives (library 9661)
+: gfx942 gfx950 lds=512
+lds_store v1, v0
+wait lds
+lds_load v20, v1
+wait lds                        ! missing-wait
+v_mfma_f32_4x4x1_16b_f32 v[24:27], v20, v20, 0
+s_nop 9
+store v1, v24
+
+== A buffer is as long as its descriptor says (library 9647)
+: out[0]=0x2e8 out[63]=0
+describe 4096                   ! out-of-bounds -> describe 8192
+v_add_u32 v5, 0xfa0, v1
+buffer_load v2, v5
+wait load
+store v1, v2
+
+== A workgroup waits for a flag that all others set
+: groups=8 waves=1 out[1]=1
+one
+when group 0
+spin_load 0, dev
+store v10, v30, 4
+else
+store v10, v11, 0, dev
+end
+
+== A word is written as it is while others read it
+: groups=4 waves=1
+one
+when group 0
+store v10, v10, 1024            ! global-race -> store v10, v12, 1024
+else
+load v2, v10, 1024
+end
+
+== The greatest of all lanes, read after the barrier
+: waves=4 out[1]={4*lanes-1}
+fetch_max v5, v10, v0, 0, group
+release group                   ! global-race
+barrier                         ! global-race
+acquire group                   ! stale-read gfx1201
+one
+load v2, v10
+wait load
+when wave 2
+store v10, v2, 4
+end
+
+== Four waves hand a word around in as many phases
+: waves=4 out[0]=4
+one
+v_mov_b32 v20, 1
+when wave 0
+store v10, v20
+release group
+end
+barrier
+when wave 1
+acquire group
+load v2, v10
+wait load
+v_add_u32 v2, 1, v2
+store v10, v2
+release group                   ! global-race
+end
+barrier                         ! global-race
+when wave 2
+acquire group                   ! stale-read gfx1201
+load v2, v10
+wait load
+v_add_u32 v2, 1, v2
+store v10, v2
+release group
+end
+barrier
+when wave 3
+acquire group
+load v2, v10
+wait load
+v_add_u32 v2, 1, v2
+store v10, v2
+end
+
+== Workgroups in pairs, each with a flag of its own
+: groups=8 waves=1 out[8]=0 out[9]=0 out[15]=6
+one
+v_lshlrev_b32 v5, 2, v6
+v_and_b32 v8, {-8}, v5
+s_and_b32 s8, s7, 1
+when s8 0
+store v8, v6, 32
+release dev                     ! global-race
+add v8, v11, 128, dev
+else
+.Lflag:
+fetch_add v30, v8, v10, 128, dev
+wait load
+v_readfirstlane_b32 s20, v30
+s_cmp_eq_u32 s20, 0
+s_cbranch_scc1 .Lflag
+acquire dev                     ! stale-read
+load v20, v8, 32
+wait load
+store v5, v20, 32
+end
