@@ -5,9 +5,11 @@
 //! wrap the bytes as an `object`. Each step reads the kernel and returns what
 //! it found wrong; the first step with findings ends the compilation.
 
+pub mod alloc;
 pub mod diag;
 pub mod flow;
 pub mod hazards;
 pub mod ir;
+pub mod live;
 pub mod table;
 pub mod waits;

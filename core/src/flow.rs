@@ -263,6 +263,16 @@ pub fn visit<F: Flow>(g: &Cfg, flow: &F, mut see: impl FnMut(usize, &F::State)) 
     }
 }
 
+/// A range as words of a [`Bits`] and the bits it has of each.
+fn spread(ks: Range<u32>) -> impl Iterator<Item = (usize, u64)> {
+    let words = ks.start / 64..ks.end.div_ceil(64).max(ks.start / 64);
+    words.map(move |w| {
+        let from = ks.start.max(w * 64) % 64;
+        let to = ks.end.min(w * 64 + 64) - w * 64;
+        (w as usize, u64::MAX << from & u64::MAX >> (64 - to))
+    })
+}
+
 /// A set of small numbers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Bits(Vec<u64>);
@@ -280,12 +290,17 @@ impl Bits {
 
     /// Adds `ks`.
     pub fn add(&mut self, ks: Range<u32>) {
-        ks.for_each(|k| self.0[k as usize / 64] |= 1 << (k % 64));
+        spread(ks).for_each(|(w, m)| self.0[w] |= m);
     }
 
     /// Takes `ks` out.
     pub fn cut(&mut self, ks: Range<u32>) {
-        ks.for_each(|k| self.0[k as usize / 64] &= !(1 << (k % 64)));
+        spread(ks).for_each(|(w, m)| self.0[w] &= !m);
+    }
+
+    /// Whether any of `ks` is in it.
+    pub fn any(&self, ks: Range<u32>) -> bool {
+        spread(ks).any(|(w, m)| self.0[w] & m != 0)
     }
 
     /// Adds `other`; whether that changed it.
