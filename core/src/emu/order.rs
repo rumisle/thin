@@ -111,9 +111,9 @@ enum Meeting {
     Flag,
 }
 
-/// How many bytes a line of any cache has: whole blocks.
+/// How many bytes a line of any cache has: a block.
 const LINE: usize = 128;
-const _: () = assert!(LINE % BLOCK == 0);
+const _: () = assert!(LINE == BLOCK);
 
 /// A page's places.
 #[derive(Debug, Default)]
@@ -209,8 +209,8 @@ impl Pages {
 
 impl Page {
     fn forget(&mut self) {
+        self.lines[self.past.touched()].fill(Line::default());
         self.past.clear();
-        self.lines = Default::default();
     }
 }
 
