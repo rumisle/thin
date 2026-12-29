@@ -288,7 +288,6 @@ where
             job,
             order: Order::new(
                 &job.program.kinds,
-                &job.program.uses,
                 scopes,
                 target.counters,
                 job.arrays.buffers.len(),
@@ -333,7 +332,7 @@ where
         // Its next launch starts when this one ended.
         rank.launches.start += 1;
         if !rank.launches.is_empty() {
-            self.order.ended(launch.rank);
+            self.order.waves.ended(launch.rank);
         }
         self.next(rank, groups)
     }
@@ -493,7 +492,7 @@ where
                 .peekable();
             if left.peek().is_some() && left.all(|w| w.signalled > group.opened) {
                 self.idle = 0;
-                self.order.complete(group.first);
+                self.order.waves.complete(group.first);
                 group.opened += 1;
                 for w in group.waves.iter_mut().filter(|w| w.state == State::Waits) {
                     w.state = State::Ready;
@@ -529,7 +528,7 @@ where
             let at = w.at;
             self.idle = if order.news == news { self.idle + 1 } else { 0 };
             let step = &program.steps[at];
-            if let Some(load) = order.in_flight(me, at) {
+            if let Some(load) = order.waves.in_flight(me, at) {
                 return Err(Fault::InFlight(load));
             }
             let mut next = at + 1;
@@ -578,14 +577,14 @@ where
                         make.for_each(|step| (step.run)(wave, step, &mut self.work));
                     };
                     make(stores, &mut w.wave);
-                    let id = order.issue(me, at);
+                    let id = order.waves.issue(me, at);
                     let scratch = &w.scratch[..];
                     let reached = Reached { scratch, ..reached };
                     access.run(&mut w.wave, &reached, order, (id, at as u32))?;
                     make(!stores, &mut w.wave);
                 }
                 Do::Scalar(load) => {
-                    let id = order.issue(me, at);
+                    let id = order.waves.issue(me, at);
                     load.run(
                         (&mut w.wave.scalars, w.wave.mode),
                         self.job.arrays,
@@ -594,16 +593,16 @@ where
                     )?;
                 }
                 Do::Cache(cache) => {
-                    order.issue(me, at);
+                    order.waves.issue(me, at);
                     let reach = program.kinds[at].scope;
                     if cache.back {
-                        order.write_back(me, reach);
+                        order.waves.write_back(me, reach);
                     }
                     if cache.vector {
-                        order.invalidate(me, false, reach);
+                        order.waves.invalidate(me, false, reach);
                     }
                     if cache.scalar {
-                        order.invalidate(me, true, Reach::System);
+                        order.waves.invalidate(me, true, Reach::System);
                     }
                 }
                 Do::Skip(to) => {
@@ -617,12 +616,12 @@ where
                         next = *to;
                     }
                 }
-                Do::Land(most) => order.land(me, most),
+                Do::Land(most) => order.waves.land(me, most),
                 Do::Signal if w.signalled > w.passed => {
                     return Err(Fault::Unknown("it signals twice before it waits".into()));
                 }
                 Do::Signal => {
-                    order.signal(me);
+                    order.waves.signal(me);
                     w.signalled += 1;
                 }
                 Do::Pass if w.signalled == w.passed => return Err(Fault::Unsignalled),
@@ -631,7 +630,7 @@ where
                     return Ok(());
                 }
                 Do::Pass => {
-                    order.pass(me);
+                    order.waves.pass(me);
                     w.passed += 1;
                 }
                 Do::Claim(claim) => {
@@ -641,7 +640,7 @@ where
                 }
                 Do::Nothing => {}
                 Do::End => {
-                    order.end(me);
+                    order.waves.end(me);
                     (w.state, next) = (State::Done, at);
                 }
                 Do::Unknown(why) => return Err(Fault::Unknown(why.clone())),

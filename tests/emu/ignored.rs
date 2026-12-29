@@ -30,7 +30,7 @@ where
     program.steps.pop();
     let refused = |step: &Do<W>| matches!(step, Do::Unknown(_));
     let steps = &program.steps;
-    let all = || format!("{steps:?} {:?} {:?}", program.kinds, program.uses);
+    let all = || format!("{steps:?} {:?}", program.kinds);
     (!steps.iter().any(refused)).then(all)
 }
 

@@ -77,35 +77,8 @@ error[global-race]: nothing orders two waves of a workgroup at `x` + 252
    = help: order them: the first waits for its access to land, then both pass a barrier
 ```
 
-<<<<<<< HEAD
 The error is a `thin.errors.RunError`: `error.findings` are the findings and `error.run` is what ran. In code that was
 not compiled here the place is an address, with the disassembly around it.
-||||||| 5b1fedd
-1. `captures`: single instructions as the chips ran them, 567,564 cases that differ; `--all` for every one there is.
-   `tests/captures.py` has the matrix units.
-2. `kernels`: whole kernels as an RX 9070 XT ran them: clang's, Triton's, what a wave finds at its start, which
-   workgroups the chip has room for; `--all` adds the 256 MODEs.
-3. `ops`: every form of every instruction, made from `tables/`, against the old emulator.
-4. `manual`: the programs AMD's guides give for the instructions, run, for what the old one does not know.
-5. `bugs`: small kernels that are wrong, each beside the right one it comes from (`bugs.txt`).
-6. `programs`: the fuzzer's, on both. The old suite runs through `tests/old.py`.
-7. `real`: other libraries' kernels as the old scan launched them, on both; `scan` runs that scan itself.
-8. `bench`: the table of goals.
-=======
-1. `captures`: single instructions as the chips ran them, 567,564 cases that differ; `--all` for every one there is.
-   `tests/captures.py` has the matrix units.
-2. `kernels`: whole kernels as an RX 9070 XT ran them: clang's, Triton's, what a wave finds at its start, which
-   workgroups the chip has room for; `--all` adds the 256 MODEs.
-3. `ops`: every form of every instruction, made from `tables/`, against the old emulator.
-4. `manual`: the programs AMD's guides give for the instructions, run, for what the old one does not know.
-5. `bugs`: small kernels that are wrong, each beside the right one it comes from (`bugs.txt`).
-6. `programs`: the fuzzer's, on both. The old suite runs through `tests/old.py`.
-7. `real`: other libraries' kernels as the old scan launched them, on both; `scan` runs that scan itself.
-8. `bench`: the table of goals.
-9. `silent`: what is not modelled, which must be refused and not ignored: registers, bits of the descriptor, of MODE
-   and of a buffer's. `encodings` turns over every bit of every instruction, and prints those that change nothing and
-   those that LLVM says are no instruction.
->>>>>>> oracle
 
 | Code | Says |
 |---|---|
@@ -120,9 +93,9 @@ not compiled here the place is an address, with the disassembly around it.
 ## Limits and assumptions
 
 - **One finding ends its workgroup.** What is wrong later there shows once the first is fixed. Other workgroups go on.
-- **Three reads.** A place remembers its last write and three of the reads since: the first and the last two. If more
-  waves read a word before another writes it, and the write is unordered only with one of those between, that race is
-  missed. (Between workgroups that have no way to tell each other anything none is missed.)
+- **Three reads.** A place remembers its last write and three of the reads since. Of more, one is forgotten whose wave
+  has told others since that it is done, or else the second oldest. A write that is unordered only with a forgotten read
+  is not found. (Between workgroups that have no way to tell each other anything none is missed.)
 - **Stale lines.** `stale-read` needs that a cache the reader goes through loaded the line, 128 bytes, earlier in this
   run. What another workgroup on the same unit loaded is not seen.
 - **Equal values.** A write of the value that is there already is no race: nobody can tell.

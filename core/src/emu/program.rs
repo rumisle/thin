@@ -6,9 +6,9 @@ use std::ops::Range;
 use super::access::{Access, Address, Descriptor, Does, Scalar, Space};
 use super::claims::Claimed as Checked;
 use super::forms::{self, Form, Lanes, Part, Put};
-use super::order::{self, Kind, Registers};
 use super::semantics::{find, Cache, Sem};
 use super::wave::{self, Compute, Exec, Place, Run, Size, Step, Wave};
+use super::waves::{self, Kind, Registers};
 use crate::decode::Decoded;
 use crate::ir::{Arg, Cell, File, Inst, EXEC, M0, NULL, VCC, VIRTUAL};
 use crate::listing::{Claimed, Listing};
@@ -76,9 +76,6 @@ pub struct Program<const W: usize> {
     pub steps: Vec<Do<W>>,
     /// Of each step, what the checks ask of it.
     pub kinds: Vec<Kind>,
-    /// Of an instruction's first step, the registers it uses but for those it loads; and of each,
-    /// those.
-    pub uses: Vec<[Registers; 2]>,
     /// Of each step, the address of its instruction in memory.
     pub at: Vec<u64>,
 }
@@ -107,7 +104,6 @@ where
             target,
             steps: Vec::new(),
             kinds: Vec::new(),
-            uses: Vec::new(),
             at: Vec::new(),
         }
     }
@@ -171,10 +167,8 @@ where
             }
             let around = matches!(step, Do::Whole(_) | Do::Restore);
             let none = Registers::default();
-            self.uses.push([
-                if n == 0 { uses } else { none },
-                if around { none } else { loads },
-            ]);
+            kind.uses = if n == 0 { uses } else { none };
+            kind.loads = if around { none } else { loads };
             self.kinds.push(kind);
             self.at.push(address);
             self.steps.push(step);
@@ -193,9 +187,9 @@ where
         let steps = (first..).take_while(|n| self.at.get(*n) == Some(&self.at[k]));
         let mut uses = Registers::default();
         for n in steps {
-            uses = std::array::from_fn(|w| uses[w] | self.uses[n][0][w]);
+            uses = std::array::from_fn(|w| uses[w] | self.kinds[n].uses[w]);
         }
-        let cells = order::cells(&uses);
+        let cells = waves::cells(&uses);
         cells.map(|cell| (cell, value(cell))).collect()
     }
 
@@ -284,6 +278,7 @@ fn kind<const W: usize>(t: &Target, step: &Do<W>, i: &Inst) -> Kind {
         counters: bit(op.counter) | bit(op.also),
         bytes: op.bytes,
         scope: [scopes.plain, scopes.atomic][usize::from(load && store)][code as usize & 3],
+        ..Kind::default()
     }
 }
 
