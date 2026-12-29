@@ -5,9 +5,9 @@
 //! [`crate::table::HIDDEN`] for arguments, [`PACKET`] for the packet. Here is what each is.
 
 use crate::diag::{Diag, Kind};
-use crate::emu::wave::{Mode, Wave};
+use crate::emu::wave::{Mode, Wave, POISON};
 use crate::image::{Kernel, Passed};
-use crate::ir::EXEC;
+use crate::ir::{EXEC, M0, VCC};
 use crate::table::{Fill, Load, Target, LANE_IDS, MODE, PACKET, USER};
 
 /// The most lanes a workgroup has on any chip.
@@ -244,9 +244,10 @@ impl Launch<'_> {
     /// What every wave of it starts with; `block` is the argument block.
     pub fn entry(&self, block: &[u8]) -> Entry<'_> {
         let k = self.kernel;
+        let free = |cell| cell < VCC as usize + 2 || cell == M0 as usize;
         let mut entry = Entry {
             launch: self,
-            scalars: [0; 256],
+            scalars: std::array::from_fn(|cell| if free(cell) { POISON } else { 0 }),
             differs: Vec::new(),
             dimensions: k.says("system_vgpr_workitem_id") as usize + 1,
             mode: Mode(
@@ -322,6 +323,9 @@ impl Entry<'_> {
     fn load(&mut self, loads: &[Load], mut next: usize) -> usize {
         for load in loads.iter().filter(|load| self.launch.has(load)) {
             let first = load.cell.map_or(next, |cell| cell as usize);
+            if load.cell.is_none() {
+                self.scalars[first..first + load.dwords as usize].fill(0);
+            }
             for &(fill, shift, width) in load.parts {
                 if matches!(fill, Fill::Group(_) | Fill::Wave | Fill::IsFirst) {
                     self.differs.push((first, fill, shift, width));

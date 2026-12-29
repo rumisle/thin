@@ -53,9 +53,15 @@ impl Add for Four {
 impl Four {
     /// `f` of every lane.
     #[inline(always)]
-    pub fn map(self, f: impl Fn(f64) -> f64) -> Four {
+    pub fn each<T>(self, f: impl Fn(f64) -> T) -> [T; 4] {
+        // (`array::map` is not always inlined.)
         let [a, b, c, d] = self.0;
-        Four([f(a), f(b), f(c), f(d)])
+        [f(a), f(b), f(c), f(d)]
+    }
+
+    #[inline(always)]
+    fn map(self, f: impl Fn(f64) -> f64) -> Four {
+        Four(self.each(f))
     }
 
     /// `f` of every lane of two.

@@ -9,7 +9,7 @@ use super::entry::{Entry, Place};
 use super::memory::Memory;
 use super::order::Order;
 use super::program::{Do, Program};
-use super::wave::{Mode, Run, Size, Wave, Work};
+use super::wave::{Mode, Run, Size, Wave, Work, POISON};
 use super::{Awaited, Fault, Waiting};
 use crate::ir::{Cell, EXEC};
 use crate::table::{Reach, COUNTERS};
@@ -151,6 +151,8 @@ enum State {
 
 /// A workgroup in the machine.
 struct Group<const W: usize> {
+    /// Its number among those of its thread.
+    place: u32,
     number: u32,
     /// The number of its first wave for [`Order`].
     first: u32,
@@ -168,6 +170,8 @@ struct Machine<'a, const W: usize> {
     found: Outcome,
     /// Workgroups that ended, to be used again.
     spare: Vec<Group<W>>,
+    /// How many it made.
+    places: u32,
     /// Steps since something last changed for somebody.
     idle: u64,
 }
@@ -196,12 +200,17 @@ where
         } else {
             (1, self.resident)
         };
+        // Neighbours often touch the same pages: a thread takes some at once.
+        let share = (groups / (16 * threads as u64)).max(1);
         let one = || {
             let mut machine = Machine::new(self, arrays, &crowds);
+            let mut mine = 0..0;
             let take = || {
-                Some(next.fetch_add(1, Relaxed))
-                    .filter(|n| *n < groups)
-                    .map(self.nth)
+                if mine.is_empty() {
+                    let from = next.fetch_add(share, Relaxed);
+                    mine = from..groups.min(from + share);
+                }
+                mine.next().map(self.nth)
             };
             machine.run(take, resident as usize);
             machine.found
@@ -257,6 +266,7 @@ where
                 ..Outcome::default()
             },
             spare: Vec::new(),
+            places: 0,
             idle: 0,
         }
     }
@@ -316,7 +326,9 @@ where
                 laps: 0,
                 was: Was::default(),
             };
+            self.places += 1;
             Group {
+                place: self.places - 1,
                 number: 0,
                 first: 0,
                 waves: (0..launch.waves).map(runner).collect(),
@@ -326,13 +338,14 @@ where
             }
         });
         group.number = number;
-        group.first = self.order.enter(0, number, group.waves.len());
-        group.lds.iter_mut().for_each(|x| *x.get_mut() = 0);
+        let waves = group.waves.len();
+        group.first = self.order.enter(0, number, waves, group.place);
+        group.lds.iter_mut().for_each(|x| *x.get_mut() = POISON);
         let [x, y, _] = launch.groups;
         let place = [number % x, number / x % y, number / x / y];
         for (n, w) in (0..).zip(&mut group.waves) {
-            w.wave.vectors.fill([0; W]);
-            w.scratch.iter_mut().for_each(|x| *x.get_mut() = 0);
+            w.wave.vectors.fill([POISON; W]);
+            w.scratch.iter_mut().for_each(|x| *x.get_mut() = POISON);
             let at = Place {
                 group: place,
                 wave: n,
@@ -412,6 +425,24 @@ where
                     w.exec = w.wave.exec();
                     lanes.run(&mut w.wave);
                 }
+                Do::Clip(access) => {
+                    w.exec = w.wave.exec();
+                    let on = access.in_lds(&w.wave, &group.lds);
+                    w.wave.set_mask(EXEC as usize, on);
+                }
+                Do::Pc(cell, at) => keep(&mut w.wave.scalars, *cell, program.base + u64::from(*at)),
+                Do::Jump(from, back) => {
+                    let to = pair(&w.wave.scalars, *from).wrapping_sub(program.base);
+                    if let Some((cell, at)) = back {
+                        keep(&mut w.wave.scalars, *cell, program.base + u64::from(*at));
+                    }
+                    self.found.counts[at] += 1;
+                    w.at = program.step_at(usize::try_from(to).unwrap_or(usize::MAX));
+                    if w.at <= at && w.laps(order.news) {
+                        return Ok(());
+                    }
+                    continue;
+                }
                 Do::Restore => w.wave.set_mask(EXEC as usize, w.exec),
                 Do::Part(part) => part.run(&mut w.wave),
                 Do::Put(put) => put.run(&mut w.wave),
@@ -446,11 +477,7 @@ where
                     }
                 }
                 Do::Go(when, to) => {
-                    let holds = when.is_none_or(|(holds, cell)| {
-                        let cell = cell as usize;
-                        let [lo, hi] = [w.wave.scalars[cell], w.wave.scalars[cell + 1]];
-                        holds(u64::from(hi) << 32 | u64::from(lo))
-                    });
+                    let holds = when.is_none_or(|(holds, cell)| holds(w.wave.mask(cell.into())));
                     self.found.counts[at] += 1;
                     w.at = if holds { *to } else { at + 1 };
                     if w.at <= at && w.laps(order.news) {
@@ -523,4 +550,15 @@ fn stuck<const W: usize>(groups: &mut [Group<W>]) -> Option<Stopped> {
         why: Fault::Stuck(all),
         holds: Vec::new(),
     })
+}
+
+/// The number in the scalars from `cell` on.
+fn pair(scalars: &[u32; 256], cell: u8) -> u64 {
+    let [lo, hi] = [scalars[cell as usize], scalars[cell as usize + 1]];
+    u64::from(hi) << 32 | u64::from(lo)
+}
+
+fn keep(scalars: &mut [u32; 256], cell: u8, x: u64) {
+    scalars[cell as usize] = x as u32;
+    scalars[cell as usize + 1] = (x >> 32) as u32;
 }

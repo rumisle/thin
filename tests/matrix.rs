@@ -131,3 +131,15 @@ fn integers_have_their_sign_and_their_range() {
         unsigned as i32
     );
 }
+
+#[test]
+fn a_reserved_format_is_refused() {
+    let one = |rest: &str| {
+        let text = format!("v_mfma_f32_16x16x128_f8f6f4 v[16:19], v[0:{rest}");
+        run("gfx950", &mut Wave::<64>::new(20), &text)
+    };
+    assert_eq!(one("7], v[8:11], 0 cbsz:1 blgp:4"), Ok(()));
+    let reserved = Err("its `cbsz` or `blgp` is reserved".into());
+    assert_eq!(one("7], v[8:11], 0 cbsz:5 blgp:4"), reserved);
+    assert_eq!(one("7], v[8:15], 0 cbsz:1 blgp:7"), reserved);
+}

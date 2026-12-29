@@ -1,6 +1,7 @@
 //! Memory instructions: where each lane goes, and what it moves there.
 
 use std::ops::Range;
+use std::sync::atomic::Ordering::Relaxed;
 
 use super::crowd::Crowd;
 use super::memory::{self, Memory, Words};
@@ -29,6 +30,10 @@ pub struct Address {
     pub row: Option<(u16, bool)>,
     /// A scalar, and whether the next one is its high dword.
     pub scalar: Option<(u8, bool)>,
+    /// The bits of it that count, if not all.
+    pub mask: Option<u32>,
+    /// How far each lane is from the one before it.
+    pub apart: u32,
     /// A constant.
     pub offset: i64,
 }
@@ -38,7 +43,8 @@ impl Address {
     fn common(&self, scalars: &[u32; 256]) -> u64 {
         let scalar = self.scalar.map_or(0, |(cell, wide)| {
             let high = if wide { scalars[cell as usize + 1] } else { 0 };
-            u64::from(high) << 32 | u64::from(scalars[cell as usize])
+            let low = scalars[cell as usize] & self.mask.unwrap_or(!0);
+            u64::from(high) << 32 | u64::from(low)
         });
         scalar.wrapping_add(self.offset as u64)
     }
@@ -55,6 +61,11 @@ impl Address {
                 for (x, high) in out.iter_mut().zip(&wave.vectors[row as usize + 1]) {
                     *x = x.wrapping_add(u64::from(*high) << 32);
                 }
+            }
+        }
+        if self.apart > 0 {
+            for (l, x) in (0..).zip(&mut out) {
+                *x += l * u64::from(self.apart);
             }
         }
         out
@@ -170,8 +181,14 @@ impl Access {
         let mut to = self.address.lanes(wave);
         let mut on = wave.exec();
         if let Some(descriptor) = self.descriptor {
-            // Past a buffer's end a load gives 0, and a store does nothing.
+            // Past a buffer's end a load gives 0, and a store does nothing: a dword at a time.
             let inside = descriptor.lanes(wave, self.bytes, &mut to)?;
+            if self.bytes > 4 && on & !inside != 0 && !matches!(self.does, Does::Atomic(..)) {
+                let each = (0..self.bytes as u16 / 4).map(|n| self.dword(n));
+                return each
+                    .into_iter()
+                    .try_for_each(|a| a.run(wave, reached, order, by));
+            }
             if let Does::Load(row) | Does::Atomic(_, _, Some(row)) = self.does {
                 let past = on & !inside;
                 for row in &mut wave.vectors[usize::from(row)..][..self.bytes.div_ceil(4) as usize]
@@ -192,6 +209,34 @@ impl Access {
         }
     }
 
+    /// Its `n`th dword alone.
+    fn dword(&self, n: u16) -> Access {
+        let does = match self.does {
+            Does::Load(row) => Does::Load(row + n),
+            Does::Store(row) => Does::Store(row + n),
+            atomic => atomic,
+        };
+        let offset = self.address.offset + 4 * i64::from(n);
+        Access {
+            address: Address {
+                offset,
+                ..self.address
+            },
+            does,
+            bytes: 4,
+            ..*self
+        }
+    }
+
+    /// The lanes that are on and whose bytes are in LDS.
+    pub fn in_lds<const W: usize>(&self, wave: &Wave<W>, lds: &Words) -> u64 {
+        let len = 4 * lds.len() as u64;
+        let fits = |to: &u64| to + u64::from(self.bytes) <= len;
+        let to = self.address.lanes(wave);
+        let on = (0..).zip(&to).filter(|x| fits(x.1));
+        on.fold(0, |on, (l, _)| on | 1 << l) & wave.exec()
+    }
+
     fn reach<const W: usize>(
         &self,
         does: Does,
@@ -207,34 +252,35 @@ impl Access {
             let mut lanes = piece.on;
             while lanes != 0 {
                 let span = self.span(does, &piece, &mut lanes);
-                let mut runs = Vec::new();
+                let all = span.at..span.at + span.bytes;
+                let mut touch = |at, changed| match piece.ground {
+                    Some(_) => order.touch(id, &span, at, changed).map_err(Fault::Race),
+                    None => Ok(()),
+                };
                 match does {
                     Does::Load(row) => {
                         load(&mut wave.vectors[row as usize..], &piece, &span);
-                        runs.push((span.at..span.at + span.bytes, false));
+                        touch(all, false)?;
                     }
                     Does::Store(row) => {
                         let array = piece.ground.and_then(|g| (g as usize).checked_sub(1));
                         let crowd = array.and_then(|k| reached.crowds.get(k));
+                        let rows = &wave.vectors[row as usize..];
                         for part in span.pages() {
                             let who = [reached.group, step];
-                            let page = crowd.map(|c| c.open(part.start / PAGE, span.shift(), who));
-                            let from = runs.len();
-                            let rows = &wave.vectors[row as usize..];
-                            store(rows, &piece, &span, part, &mut runs);
-                            if let Some(mut page) = page {
-                                let new = runs[from..].iter().cloned();
-                                new.for_each(|(run, changed)| page.store(run, changed));
-                            }
+                            let mut page = crowd.map(|c| c.open(part.start / PAGE, who));
+                            store(rows, &piece, &span, part, |at, changed| {
+                                if let Some(page) = &mut page {
+                                    page.store(at.clone(), changed);
+                                }
+                                touch(at, changed)
+                            })?;
                         }
                     }
                     Does::Atomic(f, data, old) => {
                         let changed = atomic(wave, &piece, &span, (f, data, old));
-                        runs.push((span.at..span.at + span.bytes, changed));
+                        touch(all, changed)?;
                     }
-                }
-                for (run, changed) in runs.into_iter().filter(|_| piece.ground.is_some()) {
-                    order.touch(id, &span, run, changed).map_err(Fault::Race)?;
                 }
             }
         }
@@ -333,6 +379,17 @@ impl Access {
 /// Reads `span` into rows.
 fn load<const W: usize>(rows: &mut [[u32; W]], piece: &Piece<W>, span: &Span) {
     let first = span.at + piece.skew;
+    if (first | span.each) % 4 == 0 {
+        // Whole dwords, a row at once.
+        let (each, words) = (span.each / 4, &piece.words[first / 4..][..span.bytes / 4]);
+        for (n, row) in rows.iter_mut().enumerate().take(each) {
+            let from = words[n..].iter().step_by(each);
+            for (x, word) in row[span.lane..].iter_mut().zip(from) {
+                *x = word.load(Relaxed);
+            }
+        }
+        return;
+    }
     for (n, row) in rows.iter_mut().enumerate().take(span.each.div_ceil(4)) {
         let mask = u32::MAX >> (32 - 8 * (span.each - 4 * n).min(4));
         for (l, x) in row[span.lane..][..span.bytes / span.each]
@@ -344,15 +401,15 @@ fn load<const W: usize>(rows: &mut [[u32; W]], piece: &Piece<W>, span: &Span) {
     }
 }
 
-/// Writes the bytes `at` of `span` from rows. Adds to `runs` which of them that changed and which
-/// it did not.
+/// Writes the bytes `at` of `span` from rows, and tells `done` of each run of them whether that
+/// changed them.
 fn store<const W: usize>(
     rows: &[[u32; W]],
     piece: &Piece<W>,
     span: &Span,
     at: Range<usize>,
-    runs: &mut Vec<(Range<usize>, bool)>,
-) {
+    mut done: impl FnMut(Range<usize>, bool) -> Result<(), Fault>,
+) -> Result<(), Fault> {
     let mut lane = span.lane + (at.start - span.at) / span.each;
     let mut into = (at.start - span.at) % span.each;
     let (mut from, mut last) = (at.start, None);
@@ -363,7 +420,7 @@ fn store<const W: usize>(
         let x = rows[into / 4][lane] >> (into % 4 * 8);
         let changed = memory::store(piece.words, here + piece.skew, bytes, x);
         if last.is_some_and(|last| last != changed) {
-            runs.push((from..here, !changed));
+            done(from..here, !changed)?;
             from = here;
         }
         last = Some(changed);
@@ -372,7 +429,7 @@ fn store<const W: usize>(
             (into, lane) = (0, lane + 1);
         }
     }
-    runs.extend(last.map(|changed| (from..at.end, changed)));
+    last.map_or(Ok(()), |changed| done(from..at.end, changed))
 }
 
 /// Changes the one lane of `span` at once, with the data in rows from `data` on, and gives what was
@@ -404,11 +461,15 @@ fn atomic<const W: usize>(
 /// A scalar load.
 #[derive(Clone, Copy, Debug)]
 pub struct Scalar {
-    /// Its address; of a row there is none.
+    /// Its address, or its offset in a buffer; of a row there is none.
     pub address: Address,
+    /// The register of an offset.
+    pub more: Option<u8>,
+    /// The first scalar of the buffer's descriptor.
+    pub descriptor: Option<u8>,
     /// Its first register, if it is kept.
     pub to: Option<u8>,
-    /// Its dwords.
+    /// How many it loads.
     pub dwords: u8,
 }
 
@@ -421,32 +482,50 @@ impl Scalar {
         order: &mut Order,
         id: Id,
     ) -> Result<(), Fault> {
-        let to = self.address.common(scalars) & !3;
-        let n = usize::from(self.dwords);
-        let nowhere = || Fault::Unmapped {
-            lane: 0,
-            address: to,
-        };
-        let Some(k) = arrays.below(to) else {
-            return Err(nowhere());
-        };
-        let b = &arrays.buffers[k];
-        if to - b.base + 4 * n as u64 > b.len {
-            return Err(nowhere());
+        let more = self.more.map_or(0, |cell| scalars[cell as usize]);
+        let mut to = self.address.common(scalars).wrapping_add(more.into());
+        // Past a buffer's end it gives 0.
+        let mut inside = 4 * u64::from(self.dwords);
+        if let Some(cell) = self.descriptor {
+            let [a, b, len] = std::array::from_fn(|n| scalars[cell as usize + n]);
+            if b >> 16 & 0x3FFF != 0 {
+                let why = "a scalar load from a buffer of records is not modelled";
+                return Err(Fault::Unknown(why.into()));
+            }
+            inside = u64::from(len & !3).saturating_sub(to).min(inside);
+            to = to.wrapping_add(u64::from(b & 0xFFFF) << 32 | u64::from(a));
         }
-        let span = Span {
-            ground: k as u32 + 1,
-            at: (to - b.base) as usize,
-            bytes: 4 * n,
-            lane: 0,
-            each: 4 * n,
-        };
-        if let Some(cell) = self.to {
-            for (n, x) in scalars[cell as usize..][..n].iter_mut().enumerate() {
+        to &= !3;
+        let mut found = [0; 16];
+        if inside > 0 {
+            let nowhere = Fault::Unmapped {
+                lane: 0,
+                address: to,
+            };
+            let Some(k) = arrays.below(to) else {
+                return Err(nowhere);
+            };
+            let b = &arrays.buffers[k];
+            if to - b.base + inside > b.len {
+                return Err(nowhere);
+            }
+            let span = Span {
+                ground: k as u32 + 1,
+                at: (to - b.base) as usize,
+                bytes: inside as usize,
+                lane: 0,
+                each: inside as usize,
+            };
+            for (n, x) in found.iter_mut().enumerate().take(span.bytes / 4) {
                 *x = memory::load(b.words(), span.at + b.skew + 4 * n);
             }
+            let all = span.at..span.at + span.bytes;
+            order.touch(id, &span, all, false).map_err(Fault::Race)?;
         }
-        let all = span.at..span.at + span.bytes;
-        order.touch(id, &span, all, false).map_err(Fault::Race)
+        if let Some(cell) = self.to {
+            let n = usize::from(self.dwords);
+            scalars[cell as usize..][..n].copy_from_slice(&found[..n]);
+        }
+        Ok(())
     }
 }
