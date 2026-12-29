@@ -41,6 +41,8 @@ def install() -> None:
 
     thin.__getattr__ = _load("thin.old_init", "__init__.py").__getattr__
     sys.modules["thin.ir"] = thin.errors
+    thin.errors.LdsAccess = lambda region, text: (region.number, text, "")
+    thin.dsl.ops.Ins.put = lambda ins, access: setattr(ins, "extra", {"access": access})
     thin.dsl.ops.Counter = str
     thin.dsl.VM, thin.dsl.LGKM = thin.dsl.O.VM, thin.dsl.O.LGKM
     sys.modules["thin.dsl._maker"] = thin.dsl.ops
