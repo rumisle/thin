@@ -52,14 +52,12 @@ pub fn effects(f: &Func) -> Vec<Effect> {
 
 fn effect(f: &Func, i: &Inst) -> Effect {
     let cells = |t: Touch| t.cells;
-    let defs = f.defs(i);
-    let (scalar, vector): (Vec<Touch>, Vec<Touch>) =
-        defs.iter().cloned().partition(|t| !per_lane(f, i, t));
+    let (scalar, vector): (Vec<Touch>, Vec<Touch>) = f.defs(i).partition(|t| !per_lane(f, i, t));
     let vector: Vec<Range<Cell>> = vector.into_iter().map(cells).collect();
     let whole = !i.raw && !i.op.is(Flag::Partial);
     Effect {
-        reads: f.uses(i).into_iter().map(cells).collect(),
-        writes: defs.into_iter().map(cells).collect(),
+        reads: f.uses(i).map(cells).collect(),
+        writes: f.defs(i).map(cells).collect(),
         ends: if whole { vector.clone() } else { Vec::new() },
         vector,
         ends_all: scalar.into_iter().map(cells).collect(),

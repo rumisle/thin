@@ -66,11 +66,11 @@ impl Flow for Writers<'_> {
 }
 
 fn writes(f: &Func, i: &Inst, cell: Cell) -> bool {
-    f.defs(i).iter().any(|t| t.cells.contains(&cell))
+    f.defs(i).any(|t| t.cells.contains(&cell))
 }
 
 fn reads(f: &Func, i: &Inst, cell: Cell) -> bool {
-    f.uses(i).iter().any(|t| t.cells.contains(&cell))
+    f.uses(i).any(|t| t.cells.contains(&cell))
 }
 
 /// A select or a branch reads a compare's SCC, a carry in an add's.
@@ -164,7 +164,7 @@ fn unwritten(f: &Func, g: &Cfg, effects: &[Effect], found: &mut Found) {
         },
         |k, written| {
             let Some(i) = f.inst(k) else { return };
-            for t in f.uses(i).into_iter().filter(|t| t.cells.start >= VIRTUAL) {
+            for t in f.uses(i).filter(|t| t.cells.start >= VIRTUAL) {
                 let missing: Vec<Cell> = t.cells.clone().filter(|&c| !written.has(c)).collect();
                 if missing.is_empty() || missing.iter().any(|&c| told.has(c)) {
                     continue;

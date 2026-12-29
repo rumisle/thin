@@ -85,7 +85,7 @@ impl<'a> Flight<'a> {
     pub fn new(f: &'a Func) -> Flight<'a> {
         let issue = |k| {
             let i = f.inst(k)?;
-            let writes = f.defs(i);
+            let writes: Vec<Touch> = f.defs(i).collect();
             Some(Issue {
                 counter: i.op.counter?,
                 ordered: !i.op.is(Flag::Unordered),
@@ -93,7 +93,7 @@ impl<'a> Flight<'a> {
                 writes,
             })
         };
-        let touches = |k| f.inst(k).map(|i| [f.uses(i), f.defs(i)].concat());
+        let touches = |k| f.inst(k).map(|i| f.uses(i).chain(f.defs(i)).collect());
         let n = f.items.len();
         Flight {
             f,
@@ -294,7 +294,7 @@ impl Flight<'_> {
                 let Some(touched) = touched else { continue };
                 let load = f.inst(o.op).expect("an operation");
                 let (name, loaded) = (f.name_of(k, touched), self.name(o.op, touched));
-                let reads = f.uses(i).contains(touched);
+                let reads = f.uses(i).any(|t| t == *touched);
                 let (verb, done) = if reads {
                     ("reads", "read")
                 } else {

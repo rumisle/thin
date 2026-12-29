@@ -372,17 +372,17 @@ impl Func {
     }
 
     /// What instruction `i` reads, explicit operands first.
-    pub fn uses(&self, i: &Inst) -> Vec<Touch> {
+    pub fn uses<'a>(&'a self, i: &'a Inst) -> impl Iterator<Item = Touch> + 'a {
         self.touches(i, Role::R)
     }
 
     /// What instruction `i` writes, explicit operands first.
-    pub fn defs(&self, i: &Inst) -> Vec<Touch> {
+    pub fn defs<'a>(&'a self, i: &'a Inst) -> impl Iterator<Item = Touch> + 'a {
         self.touches(i, Role::W)
     }
 
-    fn touches(&self, i: &Inst, role: Role) -> Vec<Touch> {
-        let explicit = i.args.iter().enumerate().filter_map(|(k, o)| {
+    fn touches<'a>(&'a self, i: &'a Inst, role: Role) -> impl Iterator<Item = Touch> + 'a {
+        let explicit = i.args.iter().enumerate().filter_map(move |(k, o)| {
             let cells = match o.arg {
                 Arg::Reg(r) => self.cells(r),
                 Arg::Named(c, n) => c..c + n,
@@ -402,7 +402,7 @@ impl Func {
             cells: r.clone(),
             arg: None,
         });
-        explicit.chain(implied).collect()
+        explicit.chain(implied)
     }
 
     /// Part of a value as the author writes it: `x`, `x[1]`, `x[0:2]`.

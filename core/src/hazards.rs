@@ -6,15 +6,15 @@
 //! on how far back a VALU op's inputs were made ([`Delays`]).
 
 use crate::flow::{visit, Cfg, Flow, Way};
-use crate::ir::{Arg, Field, Func, Inst, Item, Touch, What, M0, VCC};
-use crate::table::{Flag, Hazards, Unit};
+use crate::ir::{Arg, Field, File, Func, Inst, Item, Touch, What, EXEC, M0, VCC};
+use crate::table::{Flag, Hazards, Op, Unit};
 
 /// The instructions to insert, each before the item at its place. `f` is
 /// placed: its cells are hardware registers.
 pub fn place(f: &Func, g: &Cfg) -> Vec<(usize, Item)> {
     match f.target.hazards {
         Hazards::Rdna4 => rdna4(f, g),
-        Hazards::Cdna3 | Hazards::Cdna4 => Vec::new(),
+        Hazards::Cdna3 | Hazards::Cdna4 => cdna(f, g),
     }
 }
 
@@ -27,8 +27,23 @@ fn new(f: &Func, k: usize, name: &str, args: Vec<Arg>, comment: &str) -> Item {
     Item::inst(op, args, f.items[k].loc, comment)
 }
 
+fn cdna(f: &Func, g: &Cfg) -> Vec<(usize, Item)> {
+    let rules = Rules::new(f, CDNA);
+    let mut out = Vec::new();
+    visit(g, &rules, |k, state| {
+        let mut left = rules.need(k, state);
+        while left > 0 {
+            let n = left.min(16);
+            let args = vec![Arg::Int(i64::from(n) - 1)];
+            out.push((k, new(f, k, "s_nop", args, "hazard")));
+            left -= n;
+        }
+    });
+    out
+}
+
 fn rdna4(f: &Func, g: &Cfg) -> Vec<(usize, Item)> {
-    let (rules, sgprs) = (Rules { f, table: RDNA4 }, Sgprs { f });
+    let (rules, sgprs) = (Rules::new(f, RDNA4), Sgprs { f });
     let mut spaced = vec![false; f.items.len()];
     visit(g, &rules, |k, state| spaced[k] = rules.need(k, state) > 0);
     let mut waits = vec![(0, 0); f.items.len()];
@@ -74,67 +89,311 @@ fn rdna4(f: &Func, g: &Cfg) -> Vec<(usize, Item)> {
 
 /// The later of two instructions comes `apart` or more behind the earlier.
 struct Rule {
-    from: fn(&Inst) -> bool,
-    to: fn(&Inst) -> bool,
-    /// Whether the later depends on the earlier, given what the earlier wrote.
-    linked: fn(&Func, &Inst, &[Touch]) -> bool,
-    apart: u32,
+    from: fn(&Site) -> bool,
+    to: fn(&Site) -> bool,
+    apart: fn(&Site, &Site) -> u32,
 }
 
-/// Counted in VALU ops, `v_nop` aside (RDNA 4 ISA guide 7.2.8, 7.12.1).
-const RDNA4: &[Rule] = &[
-    Rule {
-        from: |i| i.op.is(Flag::Cmpx),
-        to: |i| i.op.is(Flag::Permlane),
-        linked: |_, _, _| true,
-        apart: 1,
-    },
-    // A WMMA's result forwards to the next one's C, not to its A, B or index.
-    Rule {
-        from: |i| i.op.unit == Unit::Matrix,
-        to: |i| i.op.unit == Unit::Matrix,
-        linked: |f, i, made| {
-            let inputs = f
-                .uses(i)
-                .into_iter()
-                .filter(|t| t.arg != Some(i.accumulator()));
-            inputs.into_iter().any(|t| made.iter().any(|m| m.meets(&t)))
-        },
-        apart: 1,
-    },
-];
+/// Rows of: the earlier, the later, how they are linked => how far apart.
+macro_rules! rules {
+    ($a:ident $b:ident $($from:expr, $to:expr, $link:expr => $apart:expr;)*) => {
+        &[$(Rule {
+            from: |$a| $from,
+            to: |$b| $to,
+            apart: |$a, $b| if $link { $apart } else { 0 },
+        }),*]
+    };
+}
+
+/// Counted in VALU ops, `v_nop` aside (RDNA 4 ISA guide 7.2.8, 7.12.1). A
+/// WMMA's result forwards to the next one's C, not to its A, B or index.
+#[allow(unused_variables)]
+const RDNA4: &[Rule] = rules! { a b
+    a.is(Flag::Cmpx), b.is(Flag::Permlane), true => 1;
+    a.matrix(), b.matrix(), b.reads(a, Site::no_c) => 1;
+};
+
+/// Counted in wait states (CDNA 3 and 4 ISA guides, 4.5 and 7.6, and LLVM's
+/// reading of them). Four ask for more than LLVM does, as no test on the
+/// hardware has shown that less will do: a scalar before SMEM, a VGPR before
+/// `v_writelane`, a dot product into itself, the data of an LDS store.
+#[allow(unused_variables)]
+const CDNA: &[Rule] = rules! { a b
+    // SGPRs, VCC, EXEC and M0, by name.
+    a.valu(), b.valu() || b.matrix(), b.reads(a, Site::scalar) => 2;
+    a.valu(), b.is(Flag::Lane), b.reads(a, Site::lane) => 4;
+    a.valu(), b.is(Flag::DivFmas), b.reads(a, Site::vcc) => 4;
+    a.valu(), b.unit(Unit::Vmem) || b.unit(Unit::Smem), b.reads(a, Site::scalar) => 5;
+    a.is(Flag::HwReg), b.is(Flag::HwReg) || b.vector() || b.memory(), true => 2;
+    a.writes_m0(), !b.unit(Unit::Smem), b.reads(a, Site::m0) => 1;
+    // EXEC as the mask of lanes, where a pipe looks at it early.
+    a.is(Flag::Cmpx), b.is(Flag::Dpp), true => 5;
+    a.is(Flag::Cmpx), b.is(Flag::Lane) || b.matrix() || b.permlane(), true => 4;
+    // Vector registers a VALU op writes, where they do not forward.
+    a.valu(), b.is(Flag::Lane), b.reads(a, Site::any) => 1;
+    a.valu(), b.is(Flag::Dpp) || b.permlane(), b.reads(a, Site::any) => 2;
+    a.is(Flag::Trans), b.valu(), b.reads(a, Site::any) => 1;
+    a.half, b.valu(), b.touches(a) => 1;
+    a.valu() && !a.is(Flag::Dot), b.matrix(), b.reads(a, Site::any) => 2;
+    a.is(Flag::Dot), b.valu(), b.same(a) && b.reads(a, Site::no_src2) => 3;
+    a.is(Flag::Dot), b.valu() || b.memory(), !b.same(a) && b.touches(a) => 3;
+    // What a matrix op writes, by its passes.
+    a.matrix(), b.valu(), b.touches(a) => a.lands(6, 11, 19);
+    a.matrix(), b.memory(), b.reads(a, Site::any) => a.lands(9, 18, 18);
+    a.matrix(), b.matrix(), b.reads(a, Site::no_c) => a.lands(6, 11, 19);
+    a.matrix(), b.matrix(), b.reads(a, Site::c) => a.lands_in_c(b);
+    a.matrix() && a.is(Flag::Double), b.valu() && b.is(Flag::Double), true => 2;
+    // What the earlier still reads: a matrix op its C, a store wide data.
+    a.reads_c_late(), b.valu() || b.memory(), b.spoils(a, 3, 1) => a.passes - 1;
+    a.fixed_store(), b.valu(), b.spoils(a, 1, 3) || b.spoils(a, 0, 3) => 2;
+};
+
+/// The pipe of a matrix op, by its inputs: f64, f32, or less.
+#[derive(Clone, Copy, PartialEq)]
+enum Pipe {
+    Dgemm,
+    Sgemm,
+    Xdl,
+}
+
+/// An instruction as the rules see it.
+struct Site {
+    op: &'static Op,
+    reads: Vec<Touch>,
+    writes: Vec<Touch>,
+    hazards: Hazards,
+    /// It writes half of a dword.
+    half: bool,
+    /// A matrix op's passes through its pipe.
+    passes: u32,
+    /// The operand a matrix op adds into.
+    accumulator: usize,
+    /// How far it moves those before it back.
+    moves: u32,
+    /// The rules it is the earlier of, and the later of, a bit each.
+    from: u32,
+    to: u32,
+}
+
+impl Site {
+    fn new(f: &Func, i: &Inst, table: &[Rule]) -> Site {
+        let field = |name| i.fields.iter().find(|x| x.0 == name).map(|x| &x.1);
+        let coarse = |name| matches!(field(name), Some(Field::Int(2..)));
+        let halved = i.op.is(Flag::HalvesPasses) && coarse("cbsz") && coarse("blgp");
+        // Past the sources' bits, `op_sel` has one for the half it writes.
+        let high = |b: &Vec<u8>| b.len() == i.args.len() && b.last() == Some(&1);
+        let high = matches!(field("op_sel"), Some(Field::Bits(b)) if high(b));
+        let nop = i.op.is(Flag::Nop);
+        let moves = match i.args.first().map(|a| &a.arg) {
+            _ if f.target.hazards == Hazards::Rdna4 => u32::from(vector(i) && !nop),
+            Some(Arg::Int(n)) if nop => *n as u32 + 1,
+            _ => 1,
+        };
+        // No rule is about EXEC as the mask of lanes.
+        let named = |t: &Touch| t.arg.is_some() || t.cells.start != EXEC;
+        let mut site = Site {
+            op: i.op,
+            // What keeps part of its destination reads it.
+            reads: (f.uses(i).filter(named))
+                .chain(f.defs(i).filter(|_| i.op.is(Flag::Partial)))
+                .collect(),
+            writes: f.defs(i).collect(),
+            hazards: f.target.hazards,
+            half: i.op.unit == Unit::Valu && (i.op.is(Flag::Half) || high),
+            passes: if halved { i.op.passes / 2 } else { i.op.passes },
+            accumulator: i.accumulator(),
+            moves,
+            from: 0,
+            to: 0,
+        };
+        for (n, r) in table.iter().enumerate() {
+            site.from |= u32::from((r.from)(&site)) << n;
+            site.to |= u32::from((r.to)(&site)) << n;
+        }
+        site
+    }
+
+    fn is(&self, flag: Flag) -> bool {
+        self.op.is(flag)
+    }
+
+    fn unit(&self, unit: Unit) -> bool {
+        self.op.unit == unit
+    }
+
+    fn valu(&self) -> bool {
+        self.unit(Unit::Valu)
+    }
+
+    fn matrix(&self) -> bool {
+        self.unit(Unit::Matrix)
+    }
+
+    fn vector(&self) -> bool {
+        self.valu() || self.matrix()
+    }
+
+    fn memory(&self) -> bool {
+        self.unit(Unit::Vmem) || self.unit(Unit::Ds)
+    }
+
+    fn permlane(&self) -> bool {
+        self.is(Flag::Permlane) && self.hazards == Hazards::Cdna4
+    }
+
+    /// A store at an offset that is no SGPR's.
+    fn fixed_store(&self) -> bool {
+        let offset = self.reads.iter().find(|t| t.arg == Some(3));
+        self.memory() && self.is(Flag::Store) && offset.is_none_or(|t| !self.scalar(t))
+    }
+
+    fn same(&self, b: &Site) -> bool {
+        self.op.name == b.op.name && self.passes == b.passes
+    }
+
+    fn any(&self, _: &Touch) -> bool {
+        true
+    }
+
+    fn scalar(&self, t: &Touch) -> bool {
+        t.cells.start < File::V.base()
+    }
+
+    fn vcc(&self, t: &Touch) -> bool {
+        t.cells.start == VCC
+    }
+
+    fn m0(&self, t: &Touch) -> bool {
+        t.cells.start == M0
+    }
+
+    /// The lane an SGPR gives.
+    fn lane(&self, t: &Touch) -> bool {
+        self.scalar(t) && t.arg == Some(2)
+    }
+
+    fn c(&self, t: &Touch) -> bool {
+        t.arg == Some(self.accumulator)
+    }
+
+    fn no_src2(&self, t: &Touch) -> bool {
+        t.arg != Some(3)
+    }
+
+    fn no_c(&self, t: &Touch) -> bool {
+        !self.c(t)
+    }
+
+    /// Whether it reads what `a` writes, as one of these.
+    fn reads(&self, a: &Site, which: fn(&Site, &Touch) -> bool) -> bool {
+        let mut reads = self.reads.iter().filter(|t| which(self, t));
+        reads.any(|t| a.writes.iter().any(|w| w.meets(t)))
+    }
+
+    fn touches(&self, a: &Site) -> bool {
+        let meets = |t: &Touch| a.writes.iter().any(|w| w.meets(t));
+        self.reads.iter().chain(&self.writes).any(meets)
+    }
+
+    /// Whether it writes over operand `arg` of `a`, if that has `n` dwords.
+    fn spoils(&self, a: &Site, arg: usize, n: usize) -> bool {
+        let read = a
+            .reads
+            .iter()
+            .filter(|t| t.arg == Some(arg) && t.cells.len() >= n);
+        read.into_iter()
+            .any(|t| self.writes.iter().any(|w| w.meets(t)))
+    }
+
+    fn writes_m0(&self) -> bool {
+        self.writes.iter().any(|t| t.cells.start == M0)
+    }
+
+    /// An XDL op with a C of its own, not one it adds into in place.
+    fn reads_c_late(&self) -> bool {
+        self.matrix() && self.pipe() == Pipe::Xdl && self.accumulator == 3
+    }
+
+    fn pipe(&self) -> Pipe {
+        match () {
+            _ if self.is(Flag::Double) => Pipe::Dgemm,
+            _ if self.is(Flag::Sgemm) => Pipe::Sgemm,
+            _ => Pipe::Xdl,
+        }
+    }
+
+    /// CDNA 4's XDL pipe is a state later, but for its shortest ops.
+    fn late(&self) -> u32 {
+        u32::from(self.hazards == Hazards::Cdna4 && self.passes != 2)
+    }
+
+    /// When a matrix op's result is in the registers: a DGEMM's of 4 passes, of
+    /// 8 on CDNA 3 and on CDNA 4 as given.
+    fn lands(&self, four: u32, eight: u32, eight4: u32) -> u32 {
+        match (self.pipe(), self.hazards) {
+            (Pipe::Xdl, _) => self.passes + 3 + self.late(),
+            (Pipe::Sgemm, _) => self.passes + 2,
+            _ if self.passes == 4 => four,
+            (_, Hazards::Cdna4) => eight4,
+            _ => eight,
+        }
+    }
+
+    /// When it is there for matrix op `b` to add into. The same op may follow
+    /// at once, but for the shortest.
+    fn lands_in_c(&self, b: &Site) -> u32 {
+        let whole = |t: &&Touch| self.writes.iter().any(|w| w.cells == t.cells);
+        let whole = b.reads.iter().filter(|t| b.c(t)).any(|t| whole(&t));
+        let forwarded = match self.passes {
+            2 => 2,
+            4 if self.pipe() == Pipe::Dgemm && b.pipe() == Pipe::Dgemm && b.passes == 4 => 4,
+            _ => 0,
+        };
+        let cdna4 = u32::from(self.hazards == Hazards::Cdna4);
+        let part = match (self.pipe(), b.pipe()) {
+            (Pipe::Xdl, Pipe::Xdl) => self.passes + 1 + cdna4,
+            (Pipe::Xdl, _) => self.passes + 1 + self.late(),
+            (_, Pipe::Xdl) => 0,
+            (Pipe::Sgemm, _) => self.passes,
+            (Pipe::Dgemm, _) if self.passes == 4 => 4,
+            (Pipe::Dgemm, _) => 9 + 8 * cdna4,
+        };
+        match whole {
+            true if self.same(b) => forwarded,
+            true => part.max(forwarded),
+            false => part,
+        }
+    }
+}
 
 /// The spacing a table of rules asks for. A state is the instructions passed
 /// and how far back each is on the shortest path, spacing included.
-struct Rules<'a> {
-    f: &'a Func,
+struct Rules {
     table: &'static [Rule],
+    sites: Vec<Option<Site>>,
 }
 
-impl Rules<'_> {
-    /// How much further back what came before item `k` must be.
-    fn need(&self, k: usize, state: &[(usize, u32)]) -> u32 {
-        let Some(i) = self.f.inst(k) else { return 0 };
-        let rules = self.table.iter().filter(|r| (r.to)(i));
-        let short = rules.flat_map(|r| {
-            state.iter().map(move |&(p, back)| {
-                let before = self.f.inst(p).expect("an instruction");
-                let holds = back < r.apart
-                    && (r.from)(before)
-                    && (r.linked)(self.f, i, &self.f.defs(before));
-                if holds {
-                    r.apart - back
-                } else {
-                    0
-                }
-            })
-        });
-        short.max().unwrap_or(0)
+/// No rule asks for more.
+const WINDOW: u32 = 20;
+
+impl Rules {
+    fn new(f: &Func, table: &'static [Rule]) -> Rules {
+        let site = |k| Some(Site::new(f, f.inst(k)?, table));
+        let sites = (0..f.items.len()).map(site).collect();
+        Rules { table, sites }
     }
 
-    /// How far an instruction moves those before it back.
-    fn moves(&self, i: &Inst) -> u32 {
-        u32::from(vector(i) && !i.op.is(Flag::Nop))
+    /// How much further back what came before item `k` must be.
+    fn need(&self, k: usize, state: &[(usize, u32)]) -> u32 {
+        let Some(b) = &self.sites[k] else { return 0 };
+        let short = |&(p, back): &(usize, u32)| {
+            let a = self.sites[p].as_ref().expect("an instruction");
+            let both = |n: &usize| (a.from & b.to) >> n & 1 == 1;
+            let rules = (0..self.table.len()).filter(both);
+            let apart = rules.map(|n| (self.table[n].apart)(a, b)).max();
+            apart.unwrap_or(0).saturating_sub(back)
+        };
+        state.iter().map(short).max().unwrap_or(0)
     }
 }
 
@@ -142,7 +401,7 @@ fn vector(i: &Inst) -> bool {
     matches!(i.op.unit, Unit::Valu | Unit::Matrix)
 }
 
-impl Flow for Rules<'_> {
+impl Flow for Rules {
     type State = Vec<(usize, u32)>;
     const WAY: Way = Way::Forward;
 
@@ -164,21 +423,18 @@ impl Flow for Rules<'_> {
     }
 
     fn step(&self, k: usize, state: &mut Self::State) {
-        let Some(i) = self.f.inst(k) else { return };
-        let moved = self.need(k, state) + self.moves(i);
-        let reach = |i: &Inst| {
-            let rules = self.table.iter().filter(|r| (r.from)(i));
-            rules.map(|r| r.apart).max().unwrap_or(0)
-        };
+        let Some(site) = &self.sites[k] else { return };
+        let moved = self.need(k, state) + site.moves;
         state.retain_mut(|(p, back)| {
             *back += moved;
-            *p != k && *back < reach(self.f.inst(*p).expect("an instruction"))
+            *back < WINDOW && *p != k
         });
-        if reach(i) > 0 {
+        if site.from != 0 {
             state.push((k, 0));
         }
     }
 }
+
 /// VCC in a mask of cells.
 const VCC_BITS: u128 = 3 << VCC;
 
@@ -206,7 +462,7 @@ impl Sgprs<'_> {
         let Some((i, valu)) = self.alu(k) else {
             return (0, 0);
         };
-        let read = mask(&self.f.uses(i));
+        let read = mask(self.f.uses(i));
         let salu = if state.salu & read != 0 { !0 } else { 0 };
         let by_valu = if valu { state.valu & read } else { 0 };
         (salu, wide(by_valu))
@@ -231,8 +487,8 @@ fn wide(m: u128) -> u128 {
     part(VCC_BITS) | part(!VCC_BITS)
 }
 
-fn mask(touches: &[Touch]) -> u128 {
-    let cells = touches.iter().flat_map(|t| t.cells.clone());
+fn mask(touches: impl Iterator<Item = Touch>) -> u128 {
+    let cells = touches.flat_map(|t| t.cells);
     cells.filter(|&c| c < M0 - 1).fold(0, |m, c| m | 1 << c)
 }
 
@@ -257,7 +513,7 @@ impl Flow for Sgprs<'_> {
         let (salu, valu_made) = self.need(k, state);
         state.salu &= !salu;
         state.valu &= !valu_made;
-        let read = mask(&self.f.uses(i));
+        let read = mask(self.f.uses(i));
         if valu {
             let low = (read | (read >> 1)) & (u128::MAX / 3);
             state.read |= low | (low << 1);
@@ -265,7 +521,7 @@ impl Flow for Sgprs<'_> {
             // An SALU read waits for the VALU's writes by itself.
             state.valu &= !wide(state.read & read);
         }
-        let written = mask(&self.f.defs(i)) & state.read;
+        let written = mask(self.f.defs(i)) & state.read;
         let (own, other) = match valu {
             true => (&mut state.valu, &mut state.salu),
             false => (&mut state.salu, &mut state.valu),
@@ -307,11 +563,10 @@ impl Delays {
         }
         if vector(i) {
             // What the op implies is VCC, or EXEC, which no hint is for.
-            let mut read = f.uses(i);
-            read.retain(|t| t.arg.is_some() || t.cells.start == VCC);
+            let hinted = |t: &Touch| t.arg.is_some() || t.cells.start == VCC;
             let (mut value, mut text) = (0, Vec::new());
             for (kind, (reach, code, name)) in REACH.into_iter().enumerate() {
-                let cells = read.iter().flat_map(|t| t.cells.clone());
+                let cells = f.uses(i).filter(hinted).flat_map(|t| t.cells);
                 let back = cells.map(|c| self.count[kind] + 1 - self.made[c as usize][kind]);
                 if let Some(back) = back.min().filter(|&n| n <= reach) {
                     value |= (code + i64::from(back) - 1) << (7 * text.len());
@@ -325,7 +580,7 @@ impl Delays {
             self.count[0] += 1;
             self.count[1] += u32::from(i.op.is(Flag::Trans));
         }
-        for c in f.defs(i).into_iter().flat_map(|t| t.cells) {
+        for c in f.defs(i).flat_map(|t| t.cells) {
             let trans = i.op.is(Flag::Trans);
             self.made[c as usize] = match i.op.unit {
                 Unit::Valu if trans => [0, self.count[1]],
