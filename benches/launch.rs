@@ -192,7 +192,7 @@ impl Saved {
             image: &image,
             kernel: &kernel,
             listing: &Listing::of(image.target, &image.program(&kernel)),
-            args: &[Given::Bytes(&block)],
+            args: &[Given::Bytes(block.clone())],
             groups: self.groups,
             lanes: self.lanes,
             lds: 0,

@@ -109,8 +109,8 @@ fn a_damaged_file_is_refused_or_read() {
                 };
                 let zeros = vec![0; 1 << 16];
                 let given = kernel.args.iter().map(|a| match a.kind {
-                    Passed::Value => Given::Bytes(&zeros[..a.at.len().min(1 << 16)]),
-                    Passed::Lds(_) => Given::Lds(64),
+                    Passed::Value => Given::Bytes(zeros[..a.at.len().min(1 << 16)].to_vec()),
+                    Passed::Lds(_) => Given::Lds { bytes: 64 },
                     _ => Given::Address(0),
                 });
                 let block = launch.arguments(&given.collect::<Vec<_>>());

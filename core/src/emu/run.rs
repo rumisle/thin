@@ -16,28 +16,11 @@ use crate::ir::{Cell, EXEC};
 use crate::table::Reach;
 
 /// A launch, ready to run.
-#[derive(Clone, Copy)]
-pub struct Launch<'a> {
+pub struct Queued<'a> {
     /// Whose it is. The launches of a rank run one after another, and the ranks at once.
     pub rank: u32,
-    /// The step a wave starts with.
-    pub start: usize,
-    /// What its registers hold there.
-    pub entry: &'a Entry<'a>,
-    /// Workgroups, x first.
-    pub groups: [u32; 3],
-    /// Waves of a workgroup.
-    pub waves: u32,
-    /// VGPRs and AGPRs of a lane.
-    pub rows: [usize; 2],
-    /// Its bytes of LDS.
-    pub lds: u32,
-    /// Bytes of scratch a lane.
-    pub scratch: u32,
-    /// Whether its waves stay on one compute unit of a workgroup processor.
-    pub one_unit: bool,
-    /// How many workgroups the chip holds at once.
-    pub resident: usize,
+    /// The launch, and how its waves start.
+    pub entry: Entry<'a>,
     /// The workgroups that run, in the order in which they start; all if it says nothing.
     pub only: Option<&'a [u64]>,
 }
@@ -176,7 +159,7 @@ struct Rank {
 /// What every thread runs.
 struct Job<'a, const W: usize> {
     program: &'a Program<W>,
-    launches: &'a [Launch<'a>],
+    launches: &'a [Queued<'a>],
     arrays: &'a Memory<'a>,
     /// Who touched the arrays, if workgroups are apart: if none can tell another one something.
     crowds: Vec<Crowd>,
@@ -215,7 +198,7 @@ const PATIENCE: [u64; 2] = [10_000_000, 1_000_000];
 /// something. With a `seed` the waves take turns of any length in any order: one seed, one run.
 pub fn run<const W: usize>(
     program: &Program<W>,
-    launches: &[Launch],
+    launches: &[Queued],
     arrays: &Memory,
     threads: usize,
     seed: Option<u64>,
@@ -226,7 +209,15 @@ where
     let apart = launches.len() == 1 && !program.talks();
     // Those that may talk to each other share one model of the order, on one thread.
     let threads = if apart { threads } else { 1 };
-    let groups = |launch: &Launch| launch.groups.iter().map(|n| u64::from(*n)).product();
+    let groups = |launch: &Queued| {
+        launch
+            .entry
+            .launch
+            .groups
+            .iter()
+            .map(|n| u64::from(*n))
+            .product()
+    };
     let crowd = |b: &Buffer| Crowd::new(b.len, groups(&launches[0]), program.steps.len());
     let mut chance = seed.map(Random::new);
     let order = launches.iter().map(|launch| {
@@ -290,7 +281,7 @@ where
     fn new(job: &'a Job<'a, W>) -> Machine<'a, W> {
         let target = job.program.target;
         let mut scopes = target.scopes;
-        if job.launches.iter().all(|launch| launch.one_unit) {
+        if job.launches.iter().all(|x| x.entry.launch.one_unit()) {
             scopes.near = Reach::Group;
         }
         Machine {
@@ -319,7 +310,13 @@ where
         let k = rank.launches.clone().next()?;
         let launch = &self.job.launches[k];
         let alive = groups.iter().filter(|group| group.launch == k).count();
-        if alive == if self.job.apart() { 1 } else { launch.resident } {
+        if alive
+            == if self.job.apart() {
+                1
+            } else {
+                launch.entry.launch.resident()
+            }
+        {
             return None;
         }
         let (order, taken) = &self.job.order[k];
@@ -397,16 +394,17 @@ where
 
     /// A workgroup at its start.
     fn enter(&mut self, k: usize, number: u32) -> Group<W> {
-        let launch = &self.job.launches[k];
+        let Queued { rank, entry, .. } = &self.job.launches[k];
+        let launch = entry.launch;
         if let (true, Some(seed)) = (self.job.apart(), self.job.seed) {
             // (Whichever thread runs it.)
             self.chance = Some(Random::new(seed ^ u64::from(number) << 32));
         }
         let mut group = self.spare[k].pop().unwrap_or_else(|| {
             let runner = |_| Runner {
-                wave: Wave::new(launch.rows.iter().sum()),
+                wave: Wave::new(launch.rows().iter().sum()),
                 at: 0,
-                scratch: (0..W * launch.scratch.div_ceil(4) as usize)
+                scratch: (0..W * launch.scratch().div_ceil(4) as usize)
                     .map(|_| AtomicU32::new(0))
                     .collect(),
                 exec: 0,
@@ -424,9 +422,9 @@ where
                 number: 0,
                 place: self.places - 1,
                 first: 0,
-                waves: (0..launch.waves).map(runner).collect(),
+                waves: (0..launch.waves()).map(runner).collect(),
                 opened: 0,
-                lds: (0..launch.lds.div_ceil(4))
+                lds: (0..launch.all_lds().div_ceil(4))
                     .map(|_| AtomicU32::new(0))
                     .collect(),
                 said: Said::default(),
@@ -435,10 +433,14 @@ where
         (group.number, group.opened) = (number, 0);
         group.said.clear();
         let waves = group.waves.len();
-        group.first = self.order.enter(launch.rank, number, waves, group.place);
+        group.first = self.order.enter(*rank, number, waves, group.place);
         group.lds.iter_mut().for_each(|x| *x.get_mut() = POISON);
         let [x, y, _] = launch.groups;
         let place = [number % x, number / x % y, number / x / y];
+        let start = self
+            .job
+            .program
+            .step_at(launch.at.image + launch.start() as u64);
         for (n, w) in (0..).zip(&mut group.waves) {
             w.wave.vectors.fill([POISON; W]);
             w.scratch.iter_mut().for_each(|x| *x.get_mut() = POISON);
@@ -446,8 +448,8 @@ where
                 group: place,
                 wave: n,
             };
-            launch.entry.enter(&mut w.wave, at);
-            (w.at, w.state) = (launch.start, State::Ready);
+            entry.enter(&mut w.wave, at);
+            (w.at, w.state) = (start, State::Ready);
             (w.signalled, w.passed) = (0, 0);
         }
         group
@@ -477,7 +479,7 @@ where
                     holds: self.job.program.holds(
                         w.at,
                         &w.wave,
-                        self.job.launches[group.launch].rows[0],
+                        self.job.launches[group.launch].entry.launch.rows()[0],
                         why.lane(),
                     ),
                     why,
@@ -584,7 +586,12 @@ where
                 }
                 Do::Scalar(load) => {
                     let id = order.issue(me, at);
-                    load.run(&mut w.wave.scalars, self.job.arrays, order, id)?;
+                    load.run(
+                        (&mut w.wave.scalars, w.wave.mode),
+                        self.job.arrays,
+                        order,
+                        id,
+                    )?;
                 }
                 Do::Cache(cache) => {
                     order.issue(me, at);
@@ -597,6 +604,12 @@ where
                     }
                     if cache.scalar {
                         order.invalidate(me, true, Reach::System);
+                    }
+                }
+                Do::Skip(to) => {
+                    if w.wave.mode.0 & Mode::SKIPS != 0 {
+                        w.at = *to;
+                        continue;
                     }
                 }
                 Do::Go(when, to) => {

@@ -26,6 +26,8 @@ impl Mode {
     pub const SATURATE: u32 = 1 << 23;
     /// Scalar prefetching is on, which no result shows.
     pub const PREFETCHES: u32 = 1 << 24;
+    /// Vector instructions are passed over.
+    pub const SKIPS: u32 = 1 << 28;
     /// CDNA's that adds [`INDEX`] of M0 to the numbers of the vector registers that [`INDEXED`] says.
     pub const INDEXES: u32 = 1 << 27;
 

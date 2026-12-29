@@ -31,6 +31,7 @@ OLD_FACTS = "asks the old thin.target for forms and flags"
 BYTES = "compares whole files with the old core's"
 WORDS = "matches the words or the spelling of the old core, or where it refuses"
 CHILD = "imports thin in a process of its own, which this bridge is not in"
+STALE = "a row that another workgroup stored, eight to a cache line, is read with no invalidate"
 EMULATOR = "asks the old emulator for what ours has no such thing as"
 
 SKIP = {
@@ -45,6 +46,7 @@ SKIP = {
     "thin_store|evict|processes|killed_holder|another_process|busy_folder|helpers_edit": CHILD,
     "poisoned_scratch|stale_read_the_flight|staged_copy_takes|past_what_the_chip": EMULATOR,
     "manifest_that_disagrees|overlapping_manifest|listing_(of|line)": EMULATOR,
+    r"test_mk\.py::test_handoff_emulated\[group": STALE,
     "bank_|under_slow|gfx950_hw_suite|inputs_are_staged|refused_its_ipc": EMULATOR,
     "loads?_no|loads_only|root_exposes|reads?_nothing|reads_metadata": CHILD,
 }

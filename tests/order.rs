@@ -569,6 +569,66 @@ fn a_barrier_and_a_flag_hand_on_what_another_wave_stored() {
     assert!(races(relay("").1));
 }
 
+/// What a wave of CDNA that stores through the scalar cache leaves in the first dwords, and finds.
+fn scalar(text: &str) -> (Vec<u32>, Option<Fault>) {
+    let out: Vec<AtomicU32> = [5, 6, 7, 8].map(AtomicU32::new).into();
+    let t = target("gfx942").expect("a target");
+    let text = format!(
+        "s_load_dwordx2 s[4:5], s[0:1], 0
+        s_mov_b32 s8, 3
+        s_mov_b32 s9, 6
+        s_waitcnt 0
+        {text}
+        s_waitcnt 0"
+    );
+    let outcome = common::emulate(t, &text, &[&out], [1, 64], None);
+    (
+        out.iter().map(|x| x.load(Relaxed)).collect(),
+        first(outcome),
+    )
+}
+
+#[test]
+fn a_scalar_store_and_a_scalar_atomic() {
+    let read = "s_load_dword s10, s[4:5], 0\n s_waitcnt lgkmcnt(0)\n s_store_dword s10, s[4:5], 4";
+    let store = "s_store_dword s8, s[4:5], 0";
+    assert_eq!(scalar(store), (vec![3, 6, 7, 8], None));
+    let wait = "s_waitcnt lgkmcnt(0)";
+    let right = scalar(&format!("{store}\n {wait}\n {read}"));
+    assert_eq!(right, (vec![3, 3, 7, 8], None));
+    assert!(races(scalar(&format!("{store}\n {read}")).1));
+    // Two of the same register are fine: nothing comes back to it.
+    let down = "s_atomic_dec s8, s[4:5], 0";
+    assert_eq!(scalar(&format!("{down}\n {wait}\n {down}")).0, [2, 6, 7, 8]);
+    assert_eq!(
+        scalar(&format!("{down}\n s_atomic_dec s8, s[4:5], 4")),
+        (vec![3, 3, 7, 8], None)
+    );
+    assert!(matches!(
+        scalar(&format!("{down} glc")).1,
+        Some(Fault::Unknown(_))
+    ));
+    // What it compares is after what it puts there.
+    let swap = "s_atomic_cmpswap s[8:9], s[4:5], 4";
+    assert_eq!(scalar(swap), (vec![5, 3, 7, 8], None));
+}
+
+#[test]
+fn vector_instructions_passed_over() {
+    let skip = |bit: u32| {
+        scalar(&format!(
+            "v_mov_b32 v2, 1
+            s_setvskip s9, {bit}
+            v_mov_b32 v2, 2
+            s_setvskip 0, 0
+            v_readfirstlane_b32 s10, v2
+            s_store_dword s10, s[4:5], 0"
+        ))
+    };
+    assert_eq!(skip(0), (vec![2, 6, 7, 8], None));
+    assert_eq!(skip(1), (vec![1, 6, 7, 8], None));
+}
+
 #[test]
 fn a_wait_without_an_end_is_found() {
     use _core::emu::Awaited::{Barrier, Memory, Unknown};
