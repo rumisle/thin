@@ -33,8 +33,7 @@ pub fn facts(name: &str) -> PyResult<Facts> {
     let none = || PyValueError::new_err(format!("no target {name:?}"));
     let t = table::target(name).ok_or_else(none)?;
     let classes = |of: fn(&Op) -> bool| {
-        t.ops
-            .iter()
+        t.offered()
             .filter(move |o| of(o))
             .flat_map(|o| o.encodings)
             .map(|e| e.0)

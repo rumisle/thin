@@ -333,12 +333,13 @@ impl Directive {
 const SCOPE: Holds =
     Holds::Name(&[("SCOPE_CU", 0), ("SCOPE_SE", 1), ("SCOPE_DEV", 2), ("SCOPE_SYS", 3)]);
 
-// RDNA 4's cache hints. Code 3 of a load or store is left out: it means one
-// thing at SCOPE_SYS and another below.
+// RDNA 4's cache hints. Code 3 is last use, or at SCOPE_SYS a bypass.
 const TH_LOAD: Holds = Holds::Name(&[
     ("TH_LOAD_RT", 0),
     ("TH_LOAD_NT", 1),
     ("TH_LOAD_HT", 2),
+    ("TH_LOAD_LU", 3),
+    ("TH_LOAD_BYPASS", 3),
     ("TH_LOAD_NT_RT", 4),
     ("TH_LOAD_RT_NT", 5),
     ("TH_LOAD_NT_HT", 6),
@@ -347,6 +348,8 @@ const TH_STORE: Holds = Holds::Name(&[
     ("TH_STORE_RT", 0),
     ("TH_STORE_NT", 1),
     ("TH_STORE_HT", 2),
+    ("TH_STORE_LU", 3),
+    ("TH_STORE_BYPASS", 3),
     ("TH_STORE_NT_RT", 4),
     ("TH_STORE_RT_NT", 5),
     ("TH_STORE_NT_HT", 6),
@@ -393,5 +396,19 @@ const DS: usize = 2;
 const KM: usize = 3;
 const VM: usize = 0;
 const LGKM: usize = 1;
+
+/// The part of a dword an SDWA operand is.
+const SEL: Holds = Holds::Name(&[
+    ("BYTE_0", 0),
+    ("BYTE_1", 1),
+    ("BYTE_2", 2),
+    ("BYTE_3", 3),
+    ("WORD_0", 4),
+    ("WORD_1", 5),
+    ("DWORD", 6),
+]);
+/// What goes in the rest of an SDWA result's dword.
+const UNUSED: Holds =
+    Holds::Name(&[("UNUSED_PAD", 0), ("UNUSED_SEXT", 1), ("UNUSED_PRESERVE", 2)]);
 
 const OMOD: Holds = Holds::Control(&[("mul:2", 1, 0, 0), ("mul:4", 2, 0, 0), ("div:2", 3, 0, 0)]);

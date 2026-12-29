@@ -8,6 +8,7 @@
 pub mod alloc;
 pub mod check;
 pub mod compile;
+pub mod decode;
 pub mod diag;
 #[macro_use]
 pub mod emu;
