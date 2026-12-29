@@ -63,7 +63,9 @@ pub static ROWS: &[&[Row]] = &[
     op!("v_cvt_pk_norm_u16_f16" => |m, a: F16, b: F16| [a, b].map(|x| part(read(m, x), false, 65535.0) as u16); on(GFX1201)),
     op!("v_cvt_pknorm_u16_f16" => |a: F16, b: F16| [a, b].map(|x| part(x, false, 65535.0) as u16); any_mode().guessing(Mode::ROUNDS, NEAREST).assumed("as from f32")),
     op!("v_cvt_norm_i16_f16" => |m, a: F16| part(read(m, a), true, 32767.0) as i16; on(GFX1201)),
+    op!("v_cvt_norm_i16_f16" => |a: F16| part(a, true, 32767.0) as i16; any_mode().guessing(Mode::ROUNDS, NEAREST).assumed("as from f32").on(CDNA)),
     op!("v_cvt_norm_u16_f16" => |m, a: F16| part(read(m, a), false, 65535.0) as u16; on(GFX1201)),
+    op!("v_cvt_norm_u16_f16" => |a: F16| part(a, false, 65535.0) as u16; any_mode().guessing(Mode::ROUNDS, NEAREST).assumed("as from f32").on(CDNA)),
     op!("v_cvt_pk_u8_f32" => |m, a: f32, at: u32, rest: u32| into_byte(rest, at, byte(m, a)); on(GFX1201)),
     op!("v_cvt_pk_u8_f32" => |a: f32, at: u32, rest: u32| into_byte(rest, at, a.round_ties_even() as u8); any_mode().guessing(Mode::ROUNDS, NEAREST).on(CDNA)),
 
