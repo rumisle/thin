@@ -1,21 +1,22 @@
-# thin's core
+# How thin is made
 
-A kernel is recorded in Python and compiled by one call into `thin-core`.
+A kernel is recorded in Python and compiled by one call into `thin-core`. The emulator, in the same crate, runs what
+came out, or any other code object.
 
 ```
 kernel body ──Builder──> record ───compile────> verify ─> waits ─> ranges, lds ─> alloc ─> hazards ─> encode ─> object
  (Python)                (tuples)                 └───────────────────────────────── core/ ──────────────────────────────────┘
 ```
 
-This repository starts empty and holds only this. Nothing is copied or translated from the old core
-(`~/work/thin-public`, read-only): it is read for hardware facts, and run as an oracle by tests.
-
 | | |
 |---|---|
-| `python/thin/` | the DSL, the errors and their rendering |
-| `core/src/` | the compiler, one crate, and `py.rs`, its one Python function |
-| `tables/` | the targets: `targets.rs` by hand, and one file of instructions each, written by `tools/tables.py` |
-| `tests/` | the tests; `tests/old.py` is the only file that knows where the old thin is |
+| `python/thin/` | the DSL, the errors and their rendering, and `emu.py`, the emulator's Python side |
+| `core/src/` | the compiler; `py.rs` is its door from Python |
+| `core/src/emu/` | the emulator, by [docs/emu.md](docs/emu.md) |
+| `ops/` | what instructions compute, a crate of its own, which only the emulator uses |
+| `tables/` | the hardware: `targets.rs` and `semantics/` by hand, `measured/` from chips, and one file of instructions for each target, written by `tools/tables.py` |
+| `tests/` | the tests; some compare with the thin this replaces, a checkout of it at `THIN_OLD` |
+| `docs/` | the language, the emulator, and notes |
 
 Each step reads the kernel (`ir::Func`) and returns what it found wrong. The first step with findings
 ends the compilation, and all its findings are raised together. There is no other path: no text
@@ -23,22 +24,22 @@ is parsed back, no pass runs twice, no option picks another algorithm.
 
 ## Rules
 
-- **One place for each fact.** What a pass must know about an op is a column of
-  `tables/<target>.rs`. No Rust or Python code tests a mnemonic by name or prefix; the one that does is
-  `tools/tables.py`. A target difference is table data, not an `if target`.
+- **One place for each fact: `tables/`.** What a pass must know about an op is a column of `tables/<target>.rs`, what
+  it computes a row of `tables/semantics/`. No Rust or Python code tests a mnemonic by name or prefix; the one that does
+  is `tools/tables.py`. A target difference is table data, not an `if target`.
 - **One solver.** An analysis implements `flow::Flow`. None walks the graph by itself.
 - **One register space.** `ir::Cell` numbers a dword of state: SCC, VCC, EXEC and M0 are cells like any
   other, so no pass treats them apart.
 - **Python records, Rust decides.** Python lowers expressions and control flow to instructions, and
   refuses only what it cannot record. Whether an instruction exists, takes an operand or needs a wait
   is Rust's to say, once.
-- **No special cases to match the old core.** Where the old core's output differs, understand why. Where the
-  new one is right and simpler, it stands. Register numbers, wait places and wording may differ;
-  what a kernel computes, what is refused and how many registers it needs may not get worse.
+- **No special cases to match the thin this replaces.** Where its output differs, understand why. Where the new one is
+  right and simpler, it stands. Register numbers, wait places and wording may differ; what a kernel computes, what is
+  refused and how many registers it needs may not get worse.
 - No dead options, no wrappers that only forward, no comments that say what the code says. A
   comment gives a fact of the hardware or a reason, in a line or two.
-- The budget is 5,000 lines of code in all (tables aside, tests aside, rustfmt and ruff as
-  configured, no golfing).
+- **Small.** In lines of code, comments, tables and tests aside, the compiler has about 5,900, the DSL 2,900, the emulator
+  5,800 and `ops/` 3,800, all as rustfmt and ruff lay them out. What a change adds must be worth reading.
 
 Before `alloc` a value's cells are its own (`ir::VIRTUAL` on). `alloc` sets each `Value::cell` to its hardware
 register, so `Func::cells` answers with hardware registers from there on.
@@ -73,7 +74,8 @@ A **field** is a bool, an int, a str or a list of ints, by its assembly name (`o
 `limits` (`(vgprs, sgprs)`), `ablated`, `needs`, `inst_prefetch` (bytes of code between prefetches, 0 for none). `ir::Launch` holds what
 the compiler reads; the rest goes from Python to the manifest.
 
-It returns `(asm, code_object, facts, summary)`, `facts` the manifest's entries that are its own to say, or raises `_core.Refused`
+It returns `(asm, code_object, facts, summary, listing)`, `facts` the manifest's entries that are its own to say and
+`listing` what stands where in the code, for the emulator's reports, or raises `_core.Refused`
 whose one argument is a list of findings, `(kind, code, message, [(loc, text)], [note], [help])`; `thin.errors.raised`
 makes them the exception an author sees.
 
@@ -96,9 +98,9 @@ joins them. A write in a region ends a value only in the region's own lanes.
 
 ## Running with the old thin
 
-Kernels in the old repository's `examples/` run unchanged on this core with the old runtime, library and emulator.
-`tests/old.py` does it by adding the old `python/thin` to the end of `thin.__path__`: `thin.dsl`, `thin.errors` and
-`thin._core` come from here, `thin.runtime`, `thin.lib` and `thin.emu` from there. No shipped file knows of it.
+Kernels in the old repository's `examples/` run unchanged on this compiler and this emulator, with the old runtime and
+library. `tests/old.py` does it by adding the old `python/thin` to the end of `thin.__path__`: what is not here,
+`thin.runtime` and `thin.lib`, comes from there. No shipped file knows of it.
 
 ## Diagnostics
 

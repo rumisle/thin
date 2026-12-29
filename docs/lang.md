@@ -39,10 +39,10 @@ dotted names. Instruction names, encodings and semantics are AMD's: see the
 | [10. Matrix cores and the rest](#10-matrix-cores-and-the-rest) | WMMA, claims, ablation, labels, the Builder's other members |
 | [11. Compiling](#11-compiling) | `build`, `compile_kernel`, the `Artifact`, options, targets, limits |
 
-This is the language and its compiler. Launching a kernel, emulating it and
-proving it safe are the runtime's, the emulator's and the prover's, which
-have documents of their own; where this text says *bind*, it means giving
-a compiled kernel its grid and arguments for a launch.
+This is the language and its compiler. [emu.md](emu.md) is about running a
+kernel in the emulator; launching it on a GPU is a runtime's work, which is
+not here. Where this text says *bind*, it means giving a compiled kernel its
+grid and arguments for a launch.
 
 ## How to read the examples
 
@@ -2237,8 +2237,8 @@ b.emit(O.op("v_lshlrev_b32", val, 3, val, abl=("tail",)))
 | `b.scope()` | the blocks and the lane regions the next instruction is in: what a library asks before it uses a value again |
 | `b.layout`, `b.entered`, `b.target`, `b.files`, `b.wave_reg`, `b.nwaves`, `b.by_wave` | the layout, the entry, the target, the files by letter, the wave index's register and count |
 
-`SPIN` is the comment that marks a bounded poll's round counter: the
-emulator reports a poll that times out several times in a row as a deadlock.
+`SPIN` is a comment that marks a bounded poll's round counter for who reads
+the listing.
 
 # 11. Compiling
 
