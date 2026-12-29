@@ -451,7 +451,7 @@ impl Book<'_> {
         };
         Past {
             store: was.store,
-            reads: few(was.reads().filter(stays).chain([id])),
+            reads: self.few(was.reads().filter(stays).chain([id])),
         }
     }
 
@@ -461,8 +461,31 @@ impl Book<'_> {
         let plain = |a: &Id| *a != 0 && !self.kind(*a).atomic();
         Past {
             store: id,
-            reads: few(all.filter(plain)),
+            reads: self.few(all.filter(plain)),
         }
+    }
+
+    /// As many of `all` as a place remembers. The first to be forgotten is one whose wave told others
+    /// that it landed: whoever stores next may know. Else it is the second: the first is of a wave
+    /// that told nobody for the longest.
+    fn few(&self, all: impl Iterator<Item = Id>) -> [Id; READS] {
+        let (mut few, mut n) = ([0; READS], 0);
+        for id in all {
+            if n == READS {
+                let told = few.iter().position(|a| self.is_told(*a));
+                few[told.unwrap_or(1)..].rotate_left(1);
+                n -= 1;
+            }
+            few[n] = id;
+            n += 1;
+        }
+        few
+    }
+
+    /// Whether a store of the wave of `a` told that it landed.
+    fn is_told(&self, a: Id) -> bool {
+        let last = self.waves[self.owner(a) as usize].moments.last();
+        last.is_some_and(|(store, clock, _)| *store > a && self.landed(clock, a))
     }
 
     /// What the flag `store` at `place` tells.
@@ -503,21 +526,6 @@ impl Past {
     fn reads(&self) -> impl Iterator<Item = Id> + '_ {
         self.reads.iter().copied().take_while(|a| *a != 0)
     }
-}
-
-/// As many of `all` as a place remembers: the first, whose wave may have told nobody of it since,
-/// and the last ones.
-fn few(all: impl Iterator<Item = Id>) -> [Id; READS] {
-    let (mut few, mut n) = ([0; READS], 0);
-    for id in all {
-        if n == READS {
-            few.copy_within(2.., 1);
-            n -= 1;
-        }
-        few[n] = id;
-        n += 1;
-    }
-    few
 }
 
 /// A page's places.
