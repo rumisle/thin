@@ -148,6 +148,15 @@ impl Elem {
         }
     }
 
+    /// `codes`, but zeros for a float's subnormals.
+    #[inline(always)]
+    pub fn flushed(self, codes: [u64; 4]) -> [u64; 4] {
+        let Elem::Float(f) = self else { return codes };
+        let sign = 1 << (f.bits() - 1);
+        let subnormal = |x: u64| (x & (sign - 1)) >> f.frac == 0;
+        codes.map(|x| if subnormal(x) { x & sign } else { x })
+    }
+
     /// What `codes` stand for, whose bits above an input's are 0.
     #[inline(always)]
     pub fn decode(self, codes: [u64; 4]) -> Factor {

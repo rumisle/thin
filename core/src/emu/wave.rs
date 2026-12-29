@@ -82,6 +82,8 @@ where
                 };
                 (NULL, Place::Constant(constant(&o.arg, &half)?))
             }
+            // (What the elements of a matrix are only its unit knows.)
+            Arg::Float(x) if i.op.unit == Unit::Matrix => (NULL, Place::Constant(x.to_bits())),
             _ => (NULL, Place::Constant(constant(&o.arg, slot)?)),
         };
         // Its place among the sources; the bits of a list are in their order, then the result's.
