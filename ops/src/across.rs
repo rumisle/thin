@@ -405,6 +405,7 @@ pub fn write_subnormals<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &
 pub fn read_register<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
     let code = scalar(wave, step, 0);
     let x = match code & 63 {
+        1 if W == 32 => wave.mode.0 & !Mode::NANS, // gfx1201 has no such bits
         1 => wave.mode.0,
         30 => (wave.clock >> 32) as u32,
         _ => tick(wave) as u32,
