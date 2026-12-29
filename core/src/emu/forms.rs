@@ -118,6 +118,19 @@ impl Put {
     }
 }
 
+/// Sends the result of `step`, a dword, to row `spare`; and what brings it from there to its place.
+pub fn later<const W: usize>(step: &mut Step<W>, spare: usize) -> Option<Put> {
+    let Place::Row(to) = std::mem::replace(&mut step.to[0].place, Place::Row(spare as u16)) else {
+        return None;
+    };
+    Some(Put {
+        from: spare as u16,
+        to,
+        part: (0, 32),
+        rest: Rest::Zero,
+    })
+}
+
 /// What a form does before and after the plain instruction.
 #[derive(Clone, Debug)]
 pub enum Form {
@@ -128,8 +141,9 @@ pub enum Form {
 }
 
 /// The fields of a form.
-const FIELDS: [&str; 10] = [
+const FIELDS: [&str; 11] = [
     "dpp",
+    "dpp8",
     "row_mask",
     "bank_mask",
     "bound_ctrl",
@@ -167,25 +181,33 @@ where
         from.place = Place::Row(to);
         from.rows = from.rows.map(|_| [to, to + rows - 1]);
     };
-    if let Some(control) = i.bits("dpp") {
+    let eights = i
+        .bits("dpp8")
+        .filter(|_| i.fields.iter().any(|f| f.0 == "dpp8"));
+    if let Some(control) = eights.or(i.bits("dpp")) {
         let &(k, slot) = sources.first().ok_or("a DPP form without a source")?;
         let (from, rows) = (&mut step.from[k], slot.bits.div_ceil(32) as u16);
         let Place::Row(first) = from.place else {
             return Err("a DPP form of a scalar is not modelled".into());
         };
-        let source = (0..W).map(|l| lane_of(control, l, W).map(|s| s.map(|s| s as u8)));
+        let source = (0..W).map(|l| match eights {
+            Some(lanes) => Some(Some((l & !7) as u8 | (lanes >> (3 * (l % 8)) & 7) as u8)),
+            None => lane_of(control, l, W).map(|s| s.map(|s| s as u8)),
+        });
         let source: Option<Vec<_>> = source.collect();
         let source = source.ok_or("its `dpp` is not modelled")?;
         through(from, spare, rows);
         let (rows_on, banks_on) = (bits("row_mask"), bits("bank_mask"));
-        let on = |l: &usize| rows_on >> (l / 16) & 1 == 1 && banks_on >> (l % 16 / 4) & 1 == 1;
+        let on = |l: &usize| {
+            eights.is_some() || rows_on >> (l / 16) & 1 == 1 && banks_on >> (l % 16 / 4) & 1 == 1
+        };
         return Ok(Some(Form::Lanes(Lanes {
             from: first,
             to: spare,
             rows,
             source,
             on: (0..W).filter(on).fold(0, |all, l| all | 1 << l),
-            bound: bits("bound_ctrl") == 1,
+            bound: eights.is_some() || bits("bound_ctrl") == 1,
             inactive: bits("fi") == 1,
         })));
     }

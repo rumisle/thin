@@ -21,8 +21,8 @@ use _core::decode::{self, Decoded};
 use _core::diag::Diag;
 use _core::emu::{
     entry::Given,
-    launch::{Array, Call, Ran},
-    memory::place,
+    launch::{Call, Ran},
+    memory::{place, Array},
     program::{Do, Program},
     run::{Nth, Outcome},
     wave::{Run, Size, Wave, Work},
@@ -178,6 +178,7 @@ pub fn ran(
             words,
             skew: 0,
             len,
+            fixed: false,
         });
     }
     let block: Vec<u8> = laid.iter().flat_map(|a| a.at.to_le_bytes()).collect();
@@ -191,6 +192,8 @@ pub fn ran(
         groups: [groups, 1, 1],
         lanes: [lanes, 1, 1],
         threads,
+        lds: 0,
+        count: groups.into(),
         nth,
     };
     call.run()

@@ -94,10 +94,13 @@ impl Launch<'_> {
                 k.name
             ));
         }
-        // y and z share a register, and the packet has 32 bits for a dimension's lanes.
+        // A wave is told its workgroup in so many bits, and the packet has 32 for the lanes.
+        let parts = || self.target.object.system.iter().flat_map(|load| load.parts);
         for (d, n) in ["x", "y", "z"].iter().enumerate() {
             let (groups, lanes) = (u64::from(self.groups[d]), u64::from(self.lanes[d]));
-            if groups * lanes > u64::from(u32::MAX) || d > 0 && groups > 0xFFFF {
+            let told = parts().find(|part| matches!(part.0, Fill::Group(of) if of == d));
+            let bits = told.map_or(32, |part| part.2);
+            if groups * lanes > u64::from(u32::MAX) || groups > 1 << bits {
                 wrong(format!(
                     "{groups} workgroups of {lanes} lanes are too many in {n}"
                 ));
@@ -250,10 +253,13 @@ impl Launch<'_> {
             scalars: std::array::from_fn(|cell| if free(cell) { POISON } else { 0 }),
             differs: Vec::new(),
             dimensions: k.says("system_vgpr_workitem_id") as usize + 1,
-            mode: Mode(
-                MODE.iter()
-                    .fold(0, |all, (name, at)| all | k.says(name) << at),
-            ),
+            mode: Mode(MODE.iter().fold(
+                Mode::DEFAULT.0,
+                |all, &(name, at, bits)| match k.said(name) {
+                    Some(value) => all & !(((1 << bits) - 1) << at) | value << at,
+                    None => all,
+                },
+            )),
         };
         let free = entry.load(USER, 0);
         let from = k.says("user_sgpr_kernarg_preload_offset") as usize * 4;

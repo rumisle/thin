@@ -46,6 +46,9 @@ impl<const W: usize> Seen<'_, W> {
                 Fault::Unsignalled => [3, 0],
                 Fault::Stuck(_) => [4, 0],
                 Fault::Unknown(_) => [5, 0],
+                Fault::Fixed { address, .. } => {
+                    [6, self.memory.below(*address).unwrap_or(0) as u32]
+                }
             };
             match known.entry((s.step, cause)) {
                 Entry::Vacant(new) => {
@@ -81,10 +84,19 @@ impl<const W: usize> Seen<'_, W> {
                     .note(format!("{}{}", who(Some(*lane)), self.made(s)));
                 help.into_iter().fold(diag, Diag::help)
             }
+            Fault::Fixed { lane, address } => {
+                let k = self.memory.below(*address);
+                let b = &self.memory.buffers[k.expect("it is in one")];
+                let what = format!("`{op}` writes {}, which nobody may", b.name);
+                Diag::new(Class::Run, "read-only", self.loc(s.step), what)
+                    .here(format!("{} + {}", b.name, address - b.base))
+                    .note(format!("{}{}", who(Some(*lane)), self.made(s)))
+                    .help("pass a copy of the array, if the kernel is to write it")
+            }
             Fault::InFlight(load) => {
-                let uses = &self.program.uses[s.step as usize][0];
+                let [uses, writes] = &self.program.uses[s.step as usize];
                 let loads = &self.program.uses[*load as usize][1];
-                let both = std::array::from_fn(|n| uses[n] & loads[n]);
+                let both = std::array::from_fn(|n| (uses[n] | writes[n]) & loads[n]);
                 let mut both = cells(&both);
                 let first = both.next().unwrap_or(0);
                 let n = (1..).zip(both).take_while(|(n, c)| *c == first + n).count();

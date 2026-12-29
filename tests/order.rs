@@ -114,10 +114,22 @@ const HEAD: &str = "
 /// Runs `one` in the first and `two` in the other of two waves, of a workgroup each or of one.
 /// What was read of x, and what was found.
 fn two(apart: bool, one: &str, two: &str) -> (u32, Option<Fault>) {
+    // Their caches hold what is around x before.
+    let before = "global_load_b32 v7, v1, s[4:5] offset:16
+        s_load_b32 s9, s[4:5], 16
+        s_wait_loadcnt 0
+        s_wait_kmcnt 0";
+    let barrier = if apart { "" } else { BARRIER };
+    after(&format!("{before}\n {barrier}"), apart, one, two)
+}
+
+/// The same, where both do `before` first. The second workgroup starts first.
+fn after(before: &str, apart: bool, one: &str, two: &str) -> (u32, Option<Fault>) {
     let t = target("gfx1201").expect("a target");
     let which = if apart { "ttmp9" } else { "s6" };
     let text = format!(
         "{HEAD}
+        {before}
         s_cmp_eq_u32 {which}, 0
         s_cbranch_scc0 .Lsecond
         {one}
@@ -126,9 +138,10 @@ fn two(apart: bool, one: &str, two: &str) -> (u32, Option<Fault>) {
         {two}
         .Lend:"
     );
-    let out: Vec<AtomicU32> = (0..4).map(|_| AtomicU32::new(0)).collect();
+    let out: Vec<AtomicU32> = (0..5).map(|_| AtomicU32::new(0)).collect();
     let shape = if apart { [2, 32] } else { [1, 64] };
-    let outcome = common::emulate(t, &text, &[&out], shape, &|n| n);
+    let last = u64::from(shape[0]) - 1;
+    let outcome = common::emulate(t, &text, &[&out], shape, &|n| last - n);
     (out[1].load(Relaxed), first(outcome))
 }
 
@@ -230,6 +243,8 @@ fn cleared(name: &str, clear: &str, own: &str) -> Option<Fault> {
     } else {
         "s_mov_b64"
     };
+    let around = read.lines().next().expect("a load");
+    let around = around.replace("v3", "v7") + " offset:12";
     let text = format!(
         "{load} s[4:5], s[0:1], 0
         {wait}
@@ -242,6 +257,7 @@ fn cleared(name: &str, clear: &str, own: &str) -> Option<Fault> {
         v_mov_b32 v2, 9
         v_mov_b32 v4, 1
         v_mov_b32 v5, 0
+        {around}
         s_cmp_eq_u32 s8, 0
         s_cbranch_scc0 .Lother
         s_cmp_eq_u32 s6, 0
@@ -267,7 +283,9 @@ fn cleared(name: &str, clear: &str, own: &str) -> Option<Fault> {
     );
     let out: Vec<AtomicU32> = (0..4).map(|_| AtomicU32::new(0)).collect();
     let t = target(name).expect("a target");
-    let found = first(common::emulate(t, &text, &[&out], [2, 2 * t.wave], &|n| n));
+    let found = first(common::emulate(t, &text, &[&out], [2, 2 * t.wave], &|n| {
+        1 - n
+    }));
     assert!(found.is_some() || out[1].load(Relaxed) == 9);
     found
 }
@@ -283,6 +301,43 @@ fn a_shared_cache_is_cleared_for_all_who_share_it() {
         assert!(races(cleared(name, "", "")));
         assert!(races(cleared(name, "buffer_inv sc0:1", "")));
     }
+}
+
+#[test]
+fn a_cache_that_never_held_a_line_holds_nothing_stale() {
+    let apart = |acquire: &str| {
+        let raise = format!("{STORE}{ADD}");
+        let poll = ".Lpoll:\n POLL\n s_wait_loadcnt 0\n v_readfirstlane_b32 s7, v3
+            s_cmp_eq_u32 s7, 0\n s_cbranch_scc1 .Lpoll";
+        let read = format!("{}\n {acquire}\n {READ}", poll.replace("POLL", POLL));
+        after("", true, &raise, &read)
+    };
+    assert_eq!(apart(""), (9, None));
+    let store = format!("{STORE}{BARRIER}");
+    assert_eq!(
+        after("", false, &store, &format!("{BARRIER}{READ}")),
+        (9, None)
+    );
+    // What the storing wave loaded is in its own cache.
+    let load = "global_load_b32 v7, v1, s[4:5]\n s_wait_loadcnt 0\n";
+    let both = after(
+        "",
+        false,
+        &format!("{load}{store}"),
+        &format!("{BARRIER}{READ}"),
+    );
+    assert_eq!(both, (9, None));
+}
+
+#[test]
+fn sixteen_bytes_are_seen_whole_on_gfx1201() {
+    let store = "v_mov_b32 v8, 1\n v_mov_b32 v9, 1\n v_mov_b32 v10, 1\n v_mov_b32 v11, 1
+        global_store_b128 v1, v[8:11], s[4:5] scope:SCOPE_DEV";
+    let load = "global_load_b128 v[8:11], v1, s[4:5] scope:SCOPE_DEV";
+    assert_eq!(after("", true, store, load).1, None);
+    let near = |x: &str| x.replace("SCOPE_DEV", "SCOPE_SE");
+    let found = after("", true, &near(store), &format!("{ADD}\n {load}"));
+    assert!(races(found.1));
 }
 
 #[test]
@@ -356,10 +411,14 @@ fn a_flag_orders_what_was_stored_before_it() {
 }
 
 #[test]
-fn a_flag_half_overwritten_says_nothing() {
-    let half = format!("{ADD}\n global_store_b16 v1, v4, s[4:5] offset:10 scope:SCOPE_DEV");
-    let load = "global_load_b32 v3, v1, s[4:5] offset:8 scope:SCOPE_DEV";
-    assert!(races(flag(WAIT, &half, load, INV).1));
+fn a_flag_may_be_wide_but_not_of_two_widths() {
+    // One of its dwords was there before.
+    let raise = "v_mov_b32 v8, 0\n v_mov_b32 v9, 1
+        global_store_b64 v1, v[8:9], s[4:5] offset:8 scope:SCOPE_DEV";
+    let poll = "global_load_b64 v[2:3], v1, s[4:5] offset:8 scope:SCOPE_DEV";
+    assert_eq!(flag(WAIT, raise, poll, INV), (9, None));
+    let poll = "global_load_b32 v3, v1, s[4:5] offset:12 scope:SCOPE_DEV";
+    assert!(races(flag(WAIT, raise, poll, INV).1));
 }
 
 #[test]
@@ -367,7 +426,7 @@ fn an_atomic_that_gives_nothing_back_lands_as_a_store() {
     let run = |wait: &str| {
         let add = "global_atomic_add_u32 v1, v5, s[4:5] offset:8 scope:SCOPE_DEV";
         let raise = format!("{STORE}{ADD}");
-        two(true, &raise, &format!("{add}\n {wait}\n {INV}\n {READ}"))
+        two(true, &format!("{add}\n {wait}\n {INV}\n {READ}"), &raise)
     };
     assert_eq!(run(WAIT), (9, None));
     assert!(races(run("").1));

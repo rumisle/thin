@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::Instant;
 
 use _core::emu::entry::Given;
-use _core::emu::launch::{Array, Call};
+use _core::emu::launch::Call;
 use _core::emu::memory;
+use _core::emu::memory::Array;
 use _core::image::Image;
 use _core::listing::Listing;
 use _core::table::target;
@@ -159,6 +160,7 @@ impl Saved {
                 words,
                 skew: 0,
                 len,
+                fixed: false,
             });
         }
         let mut block = self.block.clone();
@@ -177,6 +179,8 @@ impl Saved {
             groups: self.groups,
             lanes: self.lanes,
             threads,
+            lds: 0,
+            count: self.groups.iter().map(|n| u64::from(*n)).product(),
             nth: &|n| n,
         };
         let ran = call.run().map_err(|found| common::report(&found))?;
