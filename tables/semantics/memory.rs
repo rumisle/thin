@@ -34,13 +34,14 @@ pub static ROWS: &[&[Row]] = &[
         does("load.d16.hi.i8", CDNA, Sem::Load(lanes!(|x: i8| [0, i16::from(x) as u16])), Assumed("the other half is cleared")),
         does("load.d16.hi.b16 load.d16.hi.u16", CDNA, Sem::Load(lanes!(|x: u16| [0, x])), Assumed("the other half is cleared")),
         does("store.d16.hi.b8 store.d16.hi.b16", ALL, Sem::Store(lanes!(|x: u32| x >> 16)), Manual),
-        // Eight or sixteen lanes hold a square of elements, or several: its rows become columns.
-        does("load.tr.b128", GFX1201, Sem::Load(wide!(transpose, 4, 16, 8)), Manual),
-        does("load.tr.b64", GFX1201, Sem::Load(wide!(transpose, 2, 8, 8)), Manual),
-        does("load.b64.tr.b4", GFX950, Sem::Load(wide!(transpose, 2, 4, 16)), Manual),
-        does("load.b64.tr.b8", GFX950, Sem::Load(wide!(transpose, 2, 8, 16)), Manual),
-        does("load.b64.tr.b16", GFX950, Sem::Load(wide!(transpose, 2, 16, 16)), Manual),
-        does("load.b96.tr.b6", GFX950, Sem::Load(wide!(transpose, 3, 6, 16)), Manual),
+        // Eight or sixteen lanes hold a square of elements, or several: its rows become columns. gfx1201's
+        // ignore EXEC (measured for b128); CDNA's guide asks for all lanes.
+        does("load.tr.b128", GFX1201, Sem::Load(wide!(transpose, 4, 16, 8).exec(Exec::Ignored)), Manual),
+        does("load.tr.b64", GFX1201, Sem::Load(wide!(transpose, 2, 8, 8).exec(Exec::Ignored)), Manual),
+        does("load.b64.tr.b4", GFX950, Sem::Load(wide!(transpose, 2, 4, 16).exec(Exec::Full)), Manual),
+        does("load.b64.tr.b8", GFX950, Sem::Load(wide!(transpose, 2, 8, 16).exec(Exec::Full)), Manual),
+        does("load.b64.tr.b16", GFX950, Sem::Load(wide!(transpose, 2, 16, 16).exec(Exec::Full)), Manual),
+        does("load.b96.tr.b6", GFX950, Sem::Load(wide!(transpose, 3, 6, 16).exec(Exec::Full)), Manual),
         does("store.b8 store.b16 store.b32 store.b64 store.b96 store.b128", ALL, Sem::Copy, Manual),
     ],
     atomic!(ALL, Manual, scalar!(|old: T, x: T| old.wrapping_add(x)); "add." "u32" u32, "u64" u64),

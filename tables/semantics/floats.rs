@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// `a * b + c` of f16 and f32, as `op_sel_hi` says of each, into an f16.
+macro_rules! mixed_half {
+    () => {
+        lanes!(|a: [u16; 2], b: [u16; 2], c: [u16; 2], halves: u32| {
+            let m = Mode::DEFAULT;
+            fma_half(convert::mixed(m, a, halves & 1), convert::mixed(m, b, halves & 2), convert::mixed(m, c, halves & 4))
+        }).fields(&["op_sel_hi"])
+    };
+}
+
 pub static ROWS: &[&[Row]] = &[
     rows![ALL, Manual, lanes!(|m, a: T, b: T| add(m, a, b)); "v_add_f32" f32, "v_add_f16" F16, "v_add_f64" f64],
     rows![ALL, Manual, lanes!(|m, a: T, b: T| add(m, a, neg(b))); "v_sub_f32" f32, "v_sub_f16" F16],
@@ -24,10 +34,8 @@ pub static ROWS: &[&[Row]] = &[
         row("v_fma_mix_f32", ALL, lanes!(|m, a: [u16; 2], b: [u16; 2], c: [u16; 2], halves: u32| {
             fma(m, convert::mixed(m, a, halves & 1), convert::mixed(m, b, halves & 2), convert::mixed(m, c, halves & 4))
         }).fields(&["op_sel_hi"]), Copied("gfx1201")),
-        row("v_fma_mixlo_f16 v_fma_mixhi_f16", ALL, lanes!(|a: [u16; 2], b: [u16; 2], c: [u16; 2], halves: u32| {
-            let m = Mode::DEFAULT;
-            fma_half(convert::mixed(m, a, halves & 1), convert::mixed(m, b, halves & 2), convert::mixed(m, c, halves & 4))
-        }).fields(&["op_sel_hi"]), Copied("gfx1201")),
+        row("v_fma_mixlo_f16", ALL, mixed_half!(), Copied("gfx1201")),
+        row("v_fma_mixhi_f16", ALL, mixed_half!().high(), Copied("gfx1201")),
     ],
     rows![GFX1201, Manual, lanes!(|m, a: T, b: T| max(m, Number, a, b)); "v_max_num_f32" f32, "v_max_num_f16" F16, "v_max_num_f64" f64],
     rows![GFX1201, Manual, lanes!(|m, a: T, b: T| min(m, Number, a, b)); "v_min_num_f32" f32, "v_min_num_f16" F16, "v_min_num_f64" f64],
@@ -109,10 +117,10 @@ pub static ROWS: &[&[Row]] = &[
         row("v_s_sqrt_f16", GFX1201, scalar!(|a: F16| half(a, f64::sqrt)), Assumed("as v_sqrt_f16")),
         row("v_s_exp_f16", GFX1201, scalar!(|a: F16| half(a, f64::exp2)), Assumed("as v_exp_f16")),
         row("v_s_log_f16", GFX1201, scalar!(|a: F16| half(a, f64::log2)), Assumed("as v_log_f16")),
-        // The other chips only come near: refused there.
-        row("v_rcp_f64", GFX950, lanes!(|a: f64| settle(a.recip(), [a])), Assumed("the nearest")),
-        row("v_rsq_f64", GFX950, lanes!(|a: f64| settle(a.sqrt().recip(), [a])), Assumed("the nearest, rounded twice")),
-        row("v_sqrt_f64", GFX950, lanes!(|a: f64| settle(a.sqrt(), [a])), Assumed("the nearest")),
+        // Within 2^-24.5 of it on gfx1201 (measured for rcp and sqrt), with 34 or 35 bits.
+        row("v_rcp_f64", ALL, lanes!(|a: f64| settle(rough(a.recip()), [a])), Assumed("the nearest of 26 bits")),
+        row("v_rsq_f64", ALL, lanes!(|a: f64| settle(rough(a.sqrt().recip()), [a])), Assumed("the nearest of 26 bits")),
+        row("v_sqrt_f64", ALL, lanes!(|a: f64| settle(rough(a.sqrt()), [a])), Assumed("the nearest of 26 bits")),
         row("v_div_fixup_f16", ALL, lanes!(|a: F16, den: F16, num: F16| fixup_half(a, den, num)), Manual),
     ],
     // (How they round under another MODE is not known.)

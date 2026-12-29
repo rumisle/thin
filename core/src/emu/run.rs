@@ -9,7 +9,7 @@ use super::entry::{Entry, Place};
 use super::memory::Memory;
 use super::order::Order;
 use super::program::{Do, Program};
-use super::wave::{Mode, Run, Size, Wave, Work};
+use super::wave::{Exec, Mode, Run, Size, Wave, Work};
 use super::{Awaited, Fault, Waiting};
 use crate::ir::{Cell, EXEC};
 use crate::table::{Reach, COUNTERS};
@@ -411,6 +411,14 @@ where
                 Do::Lanes(lanes) => {
                     w.exec = w.wave.exec();
                     lanes.run(&mut w.wave);
+                }
+                Do::Whole(exec) => {
+                    w.exec = w.wave.exec();
+                    if *exec == Exec::Full && w.exec != Wave::<W>::ALL {
+                        let why = "it is known with every lane on only";
+                        return Err(Fault::Unknown(why.into()));
+                    }
+                    w.wave.set_mask(EXEC as usize, Wave::<W>::ALL);
                 }
                 Do::Restore => w.wave.set_mask(EXEC as usize, w.exec),
                 Do::Part(part) => part.run(&mut w.wave),

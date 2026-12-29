@@ -276,6 +276,16 @@ pub fn half(x: F16, f: impl Fn(f64) -> f64) -> F16 {
     settle(F16::nearest(f(x.wide())), [x])
 }
 
+/// `x` rounded to 26 bits: about as far from the exact result as the f64 approximations are.
+pub fn rough(x: f64) -> f64 {
+    const DROPPED: u64 = (1 << 27) - 1;
+    if x.is_finite() {
+        f64::from_bits((x.to_bits() + DROPPED / 2 + 1) & !DROPPED)
+    } else {
+        x
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

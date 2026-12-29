@@ -66,6 +66,8 @@ pub enum Flag {
     Flat,
     /// Lands in no order: only a count of 0 waits for it.
     Unordered,
+    /// From here on, numbers are added to those of the vector registers instructions name.
+    Indexes,
     /// Reads lanes besides the active ones.
     CrossLane,
     /// Writes part of each destination dword, or some lanes: the rest stays.

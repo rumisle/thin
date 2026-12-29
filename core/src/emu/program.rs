@@ -7,7 +7,7 @@ use super::access::{Access, Address, Descriptor, Does, Scalar, Space};
 use super::forms::{self, Form, Lanes, Part, Put};
 use super::order::{self, Kind, Registers};
 use super::semantics::{find, Cache, Sem};
-use super::wave::{self, Compute, Place, Run, Size, Step, Wave};
+use super::wave::{self, Compute, Exec, Place, Run, Size, Step, Wave};
 use crate::decode::Decoded;
 use crate::ir::{meet, Arg, Cell, Inst, EXEC, NULL};
 use crate::table::{By, Flag, Op, Reach, Role, Target, Unit, COUNTERS};
@@ -23,7 +23,9 @@ pub enum Do<const W: usize> {
     Compute(Step<W>),
     /// Brings an operand from other lanes and turns off those that write nothing.
     Lanes(Lanes),
-    /// Turns the lanes on again that the last [`Do::Lanes`] turned off.
+    /// Turns every lane on, or asks that they are.
+    Whole(Exec),
+    /// Has EXEC again what it was before [`Do::Lanes`] or [`Do::Whole`].
     Restore,
     /// Brings a part of an operand.
     Part(Part),
@@ -91,9 +93,7 @@ where
             at: Vec::new(),
             rows: rows[0] + rows[1],
             agprs: rows[0],
-            indexes: code
-                .values()
-                .any(|d| d.insts[0].op.base == "s_set_gpr_idx_on"),
+            indexes: code.values().any(|d| d.insts[0].op.is(Flag::Indexes)),
         };
         let mut first = BTreeMap::new();
         for (&at, d) in code {
@@ -173,6 +173,8 @@ where
             let kind = self.kind(step, d.insts[0].op, &d.insts[0]);
             self.kinds.push(kind);
             let uses = if n == 0 { uses } else { Registers::default() };
+            let around = matches!(step, Do::Whole(_) | Do::Restore);
+            let loads = if around { Registers::default() } else { loads };
             self.uses.push([uses, loads]);
         }
     }
@@ -459,7 +461,11 @@ where
             twin,
             bytes: op.bytes,
         };
+        let exec = makes.as_ref().map_or(Exec::Lanes, |step| step.compute.exec);
+        let own = exec != Exec::Lanes;
+        self.steps.extend(own.then_some(Do::Whole(exec)));
         self.steps.push(Do::Access(access, makes));
+        self.steps.extend(own.then_some(Do::Restore));
         Ok(())
     }
 }
