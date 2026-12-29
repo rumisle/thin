@@ -29,6 +29,11 @@ const VADD: &str = "
     v_add_f32 v1, v1, v2
     global_store_b32 v0, v1, s[2:3]";
 
+/// The line that gives each lane its element, and one that gives a workgroup's lanes elements far
+/// apart, so that each is between other workgroups'.
+const BESIDE: &str = "v_lshl_add_u32 v0, s8, 8, v0";
+const SPREAD: &str = "v_lshlrev_b32 v0, 13, v0\n v_or_b32 v0, s8, v0";
+
 /// The most memory this process had, in KB.
 fn peak() -> i64 {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
@@ -50,8 +55,8 @@ struct Saved {
     lanes: [u32; 3],
 }
 
-/// The sum of two arrays of 2^21 floats.
-fn vadd() -> Saved {
+/// The sum of two arrays of 2^21 floats; `place` is the line that gives a lane its element.
+fn vadd(name: &str, place: &str) -> Saved {
     const N: u32 = 1 << 21;
     let array = |f: fn(u32) -> f32| (0..N).map(|k| f(k).to_bits()).collect::<Vec<u32>>();
     let (x, y) = (array(|k| k as f32), array(|_| 0.5));
@@ -59,9 +64,10 @@ fn vadd() -> Saved {
     let count = vec![N];
     let arrays = [[x.clone(), x], [y.clone(), y], z, [count.clone(), count]];
     let named = |(k, array)| (format!("array {k}"), 8 * k, array);
+    let code = VADD.replace(BESIDE, place);
     Saved {
-        name: "vadd".into(),
-        file: common::object(target("gfx1201").expect("a target"), VADD, 256, 4),
+        name: name.into(),
+        file: common::object(target("gfx1201").expect("a target"), &code, 256, 4),
         arrays: arrays.into_iter().enumerate().map(named).collect(),
         block: vec![0; 32],
         groups: [N / 256, 1, 1],
@@ -166,7 +172,7 @@ impl Saved {
     }
 }
 
-/// `cargo bench --bench launch`: the sum on 1, 2, 4, .. threads. With a number five times on so
+/// `cargo bench --bench launch`: the sums on 1, 2, 4, .. threads. With a number five times on so
 /// many; with directories the launches they hold.
 fn main() {
     let args: Vec<String> = std::env::args()
@@ -180,7 +186,8 @@ fn main() {
     };
     let mut launches: Vec<Saved> = places.iter().map(|at| saved(Path::new(at))).collect();
     if launches.is_empty() {
-        launches.push(vadd());
+        launches.push(vadd("vadd", BESIDE));
+        launches.push(vadd("vadd, spread", SPREAD));
     }
     for launch in launches {
         threads.iter().for_each(|n| launch.run(*n));
