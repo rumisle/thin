@@ -228,6 +228,7 @@ fn values(field: &table::BitField) -> Vec<String> {
     let name = field.name;
     let (lo, hi) = field.range();
     match field.holds {
+        Holds::Flag | Holds::On if field.required => vec![format!("{name}:1")],
         Holds::Flag | Holds::On => vec![format!("{name}:1"), format!("{name}:0")],
         Holds::List => {
             let n = field.bits.iter().filter(|b| b.1 > 0).count();
@@ -257,7 +258,7 @@ fn values(field: &table::BitField) -> Vec<String> {
                 .collect()
         }
         _ => {
-            let some = BTreeSet::from([lo, 1, 2, 3, hi / 3, hi]);
+            let some = BTreeSet::from([lo, 1, 2, 3, 4, 16, hi / 3, hi]);
             some.into_iter().map(|v| format!("{name}:{v}")).collect()
         }
     }

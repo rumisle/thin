@@ -38,6 +38,7 @@ CODES = {
     "global_race": "global-race",
     "uninitialized_read": "uninitialized-read",
     "deadlock": "deadlock",
+    "scope": "global-race",
     "hazard": "hazard",
     "hazard_hw": "hazard",
 }
@@ -168,7 +169,7 @@ def entry(image: bytes, kernel: str) -> int:
 
 def old(launch: Launch) -> Run:
     """The launch on the old emulator, every check on."""
-    from thin.emu import EmuError, codeobject, hunting
+    from thin.emu import Deadlock, EmuError, codeobject, hunting
 
     def refusal(text: str) -> Finding:
         place = re.search(r"\+0x([0-9a-f]+)", text)
@@ -189,11 +190,13 @@ def old(launch: Launch) -> Run:
                 buffers[k].write(0, a)
             bases = iter(b.base for b in buffers)
             args = [block(next(bases) if isinstance(a, np.ndarray) else a for a in args)]
-        checks = {"hazards": "off"} if launch.trusted else hunting.CHECKS
-        done = kernel.launch(launch.grid, launch.group, args, checks=checks)
+        more = {"checks": {"hazards": "off"} if launch.trusted else hunting.CHECKS}
+        done = kernel.launch(launch.grid, launch.group, args, stall_rounds=1000, **more)
         for a, b in zip(run.memory, buffers, strict=False):  # none, or one each
             a.reshape(-1).view(np.uint8)[:] = np.frombuffer(b.read(0, a.nbytes), np.uint8)
         run.findings = [finding(f) for f in done.findings if f.kind not in QUIET]
+    except Deadlock as e:
+        run.findings = [Finding("deadlock", str(e))]
     except EmuError as e:
         if e.finding and e.finding.kind in CODES:
             run.findings = [finding(e.finding)]

@@ -37,7 +37,7 @@ class Case:
     """Its bytes from the start of the code."""
     size: int
     row: int
-    """Its first row, of scalars. What it writes follows: a row a dword of VGPRs, then the memory."""
+    """Its first row, of scalars. Then a row a dword of VGPRs it writes, and of the memory."""
     rows: int
     """After the first."""
     scalars: int
@@ -155,7 +155,8 @@ def run(emulator: Emulator, forms: Forms, file: File, given: np.ndarray) -> Answ
             continue
         k = at.get(stop.offset)
         if k is None or k in refused:
-            raise RuntimeError(f"stopped outside a case, at {stop.offset}: {stop.text}")
+            near = [c.text for c in file.cases if c.offset < (stop.offset or 0)][-1:]
+            raise RuntimeError(f"stopped outside a case, after {near}: {stop.text}")
         refused[k], case = stop.text, file.cases[k]
         code = file.start + case.offset
         image[code : code + case.size] = bytes.fromhex("000080bf") * (case.size // 4)
@@ -264,9 +265,10 @@ def compare(targets, jobs: int, only: str = "", tell=lambda text: None) -> list[
 def reason(text: str) -> str:
     """Why a form is refused, without what is of that form only."""
     text = re.sub(r"^the kernel's own code does not decode: \S+ \S+ \w+: ", "undecoded, ", text)
-    text = re.sub(r"`[^`]*`", "it", text)
-    text = re.sub(r"\b[vsd]s?_\w+( [^:]*)?: |\b[vs](\.\w+)+", "", text)
     text = re.sub(r"(instruction not emulated).*", r"\1", text)
+    text = re.sub(r"`[^`]*`|\b(v|s|ds|global|buffer|flat|scratch)_\w+[^:`]*", "it", text)
+    text = re.sub(r"\b(offset|quad_perm|op_sel\w*|neg_\w\w):[^:]*", "", text)
+    text = re.sub(r"\b[vs](\.\w+)+", "it", text)
     return re.sub(r"\b0x[0-9a-f]+\b|\b\d+\b", "#", text)
 
 
