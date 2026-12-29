@@ -332,3 +332,18 @@ fn both_of_a_pair_read_before_either_writes() {
     let second = [0x01, 0x05, 0x06, 0xc9, 0x00, 0x07, 0x02, 0x00];
     assert_eq!(pair(&second), Ok([5.0, 2.0, 3.0, 4.0]));
 }
+
+#[test]
+fn a_buffer_atomic_gives_back_what_was_there() {
+    let text = "s_mov_b32 s8, s4
+        s_mov_b32 s9, s5
+        s_mov_b32 s10, 256
+        s_mov_b32 s11, 0x20000
+        v_mov_b32 v1, 0x3f803f80
+        OP v1, v2, s[8:11], 0 offen:1 sc0:1
+        s_waitcnt vmcnt(0)";
+    let of = |op: &str| loaded("gfx950", &text.replace("OP", op)).0;
+    let first: Vec<u32> = (0..64).map(|l| 8 * l).collect();
+    assert_eq!(of("buffer_atomic_add"), first);
+    assert_eq!(of("buffer_atomic_pk_add_bf16"), first);
+}

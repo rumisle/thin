@@ -487,7 +487,7 @@ where
                 makes = Some(Box::new(wave::between(f, &[row(*from)?], through)));
                 Does::Store(through)
             }
-            (Sem::Atomic(f), [from, ..], to) => {
+            (Sem::Atomic(f), [from, ..], to) if op.bytes >= 4 => {
                 let from = row(*from)?;
                 let other = match data.get(1) {
                     Some(k) => row(*k)?,
