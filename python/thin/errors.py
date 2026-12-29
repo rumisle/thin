@@ -1,0 +1,283 @@
+"""Refusals: what is wrong, the author's lines it is about, and what to write instead."""
+
+from __future__ import annotations
+
+import contextlib
+import itertools
+import linecache
+import os
+import sys
+from typing import NamedTuple
+
+__all__ = [
+    "AssignError",
+    "Diag",
+    "ExprError",
+    "Finding",
+    "FlowError",
+    "FormError",
+    "MemError",
+    "RangeError",
+    "ScheduleError",
+    "Sites",
+    "fail",
+    "raised",
+]
+
+
+class Finding(NamedTuple):
+    """One thing that is wrong."""
+
+    code: str
+    message: str
+    labels: list
+    """(place, text) pairs, the line it is about first. A place is the author's call and those that
+    led to it, innermost first, each a (code object, instruction offset)."""
+    notes: tuple = ()
+    help: tuple = ()
+
+
+class Diag(ValueError):
+    """A refusal, with every finding of the step that refused."""
+
+    def __init__(self, *findings: Finding):
+        super().__init__(*findings)
+        self.findings = findings
+
+    def __str__(self) -> str:
+        paint = _color if sys.stderr is not None and sys.stderr.isatty() else _plain
+        text = "\n\n".join(_render(f, paint) for f in self.findings)
+        return text if len(self.findings) == 1 else f"{text}\n\n{len(self.findings)} errors"
+
+
+class FormError(Diag):
+    """An instruction, a value or a declaration the target has no form for."""
+
+
+class ScheduleError(Diag):
+    """Waits, SCC, EXEC or writes nothing reads."""
+
+
+class ExprError(ScheduleError):
+    """An expression."""
+
+
+class FlowError(ScheduleError):
+    """Control flow."""
+
+
+class AssignError(ScheduleError):
+    """Registers."""
+
+
+class RangeError(ScheduleError):
+    """What a value may be."""
+
+
+class MemError(ScheduleError):
+    """The LDS."""
+
+
+KINDS = {
+    "form": FormError,
+    "schedule": ScheduleError,
+    "assign": AssignError,
+    "range": RangeError,
+    "mem": MemError,
+}
+
+
+def fail(kind, code: str, message: str, *, place=None, notes=(), help=()):
+    """Refuses the author's call that is running, or the one at ``place``."""
+    place = place or list(_calls(sys._getframe(1)))
+    raise kind(Finding(code, message, [(place, "")], tuple(notes), tuple(help)))
+
+
+def raised(found: list, sites: Sites) -> Diag:
+    """The exception of what the compiler found."""
+    findings = [
+        Finding(code, message, [(sites.place(n), t) for n, t in labels if n], notes, help_)
+        for _, code, message, labels, notes, help_ in found
+    ]
+    return KINDS[found[0][0]](*findings)
+
+
+# --- Where the author is ----------------------------------------------------------------
+
+_THIN = os.path.dirname(__file__)
+_OWN = {os.path.join(_THIN, "dsl", f) for f in os.listdir(os.path.join(_THIN, "dsl"))}
+_OWN.add(os.path.join(_THIN, "codegen.py"))
+_WITH = contextlib.contextmanager.__code__.co_filename
+_SKIP = _OWN | {_WITH}
+
+
+def _author(frame):
+    """The innermost frame outside the DSL."""
+    while frame.f_code.co_filename in _SKIP:
+        frame = frame.f_back
+    return frame
+
+
+def _outer(frame):
+    """The frames that led to an author's one, up to the kernel body's caller or a script."""
+    while frame.f_code.co_name != "<module>":
+        frame = frame.f_back
+        while frame is not None and frame.f_code.co_filename == _WITH:
+            frame = frame.f_back
+        if frame is None or frame.f_code.co_filename in _OWN:
+            return
+        yield frame
+
+
+def _calls(frame):
+    frame = _author(frame)
+    yield frame.f_code, frame.f_lasti
+    for f in _outer(frame):
+        yield f.f_code, f.f_lasti
+
+
+class Sites:
+    """The author's calls by number: each a place in a code object and the call it was made in."""
+
+    __slots__ = ("_back", "_frame", "_known", "_made_in", "rows")
+
+    def __init__(self):
+        self.rows: list = [None]
+        self._known: dict = {}
+        self._frame = self._back = None
+        self._made_in = 0
+
+    def here(self) -> int:
+        """The call that is running.
+
+        While a frame runs, its callers stand still: they are walked once per frame.
+        """
+        frame = sys._getframe(2)
+        while frame.f_code.co_filename in _SKIP:
+            frame = frame.f_back
+        back = frame.f_back
+        if frame is not self._frame or back is not self._back:
+            self._made_in = 0
+            for f in reversed(list(_outer(frame))):
+                self._made_in = self._number(f.f_code, f.f_lasti)
+            self._frame, self._back = frame, back
+        return self._number(frame.f_code, frame.f_lasti)
+
+    def _number(self, code, at) -> int:
+        key = (self._made_in, id(code), at)
+        n = self._known.get(key)
+        if n is None:
+            n = self._known[key] = len(self.rows)
+            self.rows.append((self._made_in, code, at))
+        return n
+
+    def forget_frames(self) -> None:
+        """Lets go of the author's frames, and so of their variables."""
+        self._frame = self._back = None
+
+    def place(self, n: int) -> list:
+        """The (code object, offset) pairs of a number, innermost first."""
+        out = []
+        while n:
+            n, code, at = self.rows[n]
+            out.append((code, at))
+        return out
+
+
+# --- Printing ---------------------------------------------------------------------------
+
+
+def _plain(text: str, style: str) -> str:
+    return text
+
+
+def _color(text: str, style: str) -> str:
+    return f"\x1b[{style}m{text}\x1b[0m"
+
+
+_RED, _BLUE, _BOLD = "1;31", "1;34", "1"
+
+
+class _Spot(NamedTuple):
+    file: str
+    line: int
+    start: int
+    end: int
+    text: str
+    main: bool
+
+
+def _spot(call, text: str, main: bool) -> _Spot:
+    code, at = call
+    if hasattr(code, "co_positions"):
+        line, last, start, end = next(itertools.islice(code.co_positions(), at // 2, None))
+    else:
+        line = next(n for a, b, n in code.co_lines() if a <= at < b)
+        last = start = end = None
+    source = linecache.getline(code.co_filename, line).rstrip()
+    if start is None:
+        start = len(source) - len(source.lstrip())
+        end = len(source)
+    else:  # columns count UTF-8 bytes
+        raw = source.encode()
+        start = len(raw[:start].decode())
+        end = len(raw[:end].decode()) if last == line else len(source)
+    return _Spot(code.co_filename, line, start, max(end, start + 1), text, main)
+
+
+def _spots(labels: list) -> list[_Spot]:
+    if not labels:
+        return []
+    (calls, text), *rest = labels
+    out = [_spot(calls[0], text, True)]
+    out += [_spot(c, "in this call", False) for c in calls[1:]]
+    for other, text in rest:
+        # A line of a function called twice explains nothing: the call that differs does.
+        call = next((c for c in other if c not in calls), other[0])
+        out.append(_spot(call, text, False))
+    return out
+
+
+def _shown(file: str) -> str:
+    near = os.path.relpath(file) if os.path.isabs(file) else file
+    return file if near.startswith("..") else near
+
+
+def _snippet(group: list[_Spot], width: int, paint) -> list[str]:
+    def row(margin="", text=""):
+        return f"{paint(f'{margin:>{width}} |', _BLUE)} {text}".rstrip()
+
+    source = linecache.getlines(group[0].file)
+    if not source:
+        return []
+    out, before = [row()], None
+    for line in sorted({s.line for s in group}):
+        if before is not None and line - before == 2:
+            out.append(row(before + 1, source[before].rstrip()))
+        elif before is not None and line - before > 2:
+            out.append(paint("...", _BLUE))
+        out.append(row(line, source[line - 1].rstrip()))
+        for s in sorted((s for s in group if s.line == line), key=lambda s: not s.main):
+            marks = ("^" if s.main else "-") * (s.end - s.start)
+            under = paint(f"{marks} {s.text}".rstrip(), _RED if s.main else _BLUE)
+            out.append(row(text=" " * s.start + under))
+        before = line
+    return out
+
+
+def _render(f: Finding, paint) -> str:
+    out = [paint(f"error[{f.code}]", _RED) + paint(f": {f.message}", _BOLD)]
+    spots = _spots(f.labels)
+    width = len(str(max((s.line for s in spots), default=0)))
+    edge = paint(f"{'':{width}} |", _BLUE)
+    files = list(dict.fromkeys(s.file for s in spots))
+    for file in files:
+        group = [s for s in spots if s.file == file]
+        arrow = "-->" if file == files[0] else ":::"
+        at = f"{_shown(file)}:{group[0].line}:{group[0].start + 1}"
+        out += [f"{'':{width}}{paint(arrow, _BLUE)} {at}", *_snippet(group, width, paint)]
+        if file != files[-1] or f.notes or f.help:
+            out.append(edge)
+    for kind, texts in (("note", f.notes), ("help", f.help)):
+        out += [f"{'':{width}} {paint('=', _BLUE)} {paint(kind, _BOLD)}: {t}" for t in texts]
+    return "\n".join(out)
