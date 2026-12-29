@@ -7,7 +7,8 @@ import pytest
 
 import thin
 from tests.kernels import count, vadd
-from thin.dsl import Args, O, gens, kept, ptr, scratch, u32
+from thin import emu
+from thin.dsl import Args, O, gens, kept, mapped, peers, ptr, scratch, u32
 from thin.errors import LaunchError, RunError
 from thin.target import target_names
 
@@ -89,6 +90,28 @@ def test_kept_memory_is_left_as_it_was():
         with pytest.raises(RunError, match=r"`keeps` leaves its kept memory `k0` changed"):
             kernel.bind(1, {"k0": 64, "clears": 0}).emulate()
     kernel.bind(1, {"k0": 64, "clears": 1}).emulate()
+
+
+def test_ranks_have_each_others_arrays():
+    """Each stores its number in its own array, and reads the next one's of a launch before."""
+
+    def body(b, k):
+        x, m, rank = k.load("x", "m", "rank")
+        with b.lanes(k.tid == 0):
+            b.emit(O.global_store(b.v.u32(0), b.v.u32(rank + 7), x.own))
+            b.emit(O.global_store(b.v.u32(0), b.v.u32(rank + 9), m.own))
+
+    args = Args(x=peers(2), m=mapped(2), rank=u32.within(0, 1))
+    kernel = thin.KernelDef("ranks", args, body, 32).compile()
+    arrays = [np.zeros(1, np.uint32) for _ in range(2)]
+    calls = [kernel.bind(1, {"x": arrays, "m": 4, "rank": q}) for q in range(2)]
+    emu.run(*([call] for call in calls))
+    assert [int(a[0]) for a in arrays] == [7, 8]
+    assert [int(call.owned["m"][0]) for call in calls] == [9, 10]
+    with pytest.raises(LaunchError, match="argument `x` is for 2 ranks, and 1 run"):
+        calls[0].emulate()
+    with pytest.raises(LaunchError, match="`x` is a list of arrays, one for each of 2 ranks"):
+        kernel.bind(1, {"x": arrays[0], "m": 4, "rank": 0})
 
 
 def given(**changes):

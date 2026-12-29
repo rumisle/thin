@@ -10,7 +10,7 @@ kernel body ──Builder──> record ───compile────> verify ─
 
 | | |
 |---|---|
-| `python/thin/` | the DSL, the errors and their rendering, and `emu.py`, the emulator's Python side |
+| `python/thin/` | the DSL, the errors and their rendering; `kernel.py`, a kernel and a call of it, which `emu.py` and `gpu.py` run |
 | `core/src/` | the compiler; `py.rs` is its door from Python |
 | `core/src/emu/` | the emulator, by [docs/emu.md](docs/emu.md) |
 | `ops/` | what instructions compute, a crate of its own, which only the emulator uses |

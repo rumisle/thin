@@ -1525,8 +1525,8 @@ record (`offset`, `bytes`, `kind`, `lo`, `hi`, `divisor`, `multiple`,
 | `lib_arg(kind, library)` | an argument a library adds and loads itself |
 
 A kind is a `Kind`; `T.kind` is a type as one. Own memory is given at
-bind as its size in bytes (`kept` also as its first bytes); the runtime
-allocates it and holds it between launches, by the kernel's identity.
+bind as its size in bytes. It belongs to the `Kernel`, one set for each
+device, grid and sizes, and lives as long as it.
 
 ## 6.3 The entry
 
@@ -2232,7 +2232,7 @@ b.emit(O.op("v_lshlrev_b32", val, 3, val, abl=("tail",)))
 |---|---|
 | `b.values`, `b.items` | the record the compiler takes: the values made, and the instructions, labels, waits, regions and claims in order |
 | `b.record()` | ends the kernel, and gives what it asks of a launch |
-| `b.need("co_resident", why)`, `b.need("same_grid", why, arg)` | what the binding must honour: every workgroup resident at once, or a grid the same in every launch for an argument |
+| `b.need("co_resident", why)` | that every workgroup is there at once: `bind` refuses a grid that the GPU has no room for |
 | `b.needs` | the needs recorded |
 | `b.scope()` | the blocks and the lane regions the next instruction is in: what a library asks before it uses a value again |
 | `b.layout`, `b.entered`, `b.target`, `b.files`, `b.wave_reg`, `b.nwaves`, `b.by_wave` | the layout, the entry, the target, the files by letter, the wave index's register and count |

@@ -26,8 +26,8 @@ leave A; its result is then wrong, not unsafe).
 
 from __future__ import annotations
 
-from examples.gfx1201.gemm.epilogue import QMAX, encode, fold, scale_inv
 from examples.gfx1201.gemm import grid_of
+from examples.gfx1201.gemm.epilogue import QMAX, encode, fold, scale_inv
 from thin import KernelDef
 from thin.dsl import Args, O, across, bf16_hi, bf16_lo, first_lane, ptr, rcp, u32, unpack
 from thin.dsl import max as vmax

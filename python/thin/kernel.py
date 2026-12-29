@@ -332,7 +332,7 @@ FIRST = {"kept": 0, "carried": 0, "gens": (1 << 32) - 3, "mapped": 0}
 
 
 def is_tensor(v) -> bool:
-    """Whether it is a torch tensor. (That does not import torch.)"""
+    """Whether it is a torch tensor, without importing torch."""
     torch = sys.modules.get("torch")
     return torch is not None and isinstance(v, torch.Tensor)
 

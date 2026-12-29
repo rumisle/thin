@@ -211,7 +211,7 @@ def _skinny_cfg(dtype, k, m, half, n, pairs, ldb, rows, fmt) -> dict:
         flight a wave; streaming W at BW takes BW L_UNIT bytes in flight over the chip. Where the
         plan's waves hold fewer (few row groups: routers, small N), lb grows to the least divisor of
         the wave's blocks that holds enough, within the register estimate (units' 216), else the
-        largest that fits, while a WGP still holds the grid's workgroups at once (the manifest's `resident`:
+        largest that fits, while a WGP still holds the grid's workgroups at once (`resident`:
         a deeper unit's registers cost the waves that hide the VALU's latency).
         gptoss.router f16 (10 waves): lb 4 -> 18, 0.77 - 0.81; fp8 / w8 / w2 / w1 routers and small
         N 0.85 - 0.98 (a veto on the waves' compute instead kept these shallow).

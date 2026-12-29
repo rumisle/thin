@@ -145,7 +145,7 @@ class Gpu:
 
 
 def _at_end(owner, does, *args) -> None:
-    """Has something done when nobody has ``owner`` any more. (HIP ends itself at exit.)"""
+    """Has something done when nobody has ``owner`` any more, but not at exit: HIP is gone then."""
     weakref.finalize(owner, does, *args).atexit = False
 
 
@@ -190,8 +190,8 @@ class Placed:
         self._one = (c_void_p * 1)(ctypes.addressof(held))
         self._held = held, size
         self._shape = self.function, *call.grid, *call.group, call.lds
-        self.together = bool(call.kernel.manifest and call.kernel.manifest.needs.get("co_resident"))
-        """Whether its workgroups wait for each other, so that no other kernel may be between."""
+        needs = call.kernel.manifest and call.kernel.manifest.needs
+        self._together = bool(needs and "co_resident" in needs)
 
     def _make(self, size: int, first: int | None, uncached: bool) -> Room:
         room = Room(self.on, size, self.kernel.name, uncached)
@@ -243,7 +243,7 @@ class Placed:
         on = self.on
         if on.lost:
             on.usable()
-        if self.together:
+        if self._together:  # (HIP lets no other such kernel run beside it)
             name = "hipModuleLaunchCooperativeKernel"
             return on.call(name, *self._shape, stream, self._one, of=self.kernel.name)
         code = on.launch(*self._shape, stream, None, self._extra)
@@ -300,12 +300,8 @@ def _stream(call: Call) -> int:
     placed = call.placed
     cuda = placed.on.torch.cuda
     if cuda.is_current_stream_capturing():
-        if placed.together:
-            what = f"`{call.kernel.name}` cannot be in a graph"
-            notes = ["its workgroups wait for each other, and nobody knows that a graph lets them"]
-            fail(LaunchError, "bad-launch", what, notes=notes)
         placed.on.captured.append(call)
-    return cuda.current_stream().cuda_stream
+    return cuda.current_stream(placed.device).cuda_stream
 
 
 def run(call: Call, seconds: float) -> None:

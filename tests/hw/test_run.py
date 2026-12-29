@@ -1,5 +1,6 @@
-"""`Call.run` and `Call.time` on the GPU. Each test runs in a process of its own, with a time limit."""
+"""`Call.run` and `Call.time` on the GPU, each test in a process of its own with a time limit."""
 
+import inspect
 import subprocess
 import sys
 
@@ -8,7 +9,7 @@ import pytest
 
 import thin
 from tests import kernels
-from tests.hw.chip import NoChipError, alone
+from tests.hw.chip import NoChipError, _chip, alone
 from thin.errors import LaunchError
 
 
@@ -122,6 +123,22 @@ def tensors():
         fails("cannot run for the first time while torch captures", kernel(x=x, y=y, z=x, n=n).run)
 
 
+def workgroups_that_wait_in_a_graph():
+    """A graph lets all of them run at once too."""
+    import torch
+
+    kernel = thin.compile(kernels.meet)
+    here, out = (torch.zeros(n, dtype=torch.int32, device="cuda") for n in (1, 8))
+    kernel.bind(args={"here": np.zeros(1, np.uint32), "out": np.zeros(8, np.uint32)}).emulate()
+    call, graph = kernel.bind(args={"here": here, "out": out}), torch.cuda.CUDAGraph()
+    call.run()
+    with torch.cuda.graph(graph):
+        call.run()
+    here.zero_(), out.zero_()
+    graph.replay()
+    assert (here.item(), out.min().item()) == (8, 8)
+
+
 def _on_cpu(kernel, x):
     return kernel(x=x.cpu(), y=x.cpu(), z=x.cpu(), n=9).run
 
@@ -158,21 +175,20 @@ def what_a_run_costs():
 
 
 TESTS = (runs, arrays_that_overlap, own_memory, workgroups_that_wait_for_each_other, wrong_uses,
-         takes_too_long, tensors, what_a_run_costs)  # fmt: skip
+         takes_too_long, tensors, workgroups_that_wait_in_a_graph, what_a_run_costs)  # fmt: skip
 
 
 @pytest.mark.parametrize("name", [t.__name__ for t in TESTS])
 def test_run(name):
-    if name in ("tensors", "what_a_run_costs"):
+    if "import torch" in inspect.getsource(globals()[name]):
         pytest.importorskip("torch")
     try:
+        _chip()
         with alone():
             command = [sys.executable, "-m", "tests.hw.test_run", name]
             done = subprocess.run(command, timeout=60, capture_output=True, text=True)
     except NoChipError as e:
         pytest.skip(str(e))
-    if "there is no HIP library here" in done.stderr:
-        pytest.skip("no HIP")
     print(done.stdout)
     assert done.returncode == 0, done.stderr
 

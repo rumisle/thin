@@ -16,8 +16,8 @@ A rows 8 h .. 8 h + 7, so a lane's scale of W applies to all of them.
 
 from __future__ import annotations
 
-from examples.gfx1201.gemm.epilogue import interval_add, merge_part, to_half
 from examples.gfx1201.gemm import host_of
+from examples.gfx1201.gemm.epilogue import interval_add, merge_part, to_half
 from thin import KernelDef
 from thin.dsl import Args, O, first_lane, mul_wide, ptr, u32
 from thin.dsl import min as vmin

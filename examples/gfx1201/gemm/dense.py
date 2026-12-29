@@ -31,7 +31,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from types import SimpleNamespace
 
-from examples.gfx1201.gemm import model
+from examples.gfx1201.gemm import grid_of, host_of, model
 from examples.gfx1201.gemm.epilogue import (
     QMAX,
     Epilogue,
@@ -46,7 +46,6 @@ from examples.gfx1201.gemm.epilogue import (
 )
 from examples.gfx1201.gemm.formats import BITS, WeightFormat
 from examples.gfx1201.gemm.formats.layout import STRIPED
-from examples.gfx1201.gemm import grid_of, host_of
 from thin import KernelDef
 from thin.dsl import (
     Args,

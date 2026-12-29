@@ -59,21 +59,27 @@ print(art.asm.partition("vadd:\n")[2].partition("\t.section")[0], end="")
 	s_endpgm
 ```
 
-`art.co` is the code object, `art.asm` the whole listing, `art.manifest` what a launch must know. Launching
-it on a GPU is a runtime's work, which is not in this repository. [docs/lang.md](docs/lang.md) is the
-language's reference.
+`art.co` is the code object, `art.asm` the whole listing, `art.manifest` what a launch must know.
+[docs/lang.md](docs/lang.md) is the language's reference.
 
 ## Run it
 
-The emulator runs a code object on the CPU, this compiler's or another one's, with the bits the GPU gives:
+A generator returns a `KernelDef`, `thin.compile` runs and compiles it, and `bind` gives the kernel its arguments:
 
 ```python
 # (After the example above.)
 import numpy as np
-from thin import emu
+import thin
+
+
+def build_vadd():
+    return thin.KernelDef("vadd", args, vadd, wgsize=256, max_grid=(1 << 16,))
+
 
 x, y, z = np.arange(1000, dtype=np.float32), np.ones(1000, np.float32), np.zeros(1000, np.float32)
-emu.CodeObject(art).kernel().launch(x, y, z, 1000, grid=1024)
+kernel = thin.compile(build_vadd)
+call = kernel.bind(grid=4, args={"x": x, "y": y, "z": z, "n": 1000})
+call.emulate()
 print(z[:3], z[-1])
 ```
 
@@ -81,7 +87,13 @@ print(z[:3], z[-1])
 [1. 2. 3.] 1000.0
 ```
 
-It checks each access as it goes: the bounds, the waits, the order between waves, what caches still hold. This
+- `call.emulate()` runs it on the CPU, with the bits the GPU gives.
+- `call.run()` runs it on the GPU, by ROCm's HIP. numpy arrays are copied there and back. torch tensors are used in
+  place, on torch's current stream; then nothing waits, and a graph may capture it.
+- `call.time()` is the microseconds a run takes, by the GPU's clock.
+- With `KernelDef(host=..)` a kernel makes its own call: `kernel(x=x, y=y, z=z, n=1000)`.
+
+Run a kernel on the emulator first. It checks each access as it goes: the bounds, the waits, the order between waves, what caches still hold. This
 kernel compiles, and is wrong at its last element:
 
 ```python
@@ -103,7 +115,7 @@ def double(b, k):
 
 
 art = build("double", Args(x=ptr, n=u32.within(1, 1 << 24)), double, wgsize=256, max_grid=(1 << 16,))
-emu.CodeObject(art).kernel().launch(np.ones(1000, np.float32), 1000, grid=1024)
+emu.CodeObject(art).kernel().launch(np.ones(1000, np.float32), 1000, grid=1024)  # any kernel, by lanes
 ```
 
 ```error

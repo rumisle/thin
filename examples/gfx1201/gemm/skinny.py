@@ -40,6 +40,7 @@ Measured rates: 16-bit, 8-bit and w8 W at 550 - 620 GB/s, M 1 - 16.
 
 from types import SimpleNamespace
 
+from examples.gfx1201.gemm import host_of
 from examples.gfx1201.gemm.epilogue import (
     QMAX,
     Epilogue,
@@ -55,7 +56,6 @@ from examples.gfx1201.gemm.epilogue import (
 from examples.gfx1201.gemm.formats import BITS, EIGHT, WeightFormat
 from examples.gfx1201.gemm.formats.grid import IQ1
 from examples.gfx1201.gemm.formats.layout import STRIPED
-from examples.gfx1201.gemm import host_of
 from thin import KernelDef
 from thin.dsl import Args, Counter, O, first_lane, mul_wide, ptr, u32
 from thin.dsl import min as vmin
