@@ -22,11 +22,9 @@ RDNA, CDNA = "gfx12", "gfx9"
 FOREIGN = (
     "flat_|tbuffer_|v_dual_|ds_(gws|bvh|append|consume|ordered)|s_atomic|s_scratch|s_buffer_atomic"
     "|s_(setpc|swappc|call|rfe|set_gpr|setvskip|alloc_vgpr|cbranch_(cdbg|i_|g_|join)|atc_probe)"
+    "|v_(mov|swap)_b16"  # of halves, which LLVM names `v1.h`
     "|s_clause|s_code_end|v_(nop_dpp|pipeflush|clrexcp)|.*(movrel|swaprel|addtid|_sdwa)"
 )
-# In AMD's list, but spelled otherwise by RDNA 4 assemblers.
-RENAMED = re.compile("v_mov_b16|v_swap_b16|s_waitcnt|s_barrier_(init|join)|s_get_barrier")
-
 UNITS = [
     ("Matrix", "v_(mfma|smfmac|wmma|swmmac)"),
     ("Valu", "v_"),
@@ -117,8 +115,9 @@ ACCUMULATES = r"v_(pk_)?(fmac|dot\d+c|dot.*acc|smfmac|swmmac|swap|permlane.*swap
 # its bits source by source, `_` where one must be 0, `>` before the result's.
 FLAT, BUFFER = "VGLOBAL|VFLAT|VSCRATCH", "VBUFFER"
 DWORDS2 = ".*(2addr|(read|write|wrxchg)2)"
-SMALL = r"v_(?!s_|cmp|dot2|.*b?fp?8)"
-CLAMP, HALVES = 'bits("clamp", Flag, 15, 1)', "op_sel 11 12 13 >14"
+SMALL = r"v_(?!cmp|dot2|.*b?fp?8)"
+CLAMP, SCALE = 'bits("clamp", Flag, 15, 1)', 'bits("omod", OMOD, 59, 2)'
+HALVES = "op_sel 11 12 13 >14"
 FIELDS = [
     (RDNA, FLAT, "(?!.*(inv|wb))", 'bits("offset", Signed, 72, 24)'),
     (RDNA, BUFFER, "", 'bits("offen", Flag, 62, 1)', 'bits("idxen", Flag, 63, 1)',
@@ -160,6 +159,7 @@ FIELDS = [
     ("", "VOP3PX2", "", "op_sel 11 12 13", "op_sel_hi 59 60 14", 'bits("cbsz", Unsigned, 72, 3)',
         'bits("blgp", Unsigned, 125, 3)'),
     # The halves and signs of packed sources. A matrix op takes signs of floats of 16 bits and of C.
+    (RDNA, "VOP3_SDST", "v_s_", CLAMP, SCALE),
     ("", "VOP3P", "v_(pk_|fma_mix)", "op_sel 11 12 13", "op_sel_hi 59 60 14"),
     (RDNA, "VOP3P", "v_dot2_f32", "op_sel 11 12 13", "op_sel_hi 59 60 14"),
     ("", "VOP3P", "v_(pk_|dot(?!4_f32))|v_wmma_.*f16>", "neg_lo 61 62 63", "neg_hi 8 9 10"),
@@ -168,7 +168,8 @@ FIELDS = [
     ("", "VOP3P", "v_swmmac_.*f16>", "neg_hi 8 9 _"),
     ("", "VOP3P", "v_(pk_|dot(?!4_f32)|fma_mix)|.*_iu[48]>", CLAMP),
     (RDNA, "VOP3|VOP3SD", rf"{SMALL}\w*_f\d+", CLAMP),
-    (RDNA, "VOP3|VOP3SD", r"v_(add|sub|subrev)_(co|nc)_[iu]\d+>|v_(max|med|min)3_[iu]16", CLAMP),
+    (RDNA, "VOP3|VOP3SD", r"v_(add|sub(rev)?)_(co|co_ci|nc)_[iu]\d+>|v_(max|med|min)3_[iu]16",
+        CLAMP),
     (RDNA, "VOP3|VOP3SD", "v_(mad|m?q?sad|mqsad|align|mul_(i32_i|u32_u)24)(?!.*_f)", CLAMP),
     (RDNA, "VOP3", "v_cvt_f32_b?fp?8", 'pieces("byte_sel", Unsigned, &[(12, 1), (11, 1)])'),
     (RDNA, "VOP3", "v_cvt_pk_b?fp?8_f32", "op_sel _ _ _ >14"),
@@ -183,19 +184,22 @@ FIELDS = [
     (CDNA, "VOP3", "v_cvt_(sr_b?fp?8|scalef32_pk_fp4_b?f16)", "op_sel 11 12 >13 >14"),
     (CDNA, "VOP3|VOP3SD|VOP3_SDST", "v_(?!cvt_(scalef32|sr_b?f16)|ashr_pk|prng|bitop3|.*lane)",
         CLAMP),
-    (CDNA, "VOP3|VOP3SD", "v_(?!cvt_(scalef32|sr_b?f16)|bitop3).*>(PK2_)?B?F",
-        'bits("omod", OMOD, 59, 2)'),
+    (RDNA, "VOP3|VOP3SD", r"v_(?!dot|cvt_\w*_b?fp?8).*>B?F(16|32|64)", SCALE),
+    (CDNA, "VOP3|VOP3SD", "v_(?!cvt_(scalef32|sr_b?f16)|bitop3).*>(PK2_)?B?F", SCALE),
     ("", "SOPP", r"s_wait_alu\(\)", 'bits("depctr_sa_sdst", Count, 0, 1)',
         'bits("depctr_va_vcc", Count, 1, 1)', 'bits("depctr_vm_vsrc", Count, 2, 3)',
         'bits("depctr_hold_cnt", Count, 7, 1)', 'bits("depctr_va_ssrc", Count, 8, 1)',
         'bits("depctr_va_sdst", Count, 9, 3)', 'bits("depctr_va_vdst", Count, 12, 4)'),
-    ("", "SOPP", r"s_waitcnt\(\)", 'pieces("vmcnt", Count, &[(0, 4), (14, 2)])',
+    (RDNA, "SOPP", r"s_waitcnt\(\)", 'bits("expcnt", Count, 0, 3)', 'bits("lgkmcnt", Count, 4, 6)',
+        'bits("vmcnt", Count, 10, 6)'),
+    (CDNA, "SOPP", r"s_waitcnt\(\)", 'pieces("vmcnt", Count, &[(0, 4), (14, 2)])',
         'bits("expcnt", Count, 4, 3)', 'bits("lgkmcnt", Count, 8, 4)'),
 ]  # fmt: skip
 # Fields a class writes without being asked, where they are not AMD's defaults.
 SETS = [
     ("", "SOPP", r"s_wait_alu\(\)", "simm16", 0xFF9F),  # counts at their most: waits for nothing
-    ("", "SOPP", r"s_waitcnt\(\)", "simm16", 0xCF7F),
+    (RDNA, "SOPP", r"s_waitcnt\(\)", "simm16", 0xFFF7),
+    (CDNA, "SOPP", r"s_waitcnt\(\)", "simm16", 0xCF7F),
     ("", ".*_DPP16", "", "src0", 250),
     ("", ".*_SDWA.*", "", "src0", 249),
     ("", "VOP[12]_SDWA", "", "dst_sel", 6),
@@ -318,6 +322,9 @@ class Table:
         self.bytes = {c["class"]: c["bytes"] for c in isa["encodings"]}
         self.isa = {o["mnemonic"]: o for o in isa["ops"]}
         self.rows = json.loads((data / target / "operand_table.json").read_text())
+        if self.family == RDNA:  # it runs, for what older chips' code meant by it
+            plain = {"encoding": "ENC_SOPP", "slots": [], "roles": [], "uses": [], "defs": []}
+            self.rows.append({"mnemonic": "s_waitcnt", "count": 0} | plain)
         self.classes: dict[str, str] = {}
         for half, lit in product("xy", ["", "_LIT"] if self.family == RDNA else []):
             w, cls = self.fields["VOPD" + lit], f"VOPD_{half.upper()}{lit}"
@@ -338,7 +345,7 @@ class Table:
         opsel = self.fields[cls].keys() >= {"opsel"} and not cls.startswith("VOP3P")
         if self.family == RDNA and opsel and any(halves.values()):
             bits = [("src0", "11"), ("src1", "12"), ("src2", "13"), ("vdst", ">14")]
-            bits = [at if halves[f] else ">_"[f != "vdst" :] for f, at in bits if f in halves]
+            bits = [at if halves[f] else re.sub("[0-9]+", "_", at) for f, at in bits if f in halves]
             fields += [f"op_sel {' '.join(bits)}"] * ("op_sel" not in str(fields))
         for field in fields:
             name, *at = field.split()
@@ -544,6 +551,8 @@ class Table:
         plain = re.sub("_dual|_dpp$|_sdwa$", "", name)
         named = {name + "+lds" * lds, plain + "+lds" * lds}
         flags = [f for f, p in FLAGS.items() if any(re.match(p, n) for n in named)]
+        if name == "s_waitcnt" and self.family == RDNA:
+            flags = ["Foreign"]
         first = slots[0][0] if slots else ("", "", 0, "")
         if unit == "Valu" and "w" in first[0] and first[2] < 32 and "v" in first[3]:
             flags += ["Partial"] * ("Partial" not in flags)
@@ -582,7 +591,7 @@ class Table:
         for row in self.rows:
             m, _, rtn = row["mnemonic"].partition("+")
             bare = re.match("s_wait(?!cnt$|_alu$)", m) and not row["count"]
-            if bare or (self.family == RDNA and RENAMED.match(m)):
+            if bare:
                 continue
             key = re.sub("_e(32|64)$", "", m), row["count"], rtn, "lds" in row["encoding"]
             groups.setdefault(key, []).append(row)

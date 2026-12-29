@@ -412,6 +412,24 @@ impl Inst {
     }
 }
 
+impl Inst {
+    /// The bits of field `name`: as given, or as its encoding has them if it is not. None where
+    /// there is no such field.
+    pub fn bits(&self, name: &str) -> Option<u64> {
+        let class = self.op.encodings.last()?.0;
+        let field = class.modifiers.iter().find(|f| f.name == name);
+        match (self.fields.iter().find(|f| f.0 == name), field) {
+            (Some((_, value)), Some(field)) => field.code(value),
+            (None, field) => Some(field?.get(class.base)),
+            // The halves that a short form has in its registers' numbers.
+            (Some((_, Field::Bits(all))), None) => {
+                Some(all.iter().rev().fold(0, |v, b| v << 1 | u64::from(*b)))
+            }
+            _ => None,
+        }
+    }
+}
+
 impl Value {
     /// Its name, or its dwords' names.
     pub fn name(&self) -> String {
