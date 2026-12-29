@@ -63,6 +63,9 @@ pub enum Sem {
     Cache(Cache),
     /// Signals the workgroup's barrier, waits for it, or does both.
     Barrier([bool; 2]),
+    /// Keeps the address of what follows it, if it has a result, and goes to the address or the
+    /// label it is given, if it is.
+    Far,
     /// Goes on elsewhere if this holds of what it reads.
     Go(fn(u64) -> bool),
     /// Nothing a program can see.

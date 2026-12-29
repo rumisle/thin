@@ -9,8 +9,10 @@ use super::order::{self, Kind, Registers};
 use super::semantics::{find, Cache, Sem};
 use super::wave::{self, Compute, Place, Run, Size, Step, Wave};
 use crate::decode::Decoded;
-use crate::ir::{meet, Arg, Cell, Inst, EXEC, NULL};
-use crate::table::{By, Flag, Op, Reach, Role, Target, Unit, COUNTERS};
+use crate::ir::{meet, Arg, Cell, Inst, EXEC, M0, NULL};
+use crate::table::{
+    lds_load_apart, By, Flag, Op, Reach, Role, Target, Unit, COUNTERS, LDS_LOAD_FROM,
+};
 
 /// A condition on the two scalars from a cell on.
 pub type When = (fn(u64) -> bool, u8);
@@ -35,6 +37,12 @@ pub enum Do<const W: usize> {
     Scalar(Scalar),
     /// Works on the caches.
     Cache(Cache),
+    /// Leaves on the lanes that this access finds room for in LDS.
+    Clip(Access),
+    /// Puts the address of the code that is this far into the image in the scalars from a cell on.
+    Pc(u8, u32),
+    /// Goes to the address in the scalars from the first cell on, having done [`Do::Pc`].
+    Jump(u8, Option<(u8, u32)>),
     /// Goes to a step, always or where the condition holds.
     Go(Option<When>, usize),
     /// Waits until at most so many are in flight, by counter.
@@ -69,6 +77,8 @@ pub struct Program<const W: usize> {
     pub rows: usize,
     /// The row of the first AGPR.
     pub agprs: usize,
+    /// The address its code is at in memory.
+    pub base: u64,
     /// Whether it may add to the numbers of vector registers.
     pub indexes: bool,
 }
@@ -91,6 +101,7 @@ where
             at: Vec::new(),
             rows: rows[0] + rows[1],
             agprs: rows[0],
+            base: 0,
             indexes: code
                 .values()
                 .any(|d| d.insts[0].op.base == "s_set_gpr_idx_on"),
@@ -99,7 +110,7 @@ where
         for (&at, d) in code {
             let k = p.steps.len();
             first.insert(at, k);
-            p.bind(d)
+            p.bind(d, at)
                 .unwrap_or_else(|why| p.steps.push(Do::Unknown(why)));
             p.at.resize(p.steps.len(), at as u32);
             p.check(k, d);
@@ -129,9 +140,16 @@ where
         cells.map(|cell| (cell, value(cell))).collect()
     }
 
-    /// The step at the code's address `at`.
+    /// The first step of the instruction that is at `at` in the code; past the last step if there
+    /// is none.
     pub fn step_at(&self, at: usize) -> usize {
-        self.at.partition_point(|x| (*x as usize) < at)
+        let k = self.at.partition_point(|x| (*x as usize) < at);
+        let there = self.at[k] as usize == at;
+        if there {
+            k
+        } else {
+            self.steps.len() - 1
+        }
     }
 
     /// Whether workgroups may tell each other something: an atomic or a scope reaches past one.
@@ -170,7 +188,9 @@ where
         }
         let [uses, loads] = all;
         for (n, step) in self.steps[k..].iter().enumerate() {
-            let kind = self.kind(step, d.insts[0].op, &d.insts[0]);
+            let mut kind = self.kind(step, d.insts[0].op, &d.insts[0]);
+            let access = |step: &Do<W>| matches!(step, Do::Access(..));
+            kind.rides = access(step) && self.steps[k..k + n].iter().any(access);
             self.kinds.push(kind);
             let uses = if n == 0 { uses } else { Registers::default() };
             self.uses.push([uses, loads]);
@@ -201,6 +221,7 @@ where
         Kind {
             load,
             store,
+            rides: false,
             scalar: op.unit == Unit::Smem,
             in_order: op.unit == Unit::Vmem && (self.target.loads_in_order || op.is(Flag::Partial)),
             unordered: op.is(Flag::Unordered),
@@ -210,7 +231,7 @@ where
         }
     }
 
-    fn bind(&mut self, d: &Decoded) -> Result<(), String> {
+    fn bind(&mut self, d: &Decoded, at: usize) -> Result<(), String> {
         let [i] = &d.insts[..] else {
             return self.pair(&d.insts);
         };
@@ -224,9 +245,8 @@ where
             }
             let most = most.map(|n| n.map_or(u8::MAX, |n| n as u8));
             self.steps.push(Do::Land(most));
-        } else if op.is(Flag::Branch) && op.is(Flag::Always) {
-            self.steps
-                .push(Do::Go(None, d.to.ok_or("where does it go?")?));
+        } else if let (true, true, Some(to)) = (op.is(Flag::Branch), op.is(Flag::Always), d.to) {
+            self.steps.push(Do::Go(None, to));
         } else {
             let row = find(self.target.name, op);
             let row = row.ok_or("it has no row in `tables/semantics/`")?;
@@ -235,6 +255,25 @@ where
                 (Sem::Go(when), [Range { start, .. }]) => {
                     let to = d.to.ok_or("where does it go?")?;
                     self.steps.push(Do::Go(Some((*when, *start as u8)), to));
+                }
+                (Sem::Far, _) => {
+                    let args = || i.args.iter().zip(op.slots);
+                    let cell = |role: Role| {
+                        args().find_map(|(o, s)| match o.arg {
+                            Arg::Named(cell, _) if s.role == role => Some(cell as u8),
+                            _ => None,
+                        })
+                    };
+                    let next = (at + d.size) as u32;
+                    let keep = cell(Role::W).map(|cell| (cell, next));
+                    match (cell(Role::R), keep, d.to) {
+                        (Some(from), keep, _) => self.steps.push(Do::Jump(from, keep)),
+                        (None, Some((cell, next)), to) => {
+                            self.steps.push(Do::Pc(cell, next));
+                            self.steps.extend(to.map(|to| Do::Go(None, to)));
+                        }
+                        _ => return Err("where does it go?".into()),
+                    }
                 }
                 (Sem::Cache(cache), _) => self.steps.push(Do::Cache(*cache)),
                 (Sem::Barrier([signals, waits]), _) => {
@@ -319,7 +358,7 @@ where
     /// Binds an instruction that reaches memory.
     fn memory(&mut self, i: &Inst, sem: &'static Sem) -> Result<(), String> {
         let op = i.op;
-        let known = "offset offset0 offset1 offen idxen scope th sc0 sc1 nt glc";
+        let known = "offset offset0 offset1 offen idxen lds scope th sc0 sc1 nt glc";
         let known: Vec<&str> = known.split(' ').collect();
         if let Some(x) = i.fields.iter().find(|x| !known.contains(&x.0.as_str())) {
             return Err(format!("its field `{}` is not modelled", x.0));
@@ -342,20 +381,20 @@ where
             _ => None,
         };
         if op.unit == Unit::Smem {
-            if op.slots.len() != 3 || op.slots[1].bits != 64 {
-                return Err("the way its address is made is not modelled".into());
-            }
-            address.scalar = scalar(1).map(|cell| (cell, true));
-            address.offset += match i.args[2].arg {
-                Arg::Int(n) => n,
-                _ if place(2).is_none() => 0,
-                _ => return Err("an offset in a register is not modelled".into()),
+            let (Sem::Copy, 3) = (sem, op.slots.len()) else {
+                return Err("its operands are not modelled".into());
             };
-            let (to, dwords) = (scalar(0), (op.bytes / 4) as u8);
+            if let Arg::Int(n) = i.args[2].arg {
+                address.offset += n;
+            }
+            let table = op.slots[1].bits == 128;
+            address.scalar = scalar(1).filter(|_| !table).map(|cell| (cell, true));
             self.steps.push(Do::Scalar(Scalar {
                 address,
-                to,
-                dwords,
+                more: scalar(2),
+                descriptor: scalar(1).filter(|_| table),
+                to: scalar(0),
+                dwords: (op.bytes / 4) as u8,
             }));
             return Ok(());
         }
@@ -421,11 +460,18 @@ where
             };
             twin = Some((second - first, does));
         }
+        let lds = op.unit == Unit::Vmem && op.is(Flag::Lds);
         // What is smaller than a dword passes through a row of its own.
         let through = self.rows as u16;
         let mut makes = None;
         let does = match (sem, &data[..], result) {
             (Sem::Copy, [], Some(to)) => Does::Load(row(to)?),
+            // Into LDS, by way of rows of its own.
+            (Sem::Copy, [], None) if lds => Does::Load(through),
+            (Sem::Load(f), [], None) if lds => {
+                makes = Some(Box::new(wave::between(f, &[through], through)));
+                Does::Load(through)
+            }
             (Sem::Copy, [from, ..], None) => Does::Store(row(*from)?),
             (Sem::Load(f), [], Some(to)) => {
                 let to = row(to)?;
@@ -441,7 +487,7 @@ where
                 makes = Some(Box::new(wave::between(f, &[row(*from)?], through)));
                 Does::Store(through)
             }
-            (Sem::Atomic(f), [from, ..], to) => {
+            (Sem::Atomic(f), [from, ..], to) if op.bytes >= 4 => {
                 let from = row(*from)?;
                 let other = match data.get(1) {
                     Some(k) => row(*k)?,
@@ -459,7 +505,32 @@ where
             twin,
             bytes: op.bytes,
         };
-        self.steps.push(Do::Access(access, makes));
+        if !lds {
+            self.steps.push(Do::Access(access, makes));
+            return Ok(());
+        }
+        // Each lane's bytes go to a place of its own from M0 on, as far as the offset says for both
+        // memories. A lane that would be past the end of LDS moves nothing.
+        let to = Access {
+            space: Space::Lds,
+            address: Address {
+                row: None,
+                scalar: Some((M0 as u8, false)),
+                mask: Some(LDS_LOAD_FROM[usize::from(descriptor.is_some())]),
+                apart: lds_load_apart(op.bytes),
+                offset: i.field("offset"),
+            },
+            descriptor: None,
+            does: Does::Store(through),
+            twin: None,
+            bytes: op.bytes.max(4),
+        };
+        self.steps.extend([
+            Do::Clip(to),
+            Do::Access(access, makes),
+            Do::Access(to, None),
+            Do::Restore,
+        ]);
         Ok(())
     }
 }

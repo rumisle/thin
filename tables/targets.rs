@@ -382,6 +382,13 @@ pub const SHARED_BASE: u64 = 1 << 48;
 /// Where it is the lane's scratch, as many.
 pub const PRIVATE_BASE: u64 = 2 << 48;
 
+/// The bits of M0 that say where in LDS a vector load into it begins, by whether it is from a buffer.
+pub const LDS_LOAD_FROM: [u32; 2] = [0x3_FFFC, 0x3_FFFF];
+/// How far apart lanes put what they load into it, of so many bytes each.
+pub const fn lds_load_apart(bytes: u32) -> u32 {
+    if bytes <= 4 { 4 } else { 16 }
+}
+
 /// The lowest bit in MODE of what the descriptor says a wave starts with.
 pub const MODE: &[(&str, u32)] = &[
     ("float_round_mode_32", 0),
