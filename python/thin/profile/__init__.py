@@ -122,11 +122,11 @@ class Profile:
             return out + "\nnone ran where the trace looks: give it more workgroups"
         lines = self.lines()
         first = [x for x in lines[:SHOWN] if x.share >= 0.001]
-        rows = [f"{x.share:6.1%} {x.clocks:8,.0f} {x.times:6.4g} | {x.text}" for x in first]
+        rows = [f"{x.share:6.1%} {x.clocks:8,.0f} {x.times:6.4g} | {x.text:.52}" for x in first]
         waits = [x.waited and f", waited for at {x.waited.rpartition(':')[2]}" for x in first]
         out += f"\n\n{'share':>6} {'clocks':>8} {'times':>6}"
         for row, x, wait in zip(rows, first, waits, strict=True):
-            out += f"\n{row:<78} {x.where}{wait}".rstrip()
+            out += f"\n{row:<77} {x.where}{wait}".rstrip()
         if rest := lines[len(first) :]:
             out += f"\n{sum(x.share for x in rest):6.1%} on {len(rest)} other lines"
         return out + "\n\nThe clocks are of the GPU's peak power state: compare shares, not times."
