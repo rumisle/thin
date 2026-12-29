@@ -29,14 +29,6 @@ pub struct PyKernel {
     listing: Arc<Listing>,
 }
 
-/// An argument as Python gives it.
-#[derive(FromPyObject)]
-pub enum Value {
-    Address(u64),
-    Bytes(Vec<u8>),
-    Lds((u32,)),
-}
-
 /// Findings, of which launch each of their places is, and of each launch how often its instructions
 /// ran, by address, and which ones nobody checked and why.
 type Ran = (Vec<(Row, Vec<usize>)>, Vec<Did>);
@@ -126,21 +118,11 @@ type There = (String, u64, usize, u64, bool);
 type Asked<'py> = (
     u32,
     PyRef<'py, PyKernel>,
-    Vec<Value>,
+    Vec<Given>,
     [[u32; 3]; 2],
     u32,
     Option<Vec<u64>>,
 );
-
-impl Value {
-    fn given(&self) -> Given<'_> {
-        match self {
-            Value::Address(address) => Given::Address(*address),
-            Value::Bytes(bytes) => Given::Bytes(bytes),
-            Value::Lds((bytes,)) => Given::Lds(*bytes),
-        }
-    }
-}
 
 /// Runs launches, those of a rank one after another and the ranks at once.
 #[pyfunction]
@@ -165,24 +147,18 @@ pub fn emulate(
             words: Held::Theirs(words(here, len)),
         });
     }
-    let args: Vec<Vec<Given>> = launches
-        .iter()
-        .map(|l| l.2.iter().map(Value::given).collect())
-        .collect();
-    let calls = launches.iter().zip(&args);
-    let calls = calls.map(
-        |((rank, kernel, _, [groups, lanes], lds, only), args)| Call {
-            rank: *rank,
-            image: &kernel.image,
-            kernel: &kernel.kernel,
-            listing: &kernel.listing,
-            args,
-            groups: *groups,
-            lanes: *lanes,
-            lds: *lds,
-            only: only.as_deref(),
-        },
-    );
+    let calls = launches.iter();
+    let calls = calls.map(|(rank, kernel, args, [groups, lanes], lds, only)| Call {
+        rank: *rank,
+        image: &kernel.image,
+        kernel: &kernel.kernel,
+        listing: &kernel.listing,
+        args,
+        groups: *groups,
+        lanes: *lanes,
+        lds: *lds,
+        only: only.as_deref(),
+    });
     let calls: Vec<Call> = calls.collect();
     let ran = py
         .detach(|| launch::run(&calls, memory, threads, seed))

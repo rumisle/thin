@@ -49,6 +49,8 @@ pub enum Do<const W: usize> {
     Jump(u8, Option<(u8, u64)>),
     /// Goes to a step, always or where the condition holds.
     Go(Option<When>, usize),
+    /// Goes to a step where MODE passes over vector instructions, as the next is.
+    Skip(usize),
     /// Waits until at most so many are in flight, by counter.
     Land([u8; COUNTERS]),
     /// Signals the workgroup's barrier.
@@ -126,6 +128,8 @@ where
             agprs: rows[0],
             indexes: code.values().any(|d| d.insts[0].op.is(Flag::Indexes)),
         };
+        let skips = code.values().any(|d| d.insts[0].op.is(Flag::Skips));
+        let vector = |op: &Op| !matches!(op.unit, Unit::Salu | Unit::Smem);
         let from = self.steps.len();
         let (mut first, mut end) = (BTreeMap::new(), base);
         for (&at, d) in code {
@@ -137,6 +141,9 @@ where
             self.push(address, past.iter().map(claim).collect(), None);
             first.insert(at, self.steps.len());
             self.push(address, here.iter().map(claim).collect(), None);
+            if skips && vector(d.insts[0].op) {
+                self.push(address, vec![Do::Skip(at + d.size)], None);
+            }
             let steps = self.steps(&of, d, at);
             let steps = steps.unwrap_or_else(|why| vec![Do::Unknown(why)]);
             self.push(address, steps, Some(d));
@@ -145,7 +152,7 @@ where
         // A branch was given the address it goes to.
         let nowhere = self.steps.len();
         for step in &mut self.steps[from..] {
-            if let Do::Go(_, to) = step {
+            if let Do::Go(_, to) | Do::Skip(to) = step {
                 *to = first.get(to).copied().unwrap_or(nowhere);
             }
         }
@@ -203,10 +210,12 @@ where
             Do::Access(access, _) => matches!(access.space, Space::Global | Space::Flat),
             _ => false,
         };
-        self.steps
-            .iter()
-            .zip(&self.kinds)
-            .any(|(s, k)| array(s) && far(k))
+        // (What a scalar store writes, others poll.)
+        let steps = self.steps.iter().zip(&self.kinds);
+        steps.into_iter().any(|(s, k)| match s {
+            Do::Scalar(x) => x.from.is_some(),
+            _ => array(s) && far(k),
+        })
     }
 }
 
@@ -251,7 +260,10 @@ fn kind<const W: usize>(t: &Target, step: &Do<W>, i: &Inst) -> Kind {
             Does::Store(_) => (false, true),
             Does::Atomic(..) => (true, true),
         },
-        Do::Scalar(_) => (true, false),
+        Do::Scalar(x) => match x.from {
+            None => (true, false),
+            Some((f, _)) => (f.is_some(), true),
+        },
         _ => (false, false),
     };
     let vector = matches!(op.unit, Unit::Vmem | Unit::Ds);
@@ -424,10 +436,16 @@ where
         Ok(steps)
     }
 
-    /// An instruction that loads scalars.
-    fn scalars(&self, of: &Code, i: &Inst, sem: &Sem) -> Steps<W> {
-        let (true, Sem::Copy | Sem::Load(_), 3) = (i.op.is(Flag::Load), sem, i.args.len()) else {
-            return Err("its operands are not modelled".into());
+    /// An instruction that moves scalars.
+    fn scalars(&self, of: &Code, i: &Inst, sem: &'static Sem) -> Steps<W> {
+        let first = of.scalar(i, 0);
+        let (to, from) = match (sem, i.args.len(), first) {
+            (Sem::Copy | Sem::Load(_), 3, _) if i.op.is(Flag::Load) => (first, None),
+            (Sem::Copy, 3, Some(cell)) if i.op.is(Flag::Store) => (None, Some((None, cell))),
+            (Sem::Atomic(f), 3, Some(cell)) if i.bits("glc") != Some(1) => {
+                (None, Some((Some(f), cell)))
+            }
+            _ => return Err("its operands are not modelled".into()),
         };
         fields(i)?;
         let table = i.op.slots[1].bits == 128;
@@ -440,7 +458,8 @@ where
             },
             more: of.scalar(i, 2),
             descriptor: base.filter(|_| table),
-            to: of.scalar(i, 0),
+            to,
+            from,
             bytes: i.op.bytes as u8,
             signed: matches!(sem, Sem::Load(_)),
         })])

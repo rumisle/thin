@@ -28,19 +28,21 @@ CDNA = {"accum_offset": 128, "next_free_vgpr": 256}
 
 
 def assembly(target: str, body: str, args=("ptr",), lds: int = 0, group: int = 1024, **fields):
-    """A kernel ``k`` as a file: ``args`` are ``ptr``, or a value's bytes."""
+    """A kernel ``k`` as a file: ``args`` are ``ptr``, ``lds``, or a value's bytes."""
     rdna = target.startswith("gfx12")
-    sizes = [8 if a == "ptr" else a for a in args]
+    sizes = [{"ptr": 8, "lds": 4}.get(a, a) for a in args]
     offsets, end = [], 0
     for size in sizes:
         offsets.append(-(-end // size) * size)
         end = offsets[-1] + size
     block = {"group_segment_fixed_size": lds, "kernarg_size": end}
     block |= DESCRIPTOR | (RDNA if rdna else CDNA) | fields
-    pointer = ".value_kind: global_buffer, .address_space: global"
+    kinds = {
+        "ptr": "global_buffer, .address_space: global",
+        "lds": "dynamic_shared_pointer, .address_space: local, .pointee_align: 16",
+    }
     arguments = [
-        f"      - {{.offset: {at}, .size: {size}, "
-        f"{pointer if a == 'ptr' else '.value_kind: by_value'}}}"
+        f"      - {{.offset: {at}, .size: {size}, .value_kind: {kinds.get(a, 'by_value')}}}"
         for a, at, size in zip(args, offsets, sizes, strict=True)
     ]
     lines = [

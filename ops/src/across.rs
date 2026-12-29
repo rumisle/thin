@@ -363,6 +363,13 @@ fn write_m0<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, n: usize, bits: 
     *m0 = *m0 & !bits | x & bits;
 }
 
+/// Has vector instructions passed over from here on, or no longer: as a bit says.
+pub fn skip<const W: usize>(wave: &mut Wave<W>, step: &Step<W>) {
+    let [bits, nth] = [0, 1].map(|n| scalar(wave, step, n));
+    wave.mode.0 &= !Mode::SKIPS;
+    wave.mode.0 |= (bits >> (nth & 31) & 1) * Mode::SKIPS;
+}
+
 /// Writes the number that is added to those of vector registers, or which ones.
 pub fn write_index<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, bits: u32) {
     write_m0(wave, step, 0, bits);

@@ -49,8 +49,10 @@ class Memory:
         self._end = 0
 
     def add(self, array: np.ndarray, name: str = "") -> int:
-        """The address of an array, which the kernel uses in place: one numpy says is read-only, it
-        may only read."""
+        """The address of an array, used in place.
+
+        One that numpy says is read-only the kernel may only read.
+        """
         array = np.asarray(array)
         if not array.flags.c_contiguous:
             what = f"{name or 'an array'} is not in one piece, and a kernel uses it in place"
@@ -130,12 +132,12 @@ class Kernel:
 
 
 class Launch:
-    """A kernel with its arguments, ``grid`` lanes in workgroups of ``group``, each a number or one
-    for x, y and z.
+    """A kernel with its arguments, and how many lanes run it.
 
+    ``grid`` are its lanes and ``group`` those of a workgroup, each a number or one for x, y and z.
     ``memory`` has arrays that other launches use too, or whose addresses are in other arrays.
-    ``lds`` is bytes of LDS beside the kernel's own that no argument has. ``only`` are the workgroups
-    to run, by x, y and z.
+    ``lds`` is bytes of LDS beside the kernel's own that no argument has. ``only`` are the
+    workgroups to run, by x, y and z.
     """
 
     def __init__(

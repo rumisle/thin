@@ -92,6 +92,7 @@ pub static ROWS: &[&[Row]] = &[
     op!("s_movreld_b32" => across move_scalar(1, |m0| [0, m0])),
     op!("s_movreld_b64" => across move_scalar(2, |m0| [0, m0])),
     op!("s_movrelsd_2_b32" => across move_scalar(1, |m0| [m0 & 0x3FF, m0 >> 16 & 0x3FF])),
+    op!("s_setvskip" => across skip),
     op!("s_set_gpr_idx_on" => across index_on),
     op!("s_set_gpr_idx_off" => across index_off),
     op!("s_set_gpr_idx_idx" => across write_index(codes::INDEX)),

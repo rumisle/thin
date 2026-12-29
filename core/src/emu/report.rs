@@ -8,7 +8,7 @@ use super::crowd::Clash;
 use super::memory::Memory;
 use super::order::{cells, Kind};
 use super::program::{Do, Program};
-use super::run::{Launch, Outcome, Stopped};
+use super::run::{Outcome, Queued, Stopped};
 use super::{Awaited, Fault};
 use crate::diag::{Diag, Kind as Class};
 use crate::foreign;
@@ -16,24 +16,12 @@ use crate::ir::{Cell, Claim, Func, Inst, What};
 use crate::listing::Listing;
 use crate::table::{By, Role, Unit};
 
-/// A launch, for its author.
-pub struct Shown<'a> {
-    /// What stands where in the kernel's code, and where that is in memory.
-    pub listing: &'a Listing,
-    /// (See there.)
-    pub base: u64,
-    /// Its first step.
-    pub first: u32,
-    /// How many launches of its rank came before.
-    pub number: u64,
-}
-
 /// What a report needs beside what the machine says.
 pub struct Seen<'a, const W: usize> {
     /// The launches.
-    pub launches: &'a [Launch<'a>],
-    /// The same for their authors.
-    pub shown: Vec<Shown<'a>>,
+    pub launches: &'a [Queued<'a>],
+    /// What stands where in the code of each.
+    pub listings: Vec<&'a Listing>,
     /// Their code as it ran.
     pub program: &'a Program<W>,
     /// The arrays.
@@ -104,13 +92,15 @@ impl<const W: usize> Seen<'_, W> {
             .collect()
     }
 
-    /// The launch that a step is of.
+    /// The launch that a step is of: their code is in this order in memory.
     fn launch(&self, step: u32) -> usize {
-        self.shown.partition_point(|l| l.first <= step) - 1
+        let at = self.program.at[step as usize];
+        let launches = self.launches;
+        launches.partition_point(|l| l.entry.launch.at.image <= at) - 1
     }
 
-    fn shown(&self, step: u32) -> &Shown<'_> {
-        &self.shown[self.launch(step)]
+    fn listing(&self, step: u32) -> &Listing {
+        self.listings[self.launch(step)]
     }
 
     fn stopped(&self, s: &Stopped) -> Diag {
@@ -145,8 +135,7 @@ impl<const W: usize> Seen<'_, W> {
                 let n = (1..).zip(both).take_while(|(n, c)| *c == first + n).count();
                 let [here, load] = [s.step, *load].map(|k| self.item(k));
                 let last = first + n as Cell + 1;
-                let diag =
-                    foreign::in_flight(&self.shown(s.step).listing.f, here, load, &(first..last));
+                let diag = foreign::in_flight(&self.listing(s.step).f, here, load, &(first..last));
                 diag.note(who(None))
             }
             Fault::Race(race) => {
@@ -192,7 +181,7 @@ impl<const W: usize> Seen<'_, W> {
                 diag
             }
             Fault::False(claim) => {
-                let f = &self.shown(s.step).listing.f;
+                let f = &self.listing(s.step).f;
                 let item = &f.items[claim.item as usize];
                 let name = f.name(claim.item as usize, &(claim.cell..claim.cell + 1));
                 let what = match (&item.what, claim.other) {
@@ -289,7 +278,7 @@ impl<const W: usize> Seen<'_, W> {
             let what = match space {
                 Space::Lds => format!(
                     "the LDS, which has {} bytes",
-                    self.launches[self.launch(step)].lds
+                    self.launches[self.launch(step)].entry.launch.all_lds()
                 ),
                 _ => "its scratch".into(),
             };
@@ -343,7 +332,7 @@ impl<const W: usize> Seen<'_, W> {
             return String::new();
         };
         let mut out = String::new();
-        for (first, n) in addressed(&self.shown(s.step).listing.f, i) {
+        for (first, n) in addressed(&self.listing(s.step).f, i) {
             let at = s.holds.iter().position(|h| h.0 == first);
             let Some(held) = at.and_then(|k| s.holds.get(k..k + n as usize)) else {
                 continue;
@@ -357,8 +346,7 @@ impl<const W: usize> Seen<'_, W> {
                 value
             };
             let name = self
-                .shown(s.step)
-                .listing
+                .listing(s.step)
                 .f
                 .name(self.item(s.step), &(first..first + n));
             let value = match n {
@@ -395,18 +383,12 @@ impl<const W: usize> Seen<'_, W> {
 
     /// A workgroup's numbers, and whose it is if there are several launches.
     fn group(&self, step: u32, n: u32) -> String {
-        let Launch {
-            groups: [x, y, _],
-            rank,
-            ..
-        } = &self.launches[self.launch(step)];
+        let Queued { rank, entry, .. } = &self.launches[self.launch(step)];
+        let [x, y, _] = entry.launch.groups;
         let place = format!("({}, {}, {})", n % x, n / x % y, n / x / y);
         match self.launches.len() {
             1 => place,
-            _ => format!(
-                "{place} of launch {} of rank {rank}",
-                self.shown(step).number
-            ),
+            _ => format!("{place} of launch {} of rank {rank}", entry.launch.number),
         }
     }
 
@@ -419,13 +401,13 @@ impl<const W: usize> Seen<'_, W> {
 
     /// The item of the listing that a step is of.
     fn item(&self, step: u32) -> usize {
-        let shown = self.shown(step);
-        let at = (self.program.at[step as usize] - shown.base) as u32;
-        shown.listing.insts(at).next().unwrap_or(usize::MAX)
+        let base = self.launches[self.launch(step)].entry.launch.at.image;
+        let at = (self.program.at[step as usize] - base) as u32;
+        self.listing(step).insts(at).next().unwrap_or(usize::MAX)
     }
 
     fn inst(&self, step: u32) -> Option<&Inst> {
-        self.shown(step).listing.f.inst(self.item(step))
+        self.listing(step).f.inst(self.item(step))
     }
 
     fn op(&self, step: u32) -> &'static str {
@@ -433,7 +415,7 @@ impl<const W: usize> Seen<'_, W> {
     }
 
     fn loc(&self, step: u32) -> u32 {
-        let item = self.shown(step).listing.f.items.get(self.item(step));
+        let item = self.listing(step).f.items.get(self.item(step));
         item.map_or(0, |i| i.loc)
     }
 }

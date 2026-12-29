@@ -20,7 +20,7 @@ RDNA, CDNA = "gfx12", "gfx9"
 # Ops only code from elsewhere has. They reach registers or code by a number the compiler cannot
 # see, or LDS and memory at once, on two counters, or only graphics, traps and the like use them.
 FOREIGN = (
-    "flat_|tbuffer_|v_dual_|ds_(gws|bvh|append|consume|ordered)|s_atomic|s_scratch|s_buffer_atomic"
+    "flat_|tbuffer_|v_dual_|ds_(gws|bvh|append|consume|ordered)|s_scratch"
     "|s_(setpc|swappc|call|rfe|set_gpr|setvskip|alloc_vgpr|cbranch_(cdbg|i_|g_|join)|atc_probe)"
     "|v_(mov|swap)_b16"  # of halves, which LLVM names `v1.h`
     "|s_clause|s_code_end|v_(nop_dpp|pipeflush|clrexcp)|.*(movrel|swaprel|addtid|_sdwa)"
@@ -28,7 +28,7 @@ FOREIGN = (
 UNITS = [
     ("Matrix", "v_(mfma|smfmac|wmma|swmmac)"),
     ("Valu", "v_"),
-    ("Smem", "s_(load|store|buffer|prefetch|dcache|memtime|memrealtime)"),
+    ("Smem", "s_(load|store|atomic|buffer|prefetch|dcache|memtime|memrealtime)"),
     ("Salu", "s_"),
     ("Ds", "ds_"),
     ("Vmem", ""),
@@ -45,12 +45,12 @@ FLAGS = {
     "Nop": "[sv]_nop$",
     "Load": "(ds|global|flat|scratch|t?buffer|s|s_buffer)_(load|read(?!lane))",
     "Store": "(ds|global|flat|scratch|t?buffer|s|s_buffer)_(store(?!xchg)|write)",
-    "Atomic": f"(global|flat|buffer)_atomic|ds_(?!load|store(?!x)|read|write|{NO_LDS})",
+    "Atomic": f"(global|flat|buffer|s|s_buffer)_atomic|ds_(?!load|store(?!x)|read|write|{NO_LDS})",
     "FloatAtomic": r"(global|flat|buffer)_atomic_\w*_(num_)?(b?f16|f32|f64)$",
     "Lds": rf"ds_(?!{NO_LDS})|.*_load_lds_|.*\+lds",
     "Stride64": r"ds_\w+(st64|stride64)_",
     "Flat": "global_|flat_|scratch_",
-    "Unordered": "s_(buffer_)?load|s_memtime|s_memrealtime|s_sendmsg_rtn",
+    "Unordered": "s_(buffer_)?(load|atomic)|s_memtime|s_memrealtime|s_sendmsg_rtn",
     "CrossLane": f"v_(mfma|smfmac|wmma|swmmac|permlane|readlane)|.*_dpp$|{PERMUTE}",
     "Partial": "v_writelane|v_permlanex?16_(?!swap)|.*(_d16|mixlo|mixhi)|.*_dpp$|v_(?!cmp).*_sdwa$",
     "WritesExec": "v_cmpx|s_.*(saveexec|wrexec)",
@@ -68,6 +68,7 @@ FLAGS = {
     "HalvesPasses": "v_mfma_.*f8f6f4",
     "Half": "v_fma_mix(lo|hi)|v_cvt_scalef32_sr_pk_fp4",
     "Indexes": "s_set_gpr_idx_on",
+    "Skips": "s_setvskip",
     "HwReg": "s_[gs]etreg",
     "PerWave": "s_(getreg|memtime|memrealtime|sendmsg_rtn)",
     "DivFmas": "v_div_fmas",
@@ -472,6 +473,8 @@ class Table:
         role, by, encoding, rdna = row["roles"][i], "", row["encoding"], self.family == RDNA
         if op.startswith("v_cmp") and "src" in field:
             role = "r"  # the rows of DPP have their first operand written, whatever it is
+        if re.match("s_(buffer_)?atomic", op):
+            role = "r"  # written with `glc` only, which nobody uses and the emulator refuses
         takes = TAKES.get(kind, "i")
         if "DPP" in cls and "v" in takes:
             takes = "v" if source == "src0" or i == 0 else takes.replace("k", "")
