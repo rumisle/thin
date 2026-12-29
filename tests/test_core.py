@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import re
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -11,7 +12,7 @@ import pytest
 import thin
 from tests.kernels import noise
 from thin import codegen, emu
-from thin.dsl import Args, Builder, O, ptr, u32
+from thin.dsl import Args, Builder, O, first_lane, ptr, u32
 from thin.errors import Diag
 from thin.target import target, target_names, targeting
 
@@ -119,3 +120,26 @@ def test_an_old_cpu_is_told_so(monkeypatch):
     monkeypatch.setattr("builtins.open", lambda _: io.StringIO(flags.format("")))
     with pytest.raises(ImportError, match=r"this one has no AVX2$"):
         thin._check_cpu()
+
+
+def test_the_summary_names_what_nothing_proves():
+    def body(b, k):
+        lds = b.lds().region("R", (32,), "u32")
+        (x,) = k.load()
+        word = b.v.u32(name="word")
+        for _ in range(2):
+            b.global_load(word, k.tid * 4, x)
+            b.wait(word)
+            b.ds_write(lds.at(word), k.tid, ordered="each lane loads another")
+        same = b.s.u32(first_lane(word), name="same")
+        b.uniform(same, why="they load one word")
+
+    art = codegen.build("k", Args(x=ptr), body, 32)
+    lines = art.summary.splitlines()
+    assert "  note: no max_grid, so nothing bounds the workgroup's number" in lines
+    at = lines.index("  not known to stay in 32 bits:")
+    here = re.escape(str(Path(__file__).name))
+    assert re.fullmatch(rf"    \S*{here}:\d+: `ds_store_b32` at `adr` \(2 times\)", lines[at + 1])
+    assert lines[at + 2] == "  claimed:"
+    assert lines[at + 3].endswith(": ordered `R + word * 4`: each lane loads another (2 times)")
+    assert lines[at + 4].endswith(": uniform `same`: they load one word")

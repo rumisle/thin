@@ -11,6 +11,12 @@ fn prove(target: &str, text: &str) -> ranges::Proof {
     ranges::check(&f, &Cfg::new(&f, None).expect("labels"))
 }
 
+/// How many addresses are bounded, and how many are not.
+fn addresses(text: &str) -> [usize; 2] {
+    let proof = prove("gfx1201", text);
+    [proof.bounded, proof.unknown.len()]
+}
+
 fn refuse(text: &str, want: &str) {
     let want: Vec<&str> = want.trim().lines().map(str::trim).collect();
     let found = common::report(&prove("gfx1201", text).found);
@@ -46,9 +52,9 @@ fn an_offset_may_wrap() {
         help: or keep it in bounds: min(i, ..)",
     );
     let small = format!("grid 1024\n{}", text.trim_start());
-    assert_eq!(prove("gfx1201", &small).addresses, [1, 0]);
+    assert_eq!(addresses(&small), [1, 0]);
     // Nothing bounds it: counted, not refused.
-    assert_eq!(prove("gfx1201", text).addresses, [0, 1]);
+    assert_eq!(addresses(text), [0, 1]);
 }
 
 #[test]
@@ -168,7 +174,7 @@ fn a_loop_s_counter_stays_below_what_it_is_compared_with() {
     assert_eq!(bytes("gfx1201", &first), bytes("gfx1201", text));
     // Of what is not known the loop says nothing.
     let loaded = prove("gfx1201", &text.replace("i, 100", "i, d"));
-    assert_eq!((loaded.found.len(), loaded.addresses), (0, [0, 1]));
+    assert_eq!((loaded.found.len(), loaded.unknown.len()), (0, 1));
     let once = text.replace("i, 100", "i, 1");
     assert_eq!(bytes("gfx1201", &once), [[(0, 128)]]);
 }
@@ -191,13 +197,13 @@ fn what_a_region_says_ends_with_it() {
     assert_eq!(bytes("gfx1201", text), [[(4, 8)]]);
     // The other lanes keep what was loaded.
     let loaded = text.replace("s_load_b32 n,", "ds_load_b32 a, d @R\n s_load_b32 n,");
-    assert_eq!(prove("gfx1201", &loaded).addresses[1], 2);
+    assert_eq!(addresses(&loaded)[1], 2);
     // A scalar is what it is where no lane is on.
     let scalar = text
         .replace("vcc_lo, 8, v0", "vcc_lo, n, v0")
         .replace("cmp_gt", "cmp_eq")
         .replace("v_mov_b32 a, 4", "v_mov_b32 a, n");
-    assert_eq!(prove("gfx1201", &scalar).addresses, [0, 1]);
+    assert_eq!(addresses(&scalar), [0, 1]);
 }
 
 #[test]

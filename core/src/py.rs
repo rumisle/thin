@@ -28,12 +28,12 @@ create_exception!(
 
 type Any<'py> = Bound<'py, PyAny>;
 
-/// The assembly, the code object, its facts, a summary, and what stands where in the code.
+/// The assembly, the code object, its facts, a summary and what it rests on, and what stands where in the code.
 type Compiled<'py> = (
     String,
     Bound<'py, PyBytes>,
     Bound<'py, PyDict>,
-    String,
+    (String, [Vec<(u32, String)>; 2]),
     PyListing,
 );
 
@@ -75,7 +75,7 @@ fn compile_record<'py>(
     facts.set_item("lds_epochs", o.epochs)?;
     let object = PyBytes::new(py, &o.object);
     let listing = PyListing(Arc::new(o.listing));
-    Ok((o.assembly, object, facts, o.summary, listing))
+    Ok((o.assembly, object, facts, (o.summary, o.trusted), listing))
 }
 
 fn known(target: &str) -> PyResult<&'static Target> {

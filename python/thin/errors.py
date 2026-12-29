@@ -216,6 +216,10 @@ class Sites:
             out.append((code, at))
         return out
 
+    def where(self, n: int) -> str:
+        """The file and the line of a number."""
+        return spot(self.place(n)[0]).where
+
 
 class Disassembly:
     """The code of a kernel nobody recorded: a place is an address."""

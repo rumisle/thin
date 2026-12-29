@@ -1755,8 +1755,8 @@ from the arguments' ranges, the grid and the workgroup size, and refuses
 a memory address whose 32-bit offset may wrap, an LDS address outside
 its region, and a 24-bit multiply operand that may pass 24 bits. A loop's
 counter is below what the loop compares it with. What
-nothing bounds, such as a loaded index, is not refused; the kernel's
-summary counts it.
+nothing bounds, such as a loaded index, is not refused: the kernel's
+summary names the first ten such lines, and the claims it rests on.
 
 ```python
 k = b.entry(Args(out=ptr), wgsize=64)
@@ -2238,7 +2238,8 @@ b.emit(O.op("v_lshlrev_b32", val, 3, val, abl=("tail",)))
 grid=(), build=None)` compiles what a Builder recorded and returns an
 `Artifact`: `asm`, the whole `.s`; `co`, the code object; `manifest`, a dict
 of what a launch must know (registers, arguments, LDS, workgroup size, the
-build parameters, the instruction mix); `summary`, a line of text.
+build parameters, the instruction mix); `summary`, what it takes, what was
+proved, and by line what was not.
 
 `thin.codegen.build(symbol, args, body, wgsize, *, wg=1, preload=0,
 vgprs=None, ...)` calls `body(b, k)` with a fresh Builder and its entry, and

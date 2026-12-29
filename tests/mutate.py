@@ -218,10 +218,10 @@ class Nowhere:
 def run(known, items, seed=None):
     """What the emulator finds, or what the arrays of the launches hold then."""
     target, symbol, values, _, launch = known["given"]
-    asm, co, facts, summary, listing = _core.compile(target, symbol, values, items, launch)
+    asm, co, facts, told, listing = _core.compile(target, symbol, values, items, launch)
     shape = {k: launch[k] for k in ("args", "build", "grid", "max_grid", "needs")}
     facts = {"symbol": symbol, **facts, **shape}
-    art, out = codegen.Artifact(asm, co, facts, summary, listing, Nowhere()), []
+    art, out = codegen.Artifact(asm, co, facts, told, listing, Nowhere()), []
     k = kernel.Kernel(co, artifact=art)
     for grid, group, block, pointers in known["calls"]:
         call = kernel.Call(k, grid, group, b"\0" * len(block))

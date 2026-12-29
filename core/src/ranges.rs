@@ -588,9 +588,10 @@ pub struct Proof {
     /// The bytes each LDS access may touch, wave by wave and in order, where they
     /// are known. They are in its region.
     pub bytes: HashMap<usize, Vec<Vec<Bytes>>>,
-    /// How many addresses stay in 32 bits, and how many may not for all that is
-    /// known.
-    pub addresses: [usize; 2],
+    /// How many addresses stay in 32 bits.
+    pub bounded: usize,
+    /// The others: nothing says that they do. The item, and what its offset is.
+    pub unknown: Vec<(usize, String)>,
 }
 
 /// Bounds the addresses and the 24-bit factors of `f`.
@@ -651,7 +652,8 @@ impl Ranges<'_> {
         let m0 = dma.then(|| ("m0".into(), known.values.get(&M0).cloned()));
         for (name, value) in offset.into_iter().chain(m0) {
             let Some(value) = value else {
-                proof.addresses[1] += 1;
+                let what = format!("`{}` at `{name}`", i.op.name);
+                proof.unknown.push((k, what));
                 proof.bytes.remove(&k);
                 continue;
             };
@@ -667,7 +669,7 @@ impl Ranges<'_> {
                 proof.bytes.remove(&k);
                 continue;
             }
-            proof.addresses[0] += 1;
+            proof.bounded += 1;
             if i.access.is_some() && (!dma || name == "m0") {
                 match self.bytes(i, &value, dma) {
                     Ok(bytes) => _ = proof.bytes.insert(k, bytes),

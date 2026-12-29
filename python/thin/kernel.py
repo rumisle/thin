@@ -181,7 +181,7 @@ class Kernel:
 
     @property
     def summary(self) -> str:
-        """What it takes, in a line, if it was compiled here."""
+        """What it takes, what was proved, and by line what was not, if it was compiled here."""
         return self._artifact.summary
 
     def check(self) -> None:
