@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use crate::diag::{Diag, Kind};
 use crate::ir::{Arg, Cell, File, Func, Inst, Operand, What, M0, NULL, VCC, VIRTUAL};
-use crate::table::{BitField, By, Class, Holds, Num, Role, Slot};
+use crate::table::{BitField, By, Class, Holds, Mark, Num, Role, Slot, Take};
 use crate::verify;
 
 /// `s_nop 0`, on every target.
@@ -29,6 +29,7 @@ const FLOATS: [f64; 9] = [
     -4.0,
     0.15915494309189532,
 ];
+
 /// An encoded instruction.
 #[derive(Clone, Debug)]
 pub struct Word {
@@ -47,31 +48,11 @@ impl Word {
     }
 }
 
-/// Why an encoding does not take an instruction. Operands are by index.
+/// Why an encoding does not take an instruction.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fault {
-    /// The operand is of a kind the encoding does not take there.
-    Operand(usize),
-    /// The register is not this many dwords.
-    Width(usize, u32),
-    /// The register range does not start at a multiple of this.
-    Align(usize, u32),
-    /// A 16-bit operand past v127, in a short form.
-    High(usize),
-    /// The operand takes no negation or absolute value.
-    Sign(usize),
-    /// The operand must be VCC.
-    Vcc(usize),
-    /// Two operands must both be VGPRs or both AGPRs.
-    Mixed(usize, usize),
-    /// The constant is not inline, and no literal goes there.
-    Literal(usize),
-    /// The number is past what its field holds, this to this.
-    Range(usize, i64, i64),
-    /// The operand cannot hold this constant.
-    Constant(usize),
-    /// A second literal: there is room for one.
-    Literals(usize),
+    /// It does not take this operand.
+    At(usize, Why),
     /// More scalars and literals than the op may read, this many.
     Bus(usize),
     /// There is no such field.
@@ -80,6 +61,33 @@ pub enum Fault {
     Value(String),
     /// The field must be given.
     Missing(&'static str),
+}
+
+/// Why an encoding does not take an operand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Why {
+    /// It is of a kind the encoding does not take there.
+    Operand,
+    /// The register is not this many dwords.
+    Width(u32),
+    /// The register range does not start at a multiple of this.
+    Align(u32),
+    /// 16 bits past v127, in a short form.
+    High,
+    /// It takes no negation or absolute value.
+    Sign,
+    /// It must be VCC.
+    Vcc,
+    /// It and this other operand must both be VGPRs or both AGPRs.
+    Mixed(usize),
+    /// The constant is not inline, and no literal goes there.
+    Literal,
+    /// The number is past what its field holds, this to this.
+    Range(i64, i64),
+    /// It cannot hold this constant.
+    Constant,
+    /// It is a second literal: there is room for one.
+    Literals,
 }
 
 /// Instruction `i` in the shortest encoding that takes it, or what is wrong
@@ -99,6 +107,15 @@ pub fn word(f: &Func, i: &Inst) -> Result<Word, Vec<Fault>> {
         }
     }
     Err(closest.expect("an op has an encoding"))
+}
+
+/// An operand on its way to its field.
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    k: usize,
+    o: &'a Operand,
+    slot: &'a Slot,
+    field: &'a BitField,
 }
 
 /// An instruction being put in one encoding.
@@ -134,87 +151,62 @@ impl<'a> Fit<'a> {
     }
 
     fn operands(&mut self) {
-        let slots = self
-            .i
-            .args
-            .iter()
-            .zip(self.i.op.slots)
-            .zip(self.class.operands);
-        for (k, ((o, slot), field)) in slots.enumerate() {
-            let put = match field.holds {
-                Holds::Vcc => self.vcc(k, o, slot),
-                _ => self.operand(k, o, slot, field),
-            };
-            self.faults.extend(put.err());
+        for (k, field) in self.class.operands.iter().enumerate() {
+            let (o, slot) = (&self.i.args[k], &self.i.op.slots[k]);
+            match self.operand(Place { k, o, slot, field }) {
+                Ok(Some(code)) => field.put(&mut self.word.bits, code),
+                Ok(None) => {}
+                Err(why) => self.faults.push(Fault::At(k, why)),
+            }
         }
         let read = self.scalars.len() + usize::from(self.word.literal.is_some());
-        if let Some(most) = self.class.bus.filter(|most| read > *most) {
-            self.faults.push(Fault::Bus(most));
+        if self.class.bus > 0 && read > self.class.bus {
+            self.faults.push(Fault::Bus(self.class.bus));
         }
-    }
-
-    fn vcc(&mut self, k: usize, o: &Operand, slot: &Slot) -> Result<(), Fault> {
-        let vcc = (VCC, self.f.target.wave / 32);
-        if o.arg != Arg::Named(vcc.0, vcc.1) || o.neg || o.abs {
-            return Err(Fault::Vcc(k));
-        }
-        self.reads(vcc, slot);
-        Ok(())
     }
 
     /// Counts a scalar the op reads.
     fn reads(&mut self, scalar: (Cell, u32), slot: &Slot) {
-        let free = scalar.0 == NULL || scalar.0 == M0 && slot.takes.m0;
+        let free = scalar.0 == NULL || scalar.0 == M0 && slot.takes(Take::M0);
         if slot.role.has(Role::R) && !free && !self.scalars.contains(&scalar) {
             self.scalars.push(scalar);
         }
     }
 
-    fn operand(
-        &mut self,
-        k: usize,
-        o: &Operand,
-        slot: &Slot,
-        field: &BitField,
-    ) -> Result<(), Fault> {
-        for (on, takes, bit) in [
-            (o.neg, slot.takes.neg, field.neg),
-            (o.abs, slot.takes.abs, field.abs),
-        ] {
-            let bit = bit.filter(|_| takes);
-            self.word.bits |= match (on, bit) {
-                (true, Some(bit)) => 1 << bit,
-                (true, None) => return Err(Fault::Sign(k)),
-                _ => 0,
-            };
+    /// What goes in the operand's field; none where it stays as it is.
+    fn operand(&mut self, at: Place) -> Result<Option<u64>, Why> {
+        let Place { o, slot, field, .. } = at;
+        let vcc = (VCC, self.f.target.wave / 32);
+        if field.holds == Holds::Vcc {
+            self.reads(vcc, slot);
+            let is_it = o.arg == Arg::Named(vcc.0, vcc.1) && !o.neg && !o.abs;
+            return is_it.then_some(None).ok_or(Why::Vcc);
         }
-        match o.arg {
+        for (on, take, mark) in [(o.neg, Take::Neg, Mark::Neg), (o.abs, Take::Abs, Mark::Abs)] {
+            if on {
+                let bit = field.marks[mark as usize].filter(|_| slot.takes(take));
+                self.word.bits |= 1 << bit.ok_or(Why::Sign)?;
+            }
+        }
+        let none = slot.by == By::Nothing || self.dwords(slot) == Some(0);
+        let code = match o.arg {
             Arg::Reg(r) => {
                 let file = self.f.values[r.val as usize].file;
-                self.register(k, (file, self.f.cells(r).start, r.n, r.lo), slot, field)
+                self.register(at, file, self.f.cells(r).start, r.n, r.lo)
             }
-            Arg::Named(_, 0)
-                if slot.takes.off && (slot.by == By::Nothing || self.dwords(slot) == Some(0)) =>
-            {
-                Ok(())
-            }
-            Arg::Named(cell, n) => self.register(k, (File::S, cell, n, 0), slot, field),
-            Arg::Label(_) if slot.takes.label => Ok(()), // `encode` knows where it is.
-            Arg::Label(_) => Err(Fault::Operand(k)),
-            Arg::Int(0) if slot.takes.zero => {
-                field.put(&mut self.word.bits, NULL.into());
-                Ok(())
-            }
-            Arg::Int(v) if slot.takes.imm && field.holds != Holds::Scalar => {
+            Arg::Named(_, 0) if slot.takes(Take::Off) && none => return Ok(None),
+            Arg::Named(cell, n) => self.register(at, File::S, cell, n, 0),
+            Arg::Label(_) if slot.takes(Take::Label) => return Ok(None), // `encode` knows where it is
+            Arg::Label(_) => Err(Why::Operand),
+            Arg::Int(0) if slot.takes(Take::Zero) => Ok(NULL.into()),
+            Arg::Int(v) if slot.takes(Take::Number) && field.holds != Holds::Scalar => {
                 let (lo, hi) = field.range();
-                if !(lo..=hi).contains(&v) {
-                    return Err(Fault::Range(k, lo, hi));
-                }
-                field.put(&mut self.word.bits, v as u64);
-                Ok(())
+                let fits = lo <= v && v <= hi;
+                fits.then_some(v as u64).ok_or(Why::Range(lo, hi))
             }
-            Arg::Int(_) | Arg::Float(_) => self.constant(k, &o.arg, slot, field),
-        }
+            Arg::Int(_) | Arg::Float(_) => self.constant(at).map(u64::from),
+        };
+        code.map(Some)
     }
 
     /// The dwords of a register in `slot`; none for what a wrong field gives.
@@ -237,18 +229,13 @@ impl<'a> Fit<'a> {
         Some(bits.div_ceil(32))
     }
 
-    fn register(
-        &mut self,
-        k: usize,
-        (file, cell, n, lo): (File, Cell, u32, u32),
-        slot: &Slot,
-        field: &BitField,
-    ) -> Result<(), Fault> {
-        let takes = slot.takes;
+    /// The code of registers: `n` from `cell` on, which are dwords `lo` on of their value.
+    fn register(&mut self, at: Place, file: File, cell: Cell, n: u32, lo: u32) -> Result<u64, Why> {
+        let Place { k, slot, field, .. } = at;
         let fits = match file {
-            File::V => takes.v,
-            File::A => takes.a,
-            File::S => takes.s || takes.m0 && cell == M0,
+            File::V => slot.takes(Take::V),
+            File::A => slot.takes(Take::A),
+            File::S => slot.takes(Take::S) || slot.takes(Take::M0) && cell == M0,
         };
         let fits = fits
             && match field.holds {
@@ -258,11 +245,11 @@ impl<'a> Fit<'a> {
                 _ => false,
             };
         if !fits || n == 0 {
-            return Err(Fault::Operand(k));
+            return Err(Why::Operand);
         }
         let null = file == File::S && (cell, n) == (NULL, 1);
         if let Some(want) = self.dwords(slot).filter(|want| n != *want && !null) {
-            return Err(Fault::Width(k, want));
+            return Err(Why::Width(want));
         }
         // Where it starts: in its file, or before placement in its value.
         let placed = cell < VIRTUAL;
@@ -274,19 +261,20 @@ impl<'a> Fit<'a> {
             _ => self.f.target.vector_align,
         };
         if at % align != 0 {
-            return Err(Fault::Align(k, align));
+            return Err(Why::Align(align));
         }
         if placed && self.class.half && slot.bits == 16 && file != File::S && at >= 128 {
-            return Err(Fault::High(k));
+            return Err(Why::High);
         }
-        if let Some(bit) = field.agpr.filter(|_| takes.v && takes.a) {
+        let either = slot.takes(Take::V) && slot.takes(Take::A);
+        if let Some(bit) = field.marks[Mark::Agpr as usize].filter(|_| either) {
             if let Some(b) = self.banks.iter().find(|b| b.0 == bit && b.1 != file) {
-                return Err(Fault::Mixed(k, b.2));
+                return Err(Why::Mixed(b.2));
             }
             self.banks.push((bit, file, k));
             self.word.bits |= u128::from(file == File::A) << bit;
         }
-        if let Some(bit) = field.given {
+        if let Some(bit) = field.marks[Mark::Given as usize] {
             self.word.bits |= 1 << bit;
         }
         if file == File::S {
@@ -298,45 +286,36 @@ impl<'a> Fit<'a> {
             _ => 256 + at,
         };
         if code >> (field.width() + field.unit.ilog2()) != 0 && placed {
-            return Err(Fault::Operand(k)); // a named scalar a short field has no room for
+            return Err(Why::Operand); // a named scalar a short field has no room for
         }
-        field.put(&mut self.word.bits, u64::from(code / field.unit));
-        Ok(())
+        Ok(u64::from(code / field.unit))
     }
 
-    fn constant(
-        &mut self,
-        k: usize,
-        arg: &Arg,
-        slot: &Slot,
-        field: &BitField,
-    ) -> Result<(), Fault> {
-        let own = slot.takes.literal && field.holds == Holds::Either; // a dword of its own in a longer word: K of v_fmaak
-        if !own && !matches!(field.holds, Holds::Scalar | Holds::Source)
-            || !slot.takes.inline && !own
-        {
-            return Err(Fault::Operand(k));
+    /// The code of a constant, which may be that of the literal.
+    fn constant(&mut self, Place { o, slot, field, .. }: Place) -> Result<u32, Why> {
+        let (inline, literal) = constant(&o.arg, slot);
+        let literal = literal.ok_or(Why::Constant);
+        match field.holds {
+            // K of `v_fmaak`: a dword of its own in a longer word.
+            Holds::Either if slot.takes(Take::Literal) => {
+                self.scalars.push((LITERAL, 1));
+                return literal;
+            }
+            Holds::Scalar | Holds::Source if slot.takes(Take::Inline) => {}
+            _ => return Err(Why::Operand),
         }
-        let (inline, literal) = constant(arg, slot);
-        if let Some(code) = inline.filter(|_| slot.takes.inline) {
-            field.put(&mut self.word.bits, u64::from(code));
-            return Ok(());
+        if let Some(code) = inline {
+            return Ok(code);
         }
-        let bits = literal.ok_or(Fault::Constant(k))?;
-        if own {
-            field.put(&mut self.word.bits, u64::from(bits));
-            self.scalars.push((LITERAL, 1));
-            return Ok(());
-        }
-        if !slot.takes.literal || !self.class.literal {
-            return Err(Fault::Literal(k));
+        let bits = literal?;
+        if !slot.takes(Take::Literal) || !self.class.literal {
+            return Err(Why::Literal);
         }
         if self.word.literal.is_some_and(|l| l != bits) {
-            return Err(Fault::Literals(k));
+            return Err(Why::Literals);
         }
         self.word.literal = Some(bits);
-        field.put(&mut self.word.bits, u64::from(LITERAL));
-        Ok(())
+        Ok(LITERAL)
     }
 
     fn fields(&mut self) {
@@ -367,33 +346,28 @@ pub fn round(x: f64, slot: &Slot) -> Option<(i64, f64)> {
     (held.is_finite() || held.to_bits() == x.to_bits()).then_some((bits, held))
 }
 
-/// `x` as f16: its bits, and what they hold.
+/// `x` as f16: its bits, and what they hold. One past the greatest becomes infinite.
 fn half(x: f64) -> (i64, f64) {
-    let (sign, a) = (((x.to_bits() >> 63) << 15) as i64, x.abs());
-    let exponent = ((a.to_bits() >> 52) as i32 - 1023).clamp(-14, 16);
+    let exponent = ((x.abs().to_bits() >> 52) as i32 - 1023).clamp(-14, 16);
     let last = 2f64.powi(exponent - 10); // the value of the last bit
-    let n = (a / last).round_ties_even();
-    if a.is_finite() && n * last < 65536.0 {
-        let bits = n as i64 + (i64::from(exponent + 14) << 10);
-        return (sign | bits, (n * last).copysign(x));
-    }
-    let carried = if a.is_nan() {
-        x.to_bits() >> 42 & 0x3FF
+    let n = (x.abs() / last).round_ties_even();
+    let (bits, held) = if n * last < 65536.0 {
+        (n as i64 + (i64::from(exponent + 14) << 10), n * last)
     } else {
-        0
+        (0x7C00, f64::INFINITY)
     };
-    let held = f64::INFINITY.copysign(x).to_bits() | carried << 42;
-    (sign | 0x7C00 | carried as i64, f64::from_bits(held))
+    (
+        i64::from(x.is_sign_negative()) << 15 | bits,
+        held.copysign(x),
+    )
 }
 
 /// A constant in `slot`: its inline code, and the 32 bits that give it as a literal.
 pub fn constant(arg: &Arg, slot: &Slot) -> (Option<u32>, Option<u32>) {
     let packed = slot.num == Num::Packed;
     let float = |v| {
-        let i = FLOATS
-            .iter()
-            .position(|x| round(*x, slot).is_some_and(|x| x.0 == v))?;
-        Some(240 + i as u32)
+        let mut bits = FLOATS.iter().map(|x| Some(round(*x, slot)?.0));
+        Some(240 + bits.position(|bits| bits == Some(v))? as u32)
     };
     let (lo, hi) = slot.literals();
     let v = match *arg {
@@ -414,22 +388,21 @@ pub fn constant(arg: &Arg, slot: &Slot) -> (Option<u32>, Option<u32>) {
     };
     let literal = match (arg, slot.num) {
         // The high dword of an f64.
-        (Arg::Float(_), Num::Float) if slot.bits == 64 => (v << 32 == 0).then_some(v >> 32),
-        _ if slot.bits == 16 => (lo <= v && v <= hi).then_some(v & 0xFFFF),
-        _ => (lo <= v && v <= hi).then_some(v),
+        (Arg::Float(_), Num::Float) if slot.bits == 64 => (v as u32 == 0).then_some(v >> 32),
+        _ if lo > v || v > hi => None,
+        _ if slot.bits == 16 => Some(v & 0xFFFF),
+        _ => Some(v),
     };
     (inline, literal.map(|v| v as u32))
 }
 
-/// The code of a placed kernel, and each item's first byte in it.
-pub fn encode(f: &Func) -> Result<(Vec<u8>, Vec<usize>), Vec<Diag>> {
+/// The code of a placed kernel.
+pub fn encode(f: &Func) -> Result<Vec<u8>, Vec<Diag>> {
     let mut words = Vec::new();
-    let mut places = Vec::new();
     let mut labels = HashMap::new();
     let mut errors = Vec::new();
     let mut at = 0;
-    for (k, item) in f.items.iter().enumerate() {
-        places.push(at);
+    for item in &f.items {
         match &item.what {
             What::Label { name, .. } => {
                 labels.insert(name, at);
@@ -437,8 +410,9 @@ pub fn encode(f: &Func) -> Result<(Vec<u8>, Vec<usize>), Vec<Diag>> {
             What::Align => at = usize::next_multiple_of(at, 256),
             What::Inst(i) => match word(f, i) {
                 Ok(w) => {
-                    at += w.size();
-                    words.push((k, i, w));
+                    let size = w.size();
+                    words.push((at, i, w));
+                    at += size;
                 }
                 Err(faults) => errors.extend(verify::explain(f, i, &faults)),
             },
@@ -446,8 +420,8 @@ pub fn encode(f: &Func) -> Result<(Vec<u8>, Vec<usize>), Vec<Diag>> {
         }
     }
     let mut code = Vec::with_capacity(at);
-    for (k, i, mut w) in words {
-        while code.len() < places[k] {
+    for (at, i, mut w) in words {
+        while code.len() < at {
             code.extend(S_NOP); // nothing runs it
         }
         let fields = i.op.encodings[0].0.operands;
@@ -461,23 +435,22 @@ pub fn encode(f: &Func) -> Result<(Vec<u8>, Vec<usize>), Vec<Diag>> {
             });
         if let Some((label, field)) = label {
             // In dwords from the next instruction.
-            let far = (labels[label] as i64 - (places[k] + w.len) as i64) / 4;
+            let far = (labels[label] as i64 - (at + w.len) as i64) / 4;
             let (lo, hi) = field.range();
             if !(lo..=hi).contains(&far) {
                 let what = format!(
-                    "`{label}` is {far} dwords away, more than `{}` can jump",
-                    i.op.name
+                    "`{label}` is {far} dwords away, past the {lo} to {hi} a branch reaches"
                 );
-                let note = format!("a branch reaches {lo} to {hi} dwords");
-                errors.push(Diag::new(Kind::Form, "far-branch", i.loc, what).note(note));
+                errors.push(Diag::new(Kind::Form, "far-branch", i.loc, what));
             }
             field.put(&mut w.bits, far as u64);
         }
         code.extend(&w.bits.to_le_bytes()[..w.len]);
         code.extend(w.literal.iter().flat_map(|l| l.to_le_bytes()));
     }
-    match errors.is_empty() {
-        true => Ok((code, places)),
-        false => Err(errors),
+    if errors.is_empty() {
+        Ok(code)
+    } else {
+        Err(errors)
     }
 }

@@ -1,6 +1,6 @@
 //! Written by tools/tables.py.
 
-use super::super::{Calc::*, Flag::*, Holds::*, Num::*, Source::*, Unit::*, TOP};
+use super::super::{Calc::*, Flag::*, Holds::*, Mark::*, Num::*, Source::*, Unit::*, TOP};
 use super::*;
 
 const EXEC: Range<Cell> = 126..128;
@@ -9,31 +9,31 @@ const M0: Range<Cell> = 125..126;
 const SCC: Range<Cell> = 253..254;
 
 static DS_0: Class = class(8, 0xd8000000, 17, 0, &[], &[]);
-static DS_2: Class = class(8, 0xd8000000, 17, 0, &[at(Vector, 32, 8), at(Vector, 40, 8).agpr(25)], &[bits("offset", Unsigned, 0, 16)]);
-static DS_2A: Class = class(8, 0xd8000000, 17, 0, &[at(Vector, 56, 8).agpr(25), at(Vector, 32, 8)], &[bits("offset0", Unsigned, 0, 8), bits("offset1", Unsigned, 8, 8)]);
-static DS_2B: Class = class(8, 0xd8000000, 17, 0, &[at(Vector, 56, 8).agpr(25), at(Vector, 32, 8)], &[bits("offset", Unsigned, 0, 16)]);
-static DS_3: Class = class(8, 0xd8000000, 17, 0, &[at(Vector, 56, 8).agpr(25), at(Vector, 32, 8), at(Vector, 40, 8).agpr(25)], &[bits("offset", Unsigned, 0, 16)]);
-static DS_3A: Class = class(8, 0xd8000000, 17, 0, &[at(Vector, 32, 8), at(Vector, 40, 8).agpr(25), at(Vector, 48, 8).agpr(25)], &[bits("offset", Unsigned, 0, 16)]);
-static DS_3B: Class = class(8, 0xd8000000, 17, 0, &[at(Vector, 32, 8), at(Vector, 40, 8).agpr(25), at(Vector, 48, 8).agpr(25)], &[bits("offset0", Unsigned, 0, 8), bits("offset1", Unsigned, 8, 8)]);
-static DS_4: Class = class(8, 0xd8000000, 17, 0, &[at(Vector, 56, 8).agpr(25), at(Vector, 32, 8), at(Vector, 40, 8).agpr(25), at(Vector, 48, 8).agpr(25)], &[bits("offset", Unsigned, 0, 16)]);
-static DS_4A: Class = class(8, 0xd8000000, 17, 0, &[at(Vector, 56, 8).agpr(25), at(Vector, 32, 8), at(Vector, 40, 8).agpr(25), at(Vector, 48, 8).agpr(25)], &[bits("offset0", Unsigned, 0, 8), bits("offset1", Unsigned, 8, 8)]);
-static FLAT_2: Class = class(8, 0xdc000000, 18, 0, &[at(Vector, 32, 8), at(Vector, 40, 8).agpr(55)], &[bits("offset", Unsigned, 0, 12), bits("sc1", Flag, 25, 1), bits("nt", Flag, 17, 1)]);
-static FLAT_2A: Class = class(8, 0xdc000000, 18, 0, &[at(Vector, 56, 8).agpr(55), at(Vector, 32, 8)], &[bits("offset", Unsigned, 0, 12), bits("sc0", Flag, 16, 1), bits("sc1", Flag, 25, 1), bits("nt", Flag, 17, 1)]);
-static FLAT_2B: Class = class(8, 0xdc000000, 18, 0, &[at(Vector, 32, 8), at(Vector, 40, 8).agpr(55)], &[bits("offset", Unsigned, 0, 12), bits("sc0", Flag, 16, 1), bits("sc1", Flag, 25, 1), bits("nt", Flag, 17, 1)]);
-static FLAT_3: Class = class(8, 0xdc000000, 18, 0, &[at(Vector, 56, 8).agpr(55), at(Vector, 32, 8), at(Vector, 40, 8).agpr(55)], &[bits("offset", Unsigned, 0, 12), bits("sc0", Flag, 16, 1).must(), bits("sc1", Flag, 25, 1), bits("nt", Flag, 17, 1)]);
+static DS_2: Class = class(8, 0xd8000000, 17, 0, &[at(Vector, 32, 8), at(Vector, 40, 8).mark(Agpr, 25)], &[bits("offset", Unsigned, 0, 16)]);
+static DS_2A: Class = class(8, 0xd8000000, 17, 0, &[at(Vector, 56, 8).mark(Agpr, 25), at(Vector, 32, 8)], &[bits("offset0", Unsigned, 0, 8), bits("offset1", Unsigned, 8, 8)]);
+static DS_2B: Class = class(8, 0xd8000000, 17, 0, &[at(Vector, 56, 8).mark(Agpr, 25), at(Vector, 32, 8)], &[bits("offset", Unsigned, 0, 16)]);
+static DS_3: Class = class(8, 0xd8000000, 17, 0, &[at(Vector, 56, 8).mark(Agpr, 25), at(Vector, 32, 8), at(Vector, 40, 8).mark(Agpr, 25)], &[bits("offset", Unsigned, 0, 16)]);
+static DS_3A: Class = class(8, 0xd8000000, 17, 0, &[at(Vector, 32, 8), at(Vector, 40, 8).mark(Agpr, 25), at(Vector, 48, 8).mark(Agpr, 25)], &[bits("offset", Unsigned, 0, 16)]);
+static DS_3B: Class = class(8, 0xd8000000, 17, 0, &[at(Vector, 32, 8), at(Vector, 40, 8).mark(Agpr, 25), at(Vector, 48, 8).mark(Agpr, 25)], &[bits("offset0", Unsigned, 0, 8), bits("offset1", Unsigned, 8, 8)]);
+static DS_4: Class = class(8, 0xd8000000, 17, 0, &[at(Vector, 56, 8).mark(Agpr, 25), at(Vector, 32, 8), at(Vector, 40, 8).mark(Agpr, 25), at(Vector, 48, 8).mark(Agpr, 25)], &[bits("offset", Unsigned, 0, 16)]);
+static DS_4A: Class = class(8, 0xd8000000, 17, 0, &[at(Vector, 56, 8).mark(Agpr, 25), at(Vector, 32, 8), at(Vector, 40, 8).mark(Agpr, 25), at(Vector, 48, 8).mark(Agpr, 25)], &[bits("offset0", Unsigned, 0, 8), bits("offset1", Unsigned, 8, 8)]);
+static FLAT_2: Class = class(8, 0xdc000000, 18, 0, &[at(Vector, 32, 8), at(Vector, 40, 8).mark(Agpr, 55)], &[bits("offset", Unsigned, 0, 12), bits("sc1", Flag, 25, 1), bits("nt", Flag, 17, 1)]);
+static FLAT_2A: Class = class(8, 0xdc000000, 18, 0, &[at(Vector, 56, 8).mark(Agpr, 55), at(Vector, 32, 8)], &[bits("offset", Unsigned, 0, 12), bits("sc0", Flag, 16, 1), bits("sc1", Flag, 25, 1), bits("nt", Flag, 17, 1)]);
+static FLAT_2B: Class = class(8, 0xdc000000, 18, 0, &[at(Vector, 32, 8), at(Vector, 40, 8).mark(Agpr, 55)], &[bits("offset", Unsigned, 0, 12), bits("sc0", Flag, 16, 1), bits("sc1", Flag, 25, 1), bits("nt", Flag, 17, 1)]);
+static FLAT_3: Class = class(8, 0xdc000000, 18, 0, &[at(Vector, 56, 8).mark(Agpr, 55), at(Vector, 32, 8), at(Vector, 40, 8).mark(Agpr, 55)], &[bits("offset", Unsigned, 0, 12), bits("sc0", Flag, 16, 1).must(), bits("sc1", Flag, 25, 1), bits("nt", Flag, 17, 1)]);
 static GLOBAL_2: Class = class(8, 0x7f0000dc008000, 18, 0, &[at(Vector, 32, 8), at(Scalar, 48, 7)], &[bits("offset", Signed, 0, 13), bits("sc0", Flag, 16, 1), bits("sc1", Flag, 25, 1), bits("nt", Flag, 17, 1)]);
-static GLOBAL_3: Class = class(8, 0x7f0000dc008000, 18, 0, &[at(Vector, 32, 8), at(Vector, 40, 8).agpr(55), at(Scalar, 48, 7)], &[bits("offset", Signed, 0, 13), bits("sc1", Flag, 25, 1), bits("nt", Flag, 17, 1)]);
-static GLOBAL_3A: Class = class(8, 0x7f0000dc008000, 18, 0, &[at(Vector, 56, 8).agpr(55), at(Vector, 32, 8), at(Scalar, 48, 7)], &[bits("offset", Signed, 0, 13), bits("sc0", Flag, 16, 1), bits("sc1", Flag, 25, 1), bits("nt", Flag, 17, 1)]);
-static GLOBAL_3B: Class = class(8, 0x7f0000dc008000, 18, 0, &[at(Vector, 32, 8), at(Vector, 40, 8).agpr(55), at(Scalar, 48, 7)], &[bits("offset", Signed, 0, 13), bits("sc0", Flag, 16, 1), bits("sc1", Flag, 25, 1), bits("nt", Flag, 17, 1)]);
-static GLOBAL_4: Class = class(8, 0x7f0000dc008000, 18, 0, &[at(Vector, 56, 8).agpr(55), at(Vector, 32, 8), at(Vector, 40, 8).agpr(55), at(Scalar, 48, 7)], &[bits("offset", Signed, 0, 13), bits("sc0", Flag, 16, 1).must(), bits("sc1", Flag, 25, 1), bits("nt", Flag, 17, 1)]);
+static GLOBAL_3: Class = class(8, 0x7f0000dc008000, 18, 0, &[at(Vector, 32, 8), at(Vector, 40, 8).mark(Agpr, 55), at(Scalar, 48, 7)], &[bits("offset", Signed, 0, 13), bits("sc1", Flag, 25, 1), bits("nt", Flag, 17, 1)]);
+static GLOBAL_3A: Class = class(8, 0x7f0000dc008000, 18, 0, &[at(Vector, 56, 8).mark(Agpr, 55), at(Vector, 32, 8), at(Scalar, 48, 7)], &[bits("offset", Signed, 0, 13), bits("sc0", Flag, 16, 1), bits("sc1", Flag, 25, 1), bits("nt", Flag, 17, 1)]);
+static GLOBAL_3B: Class = class(8, 0x7f0000dc008000, 18, 0, &[at(Vector, 32, 8), at(Vector, 40, 8).mark(Agpr, 55), at(Scalar, 48, 7)], &[bits("offset", Signed, 0, 13), bits("sc0", Flag, 16, 1), bits("sc1", Flag, 25, 1), bits("nt", Flag, 17, 1)]);
+static GLOBAL_4: Class = class(8, 0x7f0000dc008000, 18, 0, &[at(Vector, 56, 8).mark(Agpr, 55), at(Vector, 32, 8), at(Vector, 40, 8).mark(Agpr, 55), at(Scalar, 48, 7)], &[bits("offset", Signed, 0, 13), bits("sc0", Flag, 16, 1).must(), bits("sc1", Flag, 25, 1), bits("nt", Flag, 17, 1)]);
 static MUBUF_0: Class = class(8, 0xe0000000, 18, 0, &[], &[bits("sc0", Flag, 14, 1), bits("sc1", Flag, 15, 1), bits("nt", Flag, 17, 1)]);
 static MUBUF_3: Class = class(8, 0x80000000e0000000, 18, 0, &[at(Vector, 32, 8), at(Scalar, 48, 5).unit(4), at(Scalar, 56, 8)], &[bits("offen", Flag, 12, 1), bits("idxen", Flag, 13, 1), bits("offset", Unsigned, 0, 12), bits("sc0", Flag, 14, 1), bits("sc1", Flag, 15, 1), bits("nt", Flag, 17, 1), bits("lds", Flag, 16, 1).must()]);
-static MUBUF_4: Class = class(8, 0x80000000e0000000, 18, 0, &[at(Vector, 40, 8).agpr(55), at(Vector, 32, 8), at(Scalar, 48, 5).unit(4), at(Scalar, 56, 8)], &[bits("offen", Flag, 12, 1), bits("idxen", Flag, 13, 1), bits("offset", Unsigned, 0, 12), bits("sc1", Flag, 15, 1), bits("nt", Flag, 17, 1)]);
-static MUBUF_4A: Class = class(8, 0x80000000e0000000, 18, 0, &[at(Vector, 40, 8).agpr(55), at(Vector, 32, 8), at(Scalar, 48, 5).unit(4), at(Scalar, 56, 8)], &[bits("offen", Flag, 12, 1), bits("idxen", Flag, 13, 1), bits("offset", Unsigned, 0, 12), bits("sc0", Flag, 14, 1).must(), bits("sc1", Flag, 15, 1), bits("nt", Flag, 17, 1)]);
-static MUBUF_4B: Class = class(8, 0x80000000e0000000, 18, 0, &[at(Vector, 40, 8).agpr(55), at(Vector, 32, 8), at(Scalar, 48, 5).unit(4), at(Scalar, 56, 8)], &[bits("offen", Flag, 12, 1), bits("idxen", Flag, 13, 1), bits("offset", Unsigned, 0, 12), bits("sc0", Flag, 14, 1), bits("sc1", Flag, 15, 1), bits("nt", Flag, 17, 1)]);
-static SCRATCH_2: Class = class(8, 0x7f0000dc004000, 18, 0, &[at(Vector, 32, 8).given(13), at(Scalar, 48, 7)], &[bits("offset", Signed, 0, 13), bits("sc0", Flag, 16, 1), bits("sc1", Flag, 25, 1), bits("nt", Flag, 17, 1)]);
-static SCRATCH_3: Class = class(8, 0x7f0000dc004000, 18, 0, &[at(Vector, 56, 8).agpr(55), at(Vector, 32, 8).given(13), at(Scalar, 48, 7)], &[bits("offset", Signed, 0, 13), bits("sc0", Flag, 16, 1), bits("sc1", Flag, 25, 1), bits("nt", Flag, 17, 1)]);
-static SCRATCH_3A: Class = class(8, 0x7f0000dc004000, 18, 0, &[at(Vector, 32, 8).given(13), at(Vector, 40, 8).agpr(55), at(Scalar, 48, 7)], &[bits("offset", Signed, 0, 13), bits("sc0", Flag, 16, 1), bits("sc1", Flag, 25, 1), bits("nt", Flag, 17, 1)]);
+static MUBUF_4: Class = class(8, 0x80000000e0000000, 18, 0, &[at(Vector, 40, 8).mark(Agpr, 55), at(Vector, 32, 8), at(Scalar, 48, 5).unit(4), at(Scalar, 56, 8)], &[bits("offen", Flag, 12, 1), bits("idxen", Flag, 13, 1), bits("offset", Unsigned, 0, 12), bits("sc1", Flag, 15, 1), bits("nt", Flag, 17, 1)]);
+static MUBUF_4A: Class = class(8, 0x80000000e0000000, 18, 0, &[at(Vector, 40, 8).mark(Agpr, 55), at(Vector, 32, 8), at(Scalar, 48, 5).unit(4), at(Scalar, 56, 8)], &[bits("offen", Flag, 12, 1), bits("idxen", Flag, 13, 1), bits("offset", Unsigned, 0, 12), bits("sc0", Flag, 14, 1).must(), bits("sc1", Flag, 15, 1), bits("nt", Flag, 17, 1)]);
+static MUBUF_4B: Class = class(8, 0x80000000e0000000, 18, 0, &[at(Vector, 40, 8).mark(Agpr, 55), at(Vector, 32, 8), at(Scalar, 48, 5).unit(4), at(Scalar, 56, 8)], &[bits("offen", Flag, 12, 1), bits("idxen", Flag, 13, 1), bits("offset", Unsigned, 0, 12), bits("sc0", Flag, 14, 1), bits("sc1", Flag, 15, 1), bits("nt", Flag, 17, 1)]);
+static SCRATCH_2: Class = class(8, 0x7f0000dc004000, 18, 0, &[at(Vector, 32, 8).mark(Given, 13), at(Scalar, 48, 7)], &[bits("offset", Signed, 0, 13), bits("sc0", Flag, 16, 1), bits("sc1", Flag, 25, 1), bits("nt", Flag, 17, 1)]);
+static SCRATCH_3: Class = class(8, 0x7f0000dc004000, 18, 0, &[at(Vector, 56, 8).mark(Agpr, 55), at(Vector, 32, 8).mark(Given, 13), at(Scalar, 48, 7)], &[bits("offset", Signed, 0, 13), bits("sc0", Flag, 16, 1), bits("sc1", Flag, 25, 1), bits("nt", Flag, 17, 1)]);
+static SCRATCH_3A: Class = class(8, 0x7f0000dc004000, 18, 0, &[at(Vector, 32, 8).mark(Given, 13), at(Vector, 40, 8).mark(Agpr, 55), at(Scalar, 48, 7)], &[bits("offset", Signed, 0, 13), bits("sc0", Flag, 16, 1), bits("sc1", Flag, 25, 1), bits("nt", Flag, 17, 1)]);
 static SMEM_0: Class = class(8, 0xc0000000, 18, 0, &[], &[]);
 static SMEM_1: Class = class(8, 0xc0000000, 18, 0, &[at(Scalar, 6, 7)], &[]);
 static SMEM_2: Class = class(8, 0xc0020000, 18, 0, &[at(Scalar, 0, 6).unit(2), at(Signed, 32, 21)], &[]);
@@ -55,54 +55,54 @@ static SOPP_1: Class = class(4, 0xbf800000, 16, 0, &[at(Signed, 0, 16)], &[]);
 static SOPP_1A: Class = class(4, 0xbf800000, 16, 0, &[at(Either, 0, 16)], &[]);
 static VOP1_0: Class = class(4, 0x7e000000, 9, 1, &[], &[]).literal();
 static VOP1_2: Class = class(4, 0x7e000000, 9, 1, &[at(Vector, 17, 8), at(Source, 0, 9)], &[]).literal();
-static VOP1_DPP16_2: Class = class(8, 0xff0000007e0000fa, 9, 1, &[at(Vector, 17, 8), at(Vector, 32, 8).neg(52).abs(53)], &[bits("dpp", DPP_CDNA, 40, 9).must(), bits("row_mask", Hex, 60, 4), bits("bank_mask", Hex, 56, 4), bits("bound_ctrl", On, 51, 1)]);
+static VOP1_DPP16_2: Class = class(8, 0xff0000007e0000fa, 9, 1, &[at(Vector, 17, 8), at(Vector, 32, 8).mark(Neg, 52).mark(Abs, 53)], &[bits("dpp", DPP_CDNA, 40, 9).must(), bits("row_mask", Hex, 60, 4), bits("bank_mask", Hex, 56, 4), bits("bound_ctrl", On, 51, 1)]);
 static VOP1_SDST_2: Class = class(4, 0x7e000000, 9, 1, &[at(Scalar, 17, 8), at(Source, 0, 9)], &[]).literal();
 static VOP2_3: Class = class(4, 0x0, 25, 1, &[at(Vector, 17, 8), at(Source, 0, 9), at(Vector, 9, 8)], &[]).literal();
 static VOP2_4: Class = class(4, 0x0, 25, 1, &[at(Vector, 17, 8), VCC, at(Source, 0, 9), at(Vector, 9, 8)], &[]).literal();
 static VOP2_4A: Class = class(4, 0x0, 25, 1, &[at(Vector, 17, 8), at(Source, 0, 9), at(Vector, 9, 8), VCC], &[]).literal();
 static VOP2_5: Class = class(4, 0x0, 25, 1, &[at(Vector, 17, 8), VCC, at(Source, 0, 9), at(Vector, 9, 8), VCC], &[]).literal();
-static VOP2_DPP16_3: Class = class(8, 0xff000000000000fa, 25, 1, &[at(Vector, 17, 8), at(Vector, 32, 8).neg(52).abs(53), at(Vector, 9, 8).neg(54).abs(55)], &[bits("dpp", DPP_CDNA, 40, 9).must(), bits("row_mask", Hex, 60, 4), bits("bank_mask", Hex, 56, 4), bits("bound_ctrl", On, 51, 1)]);
-static VOP2_DPP16_4: Class = class(8, 0xff000000000000fa, 25, 1, &[at(Vector, 17, 8), VCC, at(Vector, 32, 8).neg(52).abs(53), at(Vector, 9, 8).neg(54).abs(55)], &[bits("dpp", DPP_CDNA, 40, 9).must(), bits("row_mask", Hex, 60, 4), bits("bank_mask", Hex, 56, 4), bits("bound_ctrl", On, 51, 1)]);
-static VOP2_DPP16_4A: Class = class(8, 0xff000000000000fa, 25, 1, &[at(Vector, 17, 8), at(Vector, 32, 8).neg(52).abs(53), at(Vector, 9, 8).neg(54).abs(55), VCC], &[bits("dpp", DPP_CDNA, 40, 9).must(), bits("row_mask", Hex, 60, 4), bits("bank_mask", Hex, 56, 4), bits("bound_ctrl", On, 51, 1)]);
-static VOP2_DPP16_5: Class = class(8, 0xff000000000000fa, 25, 1, &[at(Vector, 17, 8), VCC, at(Vector, 32, 8).neg(52).abs(53), at(Vector, 9, 8).neg(54).abs(55), VCC], &[bits("dpp", DPP_CDNA, 40, 9).must(), bits("row_mask", Hex, 60, 4), bits("bank_mask", Hex, 56, 4), bits("bound_ctrl", On, 51, 1)]);
+static VOP2_DPP16_3: Class = class(8, 0xff000000000000fa, 25, 1, &[at(Vector, 17, 8), at(Vector, 32, 8).mark(Neg, 52).mark(Abs, 53), at(Vector, 9, 8).mark(Neg, 54).mark(Abs, 55)], &[bits("dpp", DPP_CDNA, 40, 9).must(), bits("row_mask", Hex, 60, 4), bits("bank_mask", Hex, 56, 4), bits("bound_ctrl", On, 51, 1)]);
+static VOP2_DPP16_4: Class = class(8, 0xff000000000000fa, 25, 1, &[at(Vector, 17, 8), VCC, at(Vector, 32, 8).mark(Neg, 52).mark(Abs, 53), at(Vector, 9, 8).mark(Neg, 54).mark(Abs, 55)], &[bits("dpp", DPP_CDNA, 40, 9).must(), bits("row_mask", Hex, 60, 4), bits("bank_mask", Hex, 56, 4), bits("bound_ctrl", On, 51, 1)]);
+static VOP2_DPP16_4A: Class = class(8, 0xff000000000000fa, 25, 1, &[at(Vector, 17, 8), at(Vector, 32, 8).mark(Neg, 52).mark(Abs, 53), at(Vector, 9, 8).mark(Neg, 54).mark(Abs, 55), VCC], &[bits("dpp", DPP_CDNA, 40, 9).must(), bits("row_mask", Hex, 60, 4), bits("bank_mask", Hex, 56, 4), bits("bound_ctrl", On, 51, 1)]);
+static VOP2_DPP16_5: Class = class(8, 0xff000000000000fa, 25, 1, &[at(Vector, 17, 8), VCC, at(Vector, 32, 8).mark(Neg, 52).mark(Abs, 53), at(Vector, 9, 8).mark(Neg, 54).mark(Abs, 55), VCC], &[bits("dpp", DPP_CDNA, 40, 9).must(), bits("row_mask", Hex, 60, 4), bits("bank_mask", Hex, 56, 4), bits("bound_ctrl", On, 51, 1)]);
 static VOP2_LIT_4: Class = class(8, 0x0, 25, 1, &[at(Vector, 17, 8), at(Source, 0, 9), at(Vector, 9, 8), at(Either, 32, 32)], &[]);
 static VOP2_LIT_4A: Class = class(8, 0x0, 25, 1, &[at(Vector, 17, 8), at(Source, 0, 9), at(Either, 32, 32), at(Vector, 9, 8)], &[]);
-static VOP3PX2_6: Class = class(16, 0xd380080000000000d3ac0000, 80, 1, &[at(Vector, 64, 8).agpr(79), at(Source, 96, 9).agpr(123), at(Source, 105, 9).agpr(124), at(Source, 114, 9).agpr(79), at(Source, 32, 9), at(Source, 41, 9)], &[pieces("op_sel", List, &[(11, 1), (12, 1), (13, 1)]), pieces("op_sel_hi", List, &[(59, 1), (60, 1), (14, 1)]), bits("cbsz", Unsigned, 72, 3), bits("blgp", Unsigned, 125, 3)]);
-static VOP3P_2: Class = class(8, 0x18000000d3804000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).neg(61).abs(8)], &[]);
-static VOP3P_3: Class = class(8, 0x18000000d3804000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).neg(61).abs(8), at(Source, 41, 9).neg(62).abs(9)], &[pieces("op_sel", List, &[(11, 1), (12, 1)]), pieces("op_sel_hi", List, &[(59, 1), (60, 1)]), pieces("neg_lo", List, &[(61, 1), (62, 1)]), pieces("neg_hi", List, &[(8, 1), (9, 1)]), bits("clamp", Flag, 15, 1)]);
-static VOP3P_4: Class = class(8, 0x18000000d3804000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).neg(61).abs(8), at(Source, 41, 9).neg(62).abs(9), at(Source, 50, 9).neg(63).abs(10)], &[pieces("neg_lo", List, &[(61, 1), (62, 1), (63, 1)]), pieces("neg_hi", List, &[(8, 1), (9, 1), (10, 1)]), bits("clamp", Flag, 15, 1)]);
-static VOP3P_4A: Class = class(8, 0xd3800000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).neg(61).abs(8), at(Source, 41, 9).neg(62).abs(9), at(Source, 50, 9).neg(63).abs(10)], &[pieces("op_sel", List, &[(11, 1), (12, 1), (13, 1)]), pieces("op_sel_hi", List, &[(59, 1), (60, 1), (14, 1)]), bits("clamp", Flag, 15, 1)]);
-static VOP3P_4B: Class = class(8, 0x18000000d3804000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).neg(61).abs(8), at(Source, 41, 9).neg(62).abs(9), at(Source, 50, 9).neg(63).abs(10)], &[pieces("op_sel", List, &[(11, 1), (12, 1), (13, 1)]), pieces("op_sel_hi", List, &[(59, 1), (60, 1), (14, 1)]), pieces("neg_lo", List, &[(61, 1), (62, 1), (63, 1)]), pieces("neg_hi", List, &[(8, 1), (9, 1), (10, 1)]), bits("clamp", Flag, 15, 1)]);
-static VOP3P_MFMA_4: Class = class(8, 0xd3800000, 16, 1, &[at(Vector, 0, 8).agpr(15), at(Source, 32, 9).agpr(59), at(Source, 41, 9).agpr(60), at(Source, 50, 9).agpr(15)], &[bits("cbsz", Unsigned, 8, 3), bits("blgp", Unsigned, 61, 3)]);
-static VOP3P_MFMA_4A: Class = class(8, 0xd3800000, 16, 1, &[at(Vector, 0, 8).agpr(15), at(Source, 32, 9).agpr(59), at(Source, 41, 9).agpr(60), at(Source, 50, 9).agpr(15)], &[bits("cbsz", Unsigned, 8, 3), bits("abid", Unsigned, 11, 4), bits("blgp", Unsigned, 61, 3)]);
-static VOP3P_MFMA_4B: Class = class(8, 0xd3800000, 16, 1, &[at(Vector, 0, 8).agpr(15), at(Source, 32, 9).agpr(59), at(Source, 41, 9).agpr(60), at(Source, 50, 9).agpr(15)], &[bits("cbsz", Unsigned, 8, 3), bits("abid", Unsigned, 11, 4), pieces("neg", List, &[(61, 1), (62, 1), (63, 1)])]);
-static VOP3P_MFMA_4C: Class = class(8, 0xd3800000, 16, 1, &[at(Vector, 0, 8).agpr(15), at(Source, 32, 9).agpr(59), at(Source, 41, 9).agpr(60), at(Source, 50, 9).agpr(15)], &[bits("cbsz", Unsigned, 8, 3), bits("abid", Unsigned, 11, 4)]);
-static VOP3SD_4: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Scalar, 8, 7), at(Source, 32, 9).neg(61), at(Source, 41, 9).neg(62)], &[bits("clamp", Flag, 15, 1)]);
-static VOP3SD_5: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Scalar, 8, 7), at(Source, 32, 9).neg(61), at(Source, 41, 9).neg(62), at(Source, 50, 9).neg(63)], &[bits("clamp", Flag, 15, 1)]);
-static VOP3SD_5A: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Scalar, 8, 7), at(Source, 32, 9).neg(61), at(Source, 41, 9).neg(62), at(Source, 50, 9).neg(63)], &[bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2)]);
+static VOP3PX2_6: Class = class(16, 0xd380080000000000d3ac0000, 80, 1, &[at(Vector, 64, 8).mark(Agpr, 79), at(Source, 96, 9).mark(Agpr, 123), at(Source, 105, 9).mark(Agpr, 124), at(Source, 114, 9).mark(Agpr, 79), at(Source, 32, 9), at(Source, 41, 9)], &[pieces("op_sel", List, &[(11, 1), (12, 1), (13, 1)]), pieces("op_sel_hi", List, &[(59, 1), (60, 1), (14, 1)]), bits("cbsz", Unsigned, 72, 3), bits("blgp", Unsigned, 125, 3)]);
+static VOP3P_2: Class = class(8, 0x18000000d3804000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8)], &[]);
+static VOP3P_3: Class = class(8, 0x18000000d3804000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9)], &[pieces("op_sel", List, &[(11, 1), (12, 1)]), pieces("op_sel_hi", List, &[(59, 1), (60, 1)]), pieces("neg_lo", List, &[(61, 1), (62, 1)]), pieces("neg_hi", List, &[(8, 1), (9, 1)]), bits("clamp", Flag, 15, 1)]);
+static VOP3P_4: Class = class(8, 0x18000000d3804000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9), at(Source, 50, 9).mark(Neg, 63).mark(Abs, 10)], &[pieces("neg_lo", List, &[(61, 1), (62, 1), (63, 1)]), pieces("neg_hi", List, &[(8, 1), (9, 1), (10, 1)]), bits("clamp", Flag, 15, 1)]);
+static VOP3P_4A: Class = class(8, 0xd3800000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9), at(Source, 50, 9).mark(Neg, 63).mark(Abs, 10)], &[pieces("op_sel", List, &[(11, 1), (12, 1), (13, 1)]), pieces("op_sel_hi", List, &[(59, 1), (60, 1), (14, 1)]), bits("clamp", Flag, 15, 1)]);
+static VOP3P_4B: Class = class(8, 0x18000000d3804000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9), at(Source, 50, 9).mark(Neg, 63).mark(Abs, 10)], &[pieces("op_sel", List, &[(11, 1), (12, 1), (13, 1)]), pieces("op_sel_hi", List, &[(59, 1), (60, 1), (14, 1)]), pieces("neg_lo", List, &[(61, 1), (62, 1), (63, 1)]), pieces("neg_hi", List, &[(8, 1), (9, 1), (10, 1)]), bits("clamp", Flag, 15, 1)]);
+static VOP3P_MFMA_4: Class = class(8, 0xd3800000, 16, 1, &[at(Vector, 0, 8).mark(Agpr, 15), at(Source, 32, 9).mark(Agpr, 59), at(Source, 41, 9).mark(Agpr, 60), at(Source, 50, 9).mark(Agpr, 15)], &[bits("cbsz", Unsigned, 8, 3), bits("blgp", Unsigned, 61, 3)]);
+static VOP3P_MFMA_4A: Class = class(8, 0xd3800000, 16, 1, &[at(Vector, 0, 8).mark(Agpr, 15), at(Source, 32, 9).mark(Agpr, 59), at(Source, 41, 9).mark(Agpr, 60), at(Source, 50, 9).mark(Agpr, 15)], &[bits("cbsz", Unsigned, 8, 3), bits("abid", Unsigned, 11, 4), bits("blgp", Unsigned, 61, 3)]);
+static VOP3P_MFMA_4B: Class = class(8, 0xd3800000, 16, 1, &[at(Vector, 0, 8).mark(Agpr, 15), at(Source, 32, 9).mark(Agpr, 59), at(Source, 41, 9).mark(Agpr, 60), at(Source, 50, 9).mark(Agpr, 15)], &[bits("cbsz", Unsigned, 8, 3), bits("abid", Unsigned, 11, 4), pieces("neg", List, &[(61, 1), (62, 1), (63, 1)])]);
+static VOP3P_MFMA_4C: Class = class(8, 0xd3800000, 16, 1, &[at(Vector, 0, 8).mark(Agpr, 15), at(Source, 32, 9).mark(Agpr, 59), at(Source, 41, 9).mark(Agpr, 60), at(Source, 50, 9).mark(Agpr, 15)], &[bits("cbsz", Unsigned, 8, 3), bits("abid", Unsigned, 11, 4)]);
+static VOP3SD_4: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Scalar, 8, 7), at(Source, 32, 9).mark(Neg, 61), at(Source, 41, 9).mark(Neg, 62)], &[bits("clamp", Flag, 15, 1)]);
+static VOP3SD_5: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Scalar, 8, 7), at(Source, 32, 9).mark(Neg, 61), at(Source, 41, 9).mark(Neg, 62), at(Source, 50, 9).mark(Neg, 63)], &[bits("clamp", Flag, 15, 1)]);
+static VOP3SD_5A: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Scalar, 8, 7), at(Source, 32, 9).mark(Neg, 61), at(Source, 41, 9).mark(Neg, 62), at(Source, 50, 9).mark(Neg, 63)], &[bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2)]);
 static VOP3_0: Class = class(8, 0xd0000000, 16, 1, &[], &[bits("clamp", Flag, 15, 1)]);
-static VOP3_2: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).neg(61).abs(8)], &[bits("clamp", Flag, 15, 1)]);
-static VOP3_2A: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).neg(61).abs(8)], &[bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2)]);
-static VOP3_2B: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).neg(61).abs(8)], &[bits("bound_ctrl", On, 12, 1), bits("fi", On, 11, 1)]);
-static VOP3_2C: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).neg(61).abs(8)], &[]);
-static VOP3_3: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).neg(61).abs(8), at(Source, 41, 9).neg(62).abs(9)], &[bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2)]);
-static VOP3_3A: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).neg(61).abs(8), at(Source, 41, 9).neg(62).abs(9)], &[pieces("op_sel", List, &[(11, 1), (12, 1), (14, 1)]), bits("clamp", Flag, 15, 1)]);
-static VOP3_3B: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).neg(61).abs(8), at(Source, 41, 9).neg(62).abs(9)], &[bits("clamp", Flag, 15, 1)]);
-static VOP3_3C: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).neg(61).abs(8), at(Source, 41, 9).neg(62).abs(9)], &[pieces("op_sel", List, &[(11, 1), (12, 1), (14, 1)]), bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2)]);
-static VOP3_3D: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).neg(61).abs(8), at(Source, 41, 9).neg(62).abs(9)], &[pieces("op_sel", List, &[(11, 1), (12, 1), (14, 1)])]);
-static VOP3_3E: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).neg(61).abs(8), at(Source, 41, 9).neg(62).abs(9)], &[]);
-static VOP3_3F: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).neg(61).abs(8), at(Source, 41, 9).neg(62).abs(9)], &[pieces("op_sel", List, &[(11, 1), (12, 1), (13, 1), (14, 1)])]);
-static VOP3_3G: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).neg(61).abs(8), at(Source, 41, 9).neg(62).abs(9)], &[pieces("op_sel", List, &[(11, 1), (12, 1), (13, 1), (14, 1)]), bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2)]);
-static VOP3_4: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).neg(61).abs(8), at(Source, 41, 9).neg(62).abs(9), at(Source, 50, 9).neg(63).abs(10)], &[bits("clamp", Flag, 15, 1)]);
-static VOP3_4A: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).neg(61).abs(8), at(Source, 41, 9).neg(62).abs(9), at(Source, 50, 9).neg(63).abs(10)], &[pieces("op_sel", List, &[(11, 1), (12, 1), (13, 1), (14, 1)]), bits("clamp", Flag, 15, 1)]);
-static VOP3_4B: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).neg(61).abs(8), at(Source, 41, 9).neg(62).abs(9), at(Source, 50, 9).neg(63).abs(10)], &[pieces("op_sel", List, &[(11, 1), (12, 1), (13, 1), (14, 1)])]);
-static VOP3_4C: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).neg(61).abs(8), at(Source, 41, 9).neg(62).abs(9), at(Source, 50, 9).neg(63).abs(10)], &[pieces("bitop3", Unsigned, &[(61, 3), (8, 3), (59, 2)]), pieces("op_sel", List, &[(11, 1), (12, 1), (13, 1), (14, 1)])]);
-static VOP3_4D: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).neg(61).abs(8), at(Source, 41, 9).neg(62).abs(9), at(Source, 50, 9).neg(63).abs(10)], &[pieces("bitop3", Unsigned, &[(61, 3), (8, 3), (59, 2)])]);
-static VOP3_4E: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).neg(61).abs(8), at(Source, 41, 9).neg(62).abs(9), at(Source, 50, 9).neg(63).abs(10)], &[bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2)]);
-static VOP3_4F: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).neg(61).abs(8), at(Source, 41, 9).neg(62).abs(9), at(Source, 50, 9).neg(63).abs(10)], &[]);
-static VOP3_4G: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).neg(61).abs(8), at(Source, 41, 9).neg(62).abs(9), at(Source, 50, 9).neg(63).abs(10)], &[pieces("op_sel", List, &[(11, 1), (12, 1), (13, 1), (14, 1)]), bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2)]);
-static VOP3_SDST_3: Class = class(8, 0xd0000000, 16, 1, &[at(Scalar, 0, 8), at(Source, 32, 9).neg(61).abs(8), at(Source, 41, 9).neg(62).abs(9)], &[bits("clamp", Flag, 15, 1)]);
-static VOP3_SDST_3A: Class = class(8, 0xd0000000, 16, 1, &[at(Scalar, 0, 8), at(Source, 32, 9).neg(61).abs(8), at(Source, 41, 9).neg(62).abs(9)], &[]);
+static VOP3_2: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8)], &[bits("clamp", Flag, 15, 1)]);
+static VOP3_2A: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8)], &[bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2)]);
+static VOP3_2B: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8)], &[bits("bound_ctrl", On, 12, 1), bits("fi", On, 11, 1)]);
+static VOP3_2C: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8)], &[]);
+static VOP3_3: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9)], &[bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2)]);
+static VOP3_3A: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9)], &[pieces("op_sel", List, &[(11, 1), (12, 1), (14, 1)]), bits("clamp", Flag, 15, 1)]);
+static VOP3_3B: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9)], &[bits("clamp", Flag, 15, 1)]);
+static VOP3_3C: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9)], &[pieces("op_sel", List, &[(11, 1), (12, 1), (14, 1)]), bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2)]);
+static VOP3_3D: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9)], &[pieces("op_sel", List, &[(11, 1), (12, 1), (14, 1)])]);
+static VOP3_3E: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9)], &[]);
+static VOP3_3F: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9)], &[pieces("op_sel", List, &[(11, 1), (12, 1), (13, 1), (14, 1)])]);
+static VOP3_3G: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9)], &[pieces("op_sel", List, &[(11, 1), (12, 1), (13, 1), (14, 1)]), bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2)]);
+static VOP3_4: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9), at(Source, 50, 9).mark(Neg, 63).mark(Abs, 10)], &[bits("clamp", Flag, 15, 1)]);
+static VOP3_4A: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9), at(Source, 50, 9).mark(Neg, 63).mark(Abs, 10)], &[pieces("op_sel", List, &[(11, 1), (12, 1), (13, 1), (14, 1)]), bits("clamp", Flag, 15, 1)]);
+static VOP3_4B: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9), at(Source, 50, 9).mark(Neg, 63).mark(Abs, 10)], &[pieces("op_sel", List, &[(11, 1), (12, 1), (13, 1), (14, 1)])]);
+static VOP3_4C: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9), at(Source, 50, 9).mark(Neg, 63).mark(Abs, 10)], &[pieces("bitop3", Unsigned, &[(61, 3), (8, 3), (59, 2)]), pieces("op_sel", List, &[(11, 1), (12, 1), (13, 1), (14, 1)])]);
+static VOP3_4D: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9), at(Source, 50, 9).mark(Neg, 63).mark(Abs, 10)], &[pieces("bitop3", Unsigned, &[(61, 3), (8, 3), (59, 2)])]);
+static VOP3_4E: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9), at(Source, 50, 9).mark(Neg, 63).mark(Abs, 10)], &[bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2)]);
+static VOP3_4F: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9), at(Source, 50, 9).mark(Neg, 63).mark(Abs, 10)], &[]);
+static VOP3_4G: Class = class(8, 0xd0000000, 16, 1, &[at(Vector, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9), at(Source, 50, 9).mark(Neg, 63).mark(Abs, 10)], &[pieces("op_sel", List, &[(11, 1), (12, 1), (13, 1), (14, 1)]), bits("clamp", Flag, 15, 1), bits("omod", OMOD, 59, 2)]);
+static VOP3_SDST_3: Class = class(8, 0xd0000000, 16, 1, &[at(Scalar, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9)], &[bits("clamp", Flag, 15, 1)]);
+static VOP3_SDST_3A: Class = class(8, 0xd0000000, 16, 1, &[at(Scalar, 0, 8), at(Source, 32, 9).mark(Neg, 61).mark(Abs, 8), at(Source, 41, 9).mark(Neg, 62).mark(Abs, 9)], &[]);
 static VOPC_3: Class = class(4, 0x7c000000, 17, 1, &[VCC, at(Source, 0, 9), at(Vector, 9, 8)], &[]).literal();
 
 pub static OPS: &[Op] = &[
@@ -625,7 +625,7 @@ pub static OPS: &[Op] = &[
     op("s_flbit_i32_b64", "s.flbit.i32.b64", Salu, &[], &[w(Int, 32, "s"), r(Int, 64, "sck")], &[(&SOP1_2, 19)]),
     op("s_flbit_i32_i64", "s.flbit.i32.i64", Salu, &[], &[w(Int, 32, "s"), r(SignExtended, 64, "sck")], &[(&SOP1_2, 21)]),
     op("s_getpc_b64", "s.getpc.b64", Salu, &[], &[w(Int, 64, "s")], &[(&SOP1_1, 28)]),
-    op("s_getreg_b32", "s.getreg.b32", Salu, &[HwReg], &[w(Int, 32, "s"), r(Int, 16, "h")], &[(&SOPK_2, 17)]),
+    op("s_getreg_b32", "s.getreg.b32", Salu, &[HwReg], &[w(Int, 32, "s"), r(Int, 16, "ih")], &[(&SOPK_2, 17)]),
     op("s_icache_inv", "s.icache.inv", Salu, &[], &[], &[(&SOPP_0, 19)]),
     op("s_incperflevel", "s.incperflevel", Salu, &[], &[r(Int, 16, "i")], &[(&SOPP_1A, 20)]),
     op("s_load_dword", "s.load.b32", Smem, &[Load, Unordered], &[w(Int, 32, "s"), r(Int, 64, "s"), r(Int, 32, "si")], &[(&SMEM_3, 0), (&SMEM_3A, 0), (&SMEM_3B, 0)]).moves(4, LGKM),
@@ -680,8 +680,8 @@ pub static OPS: &[Op] = &[
     op("s_sethalt", "s.sethalt", Salu, &[], &[r(Int, 16, "i")], &[(&SOPP_1A, 13)]),
     op("s_setkill", "s.setkill", Salu, &[], &[r(Int, 16, "i")], &[(&SOPP_1A, 11)]),
     op("s_setprio", "s.setprio", Salu, &[], &[r(Int, 16, "i")], &[(&SOPP_1A, 15)]),
-    op("s_setreg_b32", "s.setreg.b32", Salu, &[HwReg], &[w(Int, 16, "h"), r(Int, 32, "s")], &[(&SOPK_2A, 18)]),
-    op("s_setreg_imm32_b32", "s.setreg.imm32.b32", Salu, &[HwReg], &[w(Int, 16, "h"), r(Int, 32, "k")], &[(&SOPK_LIT_2, 20)]),
+    op("s_setreg_b32", "s.setreg.b32", Salu, &[HwReg], &[w(Int, 16, "ih"), r(Int, 32, "s")], &[(&SOPK_2A, 18)]),
+    op("s_setreg_imm32_b32", "s.setreg.imm32.b32", Salu, &[HwReg], &[w(Int, 16, "ih"), r(Int, 32, "k")], &[(&SOPK_LIT_2, 20)]),
     op("s_sext_i32_i16", "s.sext.i32.i16", Salu, &[], &[w(Int, 32, "s"), r(Int, 16, "sck")], &[(&SOP1_2, 23)]),
     op("s_sext_i32_i8", "s.sext.i32.i8", Salu, &[], &[w(Int, 32, "s"), r(Int, 8, "sck")], &[(&SOP1_2, 22)]),
     op("s_sleep", "s.sleep", Salu, &[], &[r(Int, 16, "i")], &[(&SOPP_1A, 14)]),

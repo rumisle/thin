@@ -463,7 +463,7 @@ error[operand-count]: `v_mul_lo_u32` takes 3 operands, not 4
 2 | b.emit(O.op("v_mul_lo_u32", u, w, w, 3))
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = note: it takes: a VGPR it writes; a VGPR, an SGPR or a constant; a VGPR, an SGPR or a constant
+  = note: it takes a VGPR it writes; a VGPR, an SGPR or a constant; a VGPR, an SGPR or a constant
 ```
 
 an operand of the wrong file or width for its slot, a VALU instruction reading more than two SGPRs or literals
@@ -477,7 +477,7 @@ b.emit(O.op("v_add3_u32", u, k0, k1, k2))
 ```
 
 ```error
-error[constant-bus]: `v_add3_u32` reads 3 scalars, `k0`, `k1`, `k2`, and gfx1201 lets it read 2
+error[constant-bus]: `v_add3_u32` reads the scalars `k0`, `k1`, `k2`, and gfx1201 lets it read 2
  --> kernel.py:3:1
   |
 3 | b.emit(O.op("v_add3_u32", u, k0, k1, k2))

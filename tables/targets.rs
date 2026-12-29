@@ -362,7 +362,7 @@ const TH_ATOMIC: Holds = Holds::Name(&[
 const TH_RETURN: Holds = Holds::Name(&[("TH_ATOMIC_RETURN", 1), ("TH_ATOMIC_NT_RETURN", 3)]);
 
 const DPP_RDNA4: Holds = Holds::Control(&[
-    ("quad_perm", 0, 0, 4),
+    ("quad_perm", 0, 0, 255),
     ("row_shl", 0x100, 1, 15),
     ("row_shr", 0x110, 1, 15),
     ("row_ror", 0x120, 1, 15),
@@ -372,7 +372,7 @@ const DPP_RDNA4: Holds = Holds::Control(&[
     ("row_xmask", 0x160, 0, 15),
 ]);
 const DPP_CDNA: Holds = Holds::Control(&[
-    ("quad_perm", 0, 0, 4),
+    ("quad_perm", 0, 0, 255),
     ("row_shl", 0x100, 1, 15),
     ("row_shr", 0x110, 1, 15),
     ("row_ror", 0x120, 1, 15),
@@ -383,6 +383,7 @@ const DPP_CDNA: Holds = Holds::Control(&[
     ("row_mirror", 0x140, 0, 0),
     ("row_half_mirror", 0x141, 0, 0),
     ("row_bcast:15", 0x142, 0, 0),
+    ("row_bcast:31", 0x143, 0, 0),
     ("row_newbcast", 0x150, 0, 15),
 ]);
 /// The counters by their places.

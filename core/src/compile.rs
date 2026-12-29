@@ -42,7 +42,7 @@ pub fn compile(f: &mut Func) -> Result<Output, Vec<Diag>> {
     if f.launch.inst_prefetch > 0 {
         f.insert(prefetch::place(f, f.launch.inst_prefetch).map_err(|d| vec![d])?);
     }
-    let (code, _) = encode::encode(f)?;
+    let code = encode::encode(f)?;
     let k = Placed::new(f);
     Ok(Output {
         assembly: object::assembly(&k, &print::body(f, &f.launch.layout)),

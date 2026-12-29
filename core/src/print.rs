@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use crate::encode::{constant, round};
 use crate::ir::{Arg, Claim, Field, Func, Inst, Item, Operand, Reg, What};
-use crate::table::{BitField, Holds, Slot};
+use crate::table::{BitField, Holds, Slot, Take};
 
 /// The column comments start at.
 const COMMENT: usize = 60;
@@ -50,8 +50,7 @@ pub fn inst(f: &Func, i: &Inst) -> String {
         out += if k == 0 { " " } else { ", " };
         out += &operand(f, o, slot);
     }
-    // In the order of the encoding with the most of them, the longest.
-    for field in i.op.encodings[i.op.encodings.len() - 1].0.modifiers {
+    for field in i.op.modifiers() {
         if let Some((_, v)) = i.fields.iter().find(|(name, _)| name == field.name) {
             out += &modifier(field, v);
         }
@@ -62,22 +61,14 @@ pub fn inst(f: &Func, i: &Inst) -> String {
 fn operand(f: &Func, o: &Operand, slot: &Slot) -> String {
     let text = match &o.arg {
         Arg::Reg(r) => register(f, *r),
-        Arg::Named(..) if o.arg.is_off() => "off".into(),
-        Arg::Named(cell, n) => {
-            let named = f
-                .target
-                .registers
-                .iter()
-                .rfind(|r| (r.1, r.2) == (*cell, *n));
-            named.map_or_else(|| format!("s{cell}"), |r| r.0.to_owned())
-        }
-        Arg::Int(v) if slot.takes.hwreg => {
+        Arg::Named(cell, n) => f.target.register_name(*cell, *n),
+        Arg::Int(v) if slot.takes(Take::HwReg) => {
             let (id, from, size) = (v & 63, v >> 6 & 31, (v >> 11 & 31) + 1);
             let named = f.target.hwregs.iter().find(|r| i64::from(r.1) == id);
             let id = named.map_or_else(|| id.to_string(), |r| r.0.to_owned());
             format!("hwreg({id}, {from}, {size})")
         }
-        Arg::Int(0) if slot.takes.zero => "null".into(),
+        Arg::Int(0) if slot.takes(Take::Zero) => "null".into(),
         Arg::Int(v) => v.to_string(),
         // What is encoded: its bits, where no decimal of the slot's type was written.
         Arg::Float(x) => match round(*x, slot) {

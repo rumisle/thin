@@ -18,7 +18,7 @@ pub struct Facts {
     preload: u32,
     counters: Vec<&'static str>,
     /// The scalars a VALU op may read.
-    constant_bus: Option<usize>,
+    constant_bus: usize,
     /// Whether its long form takes a literal.
     vop3_literal: bool,
     wgids: &'static [&'static str],
@@ -55,8 +55,9 @@ pub fn facts(name: &str) -> PyResult<Facts> {
         preload: t.object.preload,
         counters: t.counters.iter().map(|c| c.name).collect(),
         constant_bus: classes(|o| o.unit == Unit::Valu)
-            .filter_map(|c| c.bus)
-            .max(),
+            .map(|c| c.bus)
+            .max()
+            .unwrap_or(0),
         vop3_literal: valu.any(|c| c.bytes == 8 && c.literal),
         wgids: t.wgids,
         barrier: t.barrier.to_vec(),
