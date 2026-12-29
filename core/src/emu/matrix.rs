@@ -111,6 +111,7 @@ pub fn multiply<U: Unit, const W: usize>(form: &Form, wave: &mut Wave<W>, step: 
 }
 
 /// One step of `U` in every lane that is on.
+#[inline(always)]
 pub fn dot<U: Unit, const W: usize>(
     elems: [Elem; 2],
     [a, b, c]: [usize; 3],

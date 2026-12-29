@@ -100,20 +100,23 @@ fn elements_are_where_the_old_emulator_has_them() {
 }
 
 /// One integer dot product, in every lane.
-fn integers(name: &str, text: &str, [a, b, c]: [u32; 3]) -> u32 {
+fn integers<const W: usize>(name: &str, text: &str, [a, b, c]: [u32; 3]) -> u32
+where
+    Wave<W>: Size<Run = Run<W>>,
+{
     let t = target(name).unwrap();
     let program = Program::new(t, &common::code(t, text), 0, [8, 0]);
     let memory = Memory::default();
-    let mut wave = Wave::<64>::new(8);
-    wave.vectors[..4].copy_from_slice(&[[a; 64], [b; 64], [c; 64], [c; 64]]);
+    let mut wave = Wave::<W>::new(8);
+    wave.vectors[..4].copy_from_slice(&[[a; W], [b; W], [c; W], [c; W]]);
     Machine::new(&program, &memory).run(&mut wave, 0).unwrap();
-    assert_eq!(wave.vectors[3], [wave.vectors[3][0]; 64]);
+    assert_eq!(wave.vectors[3], [wave.vectors[3][0]; W]);
     wave.vectors[3][0]
 }
 
 #[test]
 fn integers_have_their_sign_and_their_range() {
-    let one = |text, given| integers("gfx950", text, given);
+    let one = |text, given| integers::<64>("gfx950", text, given);
     let bytes = [0x80FF_0102, 0x7F01_FF03, 5];
     let signed = -128 * 127 - 1 - 1 + 2 * 3 + 5;
     assert_eq!(one("v_dot4_i32_i8 v3, v0, v1, v2", bytes) as i32, signed);
@@ -132,4 +135,11 @@ fn integers_have_their_sign_and_their_range() {
     assert_eq!(clamped as i32, i32::MAX);
     let clamped = one("v_dot2_u32_u16 v3, v0, v1, v2 clamp", [!0, !0, !0]);
     assert_eq!(clamped, u32::MAX);
+    let rdna = |text, given| integers::<32>("gfx1201", text, given) as i32;
+    let mixed = "v_dot4_i32_iu8 v3, v0, v1, v2 neg_lo:[1,0,0]";
+    assert_eq!(rdna(mixed, bytes), -128 * 127 - 1 + 255 + 2 * 3 + 5);
+    assert_eq!(
+        rdna("v_dot4_i32_iu8 v3, v0, v1, v2", bytes),
+        unsigned as i32
+    );
 }

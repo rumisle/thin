@@ -309,7 +309,7 @@ fn run_lanes<const W: usize>(sources: usize) -> Run<W> {
         2 => run::<W, 2>,
         3 => run::<W, 3>,
         4 => run::<W, 4>,
-        _ => run::<W, SOURCES>,
+        _ => run::<W, 5>,
     }
 }
 

@@ -46,6 +46,10 @@ fn main() {
             "v_cmp_lt_f32 vcc_lo, v2, v3",
             "v_add_co_ci_u32 v1, vcc_lo, v2, v3, vcc_lo",
             "s_add_co_u32 s1, s2, s3",
+            "v_dot2_f32_f16 v1, v2, v3, v4",
+            "v_dot4_i32_iu8 v1, v2, v3, v4",
+            "v_wmma_f32_16x16x16_f16 v[8:15], v[0:3], v[4:7], v[8:15]",
+            "v_wmma_i32_16x16x16_iu8 v[8:15], v[0:1], v[4:5], v[8:15]",
         ] {
             let program: Program<32> = Program::new(t, &common::code(t, text), 0, [16, 0]);
             let Do::Compute(step) = &program.steps[0] else {
@@ -55,12 +59,14 @@ fn main() {
             let (mut wave, mut work) = (Wave::<32>::new(16), Work::default());
             wave.set_mask(126, exec);
             let start = Instant::now();
-            for _ in 0..200_000 {
-                black_box(&steps)
-                    .iter()
-                    .for_each(|s| (s.run)(&mut wave, s, &mut work));
+            let mut count = 0;
+            while start.elapsed().as_millis() < 50 {
+                for step in (0..16).flat_map(|_| black_box(&steps)) {
+                    (step.run)(&mut wave, step, &mut work);
+                }
+                count += 16 * steps.len();
             }
-            let each = start.elapsed().as_secs_f64() * 1e9 / (200_000.0 * 64.0);
+            let each = start.elapsed().as_secs_f64() * 1e9 / count as f64;
             println!("  {each:5.1} ns  {text}");
         }
     }
