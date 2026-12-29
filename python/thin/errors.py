@@ -146,41 +146,41 @@ def _calls(frame):
 class Sites:
     """The author's calls by number: each a place in a code object and the call it was made in."""
 
-    __slots__ = ("_back", "_frame", "_known", "_made_in", "rows")
+    __slots__ = ("_known", "_made", "rows")
 
     def __init__(self):
         self.rows: list = [None]
         self._known: dict = {}
-        self._frame = self._back = None
-        self._made_in = 0
+        self._made: dict = {}
+        """Frame -> its caller, and the number of the call that made it."""
 
     def here(self) -> int:
-        """The call that is running.
-
-        While a frame runs, its callers stand still: they are walked once per frame.
-        """
+        """The call that is running."""
         frame = sys._getframe(2)
         while frame.f_code.co_filename in _SKIP:
             frame = frame.f_back
-        back = frame.f_back
-        if frame is not self._frame or back is not self._back:
-            self._made_in = 0
-            for f in reversed(list(_outer(frame))):
-                self._made_in = self._number(f.f_code, f.f_lasti)
-            self._frame, self._back = frame, back
-        return self._number(frame.f_code, frame.f_lasti)
+        return self._number(frame)
 
-    def _number(self, code, at) -> int:
-        key = (self._made_in, id(code), at)
+    def _number(self, frame) -> int:
+        # While a frame runs, its caller stands still: that is looked at once a frame.
+        back, made_in = self._made.get(frame, (None, 0))
+        if back is not frame.f_back or back is None:
+            outer = next(_outer(frame), None)
+            made_in = 0 if outer is None else self._number(outer)
+            if len(self._made) > 64:
+                self._made.clear()
+            self._made[frame] = frame.f_back, made_in
+        code, at = frame.f_code, frame.f_lasti
+        key = (made_in, id(code), at)
         n = self._known.get(key)
         if n is None:
             n = self._known[key] = len(self.rows)
-            self.rows.append((self._made_in, code, at))
+            self.rows.append((made_in, code, at))
         return n
 
     def forget_frames(self) -> None:
         """Lets go of the author's frames, and so of their variables."""
-        self._frame = self._back = None
+        self._made.clear()
 
     def place(self, n: int) -> list:
         """The (code object, offset) pairs of a number, innermost first."""

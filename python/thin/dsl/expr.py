@@ -156,11 +156,7 @@ OPERATORS = {sort: ops.split() for sort, ops in OPERATORS.items()}
 
 def _operation(op: str, *args, before: tuple = ()) -> DslType:
     """The type ``op`` computes in; refuses operands it does not take, or not together."""
-
-    def wrote():
-        return text(Tree(op, cond, "s", (*before, *args), (None, False) if op in MIRROR else None))
-
-    types = ta, tb = type_of(args[0]), type_of(args[-1])
+    ta, tb = type_of(args[0]), type_of(args[-1])
     t = None
     if ta is tb or tb is None:
         t = ta
@@ -172,16 +168,20 @@ def _operation(op: str, *args, before: tuple = ()) -> DslType:
         t = ta
     elif tb.sort == "wide" and ta.sort == "int" and op != "sub":
         t = tb
-    if (t is None and types != (None, None)) or (t is f32x2 and None in types):
+    takes = OPERATORS[t.sort] if t else ()
+    if t and t is not f32x2 and (op in takes or op not in _SIGNS):
+        return t
+    wrote = text(Tree(op, cond, "s", (*before, *args), (None, False) if op in MIRROR else None))
+    if ta is tb is None:
+        fail(ExprError, "two-constants", f"`{wrote}` has no value in it: Python computes it")
+    if t is None or (t is f32x2 and None in (ta, tb)):
         how = [f"read one as the other's type (no instruction): {ta}(..) or {tb}(..)"]
-        both = " and ".join(str(t or "a constant") for t in types)
-        fail(ExprError, "mixed-types", f"`{wrote()}` mixes {both}", help=how if t is None else [])
-    if t is None:
-        fail(ExprError, "two-constants", f"`{wrote()}` has no value in it: Python computes it")
-    if op in _SIGNS and op not in OPERATORS[t.sort]:
-        signs = " ".join(_SIGNS[o] for o in OPERATORS[t.sort])
+        both = " and ".join(str(x or "a constant") for x in (ta, tb))
+        fail(ExprError, "mixed-types", f"`{wrote}` mixes {both}", help=how if t is None else [])
+    if op in _SIGNS and op not in takes:
+        signs = " ".join(_SIGNS[o] for o in takes)
         how = ["0 - x"] if op == "neg" else []
-        fail(ExprError, "no-such-operator", f"`{wrote()}`: {_a(t)} takes {signs}", help=how)
+        fail(ExprError, "no-such-operator", f"`{wrote}`: {_a(t)} takes {signs}", help=how)
     return t
 
 
