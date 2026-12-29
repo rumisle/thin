@@ -159,10 +159,12 @@ where
             Do::Access(access, _) => matches!(access.space, Space::Global | Space::Flat),
             _ => false,
         };
-        self.steps
-            .iter()
-            .zip(&self.kinds)
-            .any(|(s, k)| array(s) && far(k))
+        // (What a scalar store writes, others poll.)
+        let steps = self.steps.iter().zip(&self.kinds);
+        steps.into_iter().any(|(s, k)| match s {
+            Do::Scalar(x) => x.from.is_some(),
+            _ => array(s) && far(k),
+        })
     }
 
     /// Notes what the checks ask of the steps from `k` on, which are those of `d`.
@@ -211,7 +213,10 @@ where
                 Does::Store(_) => (false, true),
                 Does::Atomic(..) => (true, true),
             },
-            Do::Scalar(_) => (true, false),
+            Do::Scalar(x) => match x.from {
+                None => (true, false),
+                Some((f, _)) => (f.is_some(), true),
+            },
             _ => (false, false),
         };
         let reach = match load && store {
@@ -383,8 +388,15 @@ where
             _ => None,
         };
         if op.unit == Unit::Smem {
-            let (Sem::Copy, 3) = (sem, op.slots.len()) else {
-                return Err("its operands are not modelled".into());
+            let first = scalar(0);
+            let (to, from) = match (sem, op.slots.len(), first) {
+                (Sem::Copy, 3, _) if op.is(Flag::Load) => (first, None),
+                (Sem::Copy, 3, Some(cell)) if op.is(Flag::Store) => (None, Some((None, cell))),
+                (Sem::Atomic(f), 3, Some(cell)) => (
+                    first.filter(|_| i.bits("glc") == Some(1)),
+                    Some((Some(f), cell)),
+                ),
+                _ => return Err("its operands are not modelled".into()),
             };
             if let Arg::Int(n) = i.args[2].arg {
                 address.offset += n;
@@ -395,7 +407,8 @@ where
                 address,
                 more: scalar(2),
                 descriptor: scalar(1).filter(|_| table),
-                to: scalar(0),
+                to,
+                from,
                 dwords: (op.bytes / 4) as u8,
             }));
             return Ok(());

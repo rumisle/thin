@@ -356,11 +356,13 @@ impl Book<'_> {
     }
 
     /// Whether access `id` of a wave comes after its own `a`. (In LDS, what is counted elsewhere got
-    /// there another way.)
+    /// there another way, and nothing keeps a scalar store in its place.)
     fn follows_own(&self, id: Id, a: Id, ground: u32) -> bool {
-        let alike = self.kind(a).counters & self.kind(id).counters != 0;
+        let [first, then] = [a, id].map(|a| self.kind(a));
+        let loose = [first, then].iter().any(|k| k.scalar && k.store);
+        let alike = first.counters & then.counters != 0;
         let clock = &self.waves[self.owner(id) as usize].clock;
-        ground != 0 || alike || self.landed(clock, a)
+        !loose && (ground != 0 || alike) || self.landed(clock, a)
     }
 
     fn meet(&self, ground: u32, a: Id, b: Id, apart: Reach) -> Meeting {
@@ -393,14 +395,16 @@ impl Book<'_> {
         let cached = span.ground != 0 && apart > self.scopes.near.max(kind.scope);
         // (What reaches past the wave's own cache has the shared ones to ask.)
         let shared = self.scopes.near.max(kind.scope) >= Reach::Group;
+        let own = apart == Reach::Wave;
+        // Whether it reads its own store through another cache than it stored.
+        let around = own && kind.scalar && !self.kind(store).scalar;
         let sees = match (kind.scalar, cached) {
             (true, _) => &wave.view.clean[1],
             (_, true) if shared => &wave.view.clean[0],
             (_, true) => &wave.own,
             _ => &wave.view.knows,
         };
-        let own = apart == Reach::Wave;
-        if own && !kind.scalar && self.follows_own(id, store, span.ground)
+        if own && !around && self.follows_own(id, store, span.ground)
             || self.covers(sees, store, apart)
         {
             return Ok(true);
@@ -419,7 +423,7 @@ impl Book<'_> {
         if self.members(readers).any(mine) {
             return Ok(true);
         }
-        let stale = own && kind.scalar || self.covers(&wave.view.knows, store, apart);
+        let stale = around || self.covers(&wave.view.knows, store, apart);
         Err(self.race(span, at.start, store, stale))
     }
 

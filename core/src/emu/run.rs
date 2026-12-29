@@ -306,6 +306,9 @@ where
             let alive = (groups.len() * self.launch.waves as usize) as u64;
             if !moved || self.idle > PATIENCE[0] + PATIENCE[1] * alive {
                 let stuck = stuck(&mut groups);
+                // What a wave polls for may be what a workgroup that stopped never wrote.
+                let follows = |s: &Stopped| s.why.polls() && !self.found.stopped.is_empty();
+                let stuck = stuck.filter(|s| !follows(s));
                 self.found.stopped.extend(stuck);
                 self.idle = 0;
             }
@@ -463,7 +466,7 @@ where
                 }
                 Do::Scalar(load) => {
                     let id = order.issue(me, at);
-                    load.run(&mut w.wave.scalars, self.arrays, order, id)?;
+                    load.run((&mut w.wave.scalars, w.wave.mode), self.arrays, order, id)?;
                 }
                 Do::Cache(cache) => {
                     order.issue(me, at);

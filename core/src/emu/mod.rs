@@ -78,4 +78,12 @@ impl Fault {
             _ => 0,
         }
     }
+
+    /// Whether a wave polls memory for ever.
+    fn polls(&self) -> bool {
+        let Fault::Stuck(all) = self else {
+            return false;
+        };
+        all.iter().any(|w| w.what == Awaited::Memory)
+    }
 }
