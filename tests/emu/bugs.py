@@ -100,6 +100,14 @@ WORD = {
     # Until the word there is not 0, or is this workgroup's number.
     "spin": (".L{n}:\nfetch_add v30, v10, v10, {}, dev\nagain {n} s_cbranch_scc1 0",) * 2,
     "spin_sys": (".L{n}:\nfetch_add v30, v10, v10, {}, sys\nagain {n} s_cbranch_scc1 0",) * 2,
+    "spin_until": (
+        ".L{n}:\nfetch_add v30, v10, v10, {0}, dev\nwait load\nv_readfirstlane_b32 s20, v30\n"
+        "s_cmp_eq_u32 s20, {1}\ns_cbranch_scc0 .L{n}",
+    )
+    * 2,
+    "when_group_loads": ("when group {}\nload v2, v10\nwait load\nend",) * 2,
+    "when_wave_loads": ("when wave {}\nload v2, v10\nwait load\nend",) * 2,
+    "when_wave_lds_loads": ("when wave {}\nlds_load v2, v10\nwait lds\nend",) * 2,
     "spin_load": (".L{n}:\nload v30, v10{more}\nagain {n} s_cbranch_scc1 0",) * 2,
     "turn": (".L{n}:\nfetch_add v30, v10, v10, {}, dev\nagain {n} s_cbranch_scc0 s7",) * 2,
     # v[20:21] or v[20:23] to `{0}`, or v[24:25] or v[24:27] from there until the last is not 0.

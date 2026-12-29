@@ -847,7 +847,7 @@ v_add_u32 v2, v2, v5
 store v1, v2
 
 == A lane read into M0's place before an LDS copy
-: gfx942 gfx950 lds=512
+: gfx942 gfx950 waves=1 lds=512
 s_mov_b32 m0, 0
 s_nop 0                         ! hazard
 global_load_lds_dword v1, s[4:5]
@@ -1140,3 +1140,52 @@ end
 when rank 1
 spin_sys 8
 end
+
+== Five workgroups read, a sixth writes when all have
+: groups=6 waves=1 out[0]=9
+one
+when group 5
+spin_until 512, 5
+acquire dev
+store v10, v12
+else
+load v2, v10
+wait load
+release dev
+add v10, v11, 512, dev
++ when_group_loads 0            ! global-race
++ when_group_loads 1            ! global-race
++ when_group_loads 2            ! global-race
++ when_group_loads 3            ! global-race
++ when_group_loads 4            ! global-race
+end
+
+== Five waves read, a sixth writes after the barrier
+: waves=6 out[0]=9
+one
+load v2, v10
+wait load
+barrier                         ! global-race
+when wave 5
+store v10, v12
+end
++ when_wave_loads 0             ! global-race
++ when_wave_loads 1             ! global-race
++ when_wave_loads 2             ! global-race
++ when_wave_loads 3             ! global-race
++ when_wave_loads 4             ! global-race
+
+== Five waves read the LDS, a sixth writes after the barrier
+: waves=6 lds=512
+one
+lds_load v2, v10
+wait lds
+barrier                         ! lds-race
+when wave 5
+lds_store v10, v12
+end
++ when_wave_lds_loads 0         ! lds-race
++ when_wave_lds_loads 1         ! lds-race
++ when_wave_lds_loads 2         ! lds-race
++ when_wave_lds_loads 3         ! lds-race
++ when_wave_lds_loads 4         ! lds-race
