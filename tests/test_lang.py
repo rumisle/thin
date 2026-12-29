@@ -1,4 +1,4 @@
-"""The language, by its reference: every example of docs/lang.md does what the block under it says.
+"""The language, by its texts: every example of docs/lang.md and of the README does what it says.
 
 ``uv run python -m tests.test_lang`` writes the blocks anew.
 """
@@ -16,7 +16,8 @@ import pytest
 from thin import codegen, dsl
 from thin.errors import Diag
 
-DOC = Path(__file__).parent.parent / "docs" / "lang.md"
+ROOT = Path(__file__).parent.parent
+DOC, README = ROOT / "docs" / "lang.md", ROOT / "README.md"
 EXAMPLE = re.compile(r"```python\n(.*?)```\n\n```(asm|error|text)\n(.*?)```\n", re.S)
 NOT_REFUSED = "(accepted: this check is not written yet)\n"
 FILES = {"V": "v", "S": "s"}
@@ -50,10 +51,12 @@ def instructions(b) -> str:
 
 
 def _examples():
-    text = DOC.read_text()
-    for m in EXAMPLE.finditer(text):
-        marks = pytest.mark.xfail(strict=True) if m[3] == NOT_REFUSED else ()
-        yield pytest.param(*m.groups(), marks=marks, id=str(text[: m.start()].count("\n") + 1))
+    for file in (DOC, README):
+        text = file.read_text()
+        for m in EXAMPLE.finditer(text):
+            marks = pytest.mark.xfail(strict=True) if m[3] == NOT_REFUSED else ()
+            line = text[: m.start()].count("\n") + 1
+            yield pytest.param(*m.groups(), marks=marks, id=f"{file.name}:{line}")
 
 
 @pytest.mark.parametrize(("code", "kind", "output"), list(_examples()))
@@ -94,4 +97,5 @@ if __name__ == "__main__":
     def rewrite(m) -> str:
         return f"```python\n{m[1]}```\n\n```{m[2]}\n{run(m[1], m[2])}```\n"
 
-    DOC.write_text(EXAMPLE.sub(rewrite, DOC.read_text()))
+    for file in (DOC, README):
+        file.write_text(EXAMPLE.sub(rewrite, file.read_text()))

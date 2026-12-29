@@ -128,6 +128,17 @@ def _held(b, space: str, x, c: int):
     return b.v.u32(x, name="adr").reg, c
 
 
+def _in_m0(b):
+    """The constant M0 holds here, if straight-line code tells."""
+    b._settle()
+    for item in reversed(b.items):
+        if item[0] == "label":
+            return None
+        if item[0] == "i" and item[2][:1] == (M0,):
+            return item[2][1] if item[1] == "s.mov.b32" else None
+    return None
+
+
 def place(b, ins) -> tuple:
     """An instruction's operands, fields, comment and extra with its addresses put in registers.
 
@@ -144,8 +155,8 @@ def place(b, ins) -> tuple:
             fail(MemError, "bad-address", f"`{to}` is of another Builder's layout")
         x, start = split(to.offset)
         start += to.region.base
-        extra = {**(extra or {}), "access": (to.region.number, str(to), ordered)}
         what = str(to)
+        extra = {**(extra or {}), "access": (to.region.number, what, ordered)}
     if m is None:
         args[k], c = _held(b, "ds", x, start)
     else:
@@ -159,11 +170,11 @@ def place(b, ins) -> tuple:
         args[m], c = _held(b, there.space, rest, c)
     if k is not None and m is not None:
         if file_of(x) == "v":
-            why = [
-                "a load into the LDS goes to one place, each lane's data after the lane's before"
-            ]
+            why = ["the load goes to one place, each lane's data after that of the lane before"]
             fail(MemError, "lane-address", f"`{to}` differs from lane to lane", notes=why)
-        b.lower(plus(x, start - c), M0, u32)
+        start = plus(x, start - c)
+        if type(start) is not int or start != _in_m0(b):
+            b.lower(start, M0, u32)
         del args[k]
     if c:
         fields["offset"] = c

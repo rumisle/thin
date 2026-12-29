@@ -1701,7 +1701,16 @@ compile_kernel(b, "k", max_grid=(1 << 26,))
 ```
 
 ```error
-(accepted: this check is not written yet)
+error[address-wrap]: the address of `global_store_b32` may pass 32 bits
+ --> kernel.py:5:1
+  |
+4 | o = V.u32(i * 4, name="o")
+  |     ---------------------- `o` may come to 17179869180 here
+5 | b.emit(O.global_store(o, i, out))
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `o` is its offset
+  |
+  = help: bound what it comes from: a smaller max_grid, or a range of an argument
+  = help: say what is known of it: b.assume(i, hi=.., why=..)
 ```
 
 `b.assume(x, lo=0, hi=, why=)` states a range the check cannot derive.
@@ -1856,12 +1865,16 @@ An `Address` is a region plus a byte offset, an int or a u32 formula:
 `Pointer`, a value holding an element's address (`R.pointer(*idx,
 name=None)`), moved by constant indices with `p.at(*d)`. The DS
 families split an address into a register and the instruction's
-16-bit offset: the constant part goes into the field.
+16-bit offset: the constant part goes into the field. An index is multiplied
+by its stride, with 24-bit factors where that is no power of two: an index
+that nothing bounds is refused there ([7.5](#75-ranges)), so the example,
+whose inputs come from nowhere, says what its row is.
 
 ```python
 L = b.lds()
 Tile = L.region("Tile", (32, 96), "u32", pitch=400)
 r, c = V.u32(name="r", at=3), V.u32(name="c", at=5)
+b.assume(r, hi=29, why="the tile has 32 rows, and cur.at moves by 2")
 acc = V.u32(n=3, name="acc")
 cur = Tile.pointer(r, c, name="cur")
 b.emit(O.ds_read(acc[0], cur.at(0, 3)))
@@ -1876,6 +1889,7 @@ b.emit(O.ds_write(cur.at(1, 1), tot))
 ; lds: 12800 B
 ;   offset    size  region
 ;        0   12800  Tile [32, 96] u32, strides 400 x 4
+; assume: v3 in [0, 29] (the tile has 32 rows, and cur.at moves by 2)
 	v_mul_u32_u24 v0, 400, v3                                    // cur = mul24(r, 400) + (c * 4)
 	s_delay_alu 1                                                // instid0(VALU_DEP_1)
 	v_lshl_add_u32 v0, v5, 2, v0
@@ -1975,11 +1989,13 @@ b.wait(y)
 A global family takes `addr, base` (a VGPR offset and an SGPR pointer)
 or one formula, `ptr + u32 terms`: the families put a constant term into
 the 24-bit signed `offset` field, the scalar pointer into the base and
-the rest into a VGPR offset.
+the rest into a VGPR offset. `mul24` needs factors known to have 24 bits, here
+by a claim, in a whole kernel by the ranges of its arguments.
 
 ```python
 src = S.ptr(name="src", at=2)
 i, j = V.u32(name="i", at=4), V.u32(name="j", at=5)
+b.assume(j, hi=4095, why="the matrix has 4096 rows")
 x = V.u32(name="x")
 b.emit(O.global_load(x, src + mul24(j, 768) + i * 8 + 4))
 b.wait(x)
@@ -1987,6 +2003,7 @@ b.emit(O.global_store(src + i * 8 + 4096, x))
 ```
 
 ```asm
+; assume: v5 in [0, 4095] (the matrix has 4096 rows)
 	v_mul_u32_u24 v0, 768, v5                                    // adr = mul24(j, 768) + (i * 8)
 	s_delay_alu 1                                                // instid0(VALU_DEP_1)
 	v_lshl_add_u32 v0, v4, 3, v0
@@ -2171,6 +2188,7 @@ print(art.summary)
 3 10 28
 	.amdgcn_target "amdgcn-amd-amdhsa--gfx1201"
 vadd: 15 instructions, vgpr 3 agpr 0 sgpr 10, 8 WGs per CU
+  proved: 3 of 3 addresses stay in 32 bits
 ```
 
 `with thin.codegen.using(inst_prefetch=n):` builds the kernels of its block
