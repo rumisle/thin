@@ -32,5 +32,4 @@ gfx950, Five workgroups read, a sixth writes when all have, with `when_group_loa
 gfx950, Five workgroups read, a sixth writes when all have, with `when_group_loads 3` # a word remembers three loads
 gfx950, Five workgroups read, a sixth writes when all have, with `when_group_loads 4` # a word remembers three loads
 
-
 == time
