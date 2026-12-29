@@ -68,7 +68,7 @@ fn what_is_missing_is_found_and_what_is_there_counts() {
         // v_dual_mul_f32 v0, v2, v3 :: v_dual_add_f32 v1, v6, v4, and the same of s2 and s3.
         (
             vec!["0207c8c806090000"],
-            "bad-pair: `v_dual_mul_f32` and `v_dual_add_f32` make no pair\n0: \n\
+            "bad-pair: `v_mul_f32` and `v_add_f32` make no pair\n0: \n\
              note: `v2` and `v6`, source 0 of each, are in one bank of 4",
         ),
         (vec!["0206c8c803080000"], ""),

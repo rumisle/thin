@@ -201,7 +201,7 @@ fn unpaired(rules: &Pairs, [x, y]: [&Inst; 2]) -> Option<Diag> {
             "they read {n} scalars and literals, {most} at most"
         ));
     }
-    let what = format!("`{}` and `{}` make no pair", x.op.name, y.op.name);
+    let what = format!("`{}` and `{}` make no pair", x.op.base, y.op.base);
     let diag = Diag::new(Kind::Schedule, "bad-pair", x.loc, what);
     (!wrong.is_empty()).then(|| wrong.into_iter().fold(diag, Diag::note))
 }
