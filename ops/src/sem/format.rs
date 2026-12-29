@@ -345,7 +345,8 @@ impl Format {
         }
         let unit = top.max(self.least()) - frac;
         // A carry out of the fraction adds one to the exponent, as it should.
-        let base = (unit + frac + self.bias - 1) as u64;
+        // (What is past the largest is so by any exponent, and binary64's code has room for few.)
+        let base = (unit + frac + self.bias - 1).min(2 * self.bias + 1) as u64;
         let code = (base << self.frac) + units(unit) as u64;
         if code == 0 || (env.flush_out && code < 1 << self.frac) {
             self.zero(neg)

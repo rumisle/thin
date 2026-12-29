@@ -1,6 +1,6 @@
 //! The emulator: runs a code object on the CPU and says where it is wrong.
 //!
-//! `docs/emu.md` is its design.
+//! `docs/emu.md` says how it is made.
 
 pub mod access;
 mod blocks;

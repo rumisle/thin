@@ -1,185 +1,190 @@
 # The emulator
 
-Runs a code object on the CPU: thin's own kernels, and anybody's for gfx1201, gfx942 and gfx950. It gives the
-hardware's bits, and says where the kernel is wrong: a race, a missing wait, an address outside its buffer,
-a deadlock.
+It runs a code object on the CPU, with the bits the GPU gives, and says where the kernel is wrong. The code object may
+be thin's or any other compiler's, for gfx1201, gfx942 or gfx950: the bytes run, and no listing, name or comment decides
+what happens. There is one mode, and every check is always on. A finding is about what this run did, with these
+arguments and this order of the waves. A run without one is no proof.
 
-```
-code object ──image──> kernel ──decode──> instructions ──bind──> steps ──run──> memory, findings, counts
-              ELF,               table                    semantics    machine
-              descriptor         read backwards           by target
-```
-
-It is written from scratch. The old one (`~/work/thin-public/crates/thin-emu`, `crates/thin-lift`,
-`python/thin/emu`, read-only) is read for hardware facts, and run as an oracle by tests.
-
-## Goals
-
-| | old | aim |
-|---|---|---|
-| Lines (the parts we keep, decoders included) | about 32,500 | 3,300 |
-| vadd, 2^21 elements | 890 ms, 255 MB added | 9 ms, under 2 bytes a byte of its buffers |
-| f16 GEMM, N 1024 K 1024 M 128 | 3,130 ms | 31 ms |
-| i8 GEMM, the same | 2,510 ms | 25 ms |
-| A small launch (one workgroup) | | a millisecond at most, loading included |
-
-Speed is how the machine is built, not an option of it: there is no fast mode, and every check is always on.
-
-## Rules
-
-Those of `DESIGN.md`, and:
-
-- **One home for hardware facts: `tables/`.** What an instruction computes and how we know it is a row of
-  `tables/semantics/`; a target's counters, chip, cache and scope rules, entry registers and apertures are in
-  `tables/targets.rs`; measured numbers (fix-up tables) in `tables/measured/`. The code that uses them states no fact,
-  cites no manual and asks no target's or instruction's name. A reader who wants to know what we believe about
-  gfx950 reads `tables/` and nothing else.
-- **The machine runs bytes.** No text, no comment, no name decides what happens.
-- **The machine runs, the checks watch.** What an instruction computes knows nothing of races or waits.
-- **An instruction without a row is refused**, by name, when a wave reaches it (not at load: code never reached
-  may hold anything). A field it does not model is refused too, never ignored.
-- **One path.** One machine, one order model, one report.
-
-## Files
-
-| | | owner |
-|---|---|---|
-| `core/src/decode.rs` | bytes to `ir::Inst`: the encoding tables read backwards, for every target at once | encode |
-| `core/src/image.rs` | reads an ELF, its kernels, descriptors and metadata, by the tables `object.rs` writes with | encode |
-| `core/src/emu/entry.rs` | a launch's arguments, hidden ones too, and what registers hold at entry | encode |
-| `core/src/foreign.rs` | static checks of code we did not compile: `ir::Func` from it, then our own `waits` and `hazards` | encode |
-| `core/src/emu/wave.rs` | a wave's registers and a `Step`, an instruction with its operands resolved | prove |
-| `core/src/emu/memory.rs` | buffers, LDS, scratch | prove |
-| `core/src/emu/access.rs` | addresses, loads, stores, atomics, LDS, DMA | prove |
-| `core/src/emu/order.rs` | what is ordered before what: every race and missing wait | prove |
-| `core/src/emu/run.rs` | workgroups, barriers, ranks, threads, deadlock | prove |
-| `core/src/emu/report.rs`, `python/thin/emu.py` | findings and the Python API | prove |
-| `ops/src/matrix.rs`, `ops/src/sem/{dot,matrix}.rs`, `tables/matrix.rs` | the matrix and dot units: what they multiply, how they add | matrix |
-| `ops/src/sem/` | pure arithmetic: formats, rounding, integer and float ops, conversions, dot and matrix units | dsl |
-| `tables/semantics/`, `tables/measured/` | the rows, what the bits of MODE and of some fields stand for (`codes.rs`), which instructions were compared with a chip (`measured.rs`), and measured numbers | dsl |
-
-File names are a proposal; the split by owner is not.
-
-## Semantics
-
-A row says which instruction, on which targets, what it computes and how we know it:
-
-```rust
-row("v_add_u32",      ALL,     lanes!(|a: u32, b: u32| a.wrapping_add(b)),  Manual),
-row("v_max_num_f32",  GFX1201, lanes!(|a: f32, b: f32| max_number(a, b)),   Measured),
-row("v_max_f32",      CDNA,    lanes!(|a: f32, b: f32| max_ieee(a, b)),     Manual),
-row("v_exp_f32",      GFX1201, lanes!(|a: f32| trans::exp(a)),              Measured),
-row("v_exp_f32",      CDNA,    lanes!(|a: f32| trans::exp(a)),              Copied("gfx1201's unit")),
-```
-
-- `Measured`: compared with that chip, by captures the tests replay. `Manual`: AMD's guide says so. `Copied(from)`:
-  another chip's, never checked on this one. `Assumed(what)`: nobody says.
-- Instructions that differ in a comparison or a type are one row that spells the family out (a macro), not forty.
-  An encoding (`_e64`, DPP, SDWA, VOPD) is not another instruction: the operands are fetched and the result written by
-  one piece of code for all.
-- A lane function takes and gives typed values: the slot's `bits` and `num` in the instruction table say how an operand
-  is read, a literal and an inline constant included. `lanes!` makes the whole wave's loop, so the compiler vectorizes it;
-  no call is made for each lane.
-- MODE at its default (round to nearest even, denormals kept) runs the native arithmetic; any other MODE runs one exact
-  integer rounding core, for all formats. An op whose dependence on MODE is not known refuses another MODE.
-- A run lists the instructions it executed that are neither measured nor in the manual (`Run.unverified`).
-- `sem/` is pure: no wave, no machine, no error but "not modelled". Its tests run without either.
-
-## The machine
-
-- **Step.** Binding a program turns every instruction into a `Step` once: the function to run, operand places as
-  indices into the wave's registers, constants spread already, what it reads and writes as register ranges, where it
-  goes next. Running one looks nothing up and allocates nothing.
-- **Wave.** Registers are lane arrays one after another, `[u32; 32]` or `[u32; 64]` each; the wave size is a const
-  parameter. A function reads its sources in place and writes through EXEC; EXEC all ones is the straight path.
-- **Schedule.** A wave runs until it waits for others (a barrier, a poll that found nothing new), so nothing is spent
-  on switching. `seed` makes it random instead: which wave, workgroup and rank runs next and for how long. One seed
-  gives one run.
-- **Threads.** Workgroups that cannot talk to each other (no global atomic in the code, one rank, not cooperative)
-  run on all cores. Their results do not depend on which ran first, or they race and that is reported. What is
-  reported does not depend on the number of threads: of several findings the one of the lowest workgroup stands.
-- **Residency.** No more workgroups are alive than the chip holds, so a kernel that waits for one not yet started
-  deadlocks as it does there.
-- **Memory.** A buffer is the caller's array, used in place. Its made-up address is chosen so that 32-bit
-  arithmetic on it goes wrong. What the checks keep beside it is made a page at a time where it is touched.
-
-## Order
-
-One model finds the LDS race, the global race, the read before a write is visible and the read before a load has
-landed. It replaces the old LDS shadow, race shadow, flight model and scope model.
-
-- Every memory instruction a wave runs is an access. A dword remembers its last writer and its readers since; bytes
-  only where accesses are smaller. An access by the wave that made the last one costs a comparison.
-- An access is *complete* when its counter was waited for, and *visible* to others as far as the caches between them were
-  written back and invalidated (by the target's scope table). Two accesses of different waves are ordered by a barrier, or
-  by a flag one released and the other acquired, after the first is complete and visible.
-- Two accesses to one byte, one a write, not both atomic, that nothing orders, are a race. A write of the value that is
-  there already is none. A plain access to global memory that could be an atomic one (LLVM writes atomic loads and stores
-  as plain ones) is taken as such where a scope covers both: `docs/dev/emu-code-objects.md` 12 of the old repository has
-  the cases. On the LDS, where nothing says so, it is not: a sum made with atomics is read after a barrier.
-- A read of what a cache was not cleared of is stale only if that cache can hold what was before: if a wave that
-  goes through it, or through another one than the writer's, loaded the line before the write, in this run. What another
-  workgroup on the same unit loads, whose order model is another, is not seen.
-- A load's registers are in flight until its counter is waited for: reading or writing one before is a missing wait. A
-  memory instruction whose counter is full waits as the hardware does.
-- Registers and LDS that nobody wrote hold a pattern that spoils results, not zeros. Reading them is no finding.
-- A finding is about what this run did. A clean run is no proof.
-
-## Findings
-
-The compiler's: `diag::Diag`, the same codes where they mean the same (`missing-wait`), the same rendering, the same
-object from Python. Its place is the author's line for a kernel compiled here, and the disassembly around the
-instruction for any other code. It says which lane, wave and workgroup, the address as buffer and offset, and the
-values that made it; for a race, both instructions and what was missing between them.
-
-```
-error[out-of-bounds]: `global_store_b32` writes past the end of `z`
-  --> vadd.py:31:17
-   |
-31 |                 b.emit(O.global_store(off, a, z))
-   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `z` + 64: 4 bytes, `z` has 64
-   |
-   = note: lane 16 of wave 0, workgroup (0, 0, 0): `off` is 64
-```
-
-A finding ends its workgroup; the others go on, and all are raised together, one for each cause.
-
-## Python
+## Use it
 
 ```python
-co = emu.CodeObject(path_or_bytes)
-run = co.kernel("vadd").launch(x, y, z, n, grid=8192, group=256)  # numpy arrays, used in place
-run.counts  # how often each instruction ran
-run.unverified  # what it rests on that nobody checked
-emu.run([launch, ...])  # several ranks at once on one memory
+import numpy as np
+from thin import emu
+from thin.codegen import build
+from thin.dsl import Args, ptr
+
+
+def swap(lands):
+    def body(b, k):
+        x, y = k.load()
+        mine, other = b.v.u32(k.tid * 4, name="mine"), b.v.u32((63 - k.tid) * 4, name="other")
+        b.global_store(mine, mine, x)
+        if lands:
+            b.wait("store")
+        b.barrier()
+        a = b.v.u32(name="a")
+        b.global_load(a, other, x)
+        b.wait(a)
+        b.global_store(mine, a, y)
+
+    return build("swap", Args(x=ptr, y=ptr), body, wgsize=64)
+
+
+x, y = np.zeros(64, np.uint32), np.zeros(64, np.uint32)
+run = emu.CodeObject(swap(True)).kernel().launch(x, y, grid=64)
+print(y[:4], run.unverified)
+
+# As if another compiler's: a path or bytes, and its arguments in one block.
+kernel = emu.CodeObject(swap(True).co).kernel("swap")
+kernel.check()  # raises if a wait or a wait state is missing on any path, run or not
+memory = emu.Memory()
+block = b"".join(memory.add(a).to_bytes(8, "little") for a in (y, x))
+emu.run([emu.Launch(kernel, block, grid=64, group=64, memory=memory)])
+print(x[:4])
 ```
 
-Few things, each typed; no option without a use in a test or a tool. `tests/old.py` puts it behind the old runtime's
-`Emulator`, so `Bound.emulate()`, `thin.group` and the old tests run on it.
+```text
+[252 248 244 240] {}
+[252 248 244 240]
+```
 
-## Left out
+- Arrays are used in place. Arguments are given one by one, as the kernel or its metadata names them, or as one block.
+- `grid` and `group` count lanes, for x, y and z or x alone. A kernel compiled here knows its `group`.
+- `seed=` has waves and workgroups take turns at random. One seed gives one run, so try several. `only=` picks
+  workgroups, `lds=` adds LDS, `threads=` limits the threads.
+- `emu.run` takes a list of launches for each rank: a rank's run one after another, the ranks at once.
+- `run.counts` is how often each instruction ran, by address; `run.unverified` what the result rests on that nobody
+  checked ([below](#what-an-instruction-computes)).
 
-The fingerprint (`field/`), the precision lint, the GEMM provenance tags, serving stale values, the dynamic hazard
-window, the mutant driver, the JSON and text ways in. What the old tests show of them is not a goal.
+What is wrong is raised, all of it together, one finding for each cause:
 
-## Tests
+```python
+# (After the example above.)
+emu.CodeObject(swap(False)).kernel().launch(x, y, grid=64)
+```
 
-The new emulator is compared with whoever knows better: the chips, the old emulator, AMD's guides. `pytest` runs what
-is quick; what fails and is known to is in `tests/emu/known.txt`, and a fix takes it out. Each is a command too
-(`uv run python -m tests.emu.NAME --help`), most of them for the old emulator as well:
+```error
+error[global-race]: nothing orders two waves of a workgroup at `x` + 252
+  --> kernel.py:16:9
+   |
+11 |         b.global_store(mine, mine, x)
+   |         ----------------------------- wave 1, workgroup (0, 0, 0) writes it here
+...
+16 |         b.global_load(a, other, x)
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^ wave 0, workgroup (0, 0, 0) reads it here
+   |
+   = note: lane 0 of wave 0, workgroup (0, 0, 0): `other` is 252
+   = help: order them: the first waits for its access to land, then both pass a barrier
+```
 
-1. `captures`: single instructions as the chips ran them, 567,564 cases that differ; `--all` for every one there is.
-   `tests/captures.py` has the matrix units.
-2. `kernels`: whole kernels as an RX 9070 XT ran them: clang's, Triton's, what a wave finds at its start, which
-   workgroups the chip has room for; `--all` adds the 256 MODEs.
-3. `ops`: every form of every instruction, made from `tables/`, against the old emulator.
-4. `manual`: the programs AMD's guides give for the instructions, run, for what the old one does not know.
-5. `bugs`: small kernels that are wrong, each beside the right one it comes from (`bugs.txt`).
-6. `programs`: the fuzzer's, on both. The old suite runs through `tests/old.py`.
-7. `real`: other libraries' kernels as the old scan launched them, on both; `scan` runs that scan itself.
-8. `bench`: the table of goals.
-9. `silent`: what is not modelled, which must be refused and not ignored: registers, bits of the descriptor, of MODE
-   and of a buffer's. `encodings` turns over every bit of every instruction, and prints those that change nothing and
-   those that LLVM says are no instruction.
+The error is a `thin.errors.RunError`: `error.findings` are the findings and `error.run` is what ran. In code that was
+not compiled here the place is an address, with the disassembly around it.
 
-Where two differ a capture decides, else the guide, and it is written down which was wrong.
+| Code | Says |
+|---|---|
+| `out-of-bounds`, `read-only` | an address in no array, or past the LDS or the scratch; a write to an array that numpy lets nobody write |
+| `missing-wait` | a register is used while a load into it is in flight |
+| `global-race`, `lds-race` | nothing orders two accesses to a byte, one of which changes it |
+| `stale-read` | they are ordered, but a cache of the reader's may still hold what was before |
+| `deadlock` | waves wait for what never comes |
+| `false-claim` | a `b.assume` or `b.uniform` does not hold |
+| `not-modelled` | the emulator does not know the instruction, or a field of it |
+
+## Limits and assumptions
+
+- **One finding ends its workgroup.** What is wrong later there shows once the first is fixed. Other workgroups go on.
+- **Three reads.** A place remembers its last write and three of the reads since: the first and the last two. If more
+  waves read a word before another writes it, and the write is unordered only with one of those between, that race is
+  missed. (Between workgroups that have no way to tell each other anything none is missed.)
+- **Stale lines.** `stale-read` needs that a cache the reader goes through loaded the line, 128 bytes, earlier in this
+  run. What another workgroup on the same unit loaded is not seen.
+- **Equal values.** A write of the value that is there already is no race: nobody can tell.
+- **16-byte pieces.** On gfx1201 an aligned access of up to 16 bytes, whose scope reaches the other wave, is taken to be
+  seen whole, so that a flag may be the last dword of its data. AMD promises 4 bytes. On CDNA it is 8, assumed too.
+- **Past the end of the LDS** a load gives 0, as the chip does, and is no finding. A store there is one.
+- **Never written** registers, LDS and scratch hold `0x7FC17FC1`, which spoils results. Reading it is no finding.
+- **Wait states** are not watched as code runs. The compiler puts them in; `kernel.check()` finds what other code lacks.
+- **f64 `rcp`, `rsq`, `sqrt`** are approximations whose bits nobody knows. Here they are the exact result with 26 bits,
+  about as far off as the chip's. On gfx950 a rare sum of `f8f6f4` products differs in its last bit.
+- **Time.** Clocks go on, at a rate that means nothing. How fast a kernel is, the emulator does not say.
+- **Not modelled:** images, formatted and swizzled buffers, `ds_append` and `ds_consume`, GWS, traps, `v_sin` and
+  `v_cos`, and some others. A wave that reaches one stops with its name.
+
+## From bytes to findings
+
+```
+code object ──image──> kernel ──decode──> instructions ──program──> steps ──run──> memory, counts, findings
+```
+
+| | |
+|---|---|
+| `core/src/{image,decode}.rs` | read the ELF and the instructions, by the tables that the compiler writes them with |
+| `core/src/foreign.rs` | makes other compilers' code a kernel as ours is, for `check` and for the reports |
+| `core/src/emu/entry.rs` | what a launch gives: arguments, hidden ones too, and the registers at the start |
+| `core/src/emu/{program,wave,forms,semantics}.rs` | make steps of each instruction: its function, where its operands are |
+| `core/src/emu/{run,access,memory}.rs` | take the steps: waves, barriers, workgroups, ranks, threads, memory |
+| `core/src/emu/{order,known,blocks,crowd}.rs` | the order model, below |
+| `core/src/emu/{claims,report}.rs` | the author's claims, and findings in words |
+
+- A step looks nothing up and allocates nothing. An instruction runs on a whole wave at once: registers are arrays of 32
+  or 64 lanes, and the compiler makes vector code of the loops.
+- An array gets an address of its own, across a 4 GiB boundary, so that arithmetic in 32 bits on it goes wrong.
+- A wave runs until it waits: at a barrier, or in a loop that polls memory nobody changed. No more workgroups are there
+  at once than the chip has room for, so a kernel that waits for one that cannot start is a deadlock here too.
+- Workgroups that have no way to tell each other anything (no atomic, no wide scope, one launch) run on all threads. The
+  result and the findings do not depend on how many.
+- On 32 threads a vector add of 2^21 elements takes 10 ms, a GEMM of 1024 x 1024 x 128 25 ms, a small launch 0.4 ms.
+
+What an instruction computes is in `ops/`, a crate of its own as it is most of what there is to compile. It knows
+nothing of races or waits. Every fact about the hardware is in `tables/`: no other code states one, or asks for an
+instruction or a target by name.
+
+## What an instruction computes
+
+A row of `tables/semantics/` is the names of some instructions and their function; the head of `mod.rs` says how to read
+one.
+
+```rust
+op!("v_lshl_or_b32" => |a: u32, by: u32, b: u32| a << (by % 32) | b),
+op!("v_add_f32" f32, "v_add_f16" F16, "s_add_f32" f32 => |m, a: T, b: T| add(m, a, b)),
+op!("v_max_f32" f32, "v_max_f64" f64 => |m, a: T, b: T| max(m, Signals, a, b); copied("gfx942")),
+```
+
+After the `;` is what is unusual, and how we know it if AMD's guides do not say: `copied` from another chip, or
+`assumed`. What a run used of those is in `run.unverified`. `measured.rs` lists what was compared with a chip,
+`codes.rs` says what the bits of MODE and of some fields stand for. The matrix units are in `tables/matrix.rs`; caches,
+scopes, counters and registers at entry in `tables/targets.rs`.
+
+An instruction that is refused needs a row, and no other code if it computes. Signs, `op_sel`, `clamp`, DPP and SDWA are
+the same for all and come by themselves.
+
+## The order model
+
+- Every memory instruction a wave runs is an **access**. It has *landed* when the wave waited for its counter. A store
+  has *got as far* as another wave if the caches between them were written back, or need not be.
+- A wave **knows** of each other wave how far it is. A barrier tells all of a workgroup what each knew when it
+  signalled. A flag tells whoever reads or swaps it what its writer knew when it stored it. A flag is an atomic, or a
+  plain access whose scope reaches the other wave: compilers write atomic loads and stores as plain ones.
+- Two accesses to one byte, one of which changes it, are in **order** if the wave of the later one knows that the
+  earlier one landed and got as far as it. Two atomics need no order. All else is a race, even if the values are right.
+- To read what another wave wrote, a wave must also have **cleared** the caches between them after it learned of it.
+- Within a wave a load's registers are **in flight** until its counter was waited for. A full counter waits by itself.
+- Workgroups that cannot talk have no order at all, so for them each byte remembers who wrote and who read it, and the
+  races are told at the end.
+
+## Test it
+
+`cargo test` and `uv run pytest` run what is quick. What is known to be wrong is in `tests/emu/known.txt` with its
+reason; what is right again must be taken out. Each of these is a command too, as `uv run python -m tests.emu.bugs`:
+
+| | |
+|---|---|
+| `captures` | single instructions as the chips ran them; `--all` for all 617,000 cases, for who has them |
+| `kernels` | whole kernels as a gfx1201 ran them |
+| `bugs` | small kernels, right as they stand and wrong in each way `bugs.txt` marks |
+| `manual` | the programs AMD's guides give for the instructions, run beside ours |
+| `ops` | every form of every instruction, beside the emulator of the thin this replaces |
+| `silent`, `encodings` | what is not modelled and must be refused, not ignored; every bit of every instruction, turned over |
+| `programs`, `real`, `scan` | the fuzzer's kernels and other libraries', beside the same one; `bench` for time and memory |
+
+Where two differ a capture decides, else the guide. Where a guide contradicts itself the row says `assumed`, and why.

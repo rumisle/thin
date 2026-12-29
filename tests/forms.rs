@@ -151,6 +151,13 @@ fn a_buffer_gives_0_past_its_end() {
     let records = "s_mov_b32 s12, 0x80000\n s_or_b32 s9, s9, s12\n s_mov_b32 s10, 8";
     let index = load(records, "v0, s[8:11], null idxen:1 offset:4");
     assert_eq!(index, by(|l| if l < 8 { 2 * l + 1 } else { 0 }));
+    // A load over its own address: v4 is the second dword.
+    let own = "v_mov_b32 v3, v2
+        buffer_load_b64 v[3:4], v3, s[8:11], null offen:1
+        s_wait_loadcnt 0
+        v_lshlrev_b32 v4, 2, v4";
+    let own = load(own, "v4, s[8:11], null offen:1");
+    assert_eq!(own, by(|l| if l < 15 { l + 1 } else { 0 }));
 }
 
 /// v1 of each lane after `text`, on a CDNA target. An array has 8 n in dword n: its address is in

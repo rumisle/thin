@@ -8,7 +8,7 @@ use super::crowd::Crowd;
 use super::memory::{self, Memory, Words};
 use super::order::{Id, Order, Span};
 use super::semantics::Buffer;
-use super::wave::{pack, Compute, Wave};
+use super::wave::{pack, Compute, Mode, Wave};
 use super::Fault;
 use crate::ir::EXEC;
 use crate::table::{PRIVATE_BASE, SHARED_BASE};
@@ -474,7 +474,7 @@ fn atomic<const W: usize>(
     was != new
 }
 
-/// A scalar load.
+/// A scalar memory instruction.
 #[derive(Clone, Copy, Debug)]
 pub struct Scalar {
     /// Its address, or its offset in a buffer; of a row there is none.
@@ -483,9 +483,11 @@ pub struct Scalar {
     pub more: Option<u8>,
     /// The first scalar of the buffer's descriptor.
     pub descriptor: Option<u8>,
-    /// Its first register, if it is kept.
+    /// The first register of what was there, if it is kept.
     pub to: Option<u8>,
-    /// How many bytes it loads.
+    /// What it stores: registers from this one on, or what an atomic makes of them.
+    pub from: Option<(Option<&'static Compute>, u8)>,
+    /// How many bytes it moves.
     pub bytes: u8,
     /// Whether what is less than a dword has a sign.
     pub signed: bool,
@@ -495,7 +497,7 @@ impl Scalar {
     /// Runs it, as access `id`.
     pub fn run(
         &self,
-        scalars: &mut [u32; 256],
+        (scalars, mode): (&mut [u32; 256], Mode),
         arrays: &Memory,
         order: &mut Order,
         id: Id,
@@ -516,7 +518,8 @@ impl Scalar {
             to = to.wrapping_add(buffer.base);
         }
         to &= !(inside.clamp(1, 4) - 1);
-        let mut found = [0; 16];
+        let mut was = [0; 16];
+        let count = usize::from(self.bytes).div_ceil(4);
         if inside > 0 {
             let nowhere = Fault::Unmapped {
                 lane: 0,
@@ -536,23 +539,42 @@ impl Scalar {
                 lane: 0,
                 each: inside as usize,
             };
-            for (n, x) in found.iter_mut().enumerate().take(span.bytes.div_ceil(4)) {
-                *x = memory::load(b.words(), span.at + b.skew + 4 * n);
+            let at = |n: usize| span.at + b.skew + 4 * n;
+            let dwords = span.bytes.div_ceil(4);
+            for (n, x) in was.iter_mut().enumerate().take(dwords) {
+                *x = memory::load(b.words(), at(n));
+            }
+            let mut changed = false;
+            if let Some((f, cell)) = self.from {
+                if b.fixed {
+                    let (lane, address) = (0, to);
+                    return Err(Fault::Fixed { lane, address });
+                }
+                let mut new: [u32; 4] = std::array::from_fn(|n| scalars[cell as usize + n]);
+                if let Some(f) = f {
+                    // What a compare-and-swap compares is after its data.
+                    let two = |x: &[u32]| [x[0], if count == 2 { x[1] } else { 0 }];
+                    let made = f.change(mode, two(&was), [two(&new), two(&new[count..])]);
+                    new[..2].copy_from_slice(&made);
+                }
+                for (n, x) in new.iter().enumerate().take(dwords) {
+                    memory::store(b.words(), at(n), 4, *x);
+                }
+                changed = new[..dwords] != was[..dwords];
             }
             let all = span.at..span.at + span.bytes;
-            order.touch(id, &span, all, false).map_err(Fault::Race)?;
+            order.touch(id, &span, all, changed).map_err(Fault::Race)?;
         }
         if let Some(cell) = self.to {
-            let n = usize::from(self.bytes).div_ceil(4);
             if self.bytes < 4 {
-                let (above, x) = (32 - 8 * u32::from(self.bytes), &mut found[0]);
+                let (above, x) = (32 - 8 * u32::from(self.bytes), &mut was[0]);
                 *x <<= above;
                 *x = match self.signed {
                     true => (*x as i32 >> above) as u32,
                     false => *x >> above,
                 };
             }
-            scalars[cell as usize..][..n].copy_from_slice(&found[..n]);
+            scalars[cell as usize..][..count].copy_from_slice(&was[..count]);
         }
         Ok(())
     }

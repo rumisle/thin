@@ -4,6 +4,8 @@
 //! Where each value goes is a row of a table, [`Load`] for registers,
 //! [`crate::table::HIDDEN`] for arguments, [`PACKET`] for the packet. Here is what each is.
 
+use pyo3::FromPyObject;
+
 use crate::diag::{Diag, Kind};
 use crate::emu::wave::{Mode, Wave, POISON};
 use crate::image::{Kernel, Passed};
@@ -45,15 +47,18 @@ pub struct Addresses {
     pub guards: Vec<(&'static str, u64)>,
 }
 
-/// What an argument is given.
-#[derive(Clone, Copy, Debug)]
-pub enum Given<'a> {
+/// What an argument is given, from Python too.
+#[derive(Clone, Debug, FromPyObject)]
+pub enum Given {
+    /// A part of the launch's LDS.
+    Lds {
+        /// So large.
+        bytes: u32,
+    },
     /// A buffer's address.
     Address(u64),
     /// Its bytes.
-    Bytes(&'a [u8]),
-    /// A part of the launch's LDS, of this many bytes.
-    Lds(u32),
+    Bytes(Vec<u8>),
 }
 
 /// What a wave is, for the values that differ between waves.
@@ -106,17 +111,13 @@ impl Launch<'_> {
                 ));
             }
         }
-        // A compute unit has half of a workgroup processor's SIMDs.
-        let whole = chip.simds
-            >> (self.target.wave == 32 && k.says("workgroup_processor_mode") == 0) as u32;
-        let waves = self.waves().div_ceil(whole);
+        // (A compute unit has half of a workgroup processor's SIMDs.)
+        let waves = self
+            .waves()
+            .div_ceil(chip.simds >> u32::from(self.one_unit()));
         let vgprs = self.vectors().next_multiple_of(chip.vgpr_granule);
         for (of, takes, room) in [
-            (
-                "bytes of LDS",
-                self.value(Fill::AllLds, Place::default()) as u32,
-                self.target.lds_max,
-            ),
+            ("bytes of LDS", self.all_lds(), self.target.lds_max),
             ("waves a SIMD", waves, chip.wave_slots),
             ("VGPRs a wave", vgprs, chip.vgprs_per_lane / waves.max(1)),
         ] {
@@ -139,17 +140,42 @@ impl Launch<'_> {
             .div_ceil(self.target.wave)
     }
 
-    /// The rows of a wave's vector registers, AGPRs after the VGPRs.
-    pub fn vectors(&self) -> u32 {
+    /// Whether they stay on one compute unit of a workgroup processor.
+    pub fn one_unit(&self) -> bool {
+        self.target.wave == 32 && self.kernel.says("workgroup_processor_mode") == 0
+    }
+
+    /// The bytes of LDS of a workgroup.
+    pub fn all_lds(&self) -> u32 {
+        let own = self.kernel.says("group_segment_fixed_size");
+        own.saturating_add(self.lds)
+    }
+
+    /// The bytes of scratch of a lane.
+    pub fn scratch(&self) -> u32 {
+        self.kernel.says("private_segment_fixed_size")
+    }
+
+    /// The rows of a wave's vector registers.
+    fn vectors(&self) -> u32 {
         self.kernel.says("next_free_vgpr")
     }
 
-    /// Where the AGPRs start in them.
-    pub fn split(&self) -> u32 {
-        match self.kernel.says("accum_offset") {
-            0 => self.vectors(),
-            n => n.min(self.vectors()),
-        }
+    /// The same by file: the VGPRs, and the AGPRs after them.
+    pub fn rows(&self) -> [usize; 2] {
+        let all = self.vectors();
+        let first = match self.kernel.says("accum_offset") {
+            0 => all,
+            n => n.min(all),
+        };
+        [first, all - first].map(|n| n as usize)
+    }
+
+    /// How many of its workgroups the chip holds at once.
+    pub fn resident(&self) -> usize {
+        let chip = &self.target.chip;
+        let one = chip.holds(self.waves(), self.vectors(), self.all_lds()).0;
+        (chip.cus * one.max(1)) as usize
     }
 
     /// The address in the image where a wave starts: past the loads of what is in SGPRs already.
@@ -177,7 +203,7 @@ impl Launch<'_> {
             let bytes = match arg.kind {
                 Passed::Hidden(fill) => self.value(fill, Place::default()).to_le_bytes().to_vec(),
                 Passed::Value => match next()? {
-                    Given::Bytes(bytes) if bytes.len() == arg.at.len() => bytes.to_vec(),
+                    Given::Bytes(bytes) if bytes.len() == arg.at.len() => bytes.clone(),
                     Given::Bytes(bytes) => {
                         let what =
                             format!("{called} has {} bytes, not {}", arg.at.len(), bytes.len());
@@ -190,7 +216,7 @@ impl Launch<'_> {
                     _ => return Err(refuse(format!("{called} is a buffer"))),
                 },
                 Passed::Lds(align) => match next()? {
-                    Given::Lds(bytes) => {
+                    Given::Lds { bytes } => {
                         let first = lds.next_multiple_of(align);
                         lds = first + bytes;
                         u64::from(first).to_le_bytes().to_vec()
@@ -292,11 +318,8 @@ impl Launch<'_> {
                 return guard.map_or(0, |g| g.1);
             }
             Fill::Launch => return self.number,
-            Fill::Scratch => self.kernel.says("private_segment_fixed_size"),
-            Fill::AllLds => self
-                .kernel
-                .says("group_segment_fixed_size")
-                .saturating_add(self.lds),
+            Fill::Scratch => self.scratch(),
+            Fill::AllLds => self.all_lds(),
             Fill::AddedLds => self.lds,
             Fill::Groups(d) => self.groups[d],
             Fill::Lanes(d) => self.lanes[d],
@@ -313,7 +336,8 @@ impl Launch<'_> {
 /// How the waves of a launch start.
 #[derive(Clone, Debug)]
 pub struct Entry<'a> {
-    launch: &'a Launch<'a>,
+    /// Which.
+    pub launch: &'a Launch<'a>,
     /// The scalars, but for what differs between waves.
     scalars: [u32; 256],
     /// That: which scalar, what it is, its lowest bit there and its width.

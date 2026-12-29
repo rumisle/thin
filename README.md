@@ -60,12 +60,67 @@ print(art.asm.partition("vadd:\n")[2].partition("\t.section")[0], end="")
 ```
 
 `art.co` is the code object, `art.asm` the whole listing, `art.manifest` what a launch must know. Launching
-it is a runtime's work, which is not in this repository yet. [docs/lang.md](docs/lang.md) is the
+it on a GPU is a runtime's work, which is not in this repository. [docs/lang.md](docs/lang.md) is the
 language's reference.
 
-## When it is wrong
+## Run it
 
-Without the `b.wait(a, c)`:
+The emulator runs a code object on the CPU, this compiler's or another one's, with the bits the GPU gives:
+
+```python
+# (After the example above.)
+import numpy as np
+from thin import emu
+
+x, y, z = np.arange(1000, dtype=np.float32), np.ones(1000, np.float32), np.zeros(1000, np.float32)
+emu.CodeObject(art).kernel().launch(x, y, z, 1000, grid=1024)
+print(z[:3], z[-1])
+```
+
+```text
+[1. 2. 3.] 1000.0
+```
+
+It checks each access as it goes: the bounds, the waits, the order between waves, what caches still hold. This
+kernel compiles, and is wrong at its last element:
+
+```python
+import numpy as np
+from thin import emu
+from thin.codegen import build
+from thin.dsl import Args, ptr, u32
+
+
+def double(b, k):
+    x, n = k.load()
+    i = b.v.u32(k.wgid * 256 + k.tid, name="i")
+    with b.lanes(i <= n):
+        off, a = b.v.u32(i * 4, name="off"), b.v.f32(name="a")
+        b.global_load(a, off, x)
+        b.wait(a)
+        a += a
+        b.global_store(off, a, x)
+
+
+art = build("double", Args(x=ptr, n=u32.within(1, 1 << 24)), double, wgsize=256, max_grid=(1 << 16,))
+emu.CodeObject(art).kernel().launch(np.ones(1000, np.float32), 1000, grid=1024)
+```
+
+```error
+error[out-of-bounds]: `global_load_b32` reads past the end of `x`, which has 4000 bytes
+  --> kernel.py:12:9
+   |
+12 |         b.global_load(a, off, x)
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^ `x` + 4000: 4 bytes
+   |
+   = note: lane 8 of wave 7, workgroup (3, 0, 0): `off` is 4000
+```
+
+[docs/emu.md](docs/emu.md) says what it finds, what it does not, and how it works.
+
+## What the compiler refuses
+
+The vector add without the `b.wait(a, c)`:
 
 ```python
 from thin.dsl import Builder, O
@@ -106,9 +161,9 @@ error[missing-wait]: `v_add_f32` reads `c` while its load is in flight
 
 ## Test
 
-    uv run pytest                 # the DSL, the messages, every example of the reference and of this page
-    cargo test                    # the compiler's steps
-    uv run tests/old_suite.py     # the kernels of the thin this replaces, on its emulator
+    uv run pytest                 # the DSL, the messages, the emulator, every example of the documents and of this page
+    cargo test                    # the compiler's steps and the emulator's
+    uv run tests/old_suite.py     # the kernels of the thin this replaces, on this emulator
 
 The last needs a checkout of that repository, at `THIN_OLD`. `uv run python -m tests.test_lang` writes the
 examples' outputs anew.

@@ -110,11 +110,7 @@ fn counter(groups: u32) -> Saved {
         v_lshlrev_b32 v3, 2, v3
         global_load_b32 v4, v3, s[6:7]
         s_wait_loadcnt 0";
-    let held = |before: Vec<u32>, after| Held {
-        bytes: 4 * before.len(),
-        before,
-        after,
-    };
+    let held = |before: Vec<u32>, after| Held { before, after };
     Saved {
         name: format!("counter, {groups}"),
         file: common::object(target("gfx1201").expect("a target"), code, 256, 2),
@@ -192,7 +188,7 @@ impl Saved {
             image: &image,
             kernel: &kernel,
             listing: &Listing::of(image.target, &image.program(&kernel)),
-            args: &[Given::Bytes(&block)],
+            args: &[Given::Bytes(block.clone())],
             groups: self.groups,
             lanes: self.lanes,
             lds: 0,

@@ -189,7 +189,9 @@ fn arguments_in_registers_are_there_and_their_loads_skipped() {
     };
     let block: Vec<u8> = (0..24).collect();
     assert_eq!(
-        launch.arguments(&[Given::Bytes(&block)]).expect("a block"),
+        launch
+            .arguments(&[Given::Bytes(block.clone())])
+            .expect("a block"),
         block
     );
     assert_eq!(launch.start(), kernel.code.start + 256);

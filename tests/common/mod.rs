@@ -190,7 +190,7 @@ pub fn ranks(
         let listing = Listing::of(target, &image.program(&kernel));
         loaded.push((rank, image, kernel, listing));
     }
-    let args = [Given::Bytes(&block)];
+    let args = [Given::Bytes(block.clone())];
     let calls: Vec<Call> = loaded
         .iter()
         .map(|(rank, image, kernel, listing)| Call {

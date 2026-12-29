@@ -1,4 +1,4 @@
-"""The table of goals of ``docs/emu.md``: time and memory of the old emulator and the new one.
+"""Time and memory of the old emulator and the new one, and the goals.
 
     uv run python -m tests.emu.bench [old] [new]
 
