@@ -216,7 +216,7 @@ where
     let t = table::target(name).expect("a target");
     let code = program(t, text);
     let mut program = Program::new(t);
-    program.add(&code, 0, [wave.vectors.len() - 1, 0], None);
+    program.add(&code, 0, [wave.vectors.len() - 1, 0], true, None);
     let mut work = Work::default();
     for step in &program.steps {
         match step {

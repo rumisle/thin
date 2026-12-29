@@ -126,15 +126,20 @@ pub fn swap_halves<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, half: usi
 /// Moves a row with something added to the numbers of its registers, the source's and the result's:
 /// what `by` makes of M0.
 pub fn move_row<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, by: fn(u32) -> [u32; 2]) {
-    let [from, to] = by(scalar(wave, step, 1)).map(|by| by as usize);
+    let [from, to] = by(scalar(wave, step, 1));
+    let registers = wave.vectors.len() - SPARE;
+    let moved = |first: u16, by: u32| {
+        let row = usize::from(first).saturating_add(by as usize);
+        (row < registers).then_some(row)
+    };
     let x = match step.from[0].place {
         // (Past the last register it is the first.)
-        place @ Place::Row(_) => *row(wave, place, from).unwrap_or(&wave.vectors[0]),
+        Place::Row(first) => wave.vectors[moved(first, from).unwrap_or(0)],
         _ => source(wave, step, 0),
     };
     if let Place::Row(first) = step.to[0].place {
-        if row(wave, step.to[0].place, to).is_some() {
-            let place = Place::Row(first + to as u16);
+        if let Some(row) = moved(first, to) {
+            let place = Place::Row(row as u16);
             To {
                 place,
                 ..step.to[0]
@@ -337,18 +342,27 @@ pub fn move_scalar<const W: usize>(
     dwords: usize,
     by: fn(u32) -> [u32; 2],
 ) {
-    let moved = |place: Place, by: u32| match place {
-        Place::Scalar(cell) => Place::Scalar(cell.wrapping_add(by as u8)),
+    let moved = |place: Place, by: u32, else_: Place| match place {
+        Place::Scalar(cell) => {
+            let reach = codes::REACHES.iter().find(|r| r.contains(&cell.into()));
+            let last = u32::from(cell)
+                .saturating_add(by)
+                .saturating_add(dwords as u32 - 1);
+            match reach.is_some_and(|r| r.contains(&last)) {
+                true => Place::Scalar(cell + by as u8),
+                false => else_,
+            }
+        }
         place => place,
     };
     let [from, to] = by(scalar(wave, step, 1));
-    let place = moved(step.from[0].place, from);
+    let place = moved(step.from[0].place, from, Place::Scalar(0));
     let x = From {
         place,
         ..step.from[0]
     }
     .scalar(&wave.scalars, dwords);
-    let place = moved(step.to[0].place, to);
+    let place = moved(step.to[0].place, to, Place::Nowhere);
     To {
         place,
         ..step.to[0]

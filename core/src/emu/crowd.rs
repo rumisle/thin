@@ -19,7 +19,7 @@ const NONE: u32 = 0;
 /// Who touched one array.
 #[derive(Debug)]
 pub struct Crowd {
-    pages: Vec<Mutex<Blocks<Place>>>,
+    pages: Vec<Mutex<Page>>,
     /// How many instructions a workgroup is told apart by: a visitor is its workgroup, from 1 up,
     /// times this, plus the instruction.
     each: u32,
@@ -28,11 +28,17 @@ pub struct Crowd {
 /// The lowest and the highest visitor of a byte; the highest only once there are two workgroups.
 type Visitors = [u32; 2];
 
-/// What a byte remembers.
+/// Who touched the bytes of a page: those stored and those read apart, as most are only one of them.
+#[derive(Debug, Default)]
+struct Page {
+    stores: Blocks<Stores>,
+    reads: Blocks<Visitors>,
+}
+
+/// The stores of a byte.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Place {
-    stores: Visitors,
-    reads: Visitors,
+struct Stores {
+    who: Visitors,
     /// A store changed it.
     changed: bool,
     /// A store changed what had been stored there.
@@ -41,7 +47,7 @@ struct Place {
 
 /// A page open for the stores of one instruction.
 pub struct Open<'a> {
-    page: MutexGuard<'a, Blocks<Place>>,
+    page: MutexGuard<'a, Page>,
     id: u32,
     each: u32,
 }
@@ -50,11 +56,12 @@ impl Open<'_> {
     /// Notes a store to the bytes `at` of the array, which are in the page.
     pub fn store(&mut self, at: Range<usize>, changed: bool) {
         let first = at.start % PAGE;
-        let Ok(()) = self.page.change(first..first + at.len(), |_, mut place| {
-            place.changed |= changed;
-            place.differs |= changed && place.stores[0] != NONE;
-            add(&mut place.stores, self.id, self.each);
-            Ok::<_, Infallible>(place)
+        let stores = &mut self.page.stores;
+        let Ok(()) = stores.change(first..first + at.len(), |_, mut stores| {
+            stores.changed |= changed;
+            stores.differs |= changed && stores.who[0] != NONE;
+            add(&mut stores.who, self.id, self.each);
+            Ok::<_, Infallible>(stores)
         });
     }
 }
@@ -112,7 +119,7 @@ impl Crowd {
         (group + 1) * self.each + step.min(self.each - 1)
     }
 
-    fn lock(&self, page: usize) -> MutexGuard<'_, Blocks<Place>> {
+    fn lock(&self, page: usize) -> MutexGuard<'_, Page> {
         self.pages[page]
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -128,17 +135,18 @@ impl Crowd {
         }
     }
 
-    /// A store of a place and what it races with.
-    fn pair(&self, place: &Place) -> Option<[u32; 2]> {
+    /// A store of a byte and what it races with.
+    fn pair(&self, stores: Stores, reads: Visitors) -> Option<[u32; 2]> {
+        if !stores.changed {
+            return None;
+        }
         let apart = |a: u32, b: u32| a / self.each != b / self.each;
         let some = |all: Visitors| all.into_iter().filter(|id| *id != NONE);
-        let pairs = some(place.stores).flat_map(|store| {
-            let stores = some(place.stores).filter(|_| place.differs);
-            let others = some(place.reads).chain(stores);
+        let pairs = some(stores.who).flat_map(|store| {
+            let others = some(reads).chain(some(stores.who).filter(|_| stores.differs));
             others.map(move |other| [store, other])
         });
-        let pairs = pairs.filter(|[a, b]| place.changed && apart(*a, *b));
-        pairs.min()
+        pairs.filter(|[a, b]| apart(*a, *b)).min()
     }
 
     /// The races in array `array`.
@@ -146,19 +154,25 @@ impl Crowd {
         let mut found = BTreeMap::new();
         for n in 0..self.pages.len() {
             let page = self.lock(n);
-            for (at, place) in page.runs() {
-                let Some(pair) = self.pair(place) else {
-                    continue;
-                };
-                let steps = pair.map(|x| x % self.each);
-                let clash = found.entry(steps).or_insert(Clash {
-                    array,
-                    offset: (n * PAGE + at.start) as u64,
-                    bytes: 0,
-                    steps,
-                    groups: pair.map(|x| x / self.each - 1),
-                });
-                clash.bytes += at.len() as u64;
+            for (run, stores) in page.stores.runs().filter(|x| x.1.changed) {
+                let mut to = run.start;
+                while to < run.end {
+                    let at = to;
+                    let (end, reads) = page.reads.from(at);
+                    to = end.min(run.end);
+                    let Some(pair) = self.pair(*stores, reads) else {
+                        continue;
+                    };
+                    let steps = pair.map(|x| x % self.each);
+                    let clash = found.entry(steps).or_insert(Clash {
+                        array,
+                        offset: (n * PAGE + at) as u64,
+                        bytes: 0,
+                        steps,
+                        groups: pair.map(|x| x / self.each - 1),
+                    });
+                    clash.bytes += (to - at) as u64;
+                }
             }
         }
         found.into_values().collect()
@@ -173,8 +187,8 @@ pub fn clash(crowds: &[Crowd], (ground, byte): order::Place) -> bool {
     };
     let (page, byte) = (byte as usize / PAGE, byte as usize % PAGE);
     let page = crowd.lock(page);
-    let found = page.runs().find(|x| x.0.contains(&byte));
-    found.is_some_and(|x| crowd.pair(x.1).is_some())
+    let (stores, reads) = (page.stores.from(byte).1, page.reads.from(byte).1);
+    crowd.pair(stores, reads).is_some()
 }
 
 /// Adds what workgroup `group` read to the arrays' visitors, but for what it had stored before.
@@ -189,9 +203,9 @@ pub fn gather(crowds: &[Crowd], order: &Order, group: u32) {
         let mut page = crowd.lock(page);
         for (at, step) in runs {
             let id = crowd.visitor(group, *step);
-            let Ok(()) = page.change(at.clone(), |_, mut place| {
-                add(&mut place.reads, id, crowd.each);
-                Ok::<_, Infallible>(place)
+            let Ok(()) = page.reads.change(at.clone(), |_, mut reads| {
+                add(&mut reads, id, crowd.each);
+                Ok::<_, Infallible>(reads)
             });
         }
     });

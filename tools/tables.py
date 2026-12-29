@@ -528,8 +528,10 @@ class Table:
         classes = [cls]
         if cls.endswith("_DPP16") and self.family == RDNA:
             classes.insert(0, cls.replace("DPP16", "DPP8"))
+        carries = False
         if encoding.endswith("SDWA_SDST_ENC"):
-            classes, formats["sdst"] = [cls + "_SDST"], "B64"
+            carries, formats["sdst"] = cls.startswith("VOP2"), "B64"
+            classes = [cls if carries else cls + "_SDST"]
         if cls.startswith("VOPD"):  # the first of a pair has fewer to choose from
             formats = {re.sub("[xy]", "", f): v for f, v in formats.items()}
             classes = [cls.replace("VOPD", f"VOPD_{half}") for half in ("XY" if code < 16 else "Y")]
@@ -556,7 +558,8 @@ class Table:
         for cls in classes:
             operands = []
             for kind, f, slot in zip(kinds, places, slots, strict=True):
-                if f == "VCC":
+                # (Where a VOP2 in SDWA has `dst_sel` for LLVM, AMD's XML has a register for its carry.)
+                if f == "VCC" or carries and f == "sdst":
                     operands.append("VCC")
                 elif set(TAKES.get(kind, "i")) <= set("ilkh"):
                     operands.append(self.immediate(cls, f, kind))

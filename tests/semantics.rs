@@ -116,3 +116,33 @@ fn missing() {
         println!("{} {}: {names:?}", t.name, names.len());
     }
 }
+
+/// What memory holds after an atomic, which has subnormals and a NaN there.
+#[test]
+fn atomics_of_floats() {
+    let after = |target, name, mode: u32, old: u32, new: u32| {
+        let (_, op) = ops()
+            .find(|(t, op)| t.name == target && op.name == name)
+            .expect("an op");
+        let f = find(target, op)
+            .and_then(|row| row.sem.compute())
+            .expect("a row");
+        f.change(Mode(mode | Mode::NANS), [old, 0], [[new, 0], [0; 2]])[0]
+    };
+    const KEEPS: u32 = 0xF0;
+    let one = 1f32.to_bits();
+    // Only LDS flushes, and there CDNA's `min` for the comparison alone.
+    assert_eq!(after("gfx1201", "ds_add_f32", 0, 5, 6), 0);
+    assert_eq!(after("gfx1201", "ds_add_f32", KEEPS, 5, 6), 11);
+    assert_eq!(after("gfx1201", "global_atomic_add_f32", 0, 5, 6), 11);
+    assert_eq!(after("gfx1201", "ds_min_num_f32", 0, one, 6), 0);
+    assert_eq!(after("gfx942", "ds_min_f32", 0, one, 6), 6);
+    assert_eq!(after("gfx942", "ds_min_f32", 0, 6, 5), 6);
+    assert_eq!(after("gfx942", "ds_min_f32", KEEPS, 6, 5), 5);
+    // A number wins over a quiet NaN, and one that signals comes out quiet.
+    assert_eq!(after("gfx942", "ds_max_f32", KEEPS, 0x7FC0_0000, one), one);
+    assert_eq!(
+        after("gfx942", "ds_max_f32", 0, 0x7F80_0001, one),
+        0x7FC0_0001
+    );
+}

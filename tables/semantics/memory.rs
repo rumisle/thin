@@ -20,8 +20,18 @@ macro_rules! atomic {
     ($op:literal $($s:literal $t:ty),+ => $($what:tt)+) => { atomic!(@all $op [$($what)+] $($s $t),+) };
 }
 
-const UNFLUSHED: &str = "a flush does not reach it";
-const CLEARED: &str = "the other half is cleared";
+const NUMBER: &str = "a number wins over a quiet NaN: the guide's chapter on atomics says so, its program for this has one in memory stay";
+
+/// The sum of two bf16.
+fn sum(m: Mode, a: Bf16, b: Bf16) -> Bf16 {
+    write(m, settle(Bf16::nearest(read(m, a).wide() + read(m, b).wide()), [a, b]))
+}
+
+/// CDNA's LDS compares numbers that MODE may have flushed, but keeps the one it chose as it was.
+fn unflushed<T: Float>(m: Mode, x: T, old: T, chosen: T) -> T {
+    let is_it = |x: &T| read(m, *x).code() == chosen.code();
+    [old, x].into_iter().find(is_it).unwrap_or(chosen)
+}
 
 pub static ROWS: &[&[Row]] = &[
     op!("load.u8 load.u16 load.b32 load.b64 load.b96 load.b128 load.b256 load.b512" => Sem::Copy),
@@ -34,11 +44,9 @@ pub static ROWS: &[&[Row]] = &[
     op!("store.d16.hi.b8 store.d16.hi.b16" => Sem::Store(lanes!(|x: u32| x >> 16))),
     op!("load.i8 load.lds.i8 buffer.load.i8" i8, "load.i16 load.lds.i16 buffer.load.i16" i16 => Sem::Load(lanes!(|x: T| i32::from(x)))),
 
-    // Into half a register. CDNA's registers have ECC, and with it, LLVM says, the other half is lost.
-    op!("load.d16.u8" u8, "load.d16.i8" i8, "load.d16.b16 load.d16.u16" u16 => Sem::Load(lanes!(|x: T, old: [u16; 2]| [x as u16, old[1]])); on(GFX1201)),
-    op!("load.d16.hi.u8" u8, "load.d16.hi.i8" i8, "load.d16.hi.b16 load.d16.hi.u16" u16 => Sem::Load(lanes!(|x: T, old: [u16; 2]| [old[0], x as u16])); on(GFX1201)),
-    op!("load.d16.u8" u8, "load.d16.i8" i8, "load.d16.b16 load.d16.u16" u16 => Sem::Load(lanes!(|x: T| [x as u16, 0])); on(CDNA).assumed(CLEARED)),
-    op!("load.d16.hi.u8" u8, "load.d16.hi.i8" i8, "load.d16.hi.b16 load.d16.hi.u16" u16 => Sem::Load(lanes!(|x: T| [0, x as u16])); on(CDNA).assumed(CLEARED)),
+    // Into half a register. (Where registers have ECC `old` is 0: on CDNA, if the code object does not say no.)
+    op!("load.d16.u8" u8, "load.d16.i8" i8, "load.d16.b16 load.d16.u16" u16 => Sem::Load(lanes!(|x: T, old: [u16; 2]| [x as u16, old[1]]))),
+    op!("load.d16.hi.u8" u8, "load.d16.hi.i8" i8, "load.d16.hi.b16 load.d16.hi.u16" u16 => Sem::Load(lanes!(|x: T, old: [u16; 2]| [old[0], x as u16]))),
 
     // Rows of a matrix become columns: dwords a lane loads, bits of an element, lanes that hold a square
     // or, taken in turns, several. gfx1201's ignore EXEC (measured for b128), CDNA's need all lanes.
@@ -69,18 +77,28 @@ pub static ROWS: &[&[Row]] = &[
     op!("atomic.cmpswap.b32 cmpstore.b32 cmpstore.rtn.b32" u32, "atomic.cmpswap.b64 cmpstore.b64 cmpstore.rtn.b64" u64 =>
         Sem::Atomic(scalar!(|old: T, x: T, same: T| if old == same { x } else { old }))),
     op!("cmpst.b32 cmpst.rtn.b32" u32, "cmpst.b64 cmpst.rtn.b64" u64 => Sem::Atomic(scalar!(|old: T, same: T, x: T| if old == same { x } else { old }))),
-    // Of two NaNs the data's comes out (measured on gfx1201 for add). MODE has LDS flush the subnormals
-    // of a sum, global memory not.
-    op!("atomic.add.f32" => Sem::Atomic(scalar!(|old: f32, x: f32| add(Mode::DEFAULT, x, old))); any_mode().copied("gfx1201")),
-    op!("atomic.add.f64" => Sem::Atomic(scalar!(|old: f64, x: f64| add(Mode::DEFAULT, x, old))); any_mode()),
-    op!("add.f32 add.rtn.f32" => Sem::Atomic(scalar!(|m, old: f32, x: f32| add(m.nearest(), x, old))); copied("gfx1201")),
-    op!("add.f64 add.rtn.f64" => Sem::Atomic(scalar!(|m, old: f64, x: f64| add(m.nearest(), x, old)))),
-    atomic!("pk.add" "f16" [F16; 2] => |old: T, x: T| zip(x, old, |x, old| add(Mode::DEFAULT, x, old)); any_mode().guessing(Mode::SUBNORMALS, UNFLUSHED).copied("gfx1201")),
-    atomic!("pk.add" "bf16" [Bf16; 2] => |old: T, x: T| zip(x, old, |x, old| settle(Bf16::nearest(x.wide() + old.wide()), [x, old])); any_mode().guessing(Mode::SUBNORMALS, UNFLUSHED).copied("gfx1201")),
-    atomic!("min" "f32" f32, "f64" f64 => |old: T, x: T| min(Mode::DEFAULT, Number, x, old); any_mode().guessing(Mode::SUBNORMALS, UNFLUSHED).on(GFX1201)),
-    atomic!("max" "f32" f32, "f64" f64 => |old: T, x: T| max(Mode::DEFAULT, Number, x, old); any_mode().guessing(Mode::SUBNORMALS, UNFLUSHED).on(GFX1201)),
-    atomic!("min" "f32" f32, "f64" f64 => |old: T, x: T| min(Mode::DEFAULT, Signals, x, old); any_mode().guessing(Mode::SUBNORMALS, UNFLUSHED).on(CDNA)),
-    atomic!("max" "f32" f32, "f64" f64 => |old: T, x: T| max(Mode::DEFAULT, Signals, x, old); any_mode().guessing(Mode::SUBNORMALS, UNFLUSHED).on(CDNA)),
+    // Floats. All are rounded to the nearest, of two NaNs the data's comes out (measured on gfx1201 for
+    // add), and only LDS does what MODE says of subnormals, f64's sum apart.
+    op!("atomic.add.f32" => Sem::Atomic(scalar!(|old: f32, x: f32| add(Mode::DEFAULT, x, old))); any_mode().on(GFX1201)),
+    op!("atomic.add.f32" => Sem::Atomic(scalar!(|old: f32, x: f32| add(Mode::DEFAULT, x, old))); any_mode().on(CDNA).assumed("it keeps subnormals: LLVM counts on it, the guide has them flushed")),
+    op!("atomic.add.f64 add.f64 add.rtn.f64" => Sem::Atomic(scalar!(|old: f64, x: f64| add(Mode::DEFAULT, x, old))); any_mode()),
+    op!("add.f32 add.rtn.f32" => Sem::Atomic(scalar!(|m, old: f32, x: f32| add(m.in_lds(), x, old))); copied("gfx1201")),
+    op!("atomic.pk.add.f16" => Sem::Atomic(scalar!(|old: [F16; 2], x: [F16; 2]| zip(x, old, |x, old| add(Mode::DEFAULT, x, old)))); any_mode().copied("gfx1201")),
+    op!("atomic.pk.add.bf16" => Sem::Atomic(scalar!(|old: [Bf16; 2], x: [Bf16; 2]| zip(x, old, |x, old| sum(Mode::DEFAULT, x, old)))); any_mode().copied("gfx1201")),
+    op!("pk.add.f16 pk.add.rtn.f16" => Sem::Atomic(scalar!(|m, old: [F16; 2], x: [F16; 2]| zip(x, old, |x, old| add(m.in_lds(), x, old)))); copied("gfx1201")),
+    op!("pk.add.bf16 pk.add.rtn.bf16" => Sem::Atomic(scalar!(|m, old: [Bf16; 2], x: [Bf16; 2]| zip(x, old, |x, old| sum(m.in_lds(), x, old)))); copied("gfx1201")),
+    op!("atomic.min.f32" => Sem::Atomic(scalar!(|old: f32, x: f32| min(Mode::DEFAULT, Number, x, old))); any_mode()),
+    op!("atomic.max.f32" => Sem::Atomic(scalar!(|old: f32, x: f32| max(Mode::DEFAULT, Number, x, old))); any_mode()),
+    op!("min.f32 min.rtn.f32" f32, "min.f64 min.rtn.f64" f64 => Sem::Atomic(scalar!(|m, old: T, x: T| min(m.in_lds(), Number, x, old))); on(GFX1201)),
+    op!("max.f32 max.rtn.f32" f32, "max.f64 max.rtn.f64" f64 => Sem::Atomic(scalar!(|m, old: T, x: T| max(m.in_lds(), Number, x, old))); on(GFX1201)),
+    op!("atomic.min.f64" => Sem::Atomic(scalar!(|old: f64, x: f64| min(Mode::DEFAULT, Signals, x, old))); any_mode().assumed(NUMBER)),
+    op!("atomic.max.f64" => Sem::Atomic(scalar!(|old: f64, x: f64| max(Mode::DEFAULT, Signals, x, old))); any_mode().assumed(NUMBER)),
+    op!("min.f32 min.rtn.f32" f32, "min.f64 min.rtn.f64" f64 => Sem::Atomic(scalar!(|m, old: T, x: T| unflushed(m, x, old, min(m.in_lds(), Signals, x, old)))); on(CDNA).assumed(NUMBER)),
+    op!("max.f32 max.rtn.f32" f32, "max.f64 max.rtn.f64" f64 => Sem::Atomic(scalar!(|m, old: T, x: T| unflushed(m, x, old, max(m.in_lds(), Signals, x, old)))); on(CDNA).assumed(NUMBER)),
+    op!("cmpst.f32 cmpst.rtn.f32" f32, "cmpst.f64 cmpst.rtn.f64" f64 => Sem::Atomic(scalar!(|m, old: T, same: T, x: T| {
+        let [old, same, x] = [old, same, x].map(|x| read(m, x));
+        if old == same { x } else { old }
+    }))),
 
     op!("global_inv buffer_inv" => Sem::Cache(Cache { back: false, vector: true, scalar: false })),
     op!("global_wb buffer_wbl2" => Sem::Cache(Cache { back: true, vector: false, scalar: false })),

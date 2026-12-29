@@ -23,8 +23,11 @@ pub fn known(target: &str, op: &Op, mode: Mode) -> Option<Known> {
             return Some(Known::Assumed(guess.1));
         }
     }
-    let measured = MEASURED.contains(&(target, op.base));
-    Some(if measured { Known::Measured } else { row.known })
+    Some(match row.known {
+        _ if MEASURED.contains(&(target, op.base)) => Known::Measured,
+        Known::Copied(chip) if chip == target => Known::Assumed("as others of its kind do here"),
+        known => known,
+    })
 }
 
 /// What `op` does on `target`.

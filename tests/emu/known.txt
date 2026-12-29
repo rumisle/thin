@@ -16,20 +16,50 @@ gfx950/c3r3/c3r3 # the rounding of f8f6f4 sums
 == kernels
 
 == bugs
-gfx1201, Five workgroups read, a sixth writes when all have, with `when_group_loads 0` # a word remembers three loads
-gfx1201, Five workgroups read, a sixth writes when all have, with `when_group_loads 1` # a word remembers three loads
-gfx1201, Five workgroups read, a sixth writes when all have, with `when_group_loads 2` # a word remembers three loads
-gfx1201, Five workgroups read, a sixth writes when all have, with `when_group_loads 3` # a word remembers three loads
-gfx1201, Five workgroups read, a sixth writes when all have, with `when_group_loads 4` # a word remembers three loads
-gfx942, Five workgroups read, a sixth writes when all have, with `when_group_loads 0` # a word remembers three loads
-gfx942, Five workgroups read, a sixth writes when all have, with `when_group_loads 1` # a word remembers three loads
-gfx942, Five workgroups read, a sixth writes when all have, with `when_group_loads 2` # a word remembers three loads
-gfx942, Five workgroups read, a sixth writes when all have, with `when_group_loads 3` # a word remembers three loads
-gfx942, Five workgroups read, a sixth writes when all have, with `when_group_loads 4` # a word remembers three loads
-gfx950, Five workgroups read, a sixth writes when all have, with `when_group_loads 0` # a word remembers three loads
-gfx950, Five workgroups read, a sixth writes when all have, with `when_group_loads 1` # a word remembers three loads
-gfx950, Five workgroups read, a sixth writes when all have, with `when_group_loads 2` # a word remembers three loads
-gfx950, Five workgroups read, a sixth writes when all have, with `when_group_loads 3` # a word remembers three loads
-gfx950, Five workgroups read, a sixth writes when all have, with `when_group_loads 4` # a word remembers three loads
 
 == time
+
+== silent
+gfx1201, ttmp6 is read # says nothing
+gfx1201, ttmp7 is read, where no workgroup id in it was asked for # says nothing
+gfx950, ttmp7 is read # says nothing
+gfx950, ttmp9 is read # says nothing
+gfx1201, SCC is read first # says nothing
+gfx950, SCC is read first # says nothing
+gfx1201, a VGPR it did not ask for # says nothing
+gfx1201, a VGPR far past those # dies
+gfx950, a VGPR past `accum_offset` # says nothing
+gfx950, an AGPR it did not ask for # says nothing
+gfx950, an SGPR it did not ask for # says nothing
+gfx1201, an atomic at an odd address # says nothing
+gfx1201, an atomic at an odd address of LDS # says nothing
+gfx1201, a buffer that adds the lane # 0x1000 in lane 1, not 0x1001
+gfx950, a buffer that adds the lane # 0x1000 in lane 1, not 0x1001
+gfx1201, a buffer whose stride is times 4 # 0x1001 in lane 1, not 0x1004
+gfx1201, a buffer of no format # 0x1000 in lane 0, not 0x0
+gfx1201, a descriptor that is no buffer's # says nothing
+gfx950, a descriptor that is no buffer's # says nothing
+gfx1201, a swizzled buffer without an index # says nothing
+gfx950, a swizzled buffer without an index # says nothing
+gfx1201, a buffer that checks no bounds # 0x0 in lane 2, not 0x1002
+gfx1201, a buffer that checks its stride # 0x1002 in lane 0, not 0x0
+gfx1201, scratch that is not on # says nothing
+gfx950, scratch that is not on # says nothing
+gfx1201, a sleep without end # says nothing
+gfx1201, VGPRs are used after they were given back # says nothing
+gfx1201, arguments that no metadata has # says nothing
+gfx1201, arguments past the block's end # says nothing
+gfx1201, a lane's y, which it did not ask for # says nothing
+gfx1201, loads out of order # says nothing
+gfx1201, no promise of progress # says nothing
+gfx1201, a register past v255 # dies
+gfx950, a register past a255 # dies
+gfx950, a register this target has not # says nothing
+gfx950, 64 bits into M0 # 0x1000 in lane 0, not 0x7
+gfx950, a pair from an odd VGPR # says nothing
+gfx1201, a pair from an odd SGPR # says nothing
+gfx950, a pair from an odd SGPR # says nothing
+gfx950, two SGPRs # says nothing
+gfx1201, three SGPRs # says nothing
+gfx950, DPP on 64 bits # says nothing
+gfx950, a matrix over a part of its own sum # says nothing

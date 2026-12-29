@@ -1,4 +1,4 @@
-"""The language, by its texts: every example of docs/lang.md and of the README does what it says.
+"""The texts, by their examples: each of docs/lang.md, docs/emu.md and the README does what it says.
 
 ``uv run python -m tests.test_lang`` writes the blocks anew.
 """
@@ -18,18 +18,27 @@ from thin.errors import Diag
 from thin.target import targeting
 
 ROOT = Path(__file__).parent.parent
-DOC, README = ROOT / "docs" / "lang.md", ROOT / "README.md"
+DOC = ROOT / "docs" / "lang.md"
+TEXTS = DOC, ROOT / "docs" / "emu.md", ROOT / "README.md"
 EXAMPLE = re.compile(r"```python\n(.*?)```\n\n```(asm|error|text)\n(.*?)```\n", re.S)
 NOT_REFUSED = "(accepted: this check is not written yet)\n"
 FILES = {"V": "v", "S": "s"}
 
 
-def run(code: str, kind: str) -> str:
-    """What an example gives: its instructions, its refusal or what it prints."""
-    linecache.cache["kernel.py"] = len(code), None, code.splitlines(keepends=True), "kernel.py"
+def run(code: str, kind: str, before: str) -> str:
+    """What an example gives: its instructions, its refusal or what it prints.
+
+    One that says so goes on in the file of the one ``before``.
+    """
+    before = before if code.startswith("# (After the example above.)") else ""
+    lines = (before + code).splitlines(keepends=True)
+    linecache.cache["kernel.py"] = len(lines), None, lines, "kernel.py"
     b = dsl.Builder()
     scope = {n: getattr(dsl, n) for n in dsl.__all__}
     scope.update(b=b, V=b.v, S=b.s)
+    with contextlib.redirect_stdout(io.StringIO()):
+        exec(compile(before, "kernel.py", "exec"), scope)
+    code = "\n" * before.count("\n") + code
     printed = io.StringIO()
     try:
         with contextlib.redirect_stdout(printed):
@@ -52,17 +61,18 @@ def instructions(b) -> str:
 
 
 def _examples():
-    for file in (DOC, README):
-        text = file.read_text()
+    for file in TEXTS:
+        text, before = file.read_text(), ""
         for m in EXAMPLE.finditer(text):
             marks = pytest.mark.xfail(strict=True) if m[3] == NOT_REFUSED else ()
             line = text[: m.start()].count("\n") + 1
-            yield pytest.param(*m.groups(), marks=marks, id=f"{file.name}:{line}")
+            yield pytest.param(*m.groups(), before, marks=marks, id=f"{file.name}:{line}")
+            before = m[1]
 
 
-@pytest.mark.parametrize(("code", "kind", "output"), list(_examples()))
-def test_example(code, kind, output):
-    assert run(code, kind) == output != NOT_REFUSED
+@pytest.mark.parametrize(("code", "kind", "output", "before"), list(_examples()))
+def test_example(code, kind, output, before):
+    assert run(code, kind, before) == output != NOT_REFUSED
 
 
 def _operators():
@@ -165,9 +175,12 @@ def test_a_literal_like_the_number_of_a_value():
 
 
 if __name__ == "__main__":
+    for file in TEXTS:
+        before = ""
 
-    def rewrite(m) -> str:
-        return f"```python\n{m[1]}```\n\n```{m[2]}\n{run(m[1], m[2])}```\n"
+        def rewrite(m) -> str:
+            global before
+            last, before = before, m[1]
+            return f"```python\n{m[1]}```\n\n```{m[2]}\n{run(m[1], m[2], last)}```\n"
 
-    for file in (DOC, README):
         file.write_text(EXAMPLE.sub(rewrite, file.read_text()))
