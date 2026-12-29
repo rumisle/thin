@@ -561,6 +561,19 @@ impl Role {
     }
 }
 
+impl Slot {
+    /// The least and greatest integer a literal can give it.
+    pub fn literals(&self) -> (i64, i64) {
+        match (self.bits, self.num) {
+            (64, Num::Float) => (0, -1),
+            (64, Num::Int) => (0, u32::MAX.into()),
+            (64, Num::SignExtended) => (i32::MIN.into(), i32::MAX.into()),
+            (16, _) => (i16::MIN.into(), u16::MAX.into()),
+            _ => (i32::MIN.into(), u32::MAX.into()),
+        }
+    }
+}
+
 impl BitField {
     /// Its bits in all.
     pub fn width(&self) -> u32 {

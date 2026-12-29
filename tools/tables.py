@@ -357,7 +357,7 @@ class Table:
             num = "Int"
         if field == "SIMM32" and "_f16" in op:
             size = 16
-        if "fma_mix" in op or "f8f6f4" in op:
+        if re.search("fma_mix|f8f6f4|mfma_f64", op):
             num, takes = "Packed", takes.replace("k", "")
         if op.startswith("v_pk_fmac") and rdna:
             takes = takes.replace("ck", "")  # its short form reads a constant as no other op does

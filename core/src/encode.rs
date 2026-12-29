@@ -27,11 +27,6 @@ const FLOATS: [f64; 9] = [
     -4.0,
     0.15915494309189532,
 ];
-/// Their bits as f16.
-const HALVES: [i64; 9] = [
-    0x3800, 0xB800, 0x3C00, 0xBC00, 0x4000, 0xC000, 0x4400, 0xC400, 0x3118,
-];
-
 /// An encoded instruction.
 #[derive(Clone, Debug)]
 pub struct Word {
@@ -69,10 +64,10 @@ pub enum Fault {
     Mixed(usize, usize),
     /// The constant is not inline, and no literal goes there.
     Literal(usize),
-    /// The constant is past what the operand holds, this to this.
+    /// The number is past what its field holds, this to this.
     Range(usize, i64, i64),
-    /// The operand cannot hold this float exactly.
-    Float(usize),
+    /// The operand cannot hold this constant.
+    Constant(usize),
     /// A second literal: there is room for one.
     Literals(usize),
     /// More scalars and literals than the op may read, this many.
@@ -316,11 +311,12 @@ impl<'a> Fit<'a> {
         {
             return Err(Fault::Operand(k));
         }
-        if let Some(code) = inline(arg, slot).filter(|_| slot.takes.inline) {
+        let (inline, literal) = constant(arg, slot);
+        if let Some(code) = inline.filter(|_| slot.takes.inline) {
             field.put(&mut self.word.bits, u64::from(code));
             return Ok(());
         }
-        let bits = literal(arg, slot).map_err(|why| why(k))?;
+        let bits = literal.ok_or(Fault::Constant(k))?;
         if own {
             field.put(&mut self.word.bits, u64::from(bits));
             self.scalars.push((LITERAL, 1));
@@ -353,79 +349,68 @@ impl<'a> Fit<'a> {
     }
 }
 
-/// The inline code of a constant, if it has one in `slot`.
-fn inline(arg: &Arg, slot: &Slot) -> Option<u32> {
-    let float = |is: &dyn Fn(usize) -> bool| (0..9).find(|i| is(*i)).map(|i| 240 + i as u32);
-    let floats = match slot.bits {
-        16 => slot.num == Num::Float,
-        64 => matches!(slot.num, Num::Float | Num::Packed),
-        _ => true,
+/// The bits of `x` in the slot's type, rounded to the nearest; none where that would make it
+/// infinite or lose what a NaN carries.
+pub fn round(x: f64, slot: &Slot) -> Option<i64> {
+    let (bits, held) = match (slot.bits, slot.num) {
+        (16, Num::Float) => half(x),
+        (16, Num::Int | Num::SignExtended) => return None,
+        (64, Num::Float | Num::Int | Num::SignExtended) => (x.to_bits() as i64, x),
+        _ => (i64::from((x as f32).to_bits() as i32), f64::from(x as f32)),
     };
-    let double = (slot.bits, slot.num) == (64, Num::Float);
-    match *arg {
-        Arg::Int(v @ 0..=64) => Some(128 + v as u32),
-        Arg::Int(v @ -16..=-1) => Some((192 - v) as u32),
-        Arg::Int(v @ 0xFFFF_FFF0..=0xFFFF_FFFF) if slot.bits == 32 && slot.num != Num::Packed => {
-            Some((0x1_0000_00C0 - v) as u32)
-        }
-        Arg::Int(v) => match (slot.bits, slot.num) {
-            (16, Num::Float) => float(&|i| HALVES[i] == v),
-            (32, Num::Float | Num::Int | Num::SignExtended) => {
-                float(&|i| (FLOATS[i] as f32).to_bits() == v as u32 && v >> 32 <= 0)
-            }
-            (64, Num::Float | Num::Int | Num::SignExtended) => {
-                float(&|i| FLOATS[i].to_bits() as i64 == v)
-            }
-            _ => None,
-        },
-        Arg::Float(x) if x.to_bits() == 0 => Some(128),
-        // 1/(2π), also as f32 rounds it.
-        Arg::Float(x) if floats => {
-            float(&|i| FLOATS[i] == x || i == 8 && !double && x as f32 == FLOATS[8] as f32)
-        }
-        _ => None,
-    }
+    (held.is_finite() || held.to_bits() == x.to_bits()).then_some(bits)
 }
 
-/// The 32 bits after the word that give a constant.
-fn literal(arg: &Arg, slot: &Slot) -> Result<u32, fn(usize) -> Fault> {
-    match *arg {
-        Arg::Int(v) => {
-            let (lo, hi) = match (slot.bits, slot.num) {
-                (64, Num::Float) => return Err(Fault::Float),
-                (64, Num::Int) => (0, u32::MAX.into()),
-                (64, Num::SignExtended) => (i32::MIN.into(), i32::MAX.into()),
-                (16, _) => (i16::MIN.into(), u16::MAX.into()),
-                _ => (i32::MIN.into(), u32::MAX.into()),
-            };
-            match (lo..=hi).contains(&v) {
-                true if slot.bits == 16 => Ok(v as u32 & 0xFFFF),
-                true => Ok(v as u32),
-                false if slot.bits == 16 => {
-                    Err(|k| Fault::Range(k, i16::MIN.into(), u16::MAX.into()))
-                }
-                false if (slot.bits, slot.num) == (64, Num::Int) => {
-                    Err(|k| Fault::Range(k, 0, u32::MAX.into()))
-                }
-                false if slot.bits == 64 => {
-                    Err(|k| Fault::Range(k, i32::MIN.into(), i32::MAX.into()))
-                }
-                false => Err(|k| Fault::Range(k, i32::MIN.into(), u32::MAX.into())),
-            }
-        }
-        // A literal is the high dword of an f64.
-        Arg::Float(x) if (slot.bits, slot.num) == (64, Num::Float) && x.to_bits() << 32 == 0 => {
-            Ok((x.to_bits() >> 32) as u32)
-        }
-        Arg::Float(x)
-            if slot.bits == 32
-                && slot.num != Num::Packed
-                && (f64::from(x as f32) == x || x.is_nan()) =>
-        {
-            Ok((x as f32).to_bits())
-        }
-        _ => Err(Fault::Float),
+/// `x` as f16: its bits, and what they hold.
+fn half(x: f64) -> (i64, f64) {
+    let (sign, a) = (((x.to_bits() >> 63) << 15) as i64, x.abs());
+    let exponent = ((a.to_bits() >> 52) as i32 - 1023).clamp(-14, 16);
+    let last = 2f64.powi(exponent - 10); // the value of the last bit
+    let n = (a / last).round_ties_even();
+    if a.is_finite() && n * last < 65536.0 {
+        let bits = n as i64 + (i64::from(exponent + 14) << 10);
+        return (sign | bits, (n * last).copysign(x));
     }
+    let carried = if a.is_nan() {
+        x.to_bits() >> 42 & 0x3FF
+    } else {
+        0
+    };
+    let held = f64::INFINITY.copysign(x).to_bits() | carried << 42;
+    (sign | 0x7C00 | carried as i64, f64::from_bits(held))
+}
+
+/// A constant in `slot`: its inline code, and the 32 bits that give it as a literal.
+pub fn constant(arg: &Arg, slot: &Slot) -> (Option<u32>, Option<u32>) {
+    let packed = slot.num == Num::Packed;
+    let float = |v| {
+        let i = FLOATS.iter().position(|x| round(*x, slot) == Some(v))?;
+        Some(240 + i as u32)
+    };
+    let (lo, hi) = slot.literals();
+    let v = match *arg {
+        Arg::Int(v) if slot.bits == 32 && !packed && lo <= v && v <= hi => i64::from(v as i32),
+        Arg::Int(v) => v,
+        Arg::Float(x) => match round(x, slot) {
+            Some(v) if packed => return (if v == 0 { Some(128) } else { float(v) }, None),
+            Some(v) => v,
+            None => return (None, None),
+        },
+        _ => return (None, None),
+    };
+    let inline = match v {
+        0..=64 => Some(128 + v as u32),
+        -16..=-1 => Some((192 - v) as u32),
+        _ if packed => None,
+        _ => float(v),
+    };
+    let literal = match (arg, slot.num) {
+        // The high dword of an f64.
+        (Arg::Float(_), Num::Float) if slot.bits == 64 => (v << 32 == 0).then_some(v >> 32),
+        _ if slot.bits == 16 => (lo <= v && v <= hi).then_some(v & 0xFFFF),
+        _ => (lo <= v && v <= hi).then_some(v),
+    };
+    (inline, literal.map(|v| v as u32))
 }
 
 /// The code of a placed kernel, and each item's first byte in it.
