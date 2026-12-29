@@ -63,8 +63,8 @@ fn compute(calc: Calc, [a, b, c]: [Span; 3]) -> Option<Span> {
             let first = b.0 & 31;
             compute(Calc::Bits, [a, (first, first), (n, n)]).filter(|_| b.0 == b.1)?
         }
-        // Above a mask nothing of the other counts, known or not.
-        Calc::AndOr => {
+        // Outside a mask or a field nothing of the value counts, known or not.
+        Calc::AndOr | Calc::Bits => {
             let mask = |s| low(s).unwrap_or(ANY);
             bits(calc, mask(a), mask(b), low(c)?)
         }
@@ -324,7 +324,12 @@ impl<'a> Ranges<'a> {
             Source::At(n) => self.operand(known, i, n),
             Source::Just(n) => Some(Value::from((n, n))),
         });
-        if calc == Calc::AndOr && v[0].is_some() | v[1].is_some() {
+        let bounded = match calc {
+            Calc::AndOr => v[0].is_some() || v[1].is_some(),
+            Calc::Bits | Calc::PackedBits => v[1].is_some() && v[2].is_some(),
+            _ => false,
+        };
+        if bounded {
             v.iter_mut()
                 .for_each(|v| _ = v.get_or_insert(Value::from(ANY)));
         }

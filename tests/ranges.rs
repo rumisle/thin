@@ -68,6 +68,31 @@ fn a_factor_may_pass_24_bits() {
 }
 
 #[test]
+fn a_mask_or_a_field_bounds_what_may_have_wrapped() {
+    let text = |field: &str| {
+        format!(
+            "
+        grid 64
+        region R 0 256
+        let a d: v
+        v_subrev_nc_u32 a, 5, ttmp9
+        {field}
+        v_lshlrev_b32 a, 4, a
+        ds_store_b32 a, d @R"
+        )
+    };
+    // The first workgroups' number less 5 wraps: a field of it is known.
+    for field in [
+        "v_bfe_u32 a, a, 5, 4",
+        "v_and_b32 a, 15, a",
+        "v_bfe_u32 a, d, 5, 4",
+    ] {
+        let bytes = bytes("gfx1201", &text(field));
+        assert!(bytes[0].iter().all(|b| b.1 <= 244), "{field}: {bytes:?}");
+    }
+}
+
+#[test]
 fn the_bytes_of_each_wave() {
     let text = "
         lanes 64
