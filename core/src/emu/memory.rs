@@ -50,7 +50,7 @@ pub fn store(words: &Words, at: usize, bytes: usize, x: u32) -> bool {
 /// An array of the launch.
 #[derive(Debug)]
 pub struct Buffer<'a> {
-    /// Its name, as an argument has it.
+    /// What messages call it.
     pub name: String,
     /// Its made-up address.
     pub base: u64,
@@ -88,27 +88,29 @@ pub struct Memory<'a> {
     pub buffers: Vec<Buffer<'a>>,
 }
 
-/// Where the first buffer's 4 GiB boundary is.
-const FIRST: u64 = 1 << 44;
+/// Where an array of `len` bytes goes, after what ends at `end`. A 4 GiB boundary is in the middle
+/// of each, so that an address made in 32 bits is wrong for half of it, and nothing is around it.
+pub fn place(end: u64, len: u64) -> u64 {
+    let boundary = ((end.max(1 << 44) >> 32) + 2) << 32;
+    boundary - (len / 2).next_multiple_of(4096).min(1 << 31)
+}
 
 impl<'a> Memory<'a> {
-    /// Adds an array of the caller's and returns its address.
-    pub fn add(&mut self, name: &str, words: &'a Words, skew: usize, len: u64) -> u64 {
-        self.put(name, Held::Theirs(words), skew, len)
+    /// Adds an array of the caller's, which is after those there are.
+    pub fn add(&mut self, name: &str, base: u64, words: &'a Words, skew: usize, len: u64) {
+        self.put(name, base, Held::Theirs(words), skew, len);
     }
 
     /// Adds an array of `len` bytes of 0 and returns its address.
     pub fn own(&mut self, name: &str, len: usize) -> u64 {
         let words = (0..len.div_ceil(4)).map(|_| AtomicU32::new(0));
-        self.put(name, Held::Ours(words.collect()), 0, len as u64)
+        let end = self.buffers.last().map_or(0, |b| b.base + b.len);
+        let base = place(end, len as u64);
+        self.put(name, base, Held::Ours(words.collect()), 0, len as u64);
+        base
     }
 
-    /// A 4 GiB boundary is in the middle of each, so that an address made in 32 bits is wrong for
-    /// half of it, and nothing is around it.
-    fn put(&mut self, name: &str, words: Held<'a>, skew: usize, len: u64) -> u64 {
-        let end = self.buffers.last().map_or(FIRST, |b| b.base + b.len);
-        let boundary = ((end >> 32) + 2) << 32;
-        let base = boundary - (len / 2).next_multiple_of(4096).min(1 << 31);
+    fn put(&mut self, name: &str, base: u64, words: Held<'a>, skew: usize, len: u64) {
         self.buffers.push(Buffer {
             name: name.to_owned(),
             base,
@@ -116,7 +118,6 @@ impl<'a> Memory<'a> {
             skew,
             words,
         });
-        base
     }
 
     /// The buffer that `address` is in, or the last one below it.

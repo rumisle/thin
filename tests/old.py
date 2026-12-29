@@ -13,7 +13,9 @@ import itertools
 import json
 import os
 import sys
+import zlib
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(os.environ.get("THIN_OLD", Path.home() / "work" / "thin-public"))
 OLD = ROOT / "python" / "thin"
@@ -50,7 +52,7 @@ def install() -> None:
     for method in (write_acc, mfma, mfma_scale, smfmac):
         setattr(thin.dsl.Builder, method.__name__, method)
     _targets()
-    _compiler()
+    _emulator(_compiler())
     thin.use_store(None)  # its addresses do not tell one build of our core from another
 
 
@@ -116,8 +118,11 @@ def _targets() -> None:
         )
 
 
-def _compiler() -> None:
-    """KernelDef.compile through ours; its text and code object as the old runtime keeps them."""
+def _compiler() -> dict:
+    """KernelDef.compile through ours; its text and code object as the old runtime keeps them.
+
+    Gives what it will have compiled, by code object.
+    """
     from thin.runtime.kernel import KernelDef
 
     import thin.codegen as ours
@@ -125,6 +130,7 @@ def _compiler() -> None:
 
     old = _load("thin.old_codegen", "codegen.py")
     objects: dict[str, bytes] = {}
+    compiled: dict[bytes, ours.Artifact] = {}
     using = ours.using
 
     def compile_(d, build=None):
@@ -148,6 +154,7 @@ def _compiler() -> None:
         manifest = old.Manifest(**art.manifest)
         text = f"{art.asm.rstrip()}\n; thin.manifest {json.dumps(art.manifest)}\n"
         objects[text] = art.co
+        compiled[art.co] = art
         return old.Artifact(text, manifest, art.summary)
 
     @contextlib.contextmanager
@@ -163,3 +170,98 @@ def _compiler() -> None:
     ours.using = both
     ours.Manifest, ours.split_manifest = old.Manifest, old.split_manifest
     ours.code_object = lambda text: objects.get(text) or old.code_object(text)
+    return compiled
+
+
+CAUSES = {"deadlock": "deadlock"}
+KINDS = {"lds-race": "lds_race", "race": "global_race", "stale-read": "scope"}
+"""What the old emulator called our findings, where that is not the same name."""
+
+
+def _emulator(compiled: dict) -> None:
+    """The old runtime's emulated device on our emulator."""
+    import numpy as np
+    from thin.runtime import emulated
+    from thin.runtime.errors import DeviceFault, NotEmulated
+    from thin.runtime.errors import LaunchError as OldLaunchError
+
+    from thin import emu
+    from thin.errors import LaunchError, RunError
+    from thin.target import target as facts
+
+    class Emulator:
+        """Memory and a way to run a group's queue on it."""
+
+        def __init__(self, target=None):
+            self.target = target or facts().name
+            self.wave = facts(self.target).wave
+            self.memory = emu.Memory()
+            self.buffers: list[SimpleNamespace] = []
+            self.staged: list = []
+
+        def alloc(self, nbytes, fill, meta, rank=0):
+            """A buffer by its number; ``staged`` bytes are there from the first launch on."""
+            data = np.full(nbytes, fill, np.uint8)
+            self.buffers.append(SimpleNamespace(base=self.memory.add(data), data=data))
+            k = len(self.buffers) - 1
+            if (meta or {}).get("staged") is not None:
+                self.staged.append((k, bytes(meta["staged"])))
+            return k
+
+        def read(self, k, offset, n):
+            """Bytes of a buffer."""
+            return self.buffers[k].data[offset : offset + n].tobytes()
+
+        def write(self, k, offset, data):
+            """Writes them."""
+            raw = np.frombuffer(bytes(data), np.uint8)
+            self.buffers[k].data[offset : offset + len(raw)] = raw
+
+        def place(self, spec, image):
+            """The launch places it."""
+            return 0
+
+        def run(self, launches, stall_rounds, interleaving, staged=None):
+            """Runs the queue of a group of one."""
+            if any(x[0] for x in launches):
+                raise NotEmulated("several ranks at once")
+            for k, data in self.staged:
+                self.write(k, 0, data)
+            self.staged.clear()
+            # Any other schedule is as good as the one asked for.
+            seed = zlib.crc32(repr(sorted(interleaving.items())).encode()) if interleaving else None
+            for _, _, (kernel, _, block), grid, kernarg, what, *_ in launches:
+                self._name(kernel, kernarg)
+                group = [*block, 1]
+                lanes = [n * g for n, g in zip(grid, group, strict=True)]
+                try:
+                    kernel.launch(kernarg, grid=lanes, group=group, memory=self.memory, seed=seed)
+                except LaunchError as e:
+                    raise OldLaunchError(f"{what}: {e}") from None
+                except RunError as e:
+                    code = e.findings[0].code
+                    if code == "not-modelled":
+                        raise NotEmulated(f"{what}: {e}") from None
+                    fault = DeviceFault(f"{what}: {e}", CAUSES.get(code, "fault"))
+                    kind = KINDS.get(code, code.replace("-", "_"))
+                    fault.finding = SimpleNamespace(kind=kind, message=str(e))
+                    raise fault from None
+
+        def _name(self, kernel, kernarg):
+            """Calls the arrays as the arguments that have their addresses."""
+            args = (kernel._manifest or {"args": ()})["args"]
+            at = {
+                int.from_bytes(kernarg[a["offset"] : a["offset"] + 8], "little"): a["name"]
+                for a in args
+                if a["kind"] == "ptr"
+            }
+            rows = self.memory._arrays
+            rows[:] = [(at.get(row[1], row[0]), *row[1:]) for row in rows]
+
+    def spec(key, image, symbol, asm):
+        try:
+            return emu.CodeObject(compiled.get(image, image)).kernel(symbol)
+        except LaunchError as e:
+            raise OldLaunchError(f"{key}: {e}") from None
+
+    emulated.Emulator, emulated._spec = Emulator, spec
