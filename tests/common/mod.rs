@@ -22,7 +22,9 @@ use _core::diag::Diag;
 use _core::emu::{
     self,
     launch::{Array, Call},
+    program::{Do, Program},
     run::{Nth, Outcome},
+    wave::{Run, Size, Wave, Work},
 };
 use _core::encode::encode;
 use _core::image::Image;
@@ -31,7 +33,7 @@ use _core::ir::{
     What, VIRTUAL,
 };
 use _core::object::{self, Placed};
-use _core::table::Target;
+use _core::table::{self, Target};
 
 /// The code objects below a directory.
 pub fn files(dir: &Path) -> Vec<PathBuf> {
@@ -155,6 +157,25 @@ pub fn emulate_on(
     };
     call.run()
         .unwrap_or_else(|found| panic!("{}", report(&found)))
+}
+
+/// Runs the steps of a kernel in assembly on `wave`, whatever they jump over: why one is unknown.
+pub fn run<const W: usize>(name: &str, wave: &mut Wave<W>, text: &str) -> Result<(), String>
+where
+    Wave<W>: Size<Run = Run<W>>,
+{
+    let t = table::target(name).expect("a target");
+    let program = Program::new(t, &program(t, text), [wave.vectors.len() - 1, 0]);
+    let mut work = Work::default();
+    for step in &program.steps {
+        match step {
+            Do::Compute(step) => (step.run)(wave, step, &mut work),
+            Do::End => break,
+            Do::Unknown(why) => return Err(why.clone()),
+            other => panic!("{other:?}"),
+        }
+    }
+    Ok(())
 }
 
 /// Makes the hardware registers a kernel names pinned values to place.

@@ -6,11 +6,8 @@ mod common;
 use std::collections::BTreeMap;
 use std::io::Read;
 
-use _core::emu::memory::Memory;
-use _core::emu::program::Program;
-use _core::emu::run::Machine;
 use _core::emu::wave::{Run, Size, Wave};
-use _core::table::target;
+use common::run;
 
 /// Those the units differ in, and in how many dwords at most.
 const KNOWN: [(&str, usize); 2] = [
@@ -46,18 +43,12 @@ where
 {
     let parts: Vec<&str> = head.splitn(6, ' ').collect();
     let [given, first, rows] = [2, 3, 4].map(|k| parts[k].parse::<usize>().unwrap());
-    let t = target(parts[0]).unwrap();
-    let code = common::code(t, parts[5]);
-    let program = Program::new(t, &code, 0, [256, 0]);
-    let memory = Memory::default();
     let mut wave = Wave::<W>::new(256);
     let mut count = (0, 0);
     for one in dwords.chunks(W * (given + rows)) {
         let row = |k: usize| -> [u32; W] { one[W * k..][..W].try_into().unwrap() };
         (0..given).for_each(|k| wave.vectors[k] = row(k));
-        if let Err((_, fault)) = Machine::new(&program, &memory).run(&mut wave, 0) {
-            panic!("{head}: {fault:?}");
-        }
+        run(parts[0], &mut wave, parts[5]).expect(head);
         for k in 0..rows {
             let pairs = row(given + k).into_iter().zip(wave.vectors[first + k]);
             count.0 += pairs.filter(|(chip, ours)| chip != ours).count();
@@ -104,12 +95,9 @@ fn integers<const W: usize>(name: &str, text: &str, [a, b, c]: [u32; 3]) -> u32
 where
     Wave<W>: Size<Run = Run<W>>,
 {
-    let t = target(name).unwrap();
-    let program = Program::new(t, &common::code(t, text), 0, [8, 0]);
-    let memory = Memory::default();
     let mut wave = Wave::<W>::new(8);
     wave.vectors[..4].copy_from_slice(&[[a; W], [b; W], [c; W], [c; W]]);
-    Machine::new(&program, &memory).run(&mut wave, 0).unwrap();
+    run(name, &mut wave, text).unwrap();
     assert_eq!(wave.vectors[3], [wave.vectors[3][0]; W]);
     wave.vectors[3][0]
 }
