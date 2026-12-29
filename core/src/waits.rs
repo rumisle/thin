@@ -64,10 +64,8 @@ pub struct Flight<'a> {
 /// `f`'s, and no longer once this returns nothing.
 pub fn place(f: &mut Func, graphs: &[Cfg]) -> Vec<Diag> {
     let mut flight = Flight::new(f);
+    flight.hoist(graphs);
     flight.settle(graphs);
-    if flight.hoist(graphs) {
-        flight.settle(graphs);
-    }
     let mut found = BTreeMap::new();
     for g in graphs {
         flight.late(g, &mut found);
@@ -188,28 +186,15 @@ impl<'a> Flight<'a> {
         }
     }
 
-    /// Moves the Builder's waits out of the loops their loads come before:
-    /// whether there were any.
-    fn hoist(&mut self, graphs: &[Cfg]) -> bool {
-        let mut asks = Vec::new();
-        for g in graphs {
-            let loops = g.loops();
-            let outside = |k: usize, op: usize| {
-                let around = loops.iter().map(|l| &l.items);
-                let around = around.filter(|l| l.contains(&k) && op < l.start);
-                around.map(|l| l.start).min()
-            };
-            visit(g, self, |k, state| {
-                let touched = |o: &&Flying| self.auto(o.op) && self.touches(k, o.op);
-                for o in state.iter().filter(touched) {
-                    asks.extend(outside(k, o.op).map(|at| (at, o.op)));
-                }
-            });
+    /// Has the Builder's loads that a loop touches land before it, not in it.
+    fn hoist(&mut self, graphs: &[Cfg]) {
+        for l in graphs.iter().flat_map(Cfg::loops) {
+            let before =
+                (0..l.items.start).filter(|&op| self.issues[op].is_some() && self.auto(op));
+            let touched = before.filter(|&op| l.items.clone().any(|k| self.touches(k, op)));
+            let touched: Vec<usize> = touched.collect();
+            self.asks[l.items.start].extend(touched);
         }
-        for &(at, op) in &asks {
-            self.asks[at].push(op);
-        }
-        !asks.is_empty()
     }
 }
 
@@ -408,12 +393,7 @@ impl Flight<'_> {
                 .filter(|(one, _)| !f.ablated && !done(one.clone()))
             {
                 let message = format!("a wait for {what}");
-                diags.push(Diag::new(
-                    Kind::Schedule,
-                    "idle-wait",
-                    f.items[k].loc,
-                    message,
-                ));
+                diags.push(Diag::new(Kind::Schedule, "idle-wait", item.loc, message));
             }
         }
         diags
