@@ -21,7 +21,7 @@ use _core::decode::{self, Decoded};
 use _core::diag::Diag;
 use _core::emu::{
     entry::Given,
-    launch::{Call, Ran},
+    launch::{self, Call, Ran},
     memory::{place, Array},
     program::{Do, Program},
     run::{Nth, Outcome},
@@ -160,12 +160,22 @@ pub fn ran(
     target: &'static Target,
     text: &str,
     arrays: &[&[AtomicU32]],
-    [groups, lanes]: [u32; 2],
+    shape: [u32; 2],
     nth: Nth,
     threads: usize,
 ) -> Ran {
-    let file = object(target, text, lanes, arrays.len());
-    let image = Image::read(&file, None).expect("an image");
+    ranks(target, &[&[text]], arrays, shape, nth, (threads, None))
+}
+
+/// The same for several ranks, each with kernels that it runs one after another.
+pub fn ranks(
+    target: &'static Target,
+    texts: &[&[&str]],
+    arrays: &[&[AtomicU32]],
+    [groups, lanes]: [u32; 2],
+    nth: Nth,
+    (threads, seed): (usize, Option<u64>),
+) -> Ran {
     let mut end = 0;
     let mut laid: Vec<Array> = Vec::new();
     for words in arrays {
@@ -182,22 +192,34 @@ pub fn ran(
         });
     }
     let block: Vec<u8> = laid.iter().flat_map(|a| a.at.to_le_bytes()).collect();
-    let kernel = image.kernel(None).expect("a kernel");
-    let call = Call {
-        image: &image,
-        kernel: &kernel,
-        listing: &Listing::of(target, &image.program(&kernel)),
-        arrays: &laid,
-        args: &[Given::Bytes(&block)],
-        groups: [groups, 1, 1],
-        lanes: [lanes, 1, 1],
-        threads,
-        lds: 0,
-        count: groups.into(),
-        nth,
-    };
-    call.run()
-        .unwrap_or_else(|found| panic!("{}", report(&found)))
+    let mut loaded = Vec::new();
+    for (rank, text) in (0..)
+        .zip(texts)
+        .flat_map(|(r, all)| all.iter().map(move |t| (r, t)))
+    {
+        let file = object(target, text, lanes, arrays.len());
+        let image = Image::read(&file, None).expect("an image");
+        let kernel = image.kernel(None).expect("a kernel");
+        let listing = Listing::of(target, &image.program(&kernel));
+        loaded.push((rank, image, kernel, listing));
+    }
+    let args = [Given::Bytes(&block)];
+    let calls: Vec<Call> = loaded
+        .iter()
+        .map(|(rank, image, kernel, listing)| Call {
+            rank: *rank,
+            image,
+            kernel,
+            listing,
+            args: &args,
+            groups: [groups, 1, 1],
+            lanes: [lanes, 1, 1],
+            lds: 0,
+            count: groups.into(),
+            nth,
+        })
+        .collect();
+    launch::run(&calls, &laid, threads, seed).unwrap_or_else(|found| panic!("{}", report(&found)))
 }
 
 /// Runs the steps of a kernel in assembly on `wave`, whatever they jump over: why one is unknown.
@@ -206,7 +228,9 @@ where
     Wave<W>: Size<Run = Run<W>>,
 {
     let t = table::target(name).expect("a target");
-    let program = Program::new(t, &program(t, text), [wave.vectors.len() - 1, 0]);
+    let code = program(t, text);
+    let mut program = Program::new(t);
+    program.add(&code, 0, [wave.vectors.len() - 1, 0], None);
     let mut work = Work::default();
     for step in &program.steps {
         match step {
@@ -234,6 +258,12 @@ pub fn listing(text: &str) -> (Vec<&str>, String) {
     let lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
     let given: Vec<&str> = lines.clone().filter(|l| !l.starts_with('+')).collect();
     (lines.collect(), given.join("\n"))
+}
+
+/// What a run says.
+pub fn said(ran: &Ran) -> String {
+    let found: Vec<Diag> = ran.found.iter().map(|f| f.diag.clone()).collect();
+    report(&found)
 }
 
 /// Findings as text, a source line by its number.

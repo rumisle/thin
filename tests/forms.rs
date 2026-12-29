@@ -278,6 +278,30 @@ fn a_kernel_can_call_a_function_it_has_the_address_of() {
 }
 
 #[test]
+fn a_load_past_the_end_of_lds_gives_0() {
+    let text = "v_mov_b32 v1, 1000
+        v_mad_u32_u24 v2, 4, v0, v1
+        s_mov_b32 exec_lo, 0x3f
+        ds_store_b32 v2, v0
+        s_mov_b32 exec_lo, -1
+        ds_load_b64 v[2:3], v2
+        s_wait_dscnt 0
+        v_lshlrev_b32 v3, 8, v3
+        v_or_b32 v1, v2, v3";
+    let want = |l| match l {
+        0..5 => l | (l + 1) << 8,
+        5 => 5, // the dword that is inside
+        _ => 0,
+    };
+    assert_eq!(
+        lanes("gfx1201", text),
+        (0..32).map(want).collect::<Vec<_>>()
+    );
+    let past = run("gfx1201", "ds_store_b32 v0, v0 offset:1024").1;
+    assert!(matches!(past, Some(Fault::Unmapped { .. })), "{past:?}");
+}
+
+#[test]
 fn scratch_is_each_lanes_own() {
     let text = "s_mov_b32 s7, 8
         v_mov_b32 v2, 4
@@ -332,7 +356,8 @@ fn pair(code: &[u8]) -> [f32; 4] {
     use _core::emu::wave::{Wave, Work};
     let t = target("gfx1201").expect("a target");
     let code = _core::decode::program(t, code, std::iter::once(0..code.len()));
-    let program = Program::<32>::new(t, &code, [6, 0]);
+    let mut program = Program::<32>::new(t);
+    program.add(&code, 0, [6, 0], None);
     let (mut wave, mut work) = (Wave::new(6), Work::default());
     (0..4).for_each(|n| wave.vectors[n] = [(n as f32 + 1.0).to_bits(); 32]);
     for step in &program.steps[..3] {

@@ -3,11 +3,14 @@
     co = emu.CodeObject("vadd.co")
     run = co.kernel("vadd").launch(x, y, z, n, grid=8192, group=256)
 
+``run`` runs several launches on one memory, and several ranks at once.
+
 An array is used in place. What a run did wrong is raised, a finding for each cause.
 """
 
 from __future__ import annotations
 
+import math
 import os
 import random
 import struct
@@ -19,7 +22,7 @@ import numpy as np
 from thin import _core
 from thin.errors import Disassembly, LaunchError, fail, raised
 
-__all__ = ["CodeObject", "Kernel", "Lds", "Memory", "Run"]
+__all__ = ["CodeObject", "Kernel", "Launch", "Lds", "Memory", "Run", "run"]
 
 
 class Lds(NamedTuple):
@@ -104,54 +107,9 @@ class Kernel:
         if found:
             raise raised(found, Disassembly(self.name, self._core.around))
 
-    def launch(
-        self,
-        *args,
-        grid,
-        group=None,
-        memory: Memory | None = None,
-        lds: int = 0,
-        only: list | None = None,
-        seed: int | None = None,
-        threads: int | None = None,
-    ) -> Run:
-        """Runs ``grid`` lanes in workgroups of ``group``, each a number or one for x, y and z.
-
-        ``memory`` has arrays that other launches use too, or whose addresses are in other arrays.
-        ``lds`` is bytes of LDS beside the kernel's own that no argument has. ``only`` are the
-        workgroups to run, by x, y and z. ``seed`` starts them in another order.
-        """
-        group = group or self.group
-        if group is None:
-            what = f"`{self.name}` takes workgroups of several sizes"
-            fail(LaunchError, "bad-launch", what, help=["say which: group=.."])
-        grid, group = _three(grid), _three(group)
-        if any(n % g for n, g in zip(grid, group, strict=True)):
-            what = f"a grid of {grid} lanes is no whole number of workgroups of {group}"
-            fail(LaunchError, "bad-launch", what)
-        shape = [[n // g for n, g in zip(grid, group, strict=True)], group]
-        (nx, ny, nz), order = shape[0], None
-        if only is not None:
-            order = [x + nx * (y + ny * z) for x, y, z in only]
-        if seed is not None:
-            order = list(range(nx * ny * nz)) if order is None else order
-            random.Random(seed).shuffle(order)
-        memory = memory or Memory()
-        given = self._given(args, memory)
-        arrays = [
-            (name, at, here, size, not array.flags.writeable)
-            for name, at, array, here, size in memory._arrays
-        ]
-        threads = threads or len(os.sched_getaffinity(0))
-        found, counts, unverified = _refused(
-            self._core.run, arrays, given, shape, lds, order, threads, sites=self._sites
-        )
-        run = Run(dict(counts), dict(unverified))
-        if found:
-            error = raised(found, self._sites)
-            error.run = run
-            raise error
-        return run
+    def launch(self, *args, seed: int | None = None, threads: int | None = None, **shape) -> Run:
+        """Runs it: see `Launch` and `run`."""
+        return run([Launch(self, *args, **shape)], seed=seed, threads=threads)[0][0]
 
     def _given(self, values: tuple, memory: Memory) -> list:
         """What the machine is given for the arguments."""
@@ -171,6 +129,96 @@ class Kernel:
             raw = v if isinstance(v, bytes) else struct.pack("<Q", v)
             block[a["offset"] : a["offset"] + len(raw)] = raw
         return [bytes(block)]
+
+
+class Launch:
+    """A kernel with its arguments, ``grid`` lanes in workgroups of ``group``, each a number or one
+    for x, y and z.
+
+    ``memory`` has arrays that other launches use too, or whose addresses are in other arrays.
+    ``lds`` is bytes of LDS beside the kernel's own that no argument has. ``only`` are the workgroups
+    to run, by x, y and z.
+    """
+
+    def __init__(
+        self,
+        kernel: Kernel,
+        *args,
+        grid,
+        group=None,
+        memory: Memory | None = None,
+        lds: int = 0,
+        only: list | None = None,
+    ):
+        group = group or kernel.group
+        if group is None:
+            what = f"`{kernel.name}` takes workgroups of several sizes"
+            fail(LaunchError, "bad-launch", what, help=["say which: group=.."])
+        grid, group = _three(grid), _three(group)
+        if any(n % g for n, g in zip(grid, group, strict=True)):
+            what = f"a grid of {grid} lanes is no whole number of workgroups of {group}"
+            fail(LaunchError, "bad-launch", what)
+        self.kernel, self.memory, self.lds = kernel, memory or Memory(), lds
+        self._shape = [[n // g for n, g in zip(grid, group, strict=True)], group]
+        nx, ny, _ = self._shape[0]
+        self._order = None if only is None else [x + nx * (y + ny * z) for x, y, z in only]
+        self._args = kernel._given(args, self.memory)
+
+    def _asked(self, rank: int, seed: int | None) -> tuple:
+        """It as the machine is asked for it; a seed starts its workgroups in another order."""
+        order = self._order
+        if seed is not None:
+            order = list(range(math.prod(self._shape[0])) if order is None else order)
+            random.Random(seed).shuffle(order)
+        return rank, self.kernel._core, self._args, self._shape, self.lds, order
+
+
+def run(
+    *ranks: list[Launch], seed: int | None = None, threads: int | None = None
+) -> list[list[Run]]:
+    """Runs the launches of each rank one after another, and the ranks at once, on one memory.
+
+    With ``seed`` workgroups and waves take turns by chance, the same ones each time.
+    """
+    launches = [(rank, launch) for rank, all_ in enumerate(ranks) for launch in all_]
+    memory = launches[0][1].memory
+    if any(launch.memory is not memory for _, launch in launches):
+        what = "launches that run together are on one memory"
+        fail(LaunchError, "bad-launch", what, help=["give each the same emu.Memory()"])
+    # (One rank alone has nobody to race with but itself.)
+    batches = [launches] if len(ranks) > 1 else [[x] for x in launches]
+    ran = [did for batch in batches for did in _run(batch, memory, seed, threads)]
+    done = iter(ran)
+    return [[next(done) for _ in all_] for all_ in ranks]
+
+
+def _run(launches: list, memory: Memory, seed: int | None, threads: int | None) -> list[Run]:
+    arrays = [
+        (name, at, here, size, not array.flags.writeable)
+        for name, at, array, here, size in memory._arrays
+    ]
+    asked = [launch._asked(rank, seed) for rank, launch in launches]
+    threads = threads or len(os.sched_getaffinity(0))
+    sites = _Several([launch.kernel._sites for _, launch in launches])
+    found, did = _refused(_core.emulate, arrays, asked, seed, threads, sites=sites)
+    runs = [Run(dict(counts), dict(unverified)) for counts, unverified in did]
+    if found:
+        rows = [
+            (*row[:3], [(n and (k, n), t) for k, (n, t) in zip(of, row[3], strict=True)], *row[4:])
+            for row, of in found
+        ]
+        error = raised(rows, sites)
+        error.run = runs[found[0][1][0]]
+        raise error
+    return runs
+
+
+class _Several(list):
+    """The author's calls of several kernels: a place is which kernel's, and the number there."""
+
+    def place(self, at: tuple) -> list:
+        k, n = at
+        return self[k].place(n)
 
 
 def _record(a: dict) -> tuple:
