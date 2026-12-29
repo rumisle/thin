@@ -79,12 +79,14 @@ impl Span {
         (lo <= hi).then_some(Span { lo, hi, step })
     }
 
-    /// This and more: where an end lies past that of `before`, all up to that of `near`, if it says.
+    /// This and more: where an end lies past that of `before`, all up to that of `near`, if it says,
+    /// or down to 0.
     pub fn widened(self, before: Span, near: [Option<i64>; 2]) -> Option<Span> {
         let step = self.step.max(1);
         let mut to = self;
         if self.lo < before.lo {
-            to.lo -= (self.lo - near[0]?).max(0) / step * step;
+            let least = near[0].or((self.lo >= 0).then_some(0))?;
+            to.lo -= (self.lo - least).max(0) / step * step;
         }
         if self.hi > before.hi {
             to.hi += (near[1]? - self.hi).max(0) / step * step;

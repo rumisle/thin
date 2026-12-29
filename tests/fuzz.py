@@ -265,12 +265,8 @@ def buffers() -> tuple:
 
 def serve() -> None:
     """Answers programs with what the core of this process makes of them."""
-    from thin import emu
     from thin.emu import EmuError, codeobject, hunting
-    from thin.emu.memory import Memory
     from thin.runtime.args import pack
-
-    emu.Memory = Memory  # (Both run on the old emulator, which looks for its own there.)
 
     def run(target, code) -> dict:
         try:
@@ -392,7 +388,10 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["new"]:
         import old
 
+        import thin.emu
+
         old.install()
+        vars(thin.emu).update(vars(old.EMU))  # (Both cores' kernels run on the old emulator.)
     if sys.argv[1:2] in (["old"], ["new"]):
         serve()
     else:
