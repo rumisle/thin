@@ -45,9 +45,58 @@ def install() -> None:
     thin.dsl.VM, thin.dsl.LGKM = thin.dsl.O.VM, thin.dsl.O.LGKM
     sys.modules["thin.dsl._maker"] = thin.dsl.ops
     thin.dsl.Builder._n = property(lambda b: b)
+    for method in (write_acc, mfma, mfma_scale, smfmac):
+        setattr(thin.dsl.Builder, method.__name__, method)
     _targets()
     _compiler()
     thin.use_store(None)  # its addresses do not tell one build of our core from another
+
+
+# The Builder's ways to say a matrix instruction, which the old hardware tests' kernels use.
+
+FORMATS = {None: 0, "fp8": 0, "bf8": 1, "fp6": 2, "bf6": 3, "fp4": 4}
+
+
+def write_acc(b, x, *, dst=None, acc=None, name=None):
+    """A copy of an accumulator, by default in AGPRs."""
+    dst = b.files[acc or "a"].make(x.type, x.n, name) if dst is None else dst
+    for to, e in zip(dst, x, strict=True):
+        b.assign(to, e)
+    return dst
+
+
+def _accumulate(b, op, form, x, y, c, dst, more=(), acc=None, agpr=None, name=None, **fields):
+    from thin.dsl import O, TypedValue
+
+    if dst is None:
+        acc = acc or {None: None, True: "a", False: "v"}[agpr]
+        dst = c if isinstance(c, TypedValue) else b.mfma_acc(form, None, acc=acc, name=name)
+    source = () if op == "smfmac" else (c,)
+    fields = {k: v for k, v in fields.items() if v}
+    b.emit(O.op(f"v_{op}_{form}", dst, x, y, *source, *more, **fields))
+    return dst
+
+
+def mfma(b, form, x, y, c=0, *, dst=None, fmt_a=None, fmt_b=None, **more):
+    """A matrix multiply-accumulate."""
+    more = {"cbsz": FORMATS[fmt_a], "blgp": FORMATS[fmt_b], **more}
+    return _accumulate(b, "mfma", form, x, y, c, dst, **more)
+
+
+def mfma_scale(b, form, x, y, sx, sy, c=0, *, dst=None, sel_a=0, sel_b=0, **more):
+    """One of MX-scaled operands."""
+    if sel_a or sel_b:
+        more |= {"op_sel": [sel_a & 1, sel_b & 1, 0], "op_sel_hi": [sel_a >> 1, sel_b >> 1, 1]}
+    more = {
+        "cbsz": FORMATS[more.pop("fmt_a", None)],
+        "blgp": FORMATS[more.pop("fmt_b", None)],
+    } | more
+    return _accumulate(b, "mfma_scale", form, x, y, c, dst, (sx, sy), **more)
+
+
+def smfmac(b, form, x, y, index, c, **more):
+    """A sparse one, into ``c``."""
+    return _accumulate(b, "smfmac", form, x, y, c, c, (index,), **more)
 
 
 def _targets() -> None:
@@ -58,7 +107,10 @@ def _targets() -> None:
     for name in thin.target.target_names():
         t = old.target(name)
         thin.target.target(name).__dict__.update(
-            {k: getattr(t, k) for k in ("lib_hooks", "icache_inv", "profile", "fp8", "bf8")}
+            {
+                k: getattr(t, k)
+                for k in ("lib_hooks", "icache_inv", "profile", "fp8", "bf8", "forms")
+            }
         )
 
 

@@ -90,7 +90,7 @@ class Builder(Lowering):
             fail(FormError, "not-an-instruction", f"{x!r} is no instruction: O.op(..) makes one")
         self._at()
         if (x.abl or abl) and self.ablated((*x.abl, *abl)):
-            return
+            return self._flows() if "branch" in x.op else None
         args, fields, note, extra = x.args, x.fields, x.comment, x.extra
         if not ADDRESSES.isdisjoint(map(type, args)):
             args, fields, note, extra = place(self, x)
@@ -146,12 +146,15 @@ class Builder(Lowering):
         self._settle()
         self.items.append(("label", name, self._loc, conservative))
 
+    def _flows(self) -> None:
+        what = "control flow is not left out of a build"
+        how = ["mark the instructions inside it, not the block around it"]
+        fail(FlowError, "ablated-flow", what, help=how)
+
     def new_label(self, stem: str) -> str:
         """A label's name no other label has."""
         if self._open_classes and self.ablated():
-            what = "control flow is not left out of a build"
-            how = ["mark the instructions inside it, not the block around it"]
-            fail(FlowError, "ablated-flow", what, help=how)
+            self._flows()
         self._labels += 1
         return f".L{stem}_{self._labels}"
 
@@ -206,6 +209,9 @@ class Builder(Lowering):
 
     def need(self, what: str, why: str, arg: str | None = None) -> None:
         """Asks something of the launch: ``co_resident``, or ``same_grid`` for an argument."""
+        if what not in ("same_grid", "co_resident") or (arg is None) == (what == "same_grid"):
+            how = ['need("co_resident", why)', 'need("same_grid", why, argument)']
+            fail(ScheduleError, "bad-need", f"no launch honours {what!r} of {arg}", help=how)
         if what == "same_grid":
             self.needs.setdefault(what, {})[arg] = why
         else:
@@ -364,29 +370,34 @@ class Builder(Lowering):
         name = name or ("loop" if n is not None else "until" if until is not None else "repeat")
         if n is not None and until is not None:
             fail(FlowError, "bad-loop", f"loop {name} has a count and a condition: one of them")
-        if type(n) is int and type(start) is int and n <= start:
+        if n is None and (i is not None or start != 0 or (peel and until is not None)):
+            what = f"loop {name}: start=, i=, and peel= beside until=, are of a loop with a count"
+            fail(FlowError, "bad-loop", what)
+        trips = n - start if type(n) is int and type(start) is int else None
+        if trips is not None and trips < 1:
             fail(FlowError, "bad-loop", f"loop {name} runs no trip: from {start} to {n}")
-        it = _Loop(self, name, end)
+        it, top = _Loop(self, name, end), self.new_label(name)
         if n is not None:
             n = self.s.u32(n, name=f"{name}.n") if isinstance(n, Tree) else n
             it.i = self.s.u32(name=f"{name}.i") if i is None else i
             self.lower(start, it.i.reg, u32)
-        counted = type(n) is not int or type(start) is not int
-        for _ in range(peel):
-            if n is not None:
+        maybe_none = n is not None and trips is None
+        copies = peel if trips is None else min(peel, trips)
+        for _ in range(copies):
+            if maybe_none:
                 self._branch(it.i < n, False, it.end())
             yield from self._trip(it)
-        if n is not None and (counted or peel):
-            self._branch(it.i < n, False, it.end())
-        top = self.new_label(name)
-        self._label(top, conservative)
-        yield from self._trip(it)
-        if n is not None:
-            self._branch(it.i < n, True, top)
-        elif until is not None:
-            self._branch(until, False, top)
-        else:
-            self.ins("s.branch", ((top, 0),))
+        if copies != trips:
+            if maybe_none:
+                self._branch(it.i < n, False, it.end())
+            self._label(top, conservative)
+            yield from self._trip(it)
+            if n is not None:
+                self._branch(it.i < n, True, top)
+            elif until is not None:
+                self._branch(until, False, top)
+            else:
+                self.ins("s.branch", ((top, 0),))
         if it.used:
             self._label(it.end())
 
@@ -682,6 +693,7 @@ class Entry:
             in_ttmp = b.target.wgids
             v = b.s.make(u32, 1, name, at=None if in_ttmp else 2 + self.preload + k)
             if in_ttmp:
+                b._note = name
                 b.ins("s.mov.b32", (v.reg, (in_ttmp[k], 0)), None, {"droppable": True})
             ids.append(v)
         self.wgid, self.wgid_y = (*ids, None)[:2]
@@ -765,7 +777,9 @@ class Entry:
         """Registers for arguments next to one another, each argument a view of them."""
         b, start = self._b, args[0]["offset"]
         n = (args[-1]["offset"] + args[-1]["bytes"] - start) // 4
-        held = b.s.make(u32, n, args[0]["name"] if len(args) == 1 else "args", at)
+        held = b.s.make(u32, n, args[0]["name"], at)
+        names = tuple(a["name"] for a in args for _ in range(a["bytes"] // 4))
+        b.values[-1] = (*b.values[-1][:-1], names)
         for a in args:
             self._made[a["name"]] = self._view(held, a, start), list(b._path)
         return held
