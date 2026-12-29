@@ -42,6 +42,30 @@ fn a_write_of_a_pair_a_valu_op_read_is_waited_for() {
 }
 
 #[test]
+fn a_scalar_read_waits_for_the_valu_only_where_a_valu_op_read_the_pair_too() {
+    // Without the branch the read of s8 waits for the write of s10.
+    let text = |branch: &str, wait: &str| {
+        format!(
+            "
+        v_cndmask_b32_e64 v1, v2, v3, s10
+        v_cmp_lt_u32_e64 s10, v2, v3
+        {branch}
+        v_cndmask_b32_e64 v4, v5, v6, s8
+        .L:
+        s_mov_b32 s0, s8
+        {wait}
+        v_cndmask_b32_e64 v7, v5, v6, s10
+        s_endpgm"
+        )
+    };
+    check(
+        "gfx1201",
+        &text("s_cbranch_scc0 .L", "+ s_wait_alu depctr_va_sdst:0"),
+    );
+    check("gfx1201", &text("", ""));
+}
+
+#[test]
 fn a_valu_write_is_waited_for_by_a_valu_read_and_ended_by_an_salu_read() {
     let body = |between: &str, wait: &str| {
         format!(

@@ -402,8 +402,10 @@ const VCC_BITS: u128 = 3 << VCC;
 /// the scalar cells below M0.
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Pending {
-    /// Pairs a VALU op has read.
+    /// Pairs a VALU op has read on some path.
     read: u128,
+    /// Those one has read on every path.
+    always: u128,
     /// Written by an SALU op and not waited for.
     salu: u128,
     /// Written by a VALU op and not waited for.
@@ -459,6 +461,7 @@ impl Flow for Sgprs<'_> {
     fn join(&self, into: &mut Pending, from: &Pending, _: bool) -> bool {
         let old = *into;
         into.read |= from.read;
+        into.always &= from.always;
         into.salu |= from.salu;
         into.valu |= from.valu;
         *into != old
@@ -470,12 +473,15 @@ impl Flow for Sgprs<'_> {
         state.salu &= !salu;
         state.valu &= !valu_made;
         let read = mask(self.f.uses(i));
+        let low = (read | (read >> 1)) & (u128::MAX / 3);
+        let pairs = low | (low << 1);
         if valu {
-            let low = (read | (read >> 1)) & (u128::MAX / 3);
-            state.read |= low | (low << 1);
+            state.read |= pairs;
+            state.always |= pairs;
         } else {
-            // An SALU read waits for the VALU's writes by itself.
-            state.valu &= !wide(state.read & read);
+            // An SALU read of a pair a VALU op has read waits for the VALU's
+            // writes by itself. (One to wait for says that its own pair was.)
+            state.valu &= !(wide(state.always & read) | pairs);
         }
         let written = mask(self.f.defs(i)) & state.read;
         let (own, other) = match valu {
