@@ -10,7 +10,6 @@ pub mod check;
 pub mod compile;
 pub mod decode;
 pub mod diag;
-#[macro_use]
 pub mod emu;
 pub mod encode;
 pub mod facts;
@@ -26,7 +25,6 @@ pub mod prefetch;
 pub mod print;
 mod py;
 pub mod ranges;
-pub mod sem;
 pub mod span;
 pub mod table;
 pub mod verify;

@@ -2,12 +2,7 @@
 //!
 //! `docs/emu.md` is its design.
 
-#[macro_use]
-pub mod wave;
-#[macro_use]
-pub mod matrix;
 pub mod access;
-pub mod across;
 pub mod crowd;
 pub mod entry;
 pub mod launch;
@@ -16,6 +11,7 @@ pub mod order;
 pub mod program;
 pub mod run;
 pub mod semantics;
+pub mod wave;
 
 /// What stops a wave.
 #[derive(Clone, Debug, PartialEq)]
