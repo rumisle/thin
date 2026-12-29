@@ -335,26 +335,8 @@ def compare(targets, jobs: int, only: str = "", tell=lambda text: None) -> list[
 CHIP = Path(__file__).resolve().parents[1] / "data/emu/ops.npz"
 """A CRC of what a gfx1201 gave for each form, by op; 0: not asked (`tests/hw/ops.py`)."""
 CAUSES = {
-    "an output modifier": r".*(mul|div):",
-    "DPP beside EXEC as a number": r".*_dpp.*\bexec",
-    "DPP on v_subrev of integers": r"v_subrev_(nc|co)_.*(row_|quad_perm|dpp8)",
-    "SCC as a mask of lanes": r"v_((add|sub|subrev)_co_ci|cndmask).*, scc\b",
-    "a scalar load whose offset is no whole dword": r"s_(buffer_)?load_.* offset:",
-    "global_load_tr_b64": r"global_load_tr_b64",
-    "a constant in v_dot2": r".*v_(dual_)?dot2",
     "f64 rcp, rsq, sqrt": r"v_(rcp|rsq|sqrt)_f64",
-    "a NaN in v_div_fixup_f16": r"v_div_fixup_f16",
-    "v_fmac_f16 of high halves": r"v_fmac_f16",
-    "a subnormal f16 made norm or packed": r"v_(cvt_(pk_)?norm_[iu]16_f16|pack_b32_f16)",
-    "v_cvt_pk_u8_f32 rounds by MODE": r"v_cvt_pk_u8_f32",
-    "clamp of v_cvt_pk_rtz_f16_f32": r"v_cvt_pk_rtz_f16_f32",
-    "v_fract rounding down": r"v_fract",
-    "v_div_fmas, fixup and scale in other MODEs": r"v_div_(fmas|fixup|scale)",
-    "a constant in s_cvt_hi_f32_f16": r"s_cvt_hi",
     "a literal in v_lshlrev_b64": r"v_lshlrev_b64",
-    "1/(2 pi) in v_wmma_bf16": r"v_wmma_bf16",
-    "the range of a buffer by index and offset": r"buffer_.* idxen:1",
-    "ds_storexchg_2addr that writes what it reads": r"ds_storexchg_2addr",
 }
 """Why the emulator is not as the chip, by what the forms look like."""
 

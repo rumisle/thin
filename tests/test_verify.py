@@ -112,6 +112,13 @@ CASES = {
         ("v_mov_b32_dpp v, w, dpp='row_shl:16'",
          "field-value: `dpp` of `v_mov_b32_dpp` is `row_shl:1` to `row_shl:15`, "
          "not `row_shl:16`"),
+        ("v_subrev_nc_u32_dpp v, v, w, dpp='row_shl:1'",
+         "second-moves: `v_subrev_nc_u32_dpp` has its second source from other lanes, "
+         "not its first",
+         emit("v_mov_b32_dpp x, v, dpp='row_shl:1'") + "\n" + emit("v_sub_nc_u32 v, w, x")),
+        ("s_buffer_load_b32 s, S.u32(n=4, name='d', at=12), -4",
+         "negative-offset: the chip faults at `s_buffer_load_b32` with an offset below 0",
+         emit("s_buffer_load_b32 s, S.u32(n=4, name='d', at=12), 4")),
         ("v_mov_b32_dpp v, w",
          "missing-field: `v_mov_b32_dpp` needs the field `dpp`",
          emit("v_mov_b32_dpp v, w, dpp='row_shl:1'")),

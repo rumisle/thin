@@ -109,6 +109,53 @@ fn wait_states_are_counted() {
 }
 
 #[test]
+fn what_the_chip_stops_at_is_said() {
+    let (two, three) = ("010085bf", "020085bf"); // s_clause 1, s_clause 2
+    let first = "010100f4000000f8"; // s_load_b32 s4, s[2:3], 0
+    let second = "410100f4040000f8"; // s_load_b32 s5, s[2:3], 4
+    let (nop, v3) = ("000080bf", "0103067e"); // s_nop 0, v_mov_b32_e32 v3, v1
+    let load = "020005ee0100000000000000"; // global_load_b32 v1, v0, s[2:3]
+    let store = "028006ee0000800000000000"; // global_store_b32 v0, v1, s[2:3]
+    let below = "010100f4fcfffff8"; // s_load_b32 s4, s[2:3], -4
+    let beside = "010100f4fcffff0a"; // s_load_b32 s4, s[2:3], s5 offset:-4
+    let buffer = "020102f4fcfffff8"; // s_buffer_load_b32 s4, s[4:7], -4
+    let clause = "bad-clause: a clause of ";
+    for (code, expected) in [
+        (vec![two, first, second], String::new()),
+        (vec![three, first, nop, second], String::new()),
+        (
+            vec![two, first, v3],
+            format!("{clause}2 instructions of one sort has `v_mov_b32_e32`"),
+        ),
+        (
+            vec![two, store, load],
+            format!("{clause}2 instructions of one sort has `global_load_b32`"),
+        ),
+        (
+            vec![two, nop, first],
+            format!("{clause}2 instructions of one sort has `s_nop`"),
+        ),
+        (
+            vec!["3f0085bf", first],
+            format!("{clause}64 instructions: it has 63 at most"),
+        ),
+        (vec![below], String::new()),
+        (
+            vec![beside],
+            "negative-offset: the chip faults at `s_load_b32`".into(),
+        ),
+        (
+            vec![buffer],
+            "negative-offset: the chip faults at `s_buffer_load_b32`".into(),
+        ),
+    ] {
+        let found = found("gfx1201", &code);
+        assert!(found.starts_with(&expected), "{code:?}: {found}");
+        assert_eq!(found.is_empty(), expected.is_empty(), "{code:?}: {found}");
+    }
+}
+
+#[test]
 fn code_of_other_compilers() {
     let dir = std::env::var("OBJECTS").unwrap_or("tests/data/emu".into());
     let mut found: BTreeMap<String, (usize, usize, String)> = BTreeMap::new();

@@ -510,7 +510,7 @@ pub struct Scalar {
     /// Whether what is less than a dword has a sign.
     pub signed: bool,
     /// Whether it drops the low bits of each offset, not of their sum.
-    pub drops_each: bool,
+    pub offsets_apart: bool,
 }
 
 impl Scalar {
@@ -524,7 +524,7 @@ impl Scalar {
     ) -> Result<(), Fault> {
         let mut more = u64::from(self.more.map_or(0, |cell| scalars[cell as usize]));
         let mut address = self.address;
-        if self.drops_each {
+        if self.offsets_apart {
             let low = i64::from(self.bytes.min(4)) - 1;
             (more, address.offset) = (more & !low as u64, address.offset & !low);
         }

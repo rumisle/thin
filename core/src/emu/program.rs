@@ -163,7 +163,8 @@ where
             if skips && vector(d.insts[0].op) {
                 self.push(address, vec![Do::Skip(skip)], None);
             }
-            match self.steps(&of, d, at) {
+            let clause = foreign::clause(code, at).map_err(|(_, why)| why);
+            match clause.and_then(|()| self.steps(&of, d, at)) {
                 Ok(steps) => self.push(address, steps, Some(d)),
                 Err(why) => self.push(address, vec![Do::Unknown(why)], None),
             }
@@ -391,6 +392,9 @@ where
                 }
             }
         }
+        if verify::below(self.target, i) {
+            return Err("the chip faults at its offset, which is below 0".into());
+        }
         // (A field that it was decoded with is one it has.)
         let faults = encode::word(&of.none, i).err().unwrap_or_default();
         let mut faults = faults.into_iter();
@@ -569,7 +573,7 @@ where
             from,
             bytes: i.op.bytes as u8,
             signed: matches!(sem, Sem::Load(_)),
-            drops_each: self.target.drops_each,
+            offsets_apart: self.target.offsets_apart,
         })])
     }
 

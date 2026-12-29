@@ -11,11 +11,12 @@ use crate::flow::Cfg;
 use crate::hazards;
 use crate::image::{Image, Kernel};
 use crate::ir::{meet, Arg, Cells, File, Func, Inst, Item, Launch, What};
-use crate::table::{Flag, Pairs, Role, Target};
+use crate::table::{Flag, Op, Pairs, Role, Target, Unit};
+use crate::verify::offset;
 use crate::waits::Flight;
 
-/// What is wrong with the code of kernel `k`: waits and wait states missing on some path, and pairs
-/// the hardware does not run. A place is an address in the image.
+/// What is wrong with the code of kernel `k`: waits and wait states missing on some path, and pairs,
+/// clauses and offsets the hardware does not run. A place is an address in the image.
 pub fn check(image: &Image, k: &Kernel) -> Vec<Diag> {
     let program = image.program(k);
     // What a register jumps to is checked on its own, as if nothing were in flight.
@@ -38,7 +39,81 @@ pub fn from(t: &'static Target, program: &BTreeMap<usize, Decoded>, start: usize
         _ => None,
     });
     found.extend(pairs.filter_map(|pair| unpaired(t.pairs.as_ref()?, pair)));
+    for (at, d) in program {
+        if f.items.iter().any(|i| i.loc == *at as u32) {
+            found.extend(d.insts.iter().filter_map(|i| offset(t, i)));
+            if let Err((loc, why)) = clause(program, *at) {
+                let diag = Diag::new(Kind::Schedule, "bad-clause", *at as u32, why);
+                found.push(diag.label(loc as u32, "here it ends"));
+            }
+        }
+    }
     found
+}
+
+/// What may be in any clause, but not first, beside the waits.
+const PASSES: [&str; 5] = [
+    "s_nop",
+    "s_delay_alu",
+    "s_setprio",
+    "s_version",
+    "s_icache_inv",
+];
+
+/// What the instructions of one clause have in common, if `op` can be in one: its unit, and of
+/// vector memory whether it is flat and what it does.
+fn sort(op: &Op) -> Option<(Unit, bool, [bool; 2])> {
+    let name = op.name;
+    let vector = matches!(op.unit, Unit::Vmem);
+    match op.unit {
+        Unit::Salu => None,
+        Unit::Smem if name.starts_with("s_dcache") => None,
+        Unit::Valu if name.contains("_f64") => None,
+        Unit::Valu | Unit::Matrix => Some((Unit::Valu, false, [false; 2])),
+        unit => {
+            let does = [Flag::Load, Flag::Store].map(|flag| vector && op.is(flag));
+            Some((unit, vector && op.also.is_some(), does))
+        }
+    }
+}
+
+/// Whether the instructions after an `s_clause` at `at` are one: if not, the first that is none of
+/// it, and why. The chip stops there. (RDNA4 guide, 5.3 and `S_CLAUSE`.)
+pub fn clause(program: &BTreeMap<usize, Decoded>, at: usize) -> Result<(), (usize, String)> {
+    let first = program[&at].insts[0].clone();
+    let [Arg::Int(says)] = first.args.iter().map(|o| &o.arg).collect::<Vec<_>>()[..] else {
+        return Ok(());
+    };
+    if first.op.name != "s_clause" {
+        return Ok(());
+    }
+    let count = (says & 0x3F) + 1;
+    // (The guide wants two at least, and a gfx1201 ran one.)
+    if count > 63 {
+        let why = format!("a clause of {count} instructions: it has 63 at most");
+        return Err((at, why));
+    }
+    let (mut next, mut all) = (at + program[&at].size, None);
+    for n in 1..=count {
+        let Some(d) = program.get(&next) else {
+            return Err((
+                next,
+                format!("a clause of {count} instructions ends after {}", n - 1),
+            ));
+        };
+        let op = d.insts[0].op;
+        let passes = PASSES.contains(&op.name) || op.name.starts_with("s_wait_");
+        let sort = sort(op);
+        if !(passes && n > 1) && (sort.is_none() || all.is_some_and(|all| all != sort)) {
+            let of = format!("a clause of {count} instructions of one sort");
+            return Err((next, format!("{of} has `{}` for its number {n}", op.name)));
+        }
+        if !passes {
+            all = Some(sort);
+        }
+        next += d.size;
+    }
+    Ok(())
 }
 
 /// Where a wave goes on after the instruction at `at`, if it does not always jump.

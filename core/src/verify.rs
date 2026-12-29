@@ -4,13 +4,19 @@ use std::collections::BTreeSet;
 
 use crate::diag::{Diag, Kind};
 use crate::encode::{constant, round, word, Fault, Why};
-use crate::ir::{Arg, Field, File, Func, Inst, Reg, What, VCC, VIRTUAL};
-use crate::table::{self, By, Holds, Num, Op, Role, Slot, Take, Target};
+use crate::ir::{Arg, Field, File, Func, Inst, Reg, What, NULL, VCC, VIRTUAL};
+use crate::table::{self, By, Flag, Holds, Num, Op, Role, Slot, Take, Target, Unit};
 
 /// The instructions no encoding takes, and the waits on counters there are not.
 pub fn check(f: &Func) -> Vec<Diag> {
-    let faults = |i| word(f, i).err().map(|faults| explain(f, i, &faults));
-    let mut found: Vec<Diag> = f.insts().filter_map(|(_, i)| faults(i)).flatten().collect();
+    let faults = |i| match word(f, i) {
+        Ok(_) => offset(f.target, i)
+            .or_else(|| other_lanes(i))
+            .into_iter()
+            .collect(),
+        Err(faults) => explain(f, i, &faults),
+    };
+    let mut found: Vec<Diag> = f.insts().flat_map(|(_, i)| faults(i)).collect();
     for item in &f.items {
         if let What::Wait(w) = &item.what {
             let unknown = w
@@ -21,6 +27,37 @@ pub fn check(f: &Func) -> Vec<Diag> {
         }
     }
     found
+}
+
+/// Whether `i` is a scalar load that the chip faults at for its offset alone.
+pub fn below(t: &Target, i: &Inst) -> bool {
+    let Some(o) = i.args.last() else { return false };
+    let (offset, beside) = match o.arg {
+        Arg::Int(x) => (x, false),
+        Arg::Named(NULL, _) => (i.field("offset"), false),
+        _ => (i.field("offset"), true),
+    };
+    let one = i.op.unit == Unit::Smem && t.offsets_apart;
+    one && offset < 0 && (beside || i.op.name.starts_with("s_buffer"))
+}
+
+/// The finding on `i` if the chip faults at its offset.
+pub fn offset(t: &Target, i: &Inst) -> Option<Diag> {
+    let what = || format!("the chip faults at `{}` with an offset below 0", i.op.name);
+    let diag = || Diag::new(Kind::Form, "negative-offset", i.loc, what());
+    below(t, i).then(|| diag().help("add it to the pointer or the register"))
+}
+
+/// The finding on `i` if it is one whose name says what the chip does not do.
+fn other_lanes(i: &Inst) -> Option<Diag> {
+    i.op.is(Flag::SecondMoves).then(|| {
+        let what = format!(
+            "`{}` has its second source from other lanes, not its first",
+            i.op.name
+        );
+        let diag = Diag::new(Kind::Form, "second-moves", i.loc, what);
+        diag.help("bring the first with `v_mov_b32_dpp`, then subtract")
+    })
 }
 
 /// A finding for each fault of `i`.

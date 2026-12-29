@@ -43,7 +43,6 @@ does the same on the examples.
 | `live.rs`, `Written` | a register written in some lanes and read in all; LDS read before anything wrote it | nothing (the emulator puts NaNs there) | a finding, but many loads are dropped later |
 | `lds.rs`, `Holds` | a union's member stored in part, then read whole | nothing | rare: leave it |
 | `emu/order.rs`, `few` | the fourth reader of a place is forgotten | `docs/emu.md` | leave it |
-| `check()` | an `s_clause` that the next instructions do not fit; a negative offset on `s_buffer_load`, or on `s_load` beside an SGPR: the chip stops | nothing | refusals |
 | `foreign.rs` | other compilers' code: only waits and wait states are checked | the docstring | leave it: the emulator does the rest |
 
 ## What an author can switch off or claim

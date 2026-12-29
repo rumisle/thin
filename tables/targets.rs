@@ -20,7 +20,7 @@ pub static GFX1201: Target = Target {
     m0: 125,
     loads_in_order: false,
     half_clears: false,
-    drops_each: true, // measured
+    offsets_apart: true, // measured
     scales_always: true,
     lds_max: 65536,
     counters: &[
@@ -229,7 +229,7 @@ const CDNA: Target = Target {
     m0: 124,
     loads_in_order: true,
     half_clears: true, // measured on gfx950
-    drops_each: false,
+    offsets_apart: false,
     scales_always: false,
     lds_max: 0,
     counters: &[
