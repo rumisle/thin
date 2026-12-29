@@ -414,13 +414,24 @@ pub fn constant(arg: &Arg, slot: &Slot) -> (Option<u32>, Option<u32>) {
     (inline, literal.map(|v| v as u32))
 }
 
+/// A kernel's code.
+#[derive(Clone, Debug)]
+pub struct Code {
+    /// Its bytes.
+    pub bytes: Vec<u8>,
+    /// At which of them each item of the kernel is.
+    pub at: Vec<u32>,
+}
+
 /// The code of a placed kernel.
-pub fn encode(f: &Func) -> Result<Vec<u8>, Vec<Diag>> {
+pub fn encode(f: &Func) -> Result<Code, Vec<Diag>> {
+    let mut places = Vec::with_capacity(f.items.len());
     let mut words = Vec::new();
     let mut labels = HashMap::new();
     let mut errors = Vec::new();
     let mut at = 0;
     for item in &f.items {
+        places.push(at as u32);
         match &item.what {
             What::Label { name, .. } => {
                 labels.insert(name, at);
@@ -467,7 +478,10 @@ pub fn encode(f: &Func) -> Result<Vec<u8>, Vec<Diag>> {
         code.extend(w.literal.iter().flat_map(|l| l.to_le_bytes()));
     }
     if errors.is_empty() {
-        Ok(code)
+        Ok(Code {
+            bytes: code,
+            at: places,
+        })
     } else {
         Err(errors)
     }

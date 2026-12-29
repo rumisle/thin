@@ -531,7 +531,12 @@ impl Func {
             ([name], n) if n == v.n => name.clone(),
             ([name], 1) => format!("{name}[{}]", r.lo),
             ([name], n) => format!("{name}[{}:{}]", r.lo, r.lo + n),
-            (each, n) => each[r.lo as usize..][..n as usize].join(", "),
+            (each, n) => {
+                // (A pointer's two dwords have one name.)
+                let mut names = each[r.lo as usize..][..n as usize].to_vec();
+                names.dedup();
+                names.join(", ")
+            }
         }
     }
 

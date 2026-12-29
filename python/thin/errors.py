@@ -12,12 +12,15 @@ from typing import NamedTuple
 __all__ = [
     "AssignError",
     "Diag",
+    "Disassembly",
     "ExprError",
     "Finding",
     "FlowError",
     "FormError",
+    "LaunchError",
     "MemError",
     "RangeError",
+    "RunError",
     "ScheduleError",
     "Sites",
     "fail",
@@ -78,12 +81,22 @@ class MemError(ScheduleError):
     """The LDS."""
 
 
+class LaunchError(Diag):
+    """A code object, or a launch of it."""
+
+
+class RunError(Diag):
+    """What a run did wrong."""
+
+
 KINDS = {
     "form": FormError,
     "schedule": ScheduleError,
     "assign": AssignError,
     "range": RangeError,
     "mem": MemError,
+    "launch": LaunchError,
+    "run": RunError,
 }
 
 
@@ -106,7 +119,7 @@ def raised(found: list, sites: Sites) -> Diag:
 
 _THIN = os.path.dirname(__file__)
 _OWN = {os.path.join(_THIN, "dsl", f) for f in os.listdir(os.path.join(_THIN, "dsl"))}
-_OWN.add(os.path.join(_THIN, "codegen.py"))
+_OWN |= {os.path.join(_THIN, f) for f in ("codegen.py", "emu.py")}
 _PYTHON = os.path.dirname(os.__file__)
 _WITH = contextlib.contextmanager.__code__.co_filename
 _SKIP = _OWN | {_WITH}
@@ -191,6 +204,18 @@ class Sites:
         return out
 
 
+class Disassembly:
+    """The code of a kernel nobody recorded: a place is an address."""
+
+    def __init__(self, name: str, around):
+        self.name, self.around = name, around
+        """``around(address)`` is the instruction there and those around it, by address."""
+
+    def place(self, address: int) -> list:
+        """The one place of an address."""
+        return [(self, address)]
+
+
 # --- Printing ---------------------------------------------------------------------------
 
 
@@ -212,10 +237,17 @@ class _Spot(NamedTuple):
     end: int
     text: str
     main: bool
+    near: dict
+    """The lines shown for it, itself among them."""
+    number: type = str
+    """How a line's number is written."""
 
 
 def _spot(call, text: str, main: bool) -> _Spot:
     code, at = call
+    if isinstance(code, Disassembly):
+        near = dict(code.around(at))
+        return _Spot(code.name, at, 0, len(near.get(at, "")), text, main, near, hex)
     if hasattr(code, "co_positions"):
         line, last, start, end = next(itertools.islice(code.co_positions(), at // 2, None))
     else:
@@ -229,7 +261,8 @@ def _spot(call, text: str, main: bool) -> _Spot:
         raw = source.encode()
         start = len(raw[:start].decode())
         end = len(raw[:end].decode()) if last == line else len(source)
-    return _Spot(code.co_filename, line, start, max(end, start + 1), text, main)
+    near = {line: source} if source else {}
+    return _Spot(code.co_filename, line, start, max(end, start + 1), text, main, near)
 
 
 def _spots(labels: list) -> list[_Spot]:
@@ -254,16 +287,18 @@ def _snippet(group: list[_Spot], width: int, paint) -> list[str]:
     def row(margin="", text=""):
         return f"{paint(f'{margin:>{width}} |', _BLUE)} {text}".rstrip()
 
-    source = linecache.getlines(group[0].file)
-    if not source:
+    file, number = group[0].file, group[0].number
+    lines = {n: text for s in group for n, text in s.near.items()}
+    if not lines:
         return []
+    for between in [n + 1 for n in lines if n + 1 not in lines and n + 2 in lines]:
+        lines[between] = linecache.getline(file, between).rstrip()
     out, before = [row()], None
-    for line in sorted({s.line for s in group}):
-        if before is not None and line - before == 2:
-            out.append(row(before + 1, source[before].rstrip()))
-        elif before is not None and line - before > 2:
+    for line, text in sorted(lines.items()):
+        together = any(before in s.near and line in s.near for s in group)
+        if before not in (None, line - 1) and not together:
             out.append(paint("...", _BLUE))
-        out.append(row(line, source[line - 1].rstrip()))
+        out.append(row(number(line), text))
         for s in sorted((s for s in group if s.line == line), key=lambda s: not s.main):
             marks = ("^" if s.main else "-") * (s.end - s.start)
             under = paint(f"{marks} {s.text}".rstrip(), _RED if s.main else _BLUE)
@@ -275,13 +310,14 @@ def _snippet(group: list[_Spot], width: int, paint) -> list[str]:
 def _render(f: Finding, paint) -> str:
     out = [paint(f"error[{f.code}]", _RED) + paint(f": {f.message}", _BOLD)]
     spots = _spots(f.labels)
-    width = len(str(max((s.line for s in spots), default=0)))
+    width = max((len(s.number(n)) for s in spots for n in (s.line, *s.near)), default=1)
     edge = paint(f"{'':{width}} |", _BLUE)
     files = list(dict.fromkeys(s.file for s in spots))
     for file in files:
         group = [s for s in spots if s.file == file]
         arrow = "-->" if file == files[0] else ":::"
-        at = f"{_shown(file)}:{group[0].line}:{group[0].start + 1}"
+        at = f"{_shown(file)}:{group[0].number(group[0].line)}"
+        at += "" if group[0].number is hex else f":{group[0].start + 1}"
         out += [f"{'':{width}}{paint(arrow, _BLUE)} {at}", *_snippet(group, width, paint)]
         if file != files[-1] or f.notes or f.help:
             out.append(edge)

@@ -1,0 +1,65 @@
+//! What stands where in a kernel's code: the instruction at an address, the line it is from, what
+//! its author calls its registers, and what the author claims there.
+
+use std::collections::BTreeMap;
+
+use crate::decode::Decoded;
+use crate::foreign;
+use crate::ir::{Cells, Claim, Func, What};
+use crate::print;
+use crate::table::Target;
+
+/// A placed kernel, and at which byte of its code each item is.
+#[derive(Clone, Debug)]
+pub struct Listing {
+    /// The kernel. The line of an item we did not compile is its address.
+    pub f: Func,
+    /// Each item's address, never less than the one before.
+    pub at: Vec<u32>,
+}
+
+impl Listing {
+    /// That of code we did not compile.
+    pub fn of(target: &'static Target, program: &BTreeMap<usize, Decoded>) -> Listing {
+        let f = foreign::stream(target, program, program.keys().copied());
+        let at = f.items.iter().map(|i| i.loc).collect();
+        Listing { f, at }
+    }
+
+    /// The places among the items of the instructions at `address`: two of a pair.
+    pub fn insts(&self, address: u32) -> impl Iterator<Item = usize> + '_ {
+        let first = self.at.partition_point(|at| *at < address);
+        let here = (first..self.at.len()).take_while(move |k| self.at[*k] == address);
+        here.filter(|k| self.f.inst(*k).is_some())
+    }
+
+    /// The author's claims: where each holds, about which registers, and why.
+    pub fn claims(&self) -> impl Iterator<Item = (u32, &Claim, Vec<Cells>, &str)> {
+        let all = self.at.iter().zip(&self.f.items);
+        all.filter_map(|(at, item)| match &item.what {
+            What::Claim(claim, regs) => {
+                let cells = regs.iter().map(|r| self.f.cells(*r)).collect();
+                Some((*at, claim, cells, item.text.as_str()))
+            }
+            _ => None,
+        })
+    }
+
+    /// The instruction at `address` and those around it, as text by address.
+    pub fn around(&self, address: u32) -> Vec<(u32, String)> {
+        let mut lines: Vec<(u32, String)> = Vec::new();
+        let near = self.at.partition_point(|at| *at < address);
+        // (Labels and claims stand between them.)
+        for k in near.saturating_sub(12)..(near + 12).min(self.at.len()) {
+            let Some(i) = self.f.inst(k) else { continue };
+            let text = print::inst(&self.f, i);
+            match lines.last_mut() {
+                Some((at, line)) if *at == self.at[k] => *line += &format!(" :: {text}"),
+                _ => lines.push((self.at[k], text)),
+            }
+        }
+        let here = lines.partition_point(|l| l.0 < address);
+        let from = here.saturating_sub(3);
+        lines.into_iter().skip(from).take(here - from + 2).collect()
+    }
+}

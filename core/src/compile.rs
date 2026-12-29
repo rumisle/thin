@@ -6,6 +6,7 @@ use crate::diag::{Diag, Kind};
 use crate::flow::{self, Cfg};
 use crate::ir::{Arg, File, Func, Item, Reg, Value, Wait, What};
 use crate::lds::Epoch;
+use crate::listing::Listing;
 use crate::object::Placed;
 use crate::ranges::Proof;
 use crate::table::Flag;
@@ -24,10 +25,13 @@ pub struct Output {
     pub epochs: Vec<Epoch>,
     /// What it takes, for a person.
     pub summary: String,
+    /// What stands where in its code.
+    pub listing: Listing,
 }
 
-/// Compiles `f`. The first step that finds something wrong ends it.
-pub fn compile(f: &mut Func) -> Result<Output, Vec<Diag>> {
+/// Compiles a kernel. The first step that finds something wrong ends it.
+pub fn compile(mut kernel: Func) -> Result<Output, Vec<Diag>> {
+    let f = &mut kernel;
     let step = |found: Vec<Diag>| if found.is_empty() { Ok(()) } else { Err(found) };
     end(f);
     preload(f);
@@ -49,9 +53,10 @@ pub fn compile(f: &mut Func) -> Result<Output, Vec<Diag>> {
     }
     let code = encode::encode(f)?;
     let k = Placed::new(f);
+    let (object, start) = object::elf(&k, &code.bytes);
     Ok(Output {
         assembly: object::assembly(&k, &print::body(f, &f.launch.layout)),
-        object: object::elf(&k, &code),
+        object,
         facts: vec![
             ("kernarg_bytes", f.launch.kernarg),
             ("lds", f.launch.lds),
@@ -64,6 +69,10 @@ pub fn compile(f: &mut Func) -> Result<Output, Vec<Diag>> {
         ],
         epochs,
         summary: summary(&k, &proof),
+        listing: Listing {
+            at: code.at.iter().map(|at| start + at).collect(),
+            f: kernel,
+        },
     })
 }
 
