@@ -64,6 +64,7 @@ FLAGS = {
     "Dot": "v_dot",
     "Double": "v_(mfma|fma|fmac)_f64",
     "Dpp": ".*_dpp$",
+    "SecondMoves": r"v_subrev_(nc|co|co_ci)_u32(_e64)?_dpp$",  # measured on gfx1201
     "Sgemm": "v_mfma_f32_.*_f32$",
     "HalvesPasses": "v_mfma_.*f8f6f4",
     "Half": "v_fma_mix(lo|hi)|v_cvt_scalef32_sr_pk_fp4",

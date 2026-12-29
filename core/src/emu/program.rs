@@ -569,6 +569,7 @@ where
             from,
             bytes: i.op.bytes as u8,
             signed: matches!(sem, Sem::Load(_)),
+            drops_each: self.target.drops_each,
         })])
     }
 

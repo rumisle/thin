@@ -51,7 +51,7 @@ pub static ROWS: &[&[Row]] = &[
     // Rows of a matrix become columns: dwords a lane loads, bits of an element, lanes that hold a square
     // or, taken in turns, several. gfx1201's ignore EXEC (measured for b128), CDNA's need all lanes.
     op!("load.tr.b128" => Sem::Load(across!(transpose(4, 16, 8))); exec(Exec::Ignored)),
-    op!("load.tr.b64" => Sem::Load(across!(transpose(2, 8, 8))); exec(Exec::Ignored)),
+    op!("load.tr.b64" => Sem::Load(across!(transpose(2, 8, 16))); exec(Exec::Ignored)),
     op!("load.b64.tr.b4" => Sem::Load(across!(transpose(2, 4, 16))); exec(Exec::Full)),
     op!("load.b64.tr.b8" => Sem::Load(across!(transpose(2, 8, 16))); exec(Exec::Full)),
     op!("load.b64.tr.b16" => Sem::Load(across!(transpose(2, 16, 16))); exec(Exec::Full)),

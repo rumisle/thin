@@ -8,7 +8,7 @@ use super::crowd::Crowd;
 use super::memory::{self, Memory, Words};
 use super::order::{Id, Order, Span};
 use super::semantics::{Buffer, Buffers};
-use super::wave::{pack, Compute, Mode, Wave};
+use super::wave::{pack, Compute, Mode, Wave, SPARE};
 use super::Fault;
 use crate::ir::EXEC;
 use crate::table::{PRIVATE_BASE, SHARED_BASE};
@@ -133,6 +133,16 @@ impl Does {
             atomic => atomic,
         }
     }
+
+    /// It with a copy of its data, so that a result over that does not change what it stores.
+    fn aside<const W: usize>(self, wave: &mut Wave<W>, dwords: usize) -> Does {
+        let Does::Atomic(f, [data, more], old @ Some(_)) = self else {
+            return self;
+        };
+        let (from, to) = (usize::from(data), wave.vectors.len() - SPARE);
+        wave.vectors.copy_within(from..from + dwords, to);
+        Does::Atomic(f, [to as u16, more], old)
+    }
 }
 
 /// A vector memory instruction.
@@ -188,7 +198,9 @@ impl Access {
         by: (Id, u32),
     ) -> Result<(), Fault> {
         let (at, on) = (self.address.lanes(wave), wave.exec());
-        for (further, does) in [Some((0, self.does)), self.twin].into_iter().flatten() {
+        let dwords = self.bytes.div_ceil(4) as usize;
+        let twin = (self.twin).map(|(further, does)| (further, does.aside(wave, dwords)));
+        for (further, does) in [Some((0, self.does)), twin].into_iter().flatten() {
             let mut to = at.map(|x| x.wrapping_add(further as u64));
             if on & !self.inside(wave, reached, does, &mut to)? == 0 {
                 self.reach(does, (&to, on), wave, reached, order, by)?;
@@ -492,6 +504,8 @@ pub struct Scalar {
     pub bytes: u8,
     /// Whether what is less than a dword has a sign.
     pub signed: bool,
+    /// Whether it drops the low bits of each offset, not of their sum.
+    pub drops_each: bool,
 }
 
 impl Scalar {
@@ -503,8 +517,13 @@ impl Scalar {
         order: &mut Order,
         id: Id,
     ) -> Result<(), Fault> {
-        let more = self.more.map_or(0, |cell| scalars[cell as usize]);
-        let mut to = self.address.common(scalars).wrapping_add(more.into());
+        let mut more = u64::from(self.more.map_or(0, |cell| scalars[cell as usize]));
+        let mut address = self.address;
+        if self.drops_each {
+            let low = i64::from(self.bytes.min(4)) - 1;
+            (more, address.offset) = (more & !low as u64, address.offset & !low);
+        }
+        let mut to = address.common(scalars).wrapping_add(more);
         // Past a buffer's end it gives 0.
         let mut inside = u64::from(self.bytes);
         if let Some(cell) = self.descriptor {

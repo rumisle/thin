@@ -135,10 +135,15 @@ pub fn fixup<T: Scaled>(m: Mode, quotient: T, den: T, num: T) -> T {
     })
 }
 
-/// [`fixup`] for a quotient of f16s made in f32.
-pub fn fixup_half<T: Float>(m: Mode, quotient: T, den: T, num: T) -> T {
+/// [`fixup`] for a quotient of f16s made in f32. Whether one that is a NaN is an infinity is
+/// `past`'s to say.
+pub fn fixup_half<T: Float>(m: Mode, quotient: T, den: T, num: T, past: bool) -> T {
     let [quotient, den, num] = [quotient, den, num].map(|x| read(m, x));
-    special(den, num).unwrap_or_else(|| write(m, with_sign(quotient, den, num)))
+    let size = match past && is_nan(quotient) {
+        true => T::of(T::FORMAT.inf(false)),
+        false => quotient,
+    };
+    special(den, num).unwrap_or_else(|| write(m, with_sign(size, den, num)))
 }
 
 #[cfg(test)]

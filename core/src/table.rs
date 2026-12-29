@@ -100,6 +100,8 @@ pub enum Flag {
     Double,
     /// A DPP form.
     Dpp,
+    /// One that has its second source from other lanes, not its first.
+    SecondMoves,
     /// An MFMA of f32 inputs.
     Sgemm,
     /// An MFMA that takes half its passes when both inputs are 6 bits or
@@ -608,6 +610,8 @@ pub struct Target {
     /// Whether an op whose result has 16 bits clears the rest of its dword, and so does a load of 16
     /// bits where registers have ECC.
     pub half_clears: bool,
+    /// Whether a scalar load drops the low bits of each of its offsets, not of the address.
+    pub drops_each: bool,
     /// Whether `omod` works whatever MODE says.
     pub scales_always: bool,
     /// The most LDS a workgroup may have.

@@ -114,6 +114,19 @@ pub fn part<T: Float>(x: T, signed: bool, most: f64) -> i32 {
     (x.wide().clamp(least, 1.0) * most).round_ties_even() as i32
 }
 
+/// `x` as a whole number from 0 to 255, rounded as MODE says.
+#[inline(always)]
+pub fn byte(m: Mode, x: f32) -> u8 {
+    let x = read(m, x);
+    let whole = match m.env(F32).round {
+        Round::Up => x.ceil(),
+        Round::Down => x.floor(),
+        Round::ToZero => x.trunc(),
+        _ => x.round_ties_even(),
+    };
+    whole as u8
+}
+
 // ---------------------------------------------------------------- small formats
 
 /// 2 to how much a scale stands for: the exponent of an f32. None for that of its infinity.

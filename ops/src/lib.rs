@@ -153,6 +153,7 @@ told!(
     clamped(other: &'static Compute),
     about(known: fn(u64) -> bool),
     keeps(),
+    unclamped(),
     high(),
     exec(exec: wave::Exec),
     fields(names: &'static [&'static str])

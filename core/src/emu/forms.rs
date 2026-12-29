@@ -2,9 +2,9 @@
 //! computes is the plain instruction; its first operands and its result pass through rows of
 //! their own.
 
-use super::wave::{From, Place, Run, Size, Step, Wave};
+use super::wave::{From, Place, Run, Size, Step, Wave, EXEC_BEFORE};
 use crate::ir::{Inst, EXEC};
-use crate::table::{Role, Slot};
+use crate::table::{Flag, Role, Slot};
 use ops::WIDE_DPP;
 
 use super::semantics::{lane_of, part_of};
@@ -29,7 +29,9 @@ pub struct Lanes {
 impl Lanes {
     /// Brings the operand together, and turns off the lanes that write nothing.
     pub fn run<const W: usize>(&self, wave: &mut Wave<W>) {
-        let was = wave.exec();
+        let (was, exec) = (wave.exec(), EXEC as usize);
+        wave.scalars
+            .copy_within(exec..exec + 2, EXEC_BEFORE as usize);
         let mut valid = 0;
         let source = |l: usize| self.source[l].map(usize::from);
         for l in 0..W {
@@ -187,7 +189,14 @@ where
         .bits("dpp8")
         .filter(|_| i.fields.iter().any(|f| f.0 == "dpp8"));
     if let Some(control) = eights.or(i.bits("dpp")) {
-        let &(k, slot) = sources.first().ok_or("a DPP form without a source")?;
+        // (What reads EXEC as a number does not see which lanes the form leaves out.)
+        for from in &mut step.from {
+            if let Place::Scalar(cell @ 126..=127) = &mut from.place {
+                *cell += (EXEC_BEFORE - EXEC) as u8;
+            }
+        }
+        let moved = usize::from(i.op.is(Flag::SecondMoves));
+        let &(k, slot) = sources.get(moved).ok_or("a DPP form without a source")?;
         let (from, rows) = (&mut step.from[k], slot.bits.div_ceil(32) as u16);
         let Place::Row(first) = from.place else {
             return Err("a DPP form of a scalar is not modelled".into());

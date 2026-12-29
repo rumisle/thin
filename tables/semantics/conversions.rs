@@ -15,6 +15,12 @@ impl Row {
     }
 }
 
+/// `rest` with `x` as its byte `at`.
+fn into_byte(rest: u32, at: u32, x: u8) -> u32 {
+    let shift = 8 * (at % 4);
+    rest & !(0xFF << shift) | u32::from(x) << shift
+}
+
 /// To or from fp8 and bf8: `F` is what the target has for them, IEEE's kind or gfx942's `FNUZ`.
 macro_rules! bytes {
     (@all $what:tt $fp8:literal $bf8:literal) => { &[
@@ -52,26 +58,28 @@ pub static ROWS: &[&[Row]] = &[
     // From -1 or 0 to 1, as that part of the largest.
     op!("v_cvt_pk_norm_i16_f32 v_cvt_pknorm_i16_f32" => |a: f32, b: f32| [a, b].map(|x| part(x, true, 32767.0) as i16); any_mode().guessing(Mode::ROUNDS, NEAREST).copied("gfx942")),
     op!("v_cvt_pk_norm_u16_f32 v_cvt_pknorm_u16_f32" => |a: f32, b: f32| [a, b].map(|x| part(x, false, 65535.0) as u16); any_mode().guessing(Mode::ROUNDS, NEAREST).copied("gfx942")),
-    op!("v_cvt_pk_norm_i16_f16 v_cvt_pknorm_i16_f16" => |a: F16, b: F16| [a, b].map(|x| part(x, true, 32767.0) as i16); any_mode().guessing(Mode::ROUNDS, NEAREST).assumed("as from f32")),
-    op!("v_cvt_pk_norm_u16_f16 v_cvt_pknorm_u16_f16" => |a: F16, b: F16| [a, b].map(|x| part(x, false, 65535.0) as u16); any_mode().guessing(Mode::ROUNDS, NEAREST).assumed("as from f32")),
-    op!("v_cvt_norm_i16_f16" => |a: F16| part(a, true, 32767.0) as i16; any_mode().guessing(Mode::ROUNDS, NEAREST).assumed("as from f32")),
-    op!("v_cvt_norm_u16_f16" => |a: F16| part(a, false, 65535.0) as u16; any_mode().guessing(Mode::ROUNDS, NEAREST).assumed("as from f32")),
-    op!("v_cvt_pk_u8_f32" => |a: f32, at: u32, rest: u32| {
-        let shift = 8 * (at % 4);
-        rest & !(0xFF << shift) | u32::from(a.round_ties_even() as u8) << shift
-    }; any_mode().guessing(Mode::ROUNDS, NEAREST)),
+    op!("v_cvt_pk_norm_i16_f16" => |m, a: F16, b: F16| [a, b].map(|x| part(read(m, x), true, 32767.0) as i16); on(GFX1201)),
+    op!("v_cvt_pknorm_i16_f16" => |a: F16, b: F16| [a, b].map(|x| part(x, true, 32767.0) as i16); any_mode().guessing(Mode::ROUNDS, NEAREST).assumed("as from f32")),
+    op!("v_cvt_pk_norm_u16_f16" => |m, a: F16, b: F16| [a, b].map(|x| part(read(m, x), false, 65535.0) as u16); on(GFX1201)),
+    op!("v_cvt_pknorm_u16_f16" => |a: F16, b: F16| [a, b].map(|x| part(x, false, 65535.0) as u16); any_mode().guessing(Mode::ROUNDS, NEAREST).assumed("as from f32")),
+    op!("v_cvt_norm_i16_f16" => |m, a: F16| part(read(m, a), true, 32767.0) as i16; on(GFX1201)),
+    op!("v_cvt_norm_u16_f16" => |m, a: F16| part(read(m, a), false, 65535.0) as u16; on(GFX1201)),
+    op!("v_cvt_pk_u8_f32" => |m, a: f32, at: u32, rest: u32| into_byte(rest, at, byte(m, a)); on(GFX1201)),
+    op!("v_cvt_pk_u8_f32" => |a: f32, at: u32, rest: u32| into_byte(rest, at, a.round_ties_even() as u8); any_mode().guessing(Mode::ROUNDS, NEAREST).on(CDNA)),
 
     op!("v_cvt_f16_f32" f32, "s_cvt_f16_f32" f32 => |m, a: T| to::<T, F16>(m, a)),
     op!("v_cvt_f32_f16" F16, "v_cvt_f32_f64" f64, "s_cvt_f32_f16" F16 => |m, a: T| to::<T, f32>(m, a)),
     op!("s_cvt_hi_f32_f16" => |m, a: [F16; 2]| to::<F16, f32>(m, a[1])),
     op!("v_cvt_f64_f32" => |m, a: f32| to::<f32, f64>(m, a)),
     op!("v_cvt_pk_f16_f32" => |m, a: f32, b: f32| [to::<f32, F16>(m, a), to(m, b)]),
-    op!("v_cvt_pk_rtz_f16_f32 v_cvt_pkrtz_f16_f32" f32, "s_cvt_pk_rtz_f16_f32" f32 => |m, a: T, b: T| [toward_zero(m, a), toward_zero(m, b)]),
+    op!("v_cvt_pk_rtz_f16_f32" f32, "s_cvt_pk_rtz_f16_f32" f32 => |m, a: T, b: T| [toward_zero(m, a), toward_zero(m, b)]; unclamped()),
+    op!("v_cvt_pkrtz_f16_f32" => |m, a: f32, b: f32| [toward_zero(m, a), toward_zero(m, b)]),
     op!("v_cvt_f32_bf16" => |m, a: Bf16| to::<Bf16, f32>(m, a); assumed("a NaN comes out quieted")),
     op!("v_cvt_pk_bf16_f32" => |m, a: f32, b: f32| [to::<f32, Bf16>(m, a), to(m, b)]; assumed("rounding and NaNs as for f16")),
     op!("v_cvt_sr_f16_f32" => |a: f32, noise: u32| with_noise::<F16>(a, noise); any_mode().guessing(Mode::FIELDS, CUT).keeps()),
     op!("v_cvt_sr_bf16_f32" => |a: f32, noise: u32| with_noise::<Bf16>(a, noise); any_mode().guessing(Mode::FIELDS, CUT).keeps()),
-    op!("v_pack_b32_f16" => |a: F16, b: F16| [settle(a, [a]), settle(b, [b])]; any_mode().guessing(Mode::FIELDS, "it moves subnormals as they are").copied("gfx1201")),
+    op!("v_pack_b32_f16" => |m, a: F16, b: F16| [a, b].map(|x| settle(read(m, x), [x])); on(GFX1201)),
+    op!("v_pack_b32_f16" => |a: F16, b: F16| [settle(a, [a]), settle(b, [b])]; any_mode().guessing(Mode::FIELDS, "it moves subnormals as they are").on(CDNA).copied("gfx1201")),
 
     bytes!("v_cvt_f32_fp8" "v_cvt_f32_bf8" => |m, a: u8| up::<f32>(m, F, a.into(), ONE)),
     bytes!("v_cvt_pk_f32_fp8" "v_cvt_pk_f32_bf8" => |m, a: u16| two(a, 8).map(|a| up::<f32>(m, F, a, ONE))),

@@ -21,7 +21,7 @@ where
 {
     let asked = Asked::new(i, sem, t.scales_always)?;
     let (sem, parts) = (asked.sem, &asked.parts);
-    let sources = i.op.slots.iter().filter(|s| s.role.has(Role::R)).count();
+    let sources = i.op.slots.iter().filter(|s| s.role == Role::R).count();
     // Which bits of `op_sel` choose something.
     let mut chosen = 0;
     let (mut from, mut to) = (Vec::new(), Vec::new());
@@ -61,16 +61,22 @@ where
         if slot.role.has(Role::R) {
             let n = from.len();
             let number = sem.takes.get(n).map(|shape| shape.number);
-            let what = parts.what(n, slot);
-            chosen |= parts.choice(n, slot);
-            let (signs, flip) = (signs(what), parts.negated(n, what, number)?);
+            // The bits that choose are of the sources, then of the result, which may be one.
+            let held = i.op.slots[..k].iter().filter(|s| s.role == Role::RW);
+            let bit = match slot.role {
+                Role::R => n - held.count(),
+                _ => sources,
+            };
+            let what = parts.what(bit, slot);
+            chosen |= parts.choice(bit, slot);
+            let (signs, flip) = (signs(what), parts.negated(bit, what, number)?);
             from.push(From {
                 place: match register(&o.arg) {
                     Some(cell) => place(cell, agprs),
                     None => Place::Constant(constant(i, &o.arg, slot, what, number)?),
                 },
                 rows: None,
-                at: parts.at(n, what),
+                at: parts.at(bit, what),
                 keep: signs.map(|sign| if o.abs { !sign } else { !0 }),
                 flip: std::array::from_fn(|n| flip[n] ^ if o.neg { signs[n] } else { 0 }),
             });
@@ -186,7 +192,7 @@ impl<'a> Asked<'a> {
             let asked = Output {
                 scale: take("omod").unwrap_or(0) as u8,
                 always,
-                clamp: take("clamp").is_some(),
+                clamp: take("clamp").is_some() && !sem.unclamped,
             };
             clamps = asked.clamp;
             output = (asked.scale != 0 || clamps).then_some((modify, asked));

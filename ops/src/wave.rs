@@ -32,6 +32,11 @@ pub const SPARE: usize = 5;
 pub const M0: u32 = 125;
 /// Where EXEC begins.
 pub const EXEC: u32 = 126;
+/// SCC.
+pub const SCC: u32 = 253;
+/// No register: where EXEC is found while a form has lanes turned off for an instruction that
+/// reads it as a number.
+pub const EXEC_BEFORE: u32 = 128;
 
 /// The registers of a wave of `W` lanes.
 pub struct Wave<const W: usize> {
@@ -280,6 +285,8 @@ pub struct Compute {
     pub exec: Exec,
     /// The output modifiers of its first result, if that is a float.
     pub output: Option<Modify>,
+    /// Whether `clamp` does nothing to it.
+    pub unclamped: bool,
     /// What it is instead if the field `clamp` is set.
     pub clamped: Option<&'static Compute>,
     /// The fields it takes as numbers, after its other operands.
@@ -372,6 +379,14 @@ impl Compute {
     /// This, for one that treats EXEC otherwise than most.
     pub const fn exec(self, exec: Exec) -> Compute {
         Compute { exec, ..self }
+    }
+
+    /// This, for one that no `clamp` changes.
+    pub const fn unclamped(self) -> Compute {
+        Compute {
+            unclamped: true,
+            ..self
+        }
     }
 
     /// This, for one whose result goes to the high half of its register.
@@ -623,7 +638,10 @@ impl From {
                 Place::Constant(x) => *row = [(x >> (32 * n)) as u32; W],
                 Place::Nowhere => *row = [0; W],
                 Place::Scalar(cell) if mask => {
-                    let mask = wave.mask(cell as usize);
+                    let mask = match u32::from(cell) {
+                        SCC => u64::from(wave.scalars[SCC as usize] & 1).wrapping_neg(),
+                        cell => wave.mask(cell as usize),
+                    };
                     for (part, row) in row.chunks_mut(32).enumerate() {
                         let mask = (mask >> (32 * part)) as u32;
                         (0..).zip(row).for_each(|(l, x)| *x = mask >> l & 1);
@@ -863,6 +881,7 @@ pub const fn plain(kernel: Kernel) -> Compute {
         high: false,
         exec: Exec::Lanes,
         output: None,
+        unclamped: false,
         clamped: None,
         fields: &[],
         refuses: None,

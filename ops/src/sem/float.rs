@@ -369,7 +369,7 @@ pub fn whole<T: Real>(m: Mode, x: T, how: impl Fn(f64) -> f64) -> T {
     settle(T::nearest(how(x.wide())), [x])
 }
 
-/// `x - floor(x)`, below 1.
+/// `x - floor(x)`, below 1; +0 whatever the rounding.
 #[inline(always)]
 pub fn fract<T: Real>(m: Mode, x: T) -> T {
     let one = T::nearest(1.0);
@@ -377,6 +377,8 @@ pub fn fract<T: Real>(m: Mode, x: T) -> T {
     let part = add(m, x, neg(whole));
     if part.code() == one.code() {
         T::of(one.code() - 1)
+    } else if abs(part).code() == 0 {
+        T::of(0)
     } else {
         part
     }
@@ -480,9 +482,13 @@ pub fn med3<T: Real>(m: Mode, rule: NanRule, a: T, b: T, c: T) -> T {
     }
 }
 
-/// `x` times `by`, as `omod` does it: a subnormal result and -0 are +0.
+/// `x` times `by`, as `omod` does it: what is subnormal before or after, and -0, are +0. A NaN stays.
 pub fn scaled<T: Float>(x: T, by: f64) -> T {
     let f = T::FORMAT;
+    if is_nan(x) {
+        return x;
+    }
+    let x = T::of(f.flushed(x.code(), true));
     let code = f.flushed(T::nearest(x.wide() * by).code(), true);
     T::of(if code == neg(T::of(0)).code() {
         0
