@@ -29,6 +29,17 @@ pub enum Known {
     Assumed(&'static str),
 }
 
+/// What an instruction does to the caches.
+#[derive(Clone, Copy, Debug)]
+pub struct Cache {
+    /// Writes back.
+    pub back: bool,
+    /// Drops what the vector cache holds.
+    pub vector: bool,
+    /// Drops what the scalar cache holds.
+    pub scalar: bool,
+}
+
 /// What an instruction does.
 #[derive(Clone, Copy, Debug)]
 pub enum Sem {
@@ -38,6 +49,10 @@ pub enum Sem {
     Copy,
     /// Changes memory at once, by a function of what it held and the instruction's data.
     Atomic(Compute),
+    /// Works on the caches, as far as its scope says.
+    Cache(Cache),
+    /// Signals the workgroup's barrier, waits for it, or does both.
+    Barrier([bool; 2]),
     /// Goes on elsewhere if this holds of what it reads.
     Go(fn(u64) -> bool),
     /// Nothing a program can see.

@@ -10,7 +10,7 @@
 
 use super::across::{self, Into6};
 use super::wave::{Step, Wave, Work};
-use super::{does, row, Known::*, Row, Sem};
+use super::{does, row, Cache, Known::*, Row, Sem};
 use crate::sem::convert::{self, down, down_with_noise, floor, next_noise, part, to, toward_zero, up, with_noise, ONE};
 use crate::sem::divide::{fixup, fixup_half, fmas, scale};
 use crate::sem::float::{add, fma, fma_half, fract, frexp, is_class, ldexp, max, med3, min, mul, mul_zero_wins, neg, read, settle, whole, Bf16, Float, F16, Mode, NanRule::*};
@@ -213,6 +213,14 @@ pub static ROWS: &[&[Row]] = &[
 
     // ------------------------------------------------------------ control
     &[
+        does("global_inv buffer_inv", ALL, Sem::Cache(Cache { back: false, vector: true, scalar: false }), Manual),
+        does("global_wb buffer_wbl2", ALL, Sem::Cache(Cache { back: true, vector: false, scalar: false }), Manual),
+        does("global_wbinv", GFX1201, Sem::Cache(Cache { back: true, vector: true, scalar: false }), Manual),
+        does("s_dcache_inv", ALL, Sem::Cache(Cache { back: false, vector: false, scalar: true }), Manual),
+        does("s_dcache_wb", CDNA, Sem::Nothing, Manual),
+        does("s_barrier_signal", GFX1201, Sem::Barrier([true, false]), Manual),
+        does("s_barrier_wait", GFX1201, Sem::Barrier([false, true]), Manual),
+        does("s_barrier", CDNA, Sem::Barrier([true, true]), Manual),
         does("s_cbranch_scc0", ALL, Sem::Go(|scc| scc & 1 == 0), Manual),
         does("s_cbranch_scc1", ALL, Sem::Go(|scc| scc & 1 == 1), Manual),
         does("s_cbranch_vccz s_cbranch_execz", ALL, Sem::Go(|mask| mask == 0), Manual),

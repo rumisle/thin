@@ -18,6 +18,7 @@ pub static GFX1201: Target = Target {
     files: [256, 106, 0],
     vector_align: 1,
     m0: 125,
+    loads_in_order: false,
     half_clears: false,
     lds_max: 65536,
     counters: &[
@@ -50,6 +51,14 @@ pub static GFX1201: Target = Target {
         lines: 32,
         margin: 256,
     }),
+    // (Two waves of a workgroup may sit on the two units of a WGP, a cache each.)
+    scopes: Scopes {
+        fields: &[("scope", 2)],
+        plain: [Reach::Wave, Reach::Group, Reach::Agent, Reach::System],
+        atomic: [Reach::Wave, Reach::Group, Reach::Agent, Reach::System],
+        near: Reach::Wave,
+        shared: Reach::Agent,
+    },
     chip: Chip {
         cus: 32,
         simds: 4,
@@ -206,6 +215,7 @@ const CDNA: Target = Target {
     files: [256, 102, 256],
     vector_align: 2,
     m0: 124,
+    loads_in_order: true,
     half_clears: true, // measured on gfx950
     lds_max: 0,
     counters: &[
@@ -218,6 +228,14 @@ const CDNA: Target = Target {
     barrier: &[("s_barrier", &[])],
     pairs: None,
     prefetch: None,
+    // (`sc0` on an atomic gives the old value back.)
+    scopes: Scopes {
+        fields: &[("sc0", 1), ("sc1", 1)],
+        plain: [Reach::Wave, Reach::Group, Reach::Agent, Reach::System],
+        atomic: [Reach::Agent, Reach::Agent, Reach::System, Reach::System],
+        near: Reach::Group,
+        shared: Reach::Group,
+    },
     chip: Chip {
         cus: 0,
         simds: 4,

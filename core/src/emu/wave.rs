@@ -827,7 +827,7 @@ where
         output = (asked != Output::default()).then_some((modify, asked));
     }
     if let Some((name, _)) = left.first() {
-        return Err(format!("its field `{name}`"));
+        return Err(format!("its field `{name}` is not modelled"));
     }
 
     let nowhere = From {
@@ -928,7 +928,10 @@ where
     let across = matches!(sem.kernel, Kernel::Wave(..));
     let fits = |n: usize, shapes: &[Shape], most: usize| n <= most && (across || n == shapes.len());
     if !fits(from.len(), sem.takes, SOURCES) || !fits(to.len(), sem.gives, RESULTS) {
-        return Err(format!("{} operands and {} results", from.len(), to.len()));
+        let (from, to) = (from.len(), to.len());
+        return Err(format!(
+            "its row is not for {from} operands and {to} results"
+        ));
     }
     let mut step = Step {
         run: Wave::<W>::of(sem.kernel, from.len()),

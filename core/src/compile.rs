@@ -127,15 +127,8 @@ fn preload(f: &mut Func) {
 
 /// How many workgroups a workgroup processor holds, and what bounds that.
 fn resident(k: &Placed) -> (u32, &'static str) {
-    let c = &k.f.target.chip;
     let waves = k.launch.wgsize.div_ceil(k.f.target.wave).max(1);
-    let each = k.vectors().next_multiple_of(c.vgpr_granule);
-    let by = [
-        (c.simds * (c.vgprs_per_lane / each) / waves, "VGPRs"),
-        (c.lds.checked_div(k.launch.lds).unwrap_or(u32::MAX), "LDS"),
-        (c.simds * c.wave_slots / waves, "wave slots"),
-    ];
-    by.into_iter().min_by_key(|b| b.0).expect("three bounds")
+    k.f.target.chip.holds(waves, k.vectors(), k.launch.lds)
 }
 
 /// What one workgroup needs more of than there is.
