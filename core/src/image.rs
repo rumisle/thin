@@ -5,7 +5,7 @@
 //! no row of it has is a thing we do not model, and refuses the kernel, as a
 //! row does with a value other than those in [`crate::table::Object::models`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use crate::decode::{self, Decoded};
@@ -260,12 +260,17 @@ impl Image {
         self.describe(found.map_err(|what| refuse(what).note(format!("it has {}", named())))?)
     }
 
+    /// Its functions that are no kernels: what a register may jump to.
+    pub fn functions(&self) -> impl Iterator<Item = &Symbol> {
+        let kernels: BTreeSet<&str> = self.kernels().collect();
+        let code = self.symbols.iter().filter(|s| s.code);
+        code.filter(move |s| !kernels.contains(&*s.name))
+    }
+
     /// The code kernel `k` can reach, by address.
     pub fn program(&self, k: &Kernel) -> BTreeMap<usize, Decoded> {
-        // What a register jumps to is a function that is no kernel.
-        let kernel = |s: &Symbol| self.kernels().any(|k| k == s.name);
-        let others = self.symbols.iter().filter(|s| s.code && !kernel(s));
-        let parts = others.map(|s| s.at.clone()).chain([k.code.clone()]);
+        let functions = self.functions().map(|s| s.at.clone());
+        let parts = functions.chain([k.code.clone()]);
         decode::program(self.target, &self.bytes, parts)
     }
 

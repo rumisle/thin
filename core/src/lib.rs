@@ -15,6 +15,7 @@ pub mod emu;
 pub mod encode;
 pub mod facts;
 pub mod flow;
+pub mod foreign;
 pub mod hazards;
 pub mod image;
 pub mod ir;

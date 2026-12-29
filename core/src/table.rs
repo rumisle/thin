@@ -8,7 +8,7 @@
 
 use std::ops::Range;
 
-use crate::ir::{Cell, Field};
+use crate::ir::{Arg, Cell, Field, File, Inst};
 use crate::object::{Directive, Meta};
 
 #[path = "../../tables/targets.rs"]
@@ -389,6 +389,9 @@ pub enum Holds {
     Control(&'static [(&'static str, u64, u64, u64)]),
 }
 
+/// The most counters a target has.
+pub const COUNTERS: usize = 4;
+
 /// A counter of memory operations in flight.
 #[derive(Debug)]
 pub struct Counter {
@@ -400,6 +403,19 @@ pub struct Counter {
     pub field: Option<&'static str>,
     /// The largest count it holds.
     pub max: u32,
+}
+
+/// A counter by index, and the lowest bit and the width of its count in a wait on several.
+pub type Share = (usize, u32, u32);
+
+/// How a target finds a pair of instructions in one word to go together (RDNA 4 ISA guide 7.8).
+#[derive(Clone, Copy, Debug)]
+pub struct Pairs {
+    /// The banks the VGPRs are in, a register's number modulo this, for each of the three
+    /// sources: the two instructions must read different ones, or for the first two one register.
+    pub banks: [u32; 3],
+    /// The scalars, or scalars and a literal, that the two may read.
+    pub scalars: usize,
 }
 
 /// How a target reads code ahead.
@@ -535,6 +551,8 @@ pub struct Target {
     pub lds_max: u32,
     /// Its counters.
     pub counters: &'static [Counter],
+    /// The instructions that wait on several counters by one number.
+    pub joint: &'static [(&'static str, &'static [Share])],
     /// What a wait may call its counters: a name, and those it means by index.
     pub groups: &'static [(&'static str, &'static [usize])],
     /// The registers a workgroup's id is in at entry, x first; empty where the SGPRs after the
@@ -542,6 +560,8 @@ pub struct Target {
     pub wgids: &'static [&'static str],
     /// The instructions that wait for the workgroup.
     pub barrier: &'static [(&'static str, &'static [i64])],
+    /// Its pairs of instructions, if it has any.
+    pub pairs: Option<Pairs>,
     /// Its instruction prefetch.
     pub prefetch: Option<Prefetch>,
     /// Its chip.
@@ -607,10 +627,42 @@ impl Target {
         Some(self.groups.iter().find(|g| g.0 == name)?.1)
     }
 
-    /// What the assembler calls the named register of these cells.
+    /// How many operations of each counter `i` leaves in flight, if it waits on it.
+    pub fn leaves(&self, i: &Inst) -> [Option<u32>; COUNTERS] {
+        let number = i.args.first().and_then(|o| match o.arg {
+            Arg::Int(n) => Some(n as u32),
+            _ => None,
+        });
+        let mut counts = [None; COUNTERS];
+        for (count, c) in counts.iter_mut().zip(self.counters) {
+            let given = |name| {
+                i.fields
+                    .iter()
+                    .any(|f| f.0 == name)
+                    .then(|| i.field(name) as u32)
+            };
+            *count = Some(c.wait == i.op.name)
+                .filter(|its| *its)
+                .and_then(|_| c.field.map_or(number, given));
+        }
+        for (_, parts) in self.joint.iter().filter(|j| j.0 == i.op.name) {
+            for &(k, at, width) in *parts {
+                counts[k] = Some(number.unwrap_or(0) >> at & ((1 << width) - 1));
+            }
+        }
+        counts
+    }
+
+    /// What the assembler calls the registers of these cells.
     pub fn register_name(&self, cell: Cell, n: u32) -> String {
         let named = self.registers.iter().rfind(|r| (r.1, r.2) == (cell, n));
-        named.map_or_else(|| format!("s{cell}"), |r| r.0.to_owned())
+        let file = File::of(cell);
+        let (letter, at) = (file.letter(), cell - file.base());
+        match (named, n) {
+            (Some(r), _) => r.0.to_owned(),
+            (None, 1) => format!("{letter}{at}"),
+            (None, n) => format!("{letter}[{at}:{}]", at + n - 1),
+        }
     }
 
     /// The named register `name`.

@@ -2,21 +2,14 @@
 //!
 //! `OBJECTS=dir` reads all code objects below a directory instead of those here.
 
+mod common;
+
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use _core::emu::entry::{Addresses, Given, Launch};
 use _core::image::{Image, Passed};
 use _core::table::Flag;
-
-fn files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).expect("a directory").flatten() {
-        match entry.path() {
-            path if path.is_dir() => files(&path, out),
-            path => out.push(path),
-        }
-    }
-}
 
 /// What is wrong with each kernel of a file; none if it is no code object for our targets.
 fn read(file: &[u8]) -> Vec<String> {
@@ -58,16 +51,11 @@ fn read(file: &[u8]) -> Vec<String> {
 #[test]
 fn kernels_are_read() {
     let dir = std::env::var("OBJECTS").unwrap_or("tests/data/emu".into());
-    let mut all = Vec::new();
-    files(Path::new(&dir), &mut all);
+    let all = common::files(dir.as_ref());
     let (mut n, mut bad): (usize, BTreeMap<String, (usize, PathBuf)>) = (0, BTreeMap::new());
-    let ends = ["co", "hsaco", "o", "hipfb"];
-    for path in all
-        .iter()
-        .filter(|p| p.extension().is_some_and(|e| ends.iter().any(|x| e == *x)))
-    {
+    for path in all {
         n += 1;
-        for what in read(&std::fs::read(path).expect("the file")) {
+        for what in read(&std::fs::read(&path).expect("the file")) {
             let what = what.split(": ").next().unwrap_or_default().to_owned();
             bad.entry(what).or_insert((0, path.clone())).0 += 1;
         }
