@@ -1,0 +1,141 @@
+//! What the bits of MODE, of M0 and of some fields stand for.
+
+use crate::sem::format::{self, Env, Format, Round};
+
+/// The MODE register: how f32 is rounded and its subnormals treated (and bf16's), and how f16 and
+/// f64.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mode(pub u32);
+
+impl Mode {
+    /// To the nearest even, subnormals kept, and NaNs as IEEE 754 has them.
+    pub const DEFAULT: Mode = Mode(0xF0 | Mode::NANS);
+    /// The fields arithmetic reads: rounding, subnormals, and the one that keeps an f16 finite.
+    pub const FIELDS: u32 = Mode::SATURATE | 0xFF;
+    /// The fields of rounding.
+    pub const ROUNDS: u32 = 0xF;
+    /// The fields of subnormals.
+    pub const SUBNORMALS: u32 = 0xF0;
+    /// CDNA's two of NaNs; other chips do as if they were set.
+    pub const NANS: u32 = Mode::CLAMPS | Mode::SIGNALS;
+    /// A clamp makes 0 of a NaN.
+    pub const CLAMPS: u32 = 1 << 8;
+    /// `max` and `min` give a NaN that signals, not the other operand.
+    pub const SIGNALS: u32 = 1 << 9;
+    /// An f16 that would be infinite, but of an infinity, is the largest number.
+    pub const SATURATE: u32 = 1 << 23;
+    /// Scalar prefetching is on, which no result shows.
+    pub const PREFETCHES: u32 = 1 << 24;
+    /// CDNA's that adds [`INDEX`] of M0 to the numbers of the vector registers that [`INDEXED`] says.
+    pub const INDEXES: u32 = 1 << 27;
+
+    /// Whether arithmetic is as the host does it.
+    #[inline(always)]
+    pub const fn is_default(self) -> bool {
+        self.0 & (Mode::FIELDS | Mode::NANS) == Mode::DEFAULT.0
+    }
+
+    /// This, but rounding to the nearest.
+    pub const fn nearest(self) -> Mode {
+        Mode(self.0 & !Mode::ROUNDS)
+    }
+
+    /// What it asks of an op on numbers of `f`.
+    pub fn env(self, f: Format) -> Env {
+        let by = if f == format::F16 || f == format::F64 {
+            2
+        } else {
+            0
+        };
+        let (round, kept) = (self.0 >> by & 3, self.0 >> (4 + by));
+        Env {
+            round: [Round::Nearest, Round::Up, Round::Down, Round::ToZero][round as usize],
+            flush_in: kept & 1 == 0,
+            flush_out: kept & 2 == 0,
+            saturate: f == format::F16 && self.0 & Mode::SATURATE != 0,
+        }
+    }
+}
+
+/// The bits of M0 that hold the number to add.
+pub const INDEX: u32 = 0xFF;
+/// Those that say to which: a bit each for the first three sources, then one for the result.
+pub const INDEXED: u32 = 0xF000;
+
+/// The lane that lane `l` of `lanes` reads under DPP's `control`, by the codes of `DPP_RDNA4` and
+/// `DPP_CDNA`; inside, none where it would be past the row or the wave. A row is 16 lanes.
+/// (`row_bcast` measured on gfx942: the lanes with no row before them read themselves.)
+pub fn lane_of(control: u64, l: usize, lanes: usize) -> Option<Option<usize>> {
+    let (row, at, by) = (l & !15, l & 15, control as usize & 15);
+    Some(match control {
+        0..=0xFF => Some((l & !3) + (control as usize >> (2 * (l & 3)) & 3)),
+        0x101..=0x10F => (at + by < 16).then_some(l + by),
+        0x111..=0x11F => (at >= by).then(|| l - by),
+        0x121..=0x12F => Some(row + (at + 16 - by) % 16),
+        0x130 => (l + 1 < lanes).then_some(l + 1),
+        0x134 => Some((l + 1) % lanes),
+        0x138 => l.checked_sub(1),
+        0x13C => Some((l + lanes - 1) % lanes),
+        0x140 => Some(row + 15 - at),
+        0x141 => Some((l & !7) + 7 - (l & 7)),
+        0x142 => Some(if l < 16 { l } else { row - 1 }),
+        0x143 => Some(if l < 32 { l } else { 31 }),
+        0x150..=0x15F => Some(row + by),
+        0x160..=0x16F => Some(row + (at ^ by)),
+        _ => return None,
+    })
+}
+
+/// The lowest bit and the width of the part of a dword that an SDWA select is, by the codes of
+/// `SEL`. (The guide calls the bytes reserved; LLVM emits them.)
+pub fn part_of(select: u64) -> (u32, u32) {
+    match select {
+        0..=3 => (8 * select as u32, 8),
+        4 | 5 => (16 * (select as u32 - 4), 16),
+        _ => (0, 32),
+    }
+}
+
+/// The lane of 32 that lane `l` reads by the offset of `ds_swizzle_b32`.
+pub fn swizzled(how: u32, l: u32) -> u32 {
+    let [low, middle, high] = [0, 5, 10].map(|at| how >> at & 31);
+    match how {
+        // Bits reversed, but those of the mask.
+        0xE000.. => l.reverse_bits() >> 27 >> low.count_ones() | l & low,
+        // Turned round, but the bits of the mask.
+        0xC000.. => {
+            let by = if how >> 10 & 1 == 1 {
+                32 - middle
+            } else {
+                middle
+            };
+            (l + by) & 31 & !low | l & low
+        }
+        // In fours, two bits for each.
+        0x8000.. => l & !3 | how >> (2 * (l & 3)) & 3,
+        _ => (l & low | middle) ^ high,
+    }
+}
+
+/// The register that `hwreg(..)` means, the lowest bit of it and the mask of its bits.
+pub fn register(code: u32) -> (u32, u32, u32) {
+    let (at, width) = (code >> 6 & 31, (code >> 11 & 31) + 1);
+    (code & 63, at, (u64::from(u32::MAX >> (32 - width)) << at) as u32)
+}
+
+/// The number of MODE among these registers.
+pub const MODE: u32 = 1;
+/// Those of the low and the high half of gfx1201's count of cycles.
+pub const CYCLES: [u32; 2] = [29, 30];
+
+/// Whether it is known what writing the bits that `hwreg(..)` means does.
+pub fn may_write(code: u64) -> bool {
+    let (register, _, bits) = register(code as u32);
+    let known = Mode::FIELDS | Mode::NANS | Mode::PREFETCHES | Mode::INDEXES;
+    register == MODE && bits & !known == 0
+}
+
+/// The message that gives the time.
+pub const GET_REALTIME: u64 = 0x83;
+/// The one that frees the wave's vector registers, before it ends.
+pub const DEALLOC_VGPRS: u64 = 3;

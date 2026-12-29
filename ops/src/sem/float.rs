@@ -6,58 +6,8 @@
 use std::cmp::Ordering;
 use std::ops::{Add, Mul};
 
-use super::format::{self, odd, Env, Format, Kind, Round, Value};
-
-/// The MODE register: how f32 is rounded and its subnormals treated (and bf16's), and how f16 and
-/// f64.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Mode(pub u32);
-
-impl Mode {
-    /// To the nearest even, subnormals kept, and NaNs as IEEE 754 has them.
-    pub const DEFAULT: Mode = Mode(0xF0 | Mode::NANS);
-    /// The fields arithmetic reads: rounding, subnormals, and the one that keeps an f16 finite.
-    pub const FIELDS: u32 = Mode::SATURATE | 0xFF;
-    /// The fields of rounding.
-    pub const ROUNDS: u32 = 0xF;
-    /// The fields of subnormals.
-    pub const SUBNORMALS: u32 = 0xF0;
-    /// CDNA's two of NaNs; other chips do as if they were set.
-    pub const NANS: u32 = Mode::CLAMPS | Mode::SIGNALS;
-    /// A clamp makes 0 of a NaN.
-    pub const CLAMPS: u32 = 1 << 8;
-    /// `max` and `min` give a NaN that signals, not the other operand.
-    pub const SIGNALS: u32 = 1 << 9;
-    /// An f16 that would be infinite, but of an infinity, is the largest number.
-    pub const SATURATE: u32 = 1 << 23;
-
-    /// Whether arithmetic is as the host does it.
-    #[inline(always)]
-    pub const fn is_default(self) -> bool {
-        self.0 & (Mode::FIELDS | Mode::NANS) == Mode::DEFAULT.0
-    }
-
-    /// This, but rounding to the nearest.
-    pub const fn nearest(self) -> Mode {
-        Mode(self.0 & !0xF)
-    }
-
-    /// What it asks of an op on numbers of `f`.
-    pub fn env(self, f: Format) -> Env {
-        let by = if f == format::F16 || f == format::F64 {
-            2
-        } else {
-            0
-        };
-        let (round, kept) = (self.0 >> by & 3, self.0 >> (4 + by));
-        Env {
-            round: [Round::Nearest, Round::Up, Round::Down, Round::ToZero][round as usize],
-            flush_in: kept & 1 == 0,
-            flush_out: kept & 2 == 0,
-            saturate: f == format::F16 && self.0 & Mode::SATURATE != 0,
-        }
-    }
-}
+use super::format::{self, odd, Format, Kind, Round, Value};
+pub use crate::table::codes::Mode;
 
 /// A float type.
 pub trait Float: Copy {

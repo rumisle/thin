@@ -15,7 +15,8 @@
 use crate::sem::dot::{integers, to_i32, to_u32, Adder, Elem::{self, *}, Sum::{self, *}, Target};
 use crate::sem::format::{self, Format};
 use crate::sem::matrix::{Form, Unit};
-use super::{row, Known::*, Row};
+use super::{Known::{self, *}, Row, Sem};
+use crate::wave::Compute;
 
 const F64: Elem = Float(format::F64);
 const F32: Elem = Float(format::F32);
@@ -41,6 +42,10 @@ const GFX942: &[&str] = &["gfx942"];
 const GFX950: &[&str] = &["gfx950"];
 const CDNA: &[&str] = &["gfx942", "gfx950"];
 const ALL: &[&str] = &["gfx1201", "gfx942", "gfx950"];
+
+const fn row(name: &'static str, targets: &'static [&'static str], sem: Compute, known: Known) -> Row {
+    Row { name, targets, sem: Sem::Compute(sem), known }
+}
 
 /// gfx1201's unit: four products of 16-bit inputs in two pairs, or eight of 8-bit ones in two fours.
 const fn rdna(group: usize, format: Format, through_f32: bool, of_nan: u64, invalid: u64) -> Adder {
