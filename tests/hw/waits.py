@@ -188,13 +188,13 @@ def make() -> None:
         text = f"{head}{code}.amdgpu_metadata\n---\n{tail}...\n.end_amdgpu_metadata\n"
         (KEPT / f"{k}.co").write_bytes(objects.llvm("gfx1201", text, "-x"))
         (KEPT / f"{k}.pickle").write_bytes(pickle.dumps([x[:2] for x in some]))
-    text = (objects.KEPT.parents[3] / "docs/notes/llvm-vcc-hazard/chip.s").read_text()
+    text = Path(__file__).with_name("vcc.s").read_text()
     (KEPT / "llvm.co").write_bytes(objects.llvm("gfx1201", text, "-x"))
     print(len(all_), "sequences")
 
 
 def llvm() -> None:
-    """LLVM's own bug: `docs/notes/llvm-vcc-hazard`."""
+    """A wait that LLVM leaves out: `vcc.s`."""
     from tests.hw.chip import Chip
 
     with Chip() as chip:

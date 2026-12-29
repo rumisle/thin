@@ -190,6 +190,6 @@ reason; what is right again must be taken out. Each of these is a command too, a
 | `programs`, `real`, `scan` | the fuzzer's kernels and other libraries', beside the same one; `bench` for time and memory |
 
 `tests/hw/` runs on a chip: `THIN_GPU=.. tools/gpu.sh`, or `tools/gpu.sh -- python -m tests.hw.ops`, and `programs`,
-`assumed`, `waits`, `wmma` likewise. What a gfx1201 does otherwise is in `docs/notes/gfx1201.md`.
+`assumed`, `waits`, `wmma` likewise. What a gfx1201 does otherwise is in `docs/gfx1201.md`.
 
 Where two differ a capture decides, else the guide. Where a guide contradicts itself the row says `assumed`, and why.
