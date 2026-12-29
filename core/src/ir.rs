@@ -528,13 +528,27 @@ impl Func {
     }
 }
 
+impl Reg {
+    /// Dwords `lo..lo + n` of `val`.
+    pub fn new(val: u32, lo: u32, n: u32) -> Reg {
+        Reg { val, lo, n }
+    }
+}
+
 impl Item {
-    /// An instruction a pass inserts for the author's line `loc`.
-    pub fn inst(op: &'static Op, args: Vec<Arg>, loc: Loc, comment: &str) -> Item {
+    /// The target's instruction `name`, which a pass inserts for the author's line `loc`.
+    pub fn new(t: &Target, name: &str, args: Vec<Arg>, loc: Loc, comment: &str) -> Item {
+        let op = t.op(name, args.len(), &[]).expect("the target has it");
         let what = What::Inst(Box::new(Inst::new(op, args, loc, comment)));
+        Item { loc, ..what.into() }
+    }
+}
+
+impl From<What> for Item {
+    fn from(what: What) -> Item {
         Item {
             what,
-            loc,
+            loc: 0,
             text: String::new(),
         }
     }

@@ -20,11 +20,7 @@ pub fn place(f: &Func, g: &Cfg) -> Vec<(usize, Item)> {
 
 /// A new instruction before the item at `k`.
 fn new(f: &Func, k: usize, name: &str, args: Vec<Arg>, comment: &str) -> Item {
-    let op = f
-        .target
-        .op(name, args.len(), &[])
-        .expect("the target has it");
-    Item::inst(op, args, f.items[k].loc, comment)
+    Item::new(f.target, name, args, f.items[k].loc, comment)
 }
 
 fn cdna(f: &Func, g: &Cfg) -> Vec<(usize, Item)> {

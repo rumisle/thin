@@ -9,6 +9,7 @@
 use std::ops::Range;
 
 use crate::ir::{Cell, Field};
+use crate::object::{Directive, Meta};
 
 #[path = "../../tables/targets.rs"]
 #[rustfmt::skip]
@@ -400,8 +401,6 @@ pub struct Chip {
     pub wave_slots: u32,
     /// VGPRs are allocated in multiples of this.
     pub vgpr_granule: u32,
-    /// VGPRs and AGPRs come from one file.
-    pub unified: bool,
 }
 
 /// How the target's waits for hazards are found.
@@ -413,61 +412,6 @@ pub enum Hazards {
     Cdna3,
     /// CDNA 4: wait states.
     Cdna4,
-}
-
-/// A number the kernel descriptor or the metadata holds.
-#[derive(Clone, Copy, Debug)]
-pub enum Fact {
-    /// This one, in every kernel.
-    Is(u32),
-    /// LDS bytes.
-    Lds,
-    /// The argument block's bytes.
-    Kernarg,
-    /// Argument dwords loaded into SGPRs.
-    Preload,
-    /// The SGPRs filled at entry.
-    UserSgprs,
-    /// Whether it reads the workgroup id's y.
-    IdY,
-    /// Lanes a workgroup.
-    Wgsize,
-    /// Vector registers, AGPRs included.
-    Vectors,
-    /// AGPRs.
-    Agprs,
-    /// Where the AGPRs start among the vector registers.
-    AgprsFrom,
-    /// SGPRs, and this many more for VCC and its like.
-    Sgprs(u32),
-    /// The code's lines, up to 255.
-    CodeLines,
-}
-
-/// A value of the kernel descriptor.
-#[derive(Clone, Copy, Debug)]
-pub struct Directive {
-    /// Its name after `.amdhsa_`; empty for one the assembler works out.
-    pub name: &'static str,
-    /// The value.
-    pub value: Fact,
-    /// Its first bit and its width, 0 for a value the descriptor lacks.
-    pub at: (u32, u32),
-    /// Above 1, it is stored as blocks of this many, less one.
-    pub block: u32,
-}
-
-/// A value of the metadata.
-#[derive(Clone, Copy, Debug)]
-pub enum Datum {
-    /// A number.
-    Fact(Fact),
-    /// A flag.
-    Bool(bool),
-    /// A text; `{}` stands for the kernel's symbol.
-    Text(&'static str),
-    /// A version.
-    Pair(u32, u32),
 }
 
 /// How a target's code objects are.
@@ -482,7 +426,7 @@ pub struct Object {
     /// The kernel descriptor's values.
     pub descriptor: &'static [Directive],
     /// The kernel's metadata, by key.
-    pub metadata: &'static [(&'static str, Datum)],
+    pub metadata: &'static [(&'static str, Meta<'static>)],
 }
 
 /// A target.

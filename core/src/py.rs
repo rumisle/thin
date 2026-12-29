@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyString, PyTuple};
+use pyo3::types::{IntoPyDict, PyBytes, PyDict, PyString, PyTuple};
 
 use crate::diag::{Diag, Kind};
 use crate::facts::facts;
@@ -58,12 +58,12 @@ fn compile_record<'py>(
         false => Err(found),
     };
     let o = done.map_err(refused)?;
-    let facts = PyDict::new(py);
-    for (name, n) in o.facts {
-        facts.set_item(name, n)?;
-    }
-    facts.set_item("mix", o.mix)?;
-    Ok((o.assembly, PyBytes::new(py, &o.object), facts, o.summary))
+    Ok((
+        o.assembly,
+        PyBytes::new(py, &o.object),
+        o.facts.into_py_dict(py)?,
+        o.summary,
+    ))
 }
 
 fn known(target: &str) -> PyResult<&'static Target> {

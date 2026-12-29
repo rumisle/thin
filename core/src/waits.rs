@@ -457,11 +457,7 @@ fn instructions(f: &Func, counts: &Counts, loc: u32, text: &str) -> Vec<Item> {
         } else {
             vec![Arg::Int(count.into())]
         };
-        let op = f
-            .target
-            .op(counter.wait, args.len(), &[])
-            .expect("the target has it");
-        let mut item = Item::inst(op, args, loc, text);
+        let mut item = Item::new(f.target, counter.wait, args, loc, text);
         if let What::Inst(i) = &mut item.what {
             i.fields.extend(field);
         }

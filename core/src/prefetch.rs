@@ -19,10 +19,7 @@ pub fn place(f: &Func, every: usize) -> Result<Vec<(usize, Item)>, Diag> {
         let least = format!("at least {} bytes between prefetches", p.margin);
         return Err(refuse(format!("inst_prefetch={every}: {least}")));
     }
-    let new = |name, args: Vec<Arg>| {
-        let op = t.op(name, args.len(), &[]).expect("the target has it");
-        Item::inst(op, args, 0, "")
-    };
+    let new = |name, args| Item::new(t, name, args, 0, "");
     let (enable, args) = p.enable;
     let mut out = vec![(0, new(enable, args.map(Arg::Int).to_vec()))];
     let (mut end, mut due, mut places) = (0, every, Vec::new());
