@@ -69,7 +69,7 @@ pub static ROWS: &[&[Row]] = &[
 
     op!("v_cvt_f16_f32" f32, "s_cvt_f16_f32" f32 => |m, a: T| to::<T, F16>(m, a)),
     op!("v_cvt_f32_f16" F16, "v_cvt_f32_f64" f64, "s_cvt_f32_f16" F16 => |m, a: T| to::<T, f32>(m, a)),
-    op!("s_cvt_hi_f32_f16" => |m, a: [F16; 2]| to::<F16, f32>(m, a[1])),
+    op!("s_cvt_hi_f32_f16" => |m, a: [F16; 2]| to::<F16, f32>(m, a[1]); constants(F16::FORMAT, true)),
     op!("v_cvt_f64_f32" => |m, a: f32| to::<f32, f64>(m, a)),
     op!("v_cvt_pk_f16_f32" => |m, a: f32, b: f32| [to::<f32, F16>(m, a), to(m, b)]),
     op!("v_cvt_pk_rtz_f16_f32" f32, "s_cvt_pk_rtz_f16_f32" f32 => |m, a: T, b: T| [toward_zero(m, a), toward_zero(m, b)]; unclamped()),

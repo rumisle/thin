@@ -276,6 +276,16 @@ impl Format {
         f64::from_bits(F64.encode(self.decode(code), NEAREST))
     }
 
+    /// What an instruction gets for the inline constant `x`: a bf16 is the high half of its binary32
+    /// (measured with 1/(2 pi), the only one that shows it).
+    pub fn inline(self, x: f64) -> u64 {
+        let round = match self {
+            BF16 => Round::ToZero,
+            _ => Round::Nearest,
+        };
+        self.encode(F64.decode(x.to_bits()), Env::new(round))
+    }
+
     /// The code of a value. One that is no NaN is rounded once.
     pub fn encode(self, v: Value, env: Env) -> u64 {
         match v.kind {

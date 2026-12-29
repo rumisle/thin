@@ -4,8 +4,9 @@ pub use ops::wave::*;
 
 use crate::encode;
 use crate::ir::{Arg, Cell, Field, File, Inst, NULL, SCC};
-use crate::table::{Num, Role, Slot, Target, Unit, APERTURES};
+use crate::table::{Flag, Num, Role, Slot, Target, Unit, APERTURES};
 use ops::sem::float::{Bf16, Float, F16};
+use ops::sem::format::Format;
 use ops::TTMPS;
 
 /// Resolves the operands of a decoded instruction for the function of `sem`. `agprs`: the row of
@@ -60,7 +61,9 @@ where
         }
         if slot.role.has(Role::R) {
             let n = from.len();
-            let number = sem.takes.get(n).map(|shape| shape.number);
+            let shape = sem.takes.get(n);
+            let number = shape.map(|shape| shape.number);
+            let mask = shape.is_some_and(|shape| shape.mask);
             // The bits that choose are of the sources, then of the result, which may be one.
             let held = i.op.slots[..k].iter().filter(|s| s.role == Role::RW);
             let bit = match slot.role {
@@ -72,8 +75,12 @@ where
             let (signs, flip) = (signs(what), parts.negated(bit, what, number)?);
             from.push(From {
                 place: match register(&o.arg) {
+                    Some(SCC) if mask && i.op.is(Flag::MaskOfM0) => Place::Scalar(M0 as u8),
                     Some(cell) => place(cell, agprs),
-                    None => Place::Constant(constant(i, &o.arg, slot, what, number)?),
+                    None => Place::Constant(match sem.constants {
+                        Some(given) if halves(slot, &o.arg) => pair(given, &o.arg),
+                        _ => constant(i, &o.arg, slot, what, number)?,
+                    }),
                 },
                 rows: None,
                 at: parts.at(bit, what),
@@ -133,6 +140,11 @@ where
         from: [NOWHERE; SOURCES],
         to: [NONE; RESULTS],
         results: to.len(),
+        // (`omod` works on a result without subnormals, rounded once.)
+        off: match asked.scales {
+            true => Mode::RESULTS,
+            false => 0,
+        },
     };
     step.from[..from.len()].copy_from_slice(&from);
     step.to[..to.len()].copy_from_slice(&to);
@@ -148,6 +160,7 @@ struct Asked<'a> {
     /// What is done to its result, and whether that depends on what a clamp does to a NaN.
     output: Option<(Modify, Output)>,
     clamps: bool,
+    scales: bool,
     parts: Parts,
 }
 
@@ -187,15 +200,15 @@ impl<'a> Asked<'a> {
             byte: take("byte_sel").unwrap_or(op_sel & 3) as u8,
             neg: ["neg_lo", "neg_hi"].map(|name| take(name).unwrap_or(0)),
         };
-        let (mut output, mut clamps) = (None, false);
+        let (mut output, mut clamps, mut scales) = (None, false, false);
         if let Some(modify) = sem.output {
             let asked = Output {
                 scale: take("omod").unwrap_or(0) as u8,
                 always,
                 clamp: take("clamp").is_some() && !sem.unclamped,
             };
-            clamps = asked.clamp;
-            output = (asked.scale != 0 || clamps).then_some((modify, asked));
+            (clamps, scales) = (asked.clamp, asked.scale != 0);
+            output = (scales || clamps).then_some((modify, asked));
         }
         if sem.gives.iter().all(|shape| shape.mask) {
             // It asks a comparison for exceptions.
@@ -208,6 +221,7 @@ impl<'a> Asked<'a> {
                 given,
                 output,
                 clamps,
+                scales: scales && always,
                 parts,
             }),
         }
@@ -338,6 +352,29 @@ pub fn place(cell: Cell, agprs: usize) -> Place {
     }
 }
 
+/// Whether an operand is an inline constant for halves of a dword. (Where an instruction takes one
+/// half, an integer is one of 32 bits.)
+fn halves(slot: &Slot, arg: &Arg) -> bool {
+    match arg {
+        Arg::Float(_) => slot.num == Num::Packed || slot.bits == 16,
+        Arg::Int(-16..=64) => slot.num == Num::Packed,
+        _ => false,
+    }
+}
+
+/// An inline constant for a pair of numbers of `format`, once or twice.
+fn pair((format, twice): (Format, bool), arg: &Arg) -> u64 {
+    let code = match *arg {
+        Arg::Float(x) => format.inline(x),
+        Arg::Int(x) => x as u64,
+        _ => 0,
+    };
+    match twice {
+        true => (code & 0xFFFF) * 0x1_0001,
+        false => code,
+    }
+}
+
 /// The bits a constant source holds, for a function that takes `number` there. A float is in the
 /// low half of a pair, and the other is 0 (measured for f16 on gfx1201).
 fn constant(
@@ -356,8 +393,8 @@ fn constant(
         Arg::Int(x) => Ok(x as u64),
         // (What the elements of a matrix are only its unit knows.)
         Arg::Float(x) if i.op.unit == Unit::Matrix => Ok(x.to_bits()),
-        Arg::Float(x) if number == Some(Number::F16) => Ok(F16::nearest(x).code()),
-        Arg::Float(x) if number == Some(Number::Bf16) => Ok(Bf16::nearest(x).code()),
+        Arg::Float(x) if number == Some(Number::F16) => Ok(F16::FORMAT.inline(x)),
+        Arg::Float(x) if number == Some(Number::Bf16) => Ok(Bf16::FORMAT.inline(x)),
         Arg::Float(x) if what != What::MixedHalf && slot.num == Num::Packed => {
             Ok((x as f32).to_bits().into())
         }

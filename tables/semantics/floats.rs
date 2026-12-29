@@ -92,11 +92,12 @@ pub static ROWS: &[&[Row]] = &[
     op!("v_sqrt_f64" => |a: f64| settle(rough(a.sqrt()), [a]); any_mode().assumed("the nearest of 26 bits")),
 
     // The steps of a division. CDNA's first hands a signaling NaN on (measured on gfx942 for f32).
-    op!("v_div_scale_f32" f32, "v_div_scale_f64" f64 => |m, a: T, den: T, num: T| scale(m, a, den, num, true); guessing(Mode::ROUNDS, NEAREST).on(GFX1201)),
+    op!("v_div_scale_f32" f32, "v_div_scale_f64" f64 => |m, a: T, den: T, num: T| scale(m, a, den, num, true); on(GFX1201)),
     op!("v_div_scale_f32" f32, "v_div_scale_f64" f64 => |m, a: T, den: T, num: T| scale(m, a, den, num, false); guessing(Mode::ROUNDS, NEAREST).on(CDNA).copied("gfx942")),
-    op!("v_div_fmas_f32" f32, "v_div_fmas_f64" f64 => |m, a: T, b: T, c: T, back: bool| fmas(m, a, b, c, back); guessing(Mode::ROUNDS, NEAREST).copied("gfx942")),
-    op!("v_div_fixup_f32" f32, "v_div_fixup_f64" f64 => |m, a: T, den: T, num: T| fixup(m, a, den, num); guessing(Mode::ROUNDS, NEAREST).copied("gfx942")),
-    // (A NaN that the steps gave was past the largest number, as with f32.)
-    op!("v_div_fixup_f16" => |m, a: F16, den: F16, num: F16| fixup_half(m, a, den, num, true); on(GFX1201)),
-    op!("v_div_fixup_f16" => |m, a: F16, den: F16, num: F16| fixup_half(m, a, den, num, false); guessing(ROUNDED, NEAREST).on(CDNA)),
+    op!("v_div_fmas_f32" f32, "v_div_fmas_f64" f64 => |m, a: T, b: T, c: T, back: bool| fmas(m.kept(), a, b, c, back); on(GFX1201)),
+    op!("v_div_fmas_f32" f32, "v_div_fmas_f64" f64 => |m, a: T, b: T, c: T, back: bool| fmas(m, a, b, c, back); guessing(Mode::ROUNDS, NEAREST).on(CDNA).copied("gfx942")),
+    op!("v_div_fixup_f16" => |m, a: F16, den: F16, num: F16| fixup(m, a, den, num, true); on(GFX1201)),
+    op!("v_div_fixup_f32" f32, "v_div_fixup_f64" f64 => |m, a: T, den: T, num: T| fixup(m, a, den, num, false); on(GFX1201)),
+    op!("v_div_fixup_f32" f32, "v_div_fixup_f64" f64 => |m, a: T, den: T, num: T| write(m, fixup(m, read(m, a), den, num, false)); guessing(Mode::ROUNDS, NEAREST).on(CDNA).copied("gfx942")),
+    op!("v_div_fixup_f16" => |m, a: F16, den: F16, num: F16| fixup_half(m, a, den, num); guessing(ROUNDED, NEAREST).on(CDNA)),
 ];

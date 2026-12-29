@@ -233,6 +233,22 @@ fn write_all<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, rows: &[Row<W>]
     }
 }
 
+/// The columns of 16 rows of 8 bytes, a row a lane: the first eight dwords of each group of lanes
+/// begin a column each, the eight after go on with them, and the second register after those.
+pub fn columns<const W: usize>(wave: &mut Wave<W>, step: &Step<W>) {
+    let rows = [0, 1].map(|n| *row(wave, step.from[0].place, n).unwrap_or(&[0; W]));
+    let mut new = [[0; W]; 2];
+    for (k, new) in new.iter_mut().enumerate() {
+        for (l, to) in new.iter_mut().enumerate() {
+            let (first, column) = (l & !15, l % 8);
+            let part = 8 * k + l % 16 / 8 * 4;
+            let byte = |n: usize| rows[column / 4][first + part + n].to_le_bytes()[column % 4];
+            *to = u32::from_le_bytes(std::array::from_fn(byte));
+        }
+    }
+    write_all(wave, step, &new);
+}
+
 /// Elements of `bits` bits that rows of a matrix were read as, one row after another in lane
 /// after lane, as its columns: in `group` lanes, which hold a square or, read in turns, several.
 pub fn transpose<const W: usize>(

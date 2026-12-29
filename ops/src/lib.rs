@@ -154,6 +154,7 @@ told!(
     about(known: fn(u64) -> bool),
     keeps(),
     unclamped(),
+    constants(format: sem::format::Format, twice: bool),
     high(),
     exec(exec: wave::Exec),
     fields(names: &'static [&'static str])

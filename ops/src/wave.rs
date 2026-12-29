@@ -18,6 +18,7 @@ use std::marker::PhantomData;
 use crate::across;
 pub use crate::sem::float::Mode;
 use crate::sem::float::{self, Bf16, Float, F16};
+use crate::sem::format::Format;
 
 /// Dwords the registers of one operand's type take at most.
 pub const DWORDS: usize = 2;
@@ -32,8 +33,6 @@ pub const SPARE: usize = 5;
 pub const M0: u32 = 125;
 /// Where EXEC begins.
 pub const EXEC: u32 = 126;
-/// SCC.
-pub const SCC: u32 = 253;
 /// No register: where EXEC is found while a form has lanes turned off for an instruction that
 /// reads it as a number.
 pub const EXEC_BEFORE: u32 = 128;
@@ -262,6 +261,8 @@ pub struct Step<const W: usize> {
     pub to: [To; RESULTS],
     /// How many of these there are.
     pub results: usize,
+    /// The bits of MODE that are off for it, whatever they are.
+    pub off: u32,
 }
 
 /// What an instruction computes, and what has to be known to run it.
@@ -287,6 +288,9 @@ pub struct Compute {
     pub output: Option<Modify>,
     /// Whether `clamp` does nothing to it.
     pub unclamped: bool,
+    /// What an inline constant for a pair of 16 bits is a number of, and whether both halves are it;
+    /// if nothing is said, that is the type's to say.
+    pub constants: Option<(Format, bool)>,
     /// What it is instead if the field `clamp` is set.
     pub clamped: Option<&'static Compute>,
     /// The fields it takes as numbers, after its other operands.
@@ -389,6 +393,15 @@ impl Compute {
         }
     }
 
+    /// This, for one that takes an inline constant for a pair as a number of `f`, in its low half or,
+    /// if `twice`, in both.
+    pub const fn constants(self, f: Format, twice: bool) -> Compute {
+        Compute {
+            constants: Some((f, twice)),
+            ..self
+        }
+    }
+
     /// This, for one whose result goes to the high half of its register.
     pub const fn high(self) -> Compute {
         Compute { high: true, ..self }
@@ -482,7 +495,7 @@ fn run<const W: usize, const N: usize>(wave: &mut Wave<W>, step: &Step<W>, work:
                     .expect("a row has 32 or 64 lanes")
             });
         }
-        kernel(wave.mode, &given, made);
+        kernel(Mode(wave.mode.0 & !step.off), &given, made);
     }
     let gives = step.compute.gives;
     for (k, to) in step.to.iter().enumerate().take(step.results) {
@@ -500,7 +513,7 @@ fn run_scalar<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W
     for (n, shape) in step.compute.takes.iter().enumerate() {
         given[n] = step.from[n].scalar(&wave.scalars, shape.dwords);
     }
-    let mut made = kernel(wave.mode, &given);
+    let mut made = kernel(Mode(wave.mode.0 & !step.off), &given);
     for (n, shape) in step.compute.gives.iter().enumerate() {
         if let Some((modify, output)) = step.to[n].output {
             made[n] = modify(made[n], wave.mode, output);
@@ -558,9 +571,9 @@ macro_rules! floats {
             fn dwords(self) -> [u32; DWORDS] { self.code().dwords() }
             #[inline(always)]
             fn output(self, m: Mode, o: Output) -> $t {
-                let by = [1.0, 2.0, 4.0, 0.5][usize::from(o.scale)];
+                let by = [0, 1, 2, -1][usize::from(o.scale)];
                 let scales = o.scale != 0 && (o.always || m.scales(<$t as Float>::FORMAT));
-                let x = if scales { float::scaled(self, by) } else { self };
+                let x = if scales { float::scaled(m, self, by) } else { self };
                 if o.clamp { float::unit(x) } else { x }
             }
         }
@@ -638,10 +651,7 @@ impl From {
                 Place::Constant(x) => *row = [(x >> (32 * n)) as u32; W],
                 Place::Nowhere => *row = [0; W],
                 Place::Scalar(cell) if mask => {
-                    let mask = match u32::from(cell) {
-                        SCC => u64::from(wave.scalars[SCC as usize] & 1).wrapping_neg(),
-                        cell => wave.mask(cell as usize),
-                    };
+                    let mask = wave.mask(cell as usize);
                     for (part, row) in row.chunks_mut(32).enumerate() {
                         let mask = (mask >> (32 * part)) as u32;
                         (0..).zip(row).for_each(|(l, x)| *x = mask >> l & 1);
@@ -882,6 +892,7 @@ pub const fn plain(kernel: Kernel) -> Compute {
         exec: Exec::Lanes,
         output: None,
         unclamped: false,
+        constants: None,
         clamped: None,
         fields: &[],
         refuses: None,
@@ -981,6 +992,7 @@ where
             output: None,
         }; RESULTS],
         results: 1,
+        off: 0,
     };
     for (one, row) in step.from.iter_mut().zip(from) {
         one.place = Place::Row(*row);

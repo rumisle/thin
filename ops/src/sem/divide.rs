@@ -3,6 +3,7 @@
 use super::float::{
     abs, fma, fma_scaled, invalid, is_nan, ldexp, neg, quiet, read, write, Float, Mode, Real,
 };
+use super::format::{Kind, Value};
 
 /// A type divided in steps.
 pub trait Scaled: Real {
@@ -66,7 +67,7 @@ pub fn scale<T: Scaled>(m: Mode, x: T, den: T, num: T, quiets: bool) -> (T, bool
             x
         }
     } else if by < 0 && stored(x) <= -by && !is_zero(x) {
-        T::of(x.code() & f.zero(true) | f.inf(false))
+        past(m, x.code() & f.zero(true) != 0, true)
     } else if by == 0 {
         write(m, x)
     } else {
@@ -118,32 +119,35 @@ fn with_sign<T: Float>(x: T, den: T, num: T) -> T {
     }
 }
 
-/// `num / den` from the quotient the steps gave.
-pub fn fixup<T: Scaled>(m: Mode, quotient: T, den: T, num: T) -> T {
+/// A number past the largest or, if not `large`, below the smallest, rounded as MODE says.
+fn past<T: Float>(m: Mode, neg: bool, large: bool) -> T {
+    let exp = if large { 1 << 14 } else { -1 << 14 };
+    let kind = Kind::Number { sig: 1, exp };
+    T::of(T::FORMAT.encode(Value { neg, kind }, m.env(T::FORMAT)))
+}
+
+/// `num / den` from the quotient the steps gave, which stays as it is where it is a number: if the
+/// steps were in the type itself, not `wide`ly, that one below the smallest is not.
+pub fn fixup<T: Float>(m: Mode, quotient: T, den: T, num: T, wide: bool) -> T {
     let f = T::FORMAT;
-    let [quotient, den, num] = [quotient, den, num].map(|x| read(m, x));
+    let [den, num] = [den, num].map(|x| read(m, x));
     special(den, num).unwrap_or_else(|| {
-        let size = if stored(num) - stored(den) < -(f.bias + f.frac as i32) {
-            T::of(0)
-        } else if is_nan(quotient) {
+        let neg = (den.code() ^ num.code()) & f.zero(true) != 0;
+        if !wide && stored(num) - stored(den) < -(f.bias + f.frac as i32) {
+            past(m, neg, false)
+        } else if is_nan(quotient) || is_infinite(quotient) {
             // The steps were past the largest number.
-            T::of(f.inf(false))
+            past(m, neg, true)
         } else {
-            quotient
-        };
-        write(m, with_sign(size, den, num))
+            with_sign(quotient, den, num)
+        }
     })
 }
 
-/// [`fixup`] for a quotient of f16s made in f32. Whether one that is a NaN is an infinity is
-/// `past`'s to say.
-pub fn fixup_half<T: Float>(m: Mode, quotient: T, den: T, num: T, past: bool) -> T {
+/// [`fixup`] for a quotient of f16s made in f32, where one that is a NaN stays one.
+pub fn fixup_half<T: Float>(m: Mode, quotient: T, den: T, num: T) -> T {
     let [quotient, den, num] = [quotient, den, num].map(|x| read(m, x));
-    let size = match past && is_nan(quotient) {
-        true => T::of(T::FORMAT.inf(false)),
-        false => quotient,
-    };
-    special(den, num).unwrap_or_else(|| write(m, with_sign(size, den, num)))
+    special(den, num).unwrap_or_else(|| write(m, with_sign(quotient, den, num)))
 }
 
 #[cfg(test)]
@@ -168,7 +172,7 @@ mod tests {
             let e = fma(m, neg(d), q, n);
             let q = fma(m, e, r, q);
             let e = fma(m, neg(d), q, n);
-            let got = fixup(m, fmas(m, e, r, q, back), den, num);
+            let got = fixup(m, fmas(m, e, r, q, back), den, num, false);
             let want = num / den;
             assert!(
                 got.to_bits() == want.to_bits() || got.is_nan() && want.is_nan(),

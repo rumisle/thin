@@ -102,6 +102,8 @@ pub enum Flag {
     Dpp,
     /// One that has its second source from other lanes, not its first.
     SecondMoves,
+    /// One that takes M0 where SCC is given as a mask of lanes.
+    MaskOfM0,
     /// An MFMA of f32 inputs.
     Sgemm,
     /// An MFMA that takes half its passes when both inputs are 6 bits or

@@ -482,18 +482,23 @@ pub fn med3<T: Real>(m: Mode, rule: NanRule, a: T, b: T, c: T) -> T {
     }
 }
 
-/// `x` times `by`, as `omod` does it: what is subnormal before or after, and -0, are +0. A NaN stays.
-pub fn scaled<T: Float>(x: T, by: f64) -> T {
+/// `x` times two to the `by`, as `omod` does it: a subnormal is a zero, before and after, and -0 is
+/// +0 if nothing was lost. A NaN stays.
+pub fn scaled<T: Float>(m: Mode, x: T, by: i32) -> T {
     let f = T::FORMAT;
     if is_nan(x) {
         return x;
     }
-    let x = T::of(f.flushed(x.code(), true));
-    let code = f.flushed(T::nearest(x.wide() * by).code(), true);
-    T::of(if code == neg(T::of(0)).code() {
+    let env = format::Env {
+        flush_out: false,
+        ..m.env(f)
+    };
+    let x = f.decode(f.flushed(x.code(), true));
+    let code = f.encode(x.scaled(by), env);
+    T::of(if code == f.zero(true) {
         0
     } else {
-        code
+        f.flushed(code, true)
     })
 }
 

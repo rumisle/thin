@@ -81,6 +81,7 @@ pub fn multiply<U: Unit, const W: usize>(form: &Form, wave: &mut Wave<W>, step: 
         let x = match target {
             _ if (-16..=64).contains(&(x as i64)) => x,
             Elem::Signed(_) => (float as f32).to_bits().into(),
+            Elem::Float(f) => f.inline(float),
             _ => target.encode(float),
         };
         let x = if bits == 16 {
