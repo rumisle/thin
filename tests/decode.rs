@@ -95,6 +95,30 @@ fn check(t: &'static Target, hex: &str, text: &str) -> Result<(), String> {
 }
 
 #[test]
+fn the_high_half_of_a_register_reads_the_same_in_every_form() {
+    let t = table::target("gfx1201").expect("a target");
+    let pairs = [
+        ("82070265", "014832d502070200"), // v_add_f16 v1.h, v2.h, v3.l
+        ("f406036a", "011035d5f4060200"), // v_mul_f16 v1.l, 2.0, v3.h
+        ("0207037c", "6a1001d402070200"), // v_cmp_lt_f16 vcc_lo, v2.l, v3.h
+        ("8217027f", "81088bd502010000"), // v_cvt_f32_f16 v129, v2.h
+        ("8215027f", "01408ad582010000"), // v_cvt_f16_f32 v1.h, v130
+        ("0207036d", "015036d502070200"), // v_fmac_f16 v1.h, v2.l, v3.h
+    ];
+    for (short, long) in pairs {
+        let read = |hex: &str| {
+            let bytes = (0..hex.len())
+                .step_by(2)
+                .map(|k| u8::from_str_radix(&hex[k..k + 2], 16));
+            let code: Vec<u8> = bytes.collect::<Result<_, _>>().expect("hex");
+            let i = decode(t, &code, 0).expect("an instruction").insts.remove(0);
+            (i.op.base, i.args, i.fields)
+        };
+        assert_eq!(read(short), read(long));
+    }
+}
+
+#[test]
 fn an_instruction_encodes_back_to_its_bytes() {
     let mut text = String::new();
     match std::env::var("DIS") {
