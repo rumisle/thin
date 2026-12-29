@@ -91,12 +91,12 @@ def _kept() -> dict[str, bytes]:
         return {name: z.read(name) for name in z.namelist()}
 
 
-def assemble(target: str, body: str, *args, **fields) -> bytes:
+def assemble(target: str, body: str, *args, strip: str = "-s", **fields) -> bytes:
     """The code object of ``assembly``'s file."""
     text = assembly(target, body, *args, **fields)
-    key = hashlib.sha256(text.encode()).hexdigest()[:24]
+    key = hashlib.sha256(text.encode()).hexdigest()[:24] + strip.replace("-s", "")
     if key not in _kept():
-        _kept()[key] = llvm(target, text)
+        _kept()[key] = llvm(target, text, strip)
         KEPT.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(KEPT, "a", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
             z.writestr(zipfile.ZipInfo(key), _kept()[key], zipfile.ZIP_DEFLATED)
