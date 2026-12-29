@@ -35,35 +35,39 @@ const GFX942: &[&str] = &["gfx942"];
 const GFX950: &[&str] = &["gfx950"];
 
 /// gfx1201's unit: four products of 16-bit inputs in two pairs, or eight of 8-bit ones in two fours.
-const fn rdna(groups: &'static [&'static [usize]], format: Format, through_f32: bool, of_nan: u64, invalid: u64) -> Adder {
+const fn rdna(group: usize, format: Format, through_f32: bool, of_nan: u64, invalid: u64) -> Adder {
     let target = Target { format, through_f32, minus_zero: false, of_nan, invalid, keeps_nan: true };
-    Adder { groups, bits: 24, toward_zero: false, at_once: true, reach: 24, narrow: false, target }
+    Adder { group, bits: 24, toward_zero: false, at_once: true, reach: 24, narrow: false, target }
 }
-const PAIRS: &[&[usize]] = &[&[0, 1], &[2, 3]];
-pub const RDNA_F32: Adder = rdna(PAIRS, format::F32, true, 0xFFC0_0A3D, 0xFFC0_0000);
-const RDNA_F16: Adder = rdna(PAIRS, format::F16, false, 0xFE3D, 0xFE00);
+pub const RDNA_F32: Adder = rdna(2, format::F32, true, 0xFFC0_0A3D, 0xFFC0_0000);
+const RDNA_F16: Adder = rdna(2, format::F16, false, 0xFE3D, 0xFE00);
 /// A bf16 is the high half of the binary32.
-const RDNA_BF16: Adder = rdna(PAIRS, format::BF16, true, 0xFFFD, 0xFFC0);
-pub const RDNA_BYTES: Adder = rdna(&[&[0, 1, 2, 3], &[4, 5, 6, 7]], format::F32, true, 0xFFC0_0A3D, 0xFFC0_0A3D);
+const RDNA_BF16: Adder = rdna(2, format::BF16, true, 0xFFFD, 0xFFC0);
+pub const RDNA_BYTES: Adder = rdna(4, format::F32, true, 0xFFC0_0A3D, 0xFFC0_0A3D);
 
 /// CDNA's: the products of 128 bits of A.
-const fn cdna(groups: &'static [&'static [usize]], bits: i32, reach: i32) -> Adder {
+const fn cdna(group: usize, bits: i32, reach: i32) -> Adder {
     let target = Target { format: format::F32, through_f32: true, minus_zero: true, of_nan: 0xFFC0_0000, invalid: 0xFFC0_0000, keeps_nan: false };
-    Adder { groups, bits, toward_zero: true, at_once: false, reach, narrow: true, target }
+    Adder { group, bits, toward_zero: true, at_once: false, reach, narrow: true, target }
 }
 /// Past every accumulator.
 const FAR: i32 = 800;
-const EIGHT: &[&[usize]] = &[&[0, 1, 2, 3, 4, 5, 6, 7]];
-pub const CDNA_WORDS: Adder = cdna(EIGHT, 24, FAR);
-/// The even and the odd bytes apart.
-const CDNA_BYTES: Adder = cdna(&[&[0, 2, 4, 6, 8, 10, 12, 14], &[1, 3, 5, 7, 9, 11, 13, 15]], 24, 25);
+pub const CDNA_WORDS: Adder = cdna(8, 24, FAR);
+const CDNA_BYTES: Adder = cdna(8, 24, 25);
 /// gfx950's unit for `f8f6f4`: eight products, of fewer bits.
-const CDNA_SMALL: Adder = cdna(EIGHT, 13, FAR);
+const CDNA_SMALL: Adder = cdna(8, 13, FAR);
+
+/// The first products of a sum.
+const fn first(n: usize) -> &'static [usize] {
+    match n { 4 => &[0, 1, 2, 3], 8 => &[0, 1, 2, 3, 4, 5, 6, 7], _ => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] }
+}
+/// Of sixteen bytes the even ones and the odd ones.
+const EVEN_ODD: &[usize] = &[0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15];
 
 /// `v_wmma`: rows of D eight to a lane; A and B two dwords at a time.
 const fn wmma(k: usize, a: &'static [Elem], b: &'static [Elem], d: Elem, sum: Sum) -> Form {
-    let step = if a[0].bits() == 16 { 4 } else { k / 2 };
-    Form { shape: [16, 16, k], blocks: 1, a, b, d, turns: [2, 2, d.bits() as usize / 4], sparse: false, step, sum }
+    let order = first(if a[0].bits() == 16 { 4 } else { k / 2 });
+    Form { shape: [16, 16, k], blocks: 1, a, b, d, turns: [2, 2, d.bits() as usize / 4], sparse: false, order, sum }
 }
 
 /// `v_swmmac`: `k` counts what A holds, half of what its name says.
@@ -74,13 +78,13 @@ const fn swmmac(k: usize, a: &'static [Elem], b: &'static [Elem], d: Elem, sum: 
 
 /// `v_mfma`: rows of D four to a lane; A and B four dwords at a time.
 const fn mfma(shape: [usize; 3], blocks: usize, a: &'static [Elem], b: &'static [Elem], sum: Sum) -> Form {
-    let step = match (sum, a) {
-        (_, [_, _, ..]) => 8,
-        (Fused32 | Fused64, _) => shape[2],
-        _ => 128 / a[0].bits() as usize,
+    let order = match (sum, a) {
+        (_, [_, _, ..]) => first(8),
+        (Aligned(_), [Float(format::E4M3 | format::E5M2 | format::E4M3_FNUZ | format::E5M2_FNUZ)]) => EVEN_ODD,
+        _ => first(128 / a[0].bits() as usize),
     };
     let d = match sum { Integer => I32, Fused64 => F64, _ => F32 };
-    Form { shape, blocks, a, b, d, turns: [4, 4, if d.bits() == 64 { 2 } else { 4 }], sparse: false, step, sum }
+    Form { shape, blocks, a, b, d, turns: [4, 4, if d.bits() == 64 { 2 } else { 4 }], sparse: false, order, sum }
 }
 
 /// `v_smfmac`: `k` as `swmmac`'s.

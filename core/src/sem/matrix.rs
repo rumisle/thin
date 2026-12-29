@@ -1,9 +1,9 @@
 //! The matrix instructions: `D = A * B + C`, spread over the lanes of a wave.
 //!
 //! A [`Form`] says what an instruction multiplies and where each element is. One
-//! evaluator runs them all, a few columns of D at once.
+//! evaluator runs them all, four columns of D at once.
 
-use super::dot::{pow2, Elem, Lanes, Same, Sum};
+use super::dot::{pow2, Elem, Factor, Four, Sum};
 use super::format::e8m0;
 
 /// Products added at once, at most.
@@ -29,8 +29,9 @@ pub struct Form {
     pub turns: [usize; 3],
     /// Whether B has two elements for each one of A: of every four an index picks two.
     pub sparse: bool,
-    /// How many products are added at once.
-    pub step: usize,
+    /// Which products are added at once, by their place among so many, a unit's groups one
+    /// after another.
+    pub order: &'static [usize],
     /// How.
     pub sum: Sum,
 }
@@ -122,58 +123,58 @@ struct Side<'a, const W: usize> {
 }
 
 impl<const W: usize> Side<'_, W> {
-    /// Element `n` of `N` lines from `line` on.
+    /// Element `n` of the four lines from `line` on.
     #[inline(always)]
-    fn lanes<const N: usize>(&self, block: usize, line: usize, n: usize) -> Lanes<N> {
+    fn at(&self, block: usize, line: usize, n: usize) -> Factor {
         let (lane, place) = self.line.at(block, n);
         let lane = self.quarters[(lane + line) / 16] * 16 + (lane + line) % 16;
-        let mut all = Lanes::decode(self.elem, &read(self.rows, self.elem.bits(), (lane, place)));
+        let mut four = self.elem.decode(read(self.rows, self.elem.bits(), (lane, place)));
         if self.flip[n % 2] {
-            all.value = all.value.map(|x| -x);
+            four.value = four.value * -1.0;
         }
         if let Some(scales) = self.scales {
             let codes = read(scales, 8, (n / 32 * self.line.width + line, 0));
-            all = all.times(&codes.map(|x| e8m0(x as u8).map_or(f64::NAN, pow2)));
+            let by = codes.map(|x| e8m0(x as u8).map_or(f64::NAN, pow2));
+            four = four.times(Four(by));
         }
-        all
+        four
     }
 }
 
-/// The elements at one place in `N` lanes.
+/// The elements at one place in four lanes.
 #[inline(always)]
-fn read<const N: usize, const W: usize>(
+fn read<const W: usize>(
     rows: &[[u32; W]],
     bits: u32,
     (lane, place): (usize, usize),
-) -> [u64; N] {
+) -> [u64; 4] {
     let at = place * bits as usize;
     let (row, shift, mask) = (at / 32, at % 32, u64::MAX >> (64 - bits));
-    let dwords = |row: usize| &rows[row][lane..lane + N];
-    let low = dwords(row);
+    let dwords = |row: usize| -> [u32; 4] { rows[row][lane..][..4].try_into().expect("four") };
+    let low = dwords(row).map(u64::from);
     if shift + bits as usize <= 32 {
-        std::array::from_fn(|l| u64::from(low[l]) >> shift & mask)
-    } else {
-        let high = dwords(row + 1);
-        std::array::from_fn(|l| (u64::from(high[l]) << 32 | u64::from(low[l])) >> shift & mask)
+        return low.map(|x| x >> shift & mask);
     }
+    let high = dwords(row + 1);
+    [0, 1, 2, 3].map(|l| (u64::from(high[l]) << 32 | low[l]) >> shift & mask)
 }
 
 /// Writes them.
 #[inline(always)]
-fn write<const N: usize, const W: usize>(
+fn write<const W: usize>(
     rows: &mut [[u32; W]],
     bits: u32,
     (lane, place): (usize, usize),
-    codes: &[u64; N],
+    codes: [u64; 4],
 ) {
     let at = place * bits as usize;
     let (row, shift, mask) = (at / 32, at % 32, u64::MAX >> (64 - bits));
-    for l in 0..N {
+    for (l, code) in codes.into_iter().enumerate() {
         let to = &mut rows[row][lane + l];
-        *to = *to & !((mask << shift) as u32) | (codes[l] << shift) as u32;
-    }
-    if bits == 64 {
-        (0..N).for_each(|l| rows[row + 1][lane + l] = (codes[l] >> 32) as u32);
+        *to = *to & !((mask << shift) as u32) | (code << shift) as u32;
+        if bits == 64 {
+            rows[row + 1][lane + l] = (code >> 32) as u32;
+        }
     }
 }
 
@@ -223,22 +224,6 @@ impl Form {
         scales: Option<[&[[u32; W]]; 2]>,
         d: &mut [[u32; W]],
     ) {
-        match self.shape[1] {
-            4 => self.columns::<4, W>(o, a, b, index, scales, d),
-            _ => self.columns::<16, W>(o, a, b, index, scales, d),
-        }
-    }
-
-    /// The same, `N` columns at once.
-    fn columns<const N: usize, const W: usize>(
-        &self,
-        o: &Options,
-        a: &[[u32; W]],
-        b: &[[u32; W]],
-        index: Option<&[u32; W]>,
-        scales: Option<[&[[u32; W]]; 2]>,
-        d: &mut [[u32; W]],
-    ) {
         let [m, n, k] = self.shape;
         let (blocks, [turn_a, turn_b, turn_d]) = (self.blocks, self.turns);
         let (bits_a, bits_b, bits_d) = (o.a.bits(), o.b.bits(), self.d.bits());
@@ -246,72 +231,79 @@ impl Form {
         let run_d = turn_d * 32 / bits_d as usize;
         let beside = (W * run_d / (m * n)).clamp(1, blocks);
         let line_d = Line::new(W, n, beside, m, bits_d, turn_d);
-        let sign = |bits: u32, flip: bool| u64::from(flip) << (bits - 1);
+        let a = Side {
+            rows: a,
+            elem: o.a,
+            line: Line::new(W, m, blocks, k, bits_a, turn_a),
+            flip: o.flip[0],
+            quarters: QUARTERS[0],
+            scales: scales.map(|s| s[0]),
+        };
+        let b = Side {
+            rows: b,
+            elem: o.b,
+            line: Line::new(W, n, blocks, k * per, bits_b, turn_b),
+            flip: o.flip[1],
+            quarters: o.quarters,
+            scales: scales.map(|s| s[1]),
+        };
 
-        let sides = [
-            Side {
-                rows: a,
-                elem: o.a,
-                line: Line::new(W, m, blocks, k, bits_a, turn_a),
-                flip: o.flip[0],
-                quarters: QUARTERS[0],
-                scales: scales.map(|s| s[0]),
-            },
-            Side {
-                rows: b,
-                elem: o.b,
-                line: Line::new(W, n, blocks, k * per, bits_b, turn_b),
-                flip: o.flip[1],
-                quarters: o.quarters,
-                scales: scales.map(|s| s[1]),
-            },
-        ];
-        let step = self.step.min(k);
-        let mut of_a = [[Lanes::<N>::ZERO; ROWS / 16]; STEP];
-        let mut of_b = [Lanes::<N>::ZERO; 2 * STEP];
-        for part in 0..blocks * (n / N) {
-            let (block, column) = (part / (n / N), part % (n / N) * N);
+        let sign = 1 << (bits_d - 1);
+        let step = self.order.len().min(k);
+        let mut of_a = [[Factor::ZERO; ROWS / 4]; STEP];
+        let mut of_b = [[Factor::ZERO; 2 * STEP]; ROWS / 4];
+        let mut fours = [[Factor::ZERO; 2 * STEP]; ROWS / 4];
+        for block in 0..blocks {
             let block_a = if self.sparse { block } else { block / o.share * o.share + o.pick };
-            let place = |row| {
+            let place = |row, column| {
                 let (lane, place) = line_d.at(block, row);
-                (lane + column, place)
+                (lane + 4 * column, place)
             };
-            let mut sums = [[0.0; N]; ROWS];
-            for (row, sum) in sums.iter_mut().enumerate().take(m) {
-                let codes = read(d, bits_d, place(row)).map(|x| {
-                    let x = if o.abs_c { x & !sign(bits_d, true) } else { x };
-                    x ^ sign(bits_d, o.neg_c)
-                });
-                *sum = Lanes::decode(self.d, &codes).value;
+            let mut sums = [[Four([0.0; 4]); ROWS / 4]; ROWS];
+            for (row, sums) in sums.iter_mut().enumerate().take(m) {
+                for (column, sum) in sums.iter_mut().enumerate().take(n / 4) {
+                    let codes = read(d, bits_d, place(row, column));
+                    let codes = codes.map(|x| if o.abs_c { x & !sign } else { x });
+                    let codes = codes.map(|x| if o.neg_c { x ^ sign } else { x });
+                    *sum = self.d.decode(codes).value;
+                }
             }
             for first in (0..k).step_by(step) {
                 for (q, to) in of_a.iter_mut().enumerate().take(step) {
-                    for (part, to) in to.iter_mut().enumerate().take(m / N) {
-                        *to = sides[0].lanes(block_a, part * N, first + q);
+                    for (rows, to) in to.iter_mut().enumerate().take(m / 4) {
+                        *to = a.at(block_a, 4 * rows, first + self.order[q]);
                     }
                 }
-                for (q, to) in of_b.iter_mut().enumerate().take(step * per) {
-                    *to = sides[1].lanes(block, column, first * per + q);
+                for column in 0..n / 4 {
+                    for q in 0..step * per {
+                        let k = if self.sparse { q } else { self.order[q] };
+                        let to = if self.sparse { &mut fours } else { &mut of_b };
+                        to[column][q] = b.at(block, 4 * column, first * per + k);
+                    }
                 }
-                for (row, sum) in sums.iter_mut().enumerate().take(m) {
-                    let mut one = [Same(0.0, 0.0); STEP];
-                    let mut other = [&of_b[0]; STEP];
-                    for q in 0..step {
-                        let from = &of_a[q][row / N];
-                        one[q] = Same(from.value[row % N], from.scale[row % N]);
-                        other[q] = &of_b[q];
-                        if let Some(index) = index {
-                            let (lane, place) = sides[0].line.at(block, first + q);
-                            let each = sides[0].line.each;
-                            let sets = index[lane + row] >> (2 * (o.pick * each + place));
-                            other[q] = &of_b[q / 2 * 4 + (sets & 3) as usize];
+                for (row, sums) in sums.iter_mut().enumerate().take(m) {
+                    let one: [Factor; STEP] =
+                        std::array::from_fn(|q| of_a[q][row / 4].spread(row % 4));
+                    if let Some(index) = index {
+                        for q in 0..step {
+                            let k = self.order[q];
+                            let (lane, place) = a.line.at(block, first + k);
+                            let set = index[lane + row] >> (2 * (o.pick * a.line.each + place));
+                            let picked = k / 2 * 4 + (set & 3) as usize;
+                            for (to, fours) in of_b.iter_mut().zip(&fours).take(n / 4) {
+                                to[q] = fours[picked];
+                            }
                         }
                     }
-                    self.sum.add(&one[..step], &other[..step], sum, o.clamp);
+                    for (sum, b) in sums.iter_mut().zip(&of_b).take(n / 4) {
+                        *sum = self.sum.add(&one[..step], &b[..step], *sum, o.clamp);
+                    }
                 }
             }
-            for (row, sum) in sums.iter().enumerate().take(m) {
-                write(d, bits_d, place(row), &sum.map(|x| self.d.encode(x)));
+            for (row, sums) in sums.iter().enumerate().take(m) {
+                for (column, sum) in sums.iter().enumerate().take(n / 4) {
+                    write(d, bits_d, place(row, column), sum.0.map(|x| self.d.encode(x)));
+                }
             }
         }
     }

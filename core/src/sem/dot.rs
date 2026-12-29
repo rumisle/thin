@@ -8,7 +8,7 @@
 
 use std::ops::{Add, Mul};
 
-use super::format::{Format, Top, F32, F64};
+use super::format::{odd, Format, F32, F64};
 
 /// The exponent bits of binary64.
 const EXPONENT: u64 = 0x7FF << 52;
@@ -100,7 +100,7 @@ pub struct Factor {
     /// Their values.
     pub value: Four,
     /// What products are aligned by: 2 to the exponent a float's bits say, a
-    /// subnormal's that of the least normal one. A zero's is 0, a NaN's NaN.
+    /// subnormal's that of the least normal one. A zero's is a zero, a NaN's a NaN.
     pub scale: Four,
 }
 
@@ -143,16 +143,25 @@ impl Elem {
     /// What `codes` stand for, whose bits above an input's are 0.
     #[inline(always)]
     pub fn decode(self, codes: [u64; 4]) -> Factor {
-        let integers = |f: fn(u64, u32) -> f64, bits| Factor {
-            value: Four(codes.map(|x| f(x, 32 - bits))),
-            ..Factor::ZERO
+        let (value, least) = match self {
+            Elem::Unsigned(_) => (codes.map(|x| (x as u32).into()), 0),
+            Elem::Signed(bits) => {
+                let up = 32 - bits;
+                (codes.map(|x| ((x as i32) << up >> up).into()), 0)
+            }
+            Elem::Float(F64) => (codes.map(f64::from_bits), 0),
+            Elem::Float(F32) => (codes.map(|x| f32::from_bits(x as u32).into()), F32.least()),
+            Elem::Float(f) => (codes.map(|x| f.widen(x as u32).into()), f.least()),
+            Elem::Xf32 => {
+                let read = |x: f32| if x.is_nan() { x } else { f32::from_bits(x.to_bits() & !0x1FFF) };
+                (codes.map(|x| read(f32::from_bits(x as u32)).into()), F32.least())
+            }
         };
-        match self {
-            Elem::Float(f) => floats(f, !0, codes),
-            Elem::Xf32 => floats(F32, !0x1FFF, codes),
-            Elem::Unsigned(bits) => integers(|x, _| f64::from(x as u32), bits),
-            Elem::Signed(bits) => integers(|x, up| f64::from((x as i32) << up >> up), bits),
-        }
+        let value = Four(value);
+        let scale = scale(value, pow2(least)).with(value, |scale, x| {
+            if x == 0.0 || x.is_nan() { x } else { scale }
+        });
+        Factor { value, scale }
     }
 
     /// The code of a value it has.
@@ -161,41 +170,25 @@ impl Elem {
         match self {
             Elem::Float(F64) => x.to_bits(),
             Elem::Float(F32) | Elem::Xf32 => (x as f32).to_bits().into(),
-            Elem::Float(f) => f.narrowed(x),
+            Elem::Float(f) if x.is_nan() => {
+                // With its payload.
+                let payload = x.to_bits() >> (52 - f.frac) & ((1 << f.frac) - 1);
+                x.to_bits() >> 63 << (f.bits() - 1) | f.max() + 1 | payload
+            }
+            Elem::Float(f) => f.nearest(x as f32).into(),
             Elem::Signed(_) | Elem::Unsigned(_) => (x as i32 as u32).into(),
         }
     }
 }
 
-/// Floats, of whose fractions only `read` is looked at.
+/// 2 to the exponent of the numbers `x` of a format whose least normal one is `least`;
+/// an infinity's is some number.
 #[inline(always)]
-fn floats(f: Format, read: u64, codes: [u64; 4]) -> Factor {
-    let sign = 1 << (f.bits() - 1);
-    let (fraction, up) = ((1 << f.frac) - 1, 52 - f.frac);
-    let bias = (F64.bias - f.bias) as u64;
-    let least = pow2(f.least());
-    let nan = if f.top == Top::MinusZeroIsNan { sign } else { !0 };
-    let size = |code: u64| {
-        let size = code & (sign - 1);
-        let special = size > f.max();
-        let read = if special { size } else { size & read };
-        let exp = (read >> f.frac).max(1) + bias << 52;
-        let size = f64::from_bits(if special { EXPONENT } else { exp } | (read & fraction) << up);
-        let size = if read <= fraction { size - least } else { size };
-        (if code == nan { f64::NAN } else { size }, exp)
-    };
-    let value = |code: u64| {
-        f64::from_bits(size(code).0.to_bits() | (code & sign) << (64 - f.bits()))
-    };
-    let scale = |code: u64| match size(code) {
-        (0.0, _) => 0.0,
-        (size, _) if size.is_nan() => size,
-        (_, exp) => f64::from_bits(exp),
-    };
-    Factor {
-        value: Four(codes.map(value)),
-        scale: Four(codes.map(scale)),
-    }
+fn scale(x: Four, least: f64) -> Four {
+    let power = x.map(|x| f64::from_bits(x.to_bits() & EXPONENT));
+    let most = pow2(128);
+    let power = power.map(|x| if x < most { x } else { most });
+    power.or_larger(Four([least; 4]))
 }
 
 /// What a unit's result is packed into, and which NaNs it gives.
@@ -218,8 +211,8 @@ pub struct Target {
 /// How a unit adds the products of a step to the accumulator.
 #[derive(Clone, Copy, Debug)]
 pub struct Adder {
-    /// The products added together first, by their place in the step.
-    pub groups: &'static [&'static [usize]],
+    /// So many products are added together first: a step has one such group or two.
+    pub group: usize,
     /// Each is cut to a grid so many bits below the greatest scale of its group.
     pub bits: i32,
     /// Toward zero, not down.
@@ -251,24 +244,18 @@ pub enum Sum {
 }
 
 impl Sum {
-    /// `c` and the products of the first `n` pairs; integers are clamped to their range if
+    /// `c` and the products of `a` and `b`, a step; integers are clamped to their range if
     /// `clamp`.
     #[inline(always)]
-    pub fn add(
-        &self,
-        n: usize,
-        pair: impl Fn(usize) -> (Factor, Factor),
-        c: Four,
-        clamp: bool,
-    ) -> Four {
+    pub fn add(&self, a: &[Factor], b: &[Factor], c: Four, clamp: bool) -> Four {
         let single = |a, b, c| (a as f32).mul_add(b as f32, c as f32).into();
         match self {
-            Sum::Aligned(adder) if adder.toward_zero => adder.add(n, pair, c, f64::trunc),
-            Sum::Aligned(adder) => adder.add(n, pair, c, f64::floor),
-            Sum::Fused32 => fused(n, pair, c, single),
-            Sum::Fused64 => fused(n, pair, c, f64::mul_add),
+            Sum::Aligned(adder) if adder.toward_zero => adder.add(a, b, c, f64::trunc),
+            Sum::Aligned(adder) => adder.add(a, b, c, f64::floor),
+            Sum::Fused32 => fused(a, b, c, single),
+            Sum::Fused64 => fused(a, b, c, f64::mul_add),
             Sum::Integer => {
-                let products = (0..n).map(|k| pair(k).0.value * pair(k).1.value);
+                let products = a.iter().zip(b).map(|(a, b)| a.value * b.value);
                 let sum = products.fold(c, Four::add);
                 let (half, whole) = (pow2(31), pow2(32));
                 if clamp {
@@ -282,14 +269,8 @@ impl Sum {
 }
 
 #[inline(always)]
-fn fused(
-    n: usize,
-    pair: impl Fn(usize) -> (Factor, Factor),
-    c: Four,
-    f: impl Fn(f64, f64, f64) -> f64,
-) -> Four {
-    (0..n).fold(c, |c, k| {
-        let (a, b) = pair(k);
+fn fused(a: &[Factor], b: &[Factor], c: Four, f: impl Fn(f64, f64, f64) -> f64) -> Four {
+    a.iter().zip(b).fold(c, |c, (a, b)| {
         let (a, b, mut c) = (a.value.0, b.value.0, c.0);
         for l in 0..4 {
             let sum = f(a[l], b[l], c[l]);
@@ -318,43 +299,40 @@ fn quiet(nan: f64) -> f64 {
     f64::from_bits(nan.to_bits() | 1 << 51)
 }
 
+/// The factors of some products.
+type Pairs<'a> = (&'a [Factor], &'a [Factor]);
+
 impl Adder {
     #[inline(always)]
-    fn add(
-        &self,
-        n: usize,
-        pair: impl Fn(usize) -> (Factor, Factor),
-        c: Four,
-        cut: impl Fn(f64) -> f64 + Copy,
-    ) -> Four {
+    fn add(&self, a: &[Factor], b: &[Factor], c: Four, cut: impl Fn(f64) -> f64 + Copy) -> Four {
         let zero = Four([-0.0; 4]);
-        let places = |group: &'static [usize]| group.iter().copied().take_while(|k| *k < n);
+        let (a, b) = (a.split_at(self.group.min(a.len())), b.split_at(self.group.min(b.len())));
+        let groups = [(a.0, b.0), (a.1, b.1)];
         // The greatest scale of each group, of all, and of all and the accumulator.
         let mut tops = [Four([LEAST; 4]); 2];
-        for (top, group) in tops.iter_mut().zip(self.groups) {
-            *top = places(group).fold(*top, |top, k| {
-                let (a, b) = pair(k);
-                (a.scale * b.scale).or_larger(top)
-            });
+        for (top, (a, b)) in tops.iter_mut().zip(groups) {
+            for (a, b) in a.iter().zip(b) {
+                *top = (a.scale * b.scale).or_larger(*top);
+            }
         }
         let products = tops[0].or_larger(tops[1]);
         let least = pow2(self.target.format.least());
-        let own = c.map(|x| f64::from_bits(x.to_bits() & EXPONENT).clamp(least, pow2(128)));
+        let own = scale(c, least);
         let grid = products.or_larger(own * 0.25);
 
         let joint = if self.at_once { grid } else { products };
         let fine = pow2(self.bits);
         let mut sum = zero;
-        for (top, group) in tops.iter().zip(self.groups) {
+        for (top, (a, b)) in tops.iter().zip(groups) {
             let one = top.inverse() * fine;
-            let part = places(group).fold(zero, |part, k| {
-                let (a, b) = pair(k);
+            let mut part = zero;
+            for (a, b) in a.iter().zip(b) {
                 let mut product = a.value * b.value;
                 if self.narrow {
                     product = product.map(infinite_past_f32);
                 }
-                part + (product * one).map(cut)
-            });
+                part = part + (product * one).map(cut);
+            }
             sum = sum + (part * (*top * joint.inverse())).floor();
         }
 
@@ -366,8 +344,8 @@ impl Adder {
         let own = own.with(far, |own, far| if own == -1.0 { far } else { own });
         let total = (sum + own * guard) * (grid * (1.0 / unit));
         let total = self.target.round(total);
-        if total.0.iter().any(|x| x.is_nan()) {
-            return self.nans(n, pair, c, total);
+        if total.0.iter().sum::<f64>().is_nan() {
+            return self.nans(&groups, c, total);
         }
         total
     }
@@ -375,16 +353,13 @@ impl Adder {
     /// `total` with the NaNs the unit gives.
     #[cold]
     #[inline(never)]
-    fn nans(
-        &self,
-        n: usize,
-        pair: impl Fn(usize) -> (Factor, Factor),
-        c: Four,
-        mut total: Four,
-    ) -> Four {
+    fn nans(&self, groups: &[Pairs; 2], c: Four, mut total: Four) -> Four {
         let given = |code| Elem::Float(self.target.format).decode([code; 4]).value.0[0];
-        for l in (0..4).filter(|l| total.0[*l].is_nan()) {
-            let pairs = || (0..n).map(&pair);
+        for l in 0..4 {
+            if !total.0[l].is_nan() {
+                continue;
+            }
+            let pairs = || groups.iter().flat_map(|(a, b)| a.iter().zip(*b));
             let input = pairs().any(|(a, b)| (a.scale.0[l] + b.scale.0[l]).is_nan());
             let products: f64 = pairs().map(|(a, b)| a.value.0[l] * b.value.0[l]).sum();
             total.0[l] = if input {
@@ -401,8 +376,9 @@ impl Adder {
 
 #[inline(always)]
 fn infinite_past_f32(x: f64) -> f64 {
+    let infinite = f64::INFINITY.copysign(x);
     if x.abs() > f32::MAX.into() {
-        x * pow2(1000) * pow2(1000)
+        infinite
     } else {
         x
     }
@@ -412,20 +388,13 @@ impl Target {
     /// The sums as the format has them.
     #[inline(always)]
     fn round(&self, x: Four) -> Four {
-        let Format { frac, bias, .. } = self.format;
         // (x + -0 is x, and -0 + 0 is 0.)
         let zero = if self.minus_zero { -0.0 } else { 0.0 };
         if self.through_f32 {
-            let kept = !0 << (F32.frac - frac);
-            return x.map(|x| {
-                let single = (x as f32 + zero as f32).to_bits();
-                f32::from_bits(single & kept).into()
-            });
+            let kept = !0 << (F32.frac - self.format.frac);
+            let singles = x.0.map(|x| x as f32).map(|x| x + zero);
+            return Four(singles.map(|x| f32::from_bits(x.to_bits() & kept).into()));
         }
-        let (least, over) = (pow2(self.format.least()), pow2(bias + 1));
-        let size = x.map(|x| f64::from_bits(x.to_bits() & EXPONENT).clamp(least, over));
-        let unit = size * pow2(-(frac as i32));
-        let near = (x * unit.inverse()).map(f64::round_ties_even) * unit;
-        near.map(|x| if x.abs() >= over { x * f64::INFINITY } else { x + zero })
+        x.map(|x| (self.format.widen(self.format.nearest(odd(x))) + zero).into())
     }
 }
