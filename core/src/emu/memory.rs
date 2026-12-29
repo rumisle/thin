@@ -64,7 +64,7 @@ impl<'a> Memory<'a> {
     /// address made in 32 bits is wrong for half of it, and unmapped space is around it.
     pub fn add(&mut self, name: &str, words: &'a Words, skew: usize, len: u64) -> u64 {
         let end = self.buffers.last().map_or(FIRST, |b| b.base + b.len);
-        let boundary = (end >> 32) + 2 << 32;
+        let boundary = ((end >> 32) + 2) << 32;
         let base = boundary - (len / 2).next_multiple_of(4096).min(1 << 31);
         self.buffers.push(Buffer {
             name: name.to_owned(),

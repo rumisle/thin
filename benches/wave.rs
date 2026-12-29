@@ -72,7 +72,7 @@ fn vadd() {
     let (x, y, z) = (array(|k| k as f32), array(|_| 0.5), array(|_| 0.0));
     let args: Vec<AtomicU32> = (0..7).map(|_| AtomicU32::new(0)).collect();
     let mut memory = Memory::default();
-    let mut set = |k: usize, v: u32| args[k].store(v, std::sync::atomic::Ordering::Relaxed);
+    let set = |k: usize, v: u32| args[k].store(v, std::sync::atomic::Ordering::Relaxed);
     for (k, words) in [&x, &y, &z].into_iter().enumerate() {
         let address = memory.add("x", words, 0, 4 * N as u64);
         set(2 * k, address as u32);

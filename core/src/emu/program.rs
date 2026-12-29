@@ -4,13 +4,17 @@ use std::collections::BTreeMap;
 
 use super::access::{Access, Address, Does, Scalar, Space};
 use super::semantics::{find, Sem};
-use super::wave::{self, Compute, Place, Run, Size, Step, Wave};
+use super::wave::{self, Place, Run, Size, Step, Wave};
 use crate::decode::{self, Decoded};
-use crate::ir::{Arg, Cell, Inst, NULL};
-use crate::table::{By, Flag, Op, Role, Target, Unit};
+use crate::ir::{Arg, Inst, NULL};
+use crate::table::{By, Flag, Role, Target, Unit};
+
+/// A condition on the two scalars from a cell on.
+pub type When = (fn(u64) -> bool, u8);
 
 /// What a wave does, one after another.
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)] // most are the largest
 pub enum Do<const W: usize> {
     /// Computes.
     Compute(Step<W>),
@@ -18,8 +22,8 @@ pub enum Do<const W: usize> {
     Access(Access),
     /// Loads scalars.
     Scalar(Scalar),
-    /// Goes to step `to`, if there is no condition or it holds of the scalars from a cell on.
-    Go(Option<(fn(u64) -> bool, u8)>, usize),
+    /// Goes to a step, always or where the condition holds.
+    Go(Option<When>, usize),
     /// Waits until at most so many are in flight, by counter.
     Wait([u8; COUNTERS]),
     /// Takes time.
@@ -58,7 +62,7 @@ where
 {
     /// Binds what is reached from `entry` in `code`. `rows` are the VGPRs and the AGPRs.
     pub fn new(target: &'static Target, code: &[u8], entry: usize, rows: [usize; 2]) -> Program<W> {
-        let code = decode::program(target, code, [entry..code.len()]);
+        let code = decode::program(target, code, std::iter::once(entry..code.len()));
         let mut p = Program {
             target,
             steps: Vec::new(),
@@ -232,6 +236,3 @@ where
         Ok(())
     }
 }
-
-#[allow(unused)]
-fn unused(_: Compute, _: Cell, _: &Op) {}
