@@ -163,6 +163,15 @@ pub struct From {
     pub flip: [u32; 2],
 }
 
+/// An operand there is not.
+const NOWHERE: From = From {
+    place: Place::Nowhere,
+    rows: None,
+    at: [0, 16],
+    keep: [!0; 2],
+    flip: [0; 2],
+};
+
 /// Where a result goes.
 #[derive(Clone, Copy, Debug)]
 pub struct To {
@@ -214,6 +223,8 @@ pub struct Compute {
     pub gives: &'static [Shape],
     /// The bits of MODE that make it wrong unless they are the default's.
     pub modes: u32,
+    /// Bits of MODE that nobody measured it under, and what it takes them to do.
+    pub guess: (u32, &'static str),
     /// Whether it leaves the other half of its register as it is on a target that clears it.
     pub keeps: bool,
     /// The output modifiers of its first result, if that is a float.
@@ -243,6 +254,15 @@ impl Compute {
         }
     }
 
+    /// This, for one that goes by what we think these bits of MODE do.
+    pub const fn guessing(self, bits: u32, what: &'static str) -> Compute {
+        Compute {
+            modes: self.modes & !bits,
+            guess: (bits, what),
+            ..self
+        }
+    }
+
     /// This, or on integers `other` if the result is to be clamped.
     pub const fn clamped(self, other: &'static Compute) -> Compute {
         Compute {
@@ -260,16 +280,17 @@ impl Compute {
     }
 
     /// What memory holds after this, from what it held and the instruction's data.
-    pub fn change(&self, mode: Mode, old: [u32; DWORDS], data: [u32; 4]) -> [u32; DWORDS] {
+    pub fn change(
+        &self,
+        mode: Mode,
+        old: [u32; DWORDS],
+        data: [[u32; DWORDS]; 2],
+    ) -> [u32; DWORDS] {
         let Kernel::Scalar(kernel) = self.kernel else {
             return old;
         };
         let mut given = [[0; DWORDS]; SOURCES];
-        given[0] = old;
-        let each = self.gives[0].dwords;
-        for (given, data) in given[1..].iter_mut().zip(data.chunks(each)) {
-            given[..each].copy_from_slice(data);
-        }
+        (given[0], given[1], given[2]) = (old, data[0], data[1]);
         kernel(mode, &given)[0]
     }
 
@@ -743,6 +764,7 @@ where
         takes: F::TAKES,
         gives: F::GIVES,
         modes: if F::FLOAT { modes } else { 0 },
+        guess: (0, ""),
         keeps: false,
         output: F::OUTPUT,
         clamped: None,
@@ -804,6 +826,7 @@ macro_rules! wave {
             takes: &[],
             gives: &[],
             modes: 0,
+            guess: (0, ""),
             keeps: false,
             output: None,
             clamped: None,
@@ -867,16 +890,9 @@ where
         output = (asked != Output::default()).then_some((modify, asked));
     }
     if let Some((name, _)) = left.first() {
-        return Err(format!("its field `{name}`"));
+        return Err(format!("its field `{name}` is not modelled"));
     }
 
-    let nowhere = From {
-        place: Place::Nowhere,
-        rows: None,
-        at: [0, 16],
-        keep: [!0; 2],
-        flip: [0; 2],
-    };
     let sources = i.op.slots.iter().filter(|s| s.role.has(Role::R)).count();
     let bit = |list: u64, n: usize| (list >> n & 1) as u8;
     let mut from = Vec::new();
@@ -956,11 +972,11 @@ where
             .filter(|cells| !(lanes && cells.start == EXEC));
     from.extend(implied.map(|cells| From {
         place: place(cells.start, agprs),
-        ..nowhere
+        ..NOWHERE
     }));
     from.extend(given.iter().map(|x| From {
         place: Place::Constant(*x),
-        ..nowhere
+        ..NOWHERE
     }));
     to.extend(i.op.writes.iter().map(|cells| To {
         place: place(cells.start, agprs),
@@ -971,13 +987,16 @@ where
     let across = matches!(sem.kernel, Kernel::Wave(..));
     let fits = |n: usize, shapes: &[Shape], most: usize| n <= most && (across || n == shapes.len());
     if !fits(from.len(), sem.takes, SOURCES) || !fits(to.len(), sem.gives, RESULTS) {
-        return Err(format!("{} operands and {} results", from.len(), to.len()));
+        let (from, to) = (from.len(), to.len());
+        return Err(format!(
+            "its row is not for {from} operands and {to} results"
+        ));
     }
     let mut step = Step {
         run: Wave::<W>::of(sem.kernel, from.len()),
         compute: *sem,
         held: i.op.slots.iter().filter(|s| s.role == Role::RW).count(),
-        from: [nowhere; SOURCES],
+        from: [NOWHERE; SOURCES],
         to: [To {
             place: Place::Nowhere,
             at: 0,
@@ -995,6 +1014,30 @@ where
     step.from[..from.len()].copy_from_slice(&from);
     step.to[..to.len()].copy_from_slice(&to);
     Ok(step)
+}
+
+/// A step that makes the dwords from row `to` on of those from the rows of `from` on.
+pub fn between<const W: usize>(sem: &Compute, from: &[u16], to: u16) -> Step<W>
+where
+    Wave<W>: Size<Run = Run<W>>,
+{
+    let mut step = Step {
+        run: Wave::<W>::of(sem.kernel, from.len()),
+        compute: *sem,
+        held: 0,
+        from: [NOWHERE; SOURCES],
+        to: [To {
+            place: Place::Row(to),
+            at: 0,
+            keep: 0,
+            output: None,
+        }; RESULTS],
+    };
+    for (one, row) in step.from.iter_mut().zip(from) {
+        one.place = Place::Row(*row);
+        one.rows = Some([*row; 2]);
+    }
+    step
 }
 
 /// Where the register `cell` is, or is read from.

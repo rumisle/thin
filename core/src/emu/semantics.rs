@@ -2,7 +2,7 @@
 //! `tables/semantics.rs`, by name and target.
 
 use super::across;
-use super::wave::{self, Compute};
+use super::wave::{self, Compute, Mode};
 use crate::table::{Flag, Op};
 
 use std::collections::{HashMap, HashSet};
@@ -26,6 +26,17 @@ pub enum Known {
     Assumed(&'static str),
 }
 
+/// What an instruction does to the caches.
+#[derive(Clone, Copy, Debug)]
+pub struct Cache {
+    /// Writes back.
+    pub back: bool,
+    /// Drops what the vector cache holds.
+    pub vector: bool,
+    /// Drops what the scalar cache holds.
+    pub scalar: bool,
+}
+
 /// What an instruction does.
 #[derive(Clone, Copy, Debug)]
 pub enum Sem {
@@ -33,8 +44,16 @@ pub enum Sem {
     Compute(Compute),
     /// Moves dwords between memory and registers, or a store its low bytes, as they are.
     Copy,
+    /// Loads, and makes the result of what was loaded and, if it takes that, what the register held.
+    Load(Compute),
+    /// Stores what this makes of the data.
+    Store(Compute),
     /// Changes memory at once, by a function of what it held and the instruction's data.
     Atomic(Compute),
+    /// Works on the caches, as far as its scope says.
+    Cache(Cache),
+    /// Signals the workgroup's barrier, waits for it, or does both.
+    Barrier([bool; 2]),
     /// Goes on elsewhere if this holds of what it reads.
     Go(fn(u64) -> bool),
     /// Nothing a program can see.
@@ -72,8 +91,8 @@ const fn does(name: &'static str, targets: &'static [&'static str], sem: Sem, kn
     }
 }
 
-/// How we know what `op` does on `target`.
-pub fn known(target: &str, op: &Op) -> Option<Known> {
+/// How we know what `op` does on `target` under `mode`.
+pub fn known(target: &str, op: &Op, mode: Mode) -> Option<Known> {
     static MEASURED: LazyLock<HashSet<(&str, &str)>> = LazyLock::new(|| {
         let names = |t: &(&'static str, &'static str)| {
             let target = t.0;
@@ -81,10 +100,14 @@ pub fn known(target: &str, op: &Op) -> Option<Known> {
         };
         table::MEASURED.iter().flat_map(names).collect()
     });
-    if MEASURED.contains(&(target, op.base)) {
-        return Some(Known::Measured);
+    let row = find(target, op)?;
+    if let Sem::Compute(Compute { guess, .. }) = row.sem {
+        if (mode.0 ^ Mode::DEFAULT.0) & guess.0 != 0 {
+            return Some(Known::Assumed(guess.1));
+        }
     }
-    find(target, op).map(|row| row.known)
+    let measured = MEASURED.contains(&(target, op.base));
+    Some(if measured { Known::Measured } else { row.known })
 }
 
 /// Every row.

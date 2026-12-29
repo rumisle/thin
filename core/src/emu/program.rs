@@ -1,13 +1,15 @@
 //! A kernel's code, bound: each instruction as the steps a wave takes.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use super::access::{Access, Address, Does, Scalar, Space};
-use super::semantics::{find, Sem};
+use super::order::{Kind, Registers};
+use super::semantics::{find, Cache, Sem};
 use super::wave::{self, Place, Run, Size, Step, Wave};
-use crate::decode::{self, Decoded};
+use crate::decode::Decoded;
 use crate::ir::{Arg, Inst, NULL};
-use crate::table::{By, Flag, Role, Target, Unit};
+use crate::table::{By, Flag, Op, Reach, Role, Target, Unit, COUNTERS};
 
 /// A condition on the two scalars from a cell on.
 pub type When = (fn(u64) -> bool, u8);
@@ -19,13 +21,19 @@ pub enum Do<const W: usize> {
     /// Computes.
     Compute(Step<W>),
     /// Reaches memory with every lane.
-    Access(Access),
+    Access(Access, Option<Box<Step<W>>>),
     /// Loads scalars.
     Scalar(Scalar),
+    /// Works on the caches.
+    Cache(Cache),
     /// Goes to a step, always or where the condition holds.
     Go(Option<When>, usize),
     /// Waits until at most so many are in flight, by counter.
-    Wait([u8; COUNTERS]),
+    Land([u8; COUNTERS]),
+    /// Signals the workgroup's barrier.
+    Signal,
+    /// Waits for it.
+    Pass,
     /// Takes time.
     Nothing,
     /// Ends the wave.
@@ -34,11 +42,6 @@ pub enum Do<const W: usize> {
     Unknown(String),
 }
 
-/// Counters a target has at most.
-pub const COUNTERS: usize = 4;
-/// A wait that a counter's ops need not heed.
-pub const ANY: u8 = u8::MAX;
-
 /// A kernel bound for waves of `W` lanes.
 #[derive(Debug)]
 pub struct Program<const W: usize> {
@@ -46,37 +49,51 @@ pub struct Program<const W: usize> {
     pub target: &'static Target,
     /// Every step.
     pub steps: Vec<Do<W>>,
-    /// Per step, the address of its instruction in the code; that of the first step comes first.
+    /// Of each step, what the checks ask of it.
+    pub kinds: Vec<Kind>,
+    /// Of an instruction's first step, the registers it uses but for those it loads; and of each,
+    /// those.
+    pub uses: Vec<[Registers; 2]>,
+    /// Of each step, the address of its instruction in the code.
     pub at: Vec<u32>,
-    /// Its instructions, by address.
-    pub code: BTreeMap<usize, Decoded>,
     /// Rows of its waves: VGPRs, then AGPRs.
     pub rows: usize,
     /// The row of the first AGPR.
     pub agprs: usize,
+    /// Whether it may add to the numbers of vector registers.
+    pub indexes: bool,
 }
 
 impl<const W: usize> Program<W>
 where
     Wave<W>: Size<Run = Run<W>>,
 {
-    /// Binds what is reached from `entry` in `code`. `rows` are the VGPRs and the AGPRs.
-    pub fn new(target: &'static Target, code: &[u8], entry: usize, rows: [usize; 2]) -> Program<W> {
-        let code = decode::program(target, code, std::iter::once(entry..code.len()));
+    /// Binds `code`. `rows` are the VGPRs and the AGPRs.
+    pub fn new(
+        target: &'static Target,
+        code: &BTreeMap<usize, Decoded>,
+        rows: [usize; 2],
+    ) -> Program<W> {
         let mut p = Program {
             target,
             steps: Vec::new(),
+            kinds: Vec::new(),
+            uses: Vec::new(),
             at: Vec::new(),
-            code: BTreeMap::new(),
             rows: rows[0] + rows[1],
             agprs: rows[0],
+            indexes: code
+                .values()
+                .any(|d| d.insts[0].op.base == "s_set_gpr_idx_on"),
         };
         let mut first = BTreeMap::new();
-        for (&at, d) in &code {
-            first.insert(at, p.steps.len());
+        for (&at, d) in code {
+            let k = p.steps.len();
+            first.insert(at, k);
             p.bind(d)
                 .unwrap_or_else(|why| p.steps.push(Do::Unknown(why)));
             p.at.resize(p.steps.len(), at as u32);
+            p.check(k, d);
         }
         // A branch was given the address it goes to.
         let nowhere = p.steps.len();
@@ -85,9 +102,10 @@ where
                 *to = first.get(to).copied().unwrap_or(nowhere);
             }
         }
-        p.steps.push(Do::Unknown("no instruction".into()));
+        p.steps.push(Do::Unknown("there is no instruction".into()));
         p.at.push(u32::MAX);
-        p.code = code;
+        p.kinds.push(Kind::default());
+        p.uses.push([Registers::default(); 2]);
         p
     }
 
@@ -96,67 +114,144 @@ where
         self.at.partition_point(|x| (*x as usize) < at)
     }
 
+    /// Whether workgroups may tell each other something: an atomic or a scope reaches past one.
+    pub fn talks(&self) -> bool {
+        let far = |k: &Kind| k.scope >= Reach::Agent || k.load && k.store;
+        let array = |step: &Do<W>| match step {
+            Do::Access(access, _) => access.space == Space::Global,
+            _ => false,
+        };
+        self.steps
+            .iter()
+            .zip(&self.kinds)
+            .any(|(s, k)| array(s) && far(k))
+    }
+
+    /// Notes what the checks ask of the steps from `k` on, which are those of `d`.
+    fn check(&mut self, k: usize, d: &Decoded) {
+        let mut all = [Registers::default(); 2];
+        for i in &d.insts {
+            for (o, slot) in i.args.iter().zip(i.op.slots) {
+                let Arg::Named(cell, n) = o.arg else { continue };
+                let loaded = i.op.counter.is_some() && slot.role != Role::R;
+                for cell in (cell..cell + n).filter(|_| cell != NULL) {
+                    let bit = 1 << (cell % 64);
+                    if loaded {
+                        all[1][cell as usize / 64] |= bit;
+                    }
+                    if !loaded || slot.role == Role::RW {
+                        all[0][cell as usize / 64] |= bit;
+                    }
+                }
+            }
+            for cell in i.op.reads.iter().chain(i.op.writes).cloned().flatten() {
+                all[0][cell as usize / 64] |= 1 << (cell % 64);
+            }
+        }
+        let [uses, loads] = all;
+        for (n, step) in self.steps[k..].iter().enumerate() {
+            let kind = self.kind(step, d.insts[0].op, &d.insts[0]);
+            self.kinds.push(kind);
+            let uses = if n == 0 { uses } else { Registers::default() };
+            self.uses.push([uses, loads]);
+        }
+    }
+
+    fn kind(&self, step: &Do<W>, op: &Op, i: &Inst) -> Kind {
+        let bit = |c: Option<usize>| c.map_or(0, |c| 1 << c);
+        let scopes = &self.target.scopes;
+        let (mut code, mut shift) = (0, 0);
+        for (field, width) in scopes.fields {
+            code |= i.bits(field).unwrap_or(0) << shift;
+            shift += width;
+        }
+        let (load, store) = match step {
+            Do::Access(access, _) => match access.does {
+                Does::Load(_) => (true, false),
+                Does::Store(_) => (false, true),
+                Does::Atomic(..) => (true, true),
+            },
+            Do::Scalar(_) => (true, false),
+            _ => (false, false),
+        };
+        let reach = match load && store {
+            true => scopes.atomic,
+            false => scopes.plain,
+        };
+        Kind {
+            load,
+            store,
+            scalar: op.unit == Unit::Smem,
+            in_order: op.unit == Unit::Vmem && (self.target.loads_in_order || op.is(Flag::Partial)),
+            unordered: op.is(Flag::Unordered),
+            counters: bit(op.counter) | bit(op.also),
+            bytes: op.bytes,
+            scope: reach[code as usize & 3],
+        }
+    }
+
     fn bind(&mut self, d: &Decoded) -> Result<(), String> {
         let [i] = &d.insts[..] else {
-            return Err("a pair".into());
+            return Err("a pair is not modelled".into());
         };
         let op = i.op;
-        let sem = find(self.target.name, op).map(|row| &row.sem);
-        let row = || sem.ok_or_else(|| "no row in `tables/semantics.rs`".to_owned());
         if op.is(Flag::End) {
             self.steps.push(Do::End);
-        } else if op.is(Flag::Branch) {
-            let to = d.to.ok_or("where it goes")?;
-            let when = match (op.reads.first(), op.is(Flag::Always)) {
-                (_, true) => None,
-                (Some(cells), _) => match row()? {
-                    Sem::Go(when) => Some((*when, cells.start as u8)),
-                    _ => return Err("its row".into()),
-                },
-                _ => return Err("its condition".into()),
-            };
-            self.steps.push(Do::Go(when, to));
         } else if op.is(Flag::Wait) {
-            self.steps.push(Do::Wait(self.limits(i)));
-        } else if op.is(Flag::Load) || op.is(Flag::Store) || op.is(Flag::Atomic) {
-            self.memory(i, row()?)?;
+            let most = self.target.leaves(i);
+            if most == [None; COUNTERS] {
+                return Err("which counters does it wait for?".into());
+            }
+            let most = most.map(|n| n.map_or(u8::MAX, |n| n as u8));
+            self.steps.push(Do::Land(most));
+        } else if op.is(Flag::Branch) && op.is(Flag::Always) {
+            self.steps
+                .push(Do::Go(None, d.to.ok_or("where does it go?")?));
         } else {
-            match row()? {
-                Sem::Nothing => self.steps.push(Do::Nothing),
-                Sem::Compute(f) => {
+            let row = find(self.target.name, op);
+            let row = row.ok_or("it has no row in `tables/semantics.rs`")?;
+            match (&row.sem, op.reads) {
+                (Sem::Compute(f), _) => {
                     let step = wave::step(self.target, i, f, self.agprs)?;
+                    let step = if self.indexes { step.indexed() } else { step };
                     self.steps.push(Do::Compute(step));
                 }
-                _ => return Err("its row".into()),
+                (Sem::Go(when), [Range { start, .. }]) => {
+                    let to = d.to.ok_or("where does it go?")?;
+                    self.steps.push(Do::Go(Some((*when, *start as u8)), to));
+                }
+                (Sem::Cache(cache), _) => self.steps.push(Do::Cache(*cache)),
+                (Sem::Barrier([signals, waits]), _) => {
+                    let whole = |o: &crate::ir::Operand| matches!(o.arg, Arg::Int(-1 | 0xFFFF));
+                    if !i.args.iter().all(whole) {
+                        return Err("only the workgroup's barrier is modelled".into());
+                    }
+                    self.steps.extend(signals.then_some(Do::Signal));
+                    self.steps.extend(waits.then_some(Do::Pass));
+                }
+                (Sem::Nothing, _) => self.steps.push(Do::Nothing),
+                (Sem::Copy | Sem::Load(_) | Sem::Store(_) | Sem::Atomic(_), _) => {
+                    self.memory(i, &row.sem)?
+                }
+                _ => return Err("its row does not fit it".into()),
             }
         }
         Ok(())
     }
 
-    /// What a wait instruction leaves in flight.
-    fn limits(&self, i: &Inst) -> [u8; COUNTERS] {
-        let mut limits = [ANY; COUNTERS];
-        let number = i.args.first().and_then(|o| match o.arg {
-            Arg::Int(n) => Some(n),
-            _ => None,
-        });
-        for (limit, c) in limits.iter_mut().zip(self.target.counters) {
-            let given = |name| i.fields.iter().any(|x| x.0 == name).then(|| i.field(name));
-            let n = c.field.map_or(number, given);
-            if let Some(n) = n.filter(|_| c.wait == i.op.name) {
-                *limit = n as u8;
-            }
-        }
-        limits
-    }
-
     /// Binds an instruction that reaches memory.
     fn memory(&mut self, i: &Inst, sem: &'static Sem) -> Result<(), String> {
         let op = i.op;
-        let known = ["offset", "scope", "th", "sc0", "sc1", "nt"];
+        let known = [
+            "offset", "offset0", "offset1", "scope", "th", "sc0", "sc1", "nt",
+        ];
         if let Some(x) = i.fields.iter().find(|x| !known.contains(&x.0.as_str())) {
-            return Err(format!("its field `{}`", x.0));
+            return Err(format!("its field `{}` is not modelled", x.0));
         }
+        let mut address = Address {
+            offset: i.field("offset"),
+            ..Address::default()
+        };
         let place = |k: usize| match i.args[k].arg {
             Arg::Named(_, 0) | Arg::Named(NULL, _) => None,
             Arg::Named(cell, _) => Some(wave::place(cell, self.agprs)),
@@ -164,31 +259,23 @@ where
         };
         let row = |k: usize| match place(k) {
             Some(Place::Row(row)) => Ok(row),
-            _ => Err(format!("its operand {k}")),
+            _ => Err(format!("its operand {k} is no vector register")),
         };
-        let mut address = Address {
-            offset: i.field("offset"),
-            ..Address::default()
+        let scalar = |k: usize| match place(k) {
+            Some(Place::Scalar(cell)) => Some(cell),
+            _ => None,
         };
         if op.unit == Unit::Smem {
-            let [to, base, offset] = &i.args[..] else {
-                return Err("its operands".into());
-            };
-            let Arg::Named(base, 2) = base.arg else {
-                return Err("its base".into());
-            };
-            match offset.arg {
-                Arg::Int(n) => address.offset += n,
-                Arg::Named(_, 0) | Arg::Named(NULL, _) => {}
-                _ => return Err("its offset".into()),
+            if op.slots.len() != 3 || op.slots[1].bits != 64 {
+                return Err("the way its address is made is not modelled".into());
             }
-            address.scalar = Some((base as u8, true));
-            let to = match to.arg {
-                Arg::Named(NULL, _) => None,
-                Arg::Named(cell, _) => Some(cell as u8),
-                _ => return Err("its result".into()),
+            address.scalar = scalar(1).map(|cell| (cell, true));
+            address.offset += match i.args[2].arg {
+                Arg::Int(n) => n,
+                _ if place(2).is_none() => 0,
+                _ => return Err("an offset in a register is not modelled".into()),
             };
-            let dwords = (op.bytes / 4) as u8;
+            let (to, dwords) = (scalar(0), (op.bytes / 4) as u8);
             self.steps.push(Do::Scalar(Scalar {
                 address,
                 to,
@@ -196,43 +283,72 @@ where
             }));
             return Ok(());
         }
-        let space = Space::of(op);
         let slots = || op.slots.iter().enumerate();
         let result = slots().find(|(_, s)| s.role != Role::R).map(|(k, _)| k);
         let mut reads = slots().filter(|(_, s)| s.role != Role::W).map(|(k, _)| k);
-        let at = reads.next().ok_or("its address")?;
-        let data: Vec<usize> = match (space, op.slots[at].by) {
-            (Space::Global, By::Base(base)) => {
-                let wide = place(base).is_none();
-                if let Some(Place::Scalar(cell)) = place(base) {
-                    address.scalar = Some((cell, true));
-                }
-                address.row = Some((row(at)?, wide));
-                reads.filter(|k| *k != base).collect()
+        let at = reads.next().ok_or("it has no address")?;
+        let (space, data): (Space, Vec<usize>) = match (op.unit, op.slots[at].by) {
+            (Unit::Vmem, By::Base(base)) => {
+                address.scalar = scalar(base).map(|cell| (cell, true));
+                address.row = Some((row(at)?, address.scalar.is_none()));
+                (Space::Global, reads.filter(|k| *k != base).collect())
             }
-            (Space::Lds, _) => {
+            (Unit::Ds, _) => {
                 address.row = Some((row(at)?, false));
-                reads.collect()
+                (Space::Lds, reads.collect())
             }
-            _ => return Err("the way its address is made".into()),
+            _ => return Err("the way its address is made is not modelled".into()),
         };
-        let mut access = |does, bytes| {
-            self.steps.push(Do::Access(Access {
-                space,
-                address,
-                does,
-                bytes,
-            }))
-        };
-        match (sem, &data[..], result) {
-            (Sem::Copy, [], Some(to)) => access(Does::Load(row(to)?), op.bytes),
-            (Sem::Copy, [from], None) => access(Does::Store(row(*from)?), op.bytes),
-            (Sem::Atomic(f), [from], to) => {
-                let old = to.map(row).transpose()?;
-                access(Does::Atomic(f, row(*from)?, old), op.bytes);
-            }
-            _ => return Err("its operands".into()),
+        let mut twin = None;
+        if op.modifiers().iter().any(|f| f.name == "offset1") {
+            let each = i64::from(op.bytes) * if op.is(Flag::Stride64) { 64 } else { 1 };
+            let [first, second] = ["offset0", "offset1"].map(|name| i.field(name) * each);
+            address.offset += first;
+            let does = match (&data[..], result) {
+                ([], Some(to)) => Does::Load(row(to)? + op.bytes.div_ceil(4) as u16),
+                ([_, from], None) => Does::Store(row(*from)?),
+                _ => return Err("its operands are not modelled".into()),
+            };
+            twin = Some((second - first, does));
         }
+        // What is smaller than a dword passes through a row of its own.
+        let through = self.rows as u16;
+        let mut makes = None;
+        let does = match (sem, &data[..], result) {
+            (Sem::Copy, [], Some(to)) => Does::Load(row(to)?),
+            (Sem::Copy, [from, ..], None) => Does::Store(row(*from)?),
+            (Sem::Load(f), [], Some(to)) => {
+                let to = row(to)?;
+                let from = if op.bytes < 4 { through } else { to };
+                makes = Some(Box::new(wave::between(
+                    f,
+                    &[from, to][..f.takes.len().max(1)],
+                    to,
+                )));
+                Does::Load(from)
+            }
+            (Sem::Store(f), [from], None) => {
+                makes = Some(Box::new(wave::between(f, &[row(*from)?], through)));
+                Does::Store(through)
+            }
+            (Sem::Atomic(f), [from, ..], to) => {
+                let from = row(*from)?;
+                let other = match data.get(1) {
+                    Some(k) => row(*k)?,
+                    None => from + op.bytes.div_ceil(4) as u16,
+                };
+                Does::Atomic(f, [from, other], to.map(row).transpose()?)
+            }
+            _ => return Err("its operands are not modelled".into()),
+        };
+        let access = Access {
+            space,
+            address,
+            does,
+            twin,
+            bytes: op.bytes,
+        };
+        self.steps.push(Do::Access(access, makes));
         Ok(())
     }
 }

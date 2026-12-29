@@ -5,6 +5,7 @@
 //! mask and its bits, for one encoding of one op. A word that fits an entry
 //! is read field by field, and is that op if every field holds something.
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -41,9 +42,11 @@ static INDEX: LazyLock<[Vec<Vec<Entry>>; 3]> = LazyLock::new(|| TARGETS.map(inde
 
 fn index(t: &Target) -> Vec<Vec<Entry>> {
     let mut all: Vec<Vec<Entry>> = (0..512).map(|_| Vec::new()).collect();
-    let encodings = t
-        .ops
-        .iter()
+    // The last that fits is taken. Of an op that takes its fields as one number too, not that one.
+    let mut ops: Vec<&Op> = t.ops.iter().collect();
+    ops.sort_by_key(|op| Reverse(op.slots.len()));
+    let encodings = ops
+        .into_iter()
         .flat_map(|op| op.encodings.iter().map(move |e| (op, e)));
     for (op, &(class, opcode)) in encodings {
         let mask = class.fixed();
@@ -254,9 +257,18 @@ impl Word {
             128..=192 => inline(Arg::Int(i64::from(code) - 128)),
             193..=208 => inline(Arg::Int(192 - i64::from(code))),
             240..=248 => inline(Arg::Float(FLOATS[code as usize - 240])),
-            LITERAL if self.class.literal && slot.takes(Take::Literal) => {
-                self.size = self.class.bytes + 4;
-                Some(literal(self.literal, slot))
+            LITERAL if slot.takes(Take::Literal) => {
+                // The word's own K, or the dword after it.
+                let mut own = self.class.operands.iter().filter(|f| f.width() == 32);
+                let bits = match own.next() {
+                    Some(k) => k.get(self.word) as u32,
+                    None if self.class.literal => {
+                        self.size = self.class.bytes + 4;
+                        self.literal
+                    }
+                    None => return None,
+                };
+                Some(literal(bits, slot))
             }
             _ => named(code, n),
         }
