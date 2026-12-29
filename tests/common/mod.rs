@@ -113,7 +113,11 @@ fn inst(f: &mut Func, name: &str, rest: &str, loc: u32) -> Inst {
     let mut words = pieces.pop().unwrap_or("").split_whitespace();
     pieces.extend(words.next());
     let (args, mut words): (Vec<&str>, Vec<&str>) = match pieces.last() {
-        Some(p) if p.contains([':', '(']) && !p.contains('[') => (Vec::new(), pieces),
+        Some(p)
+            if p.contains([':', '(']) && !p.contains('[') || ["sc0", "sc1", "nt"].contains(p) =>
+        {
+            (Vec::new(), pieces)
+        }
         _ => (pieces, Vec::new()),
     };
     words.extend(
@@ -131,7 +135,7 @@ fn inst(f: &mut Func, name: &str, rest: &str, loc: u32) -> Inst {
         for (key, names) in [
             (
                 "dpp",
-                "row_shl row_shr row_ror wave_ row_xmask row_share row_mirror row_half quad",
+                "row_shl row_shr row_ror wave_ row_bcast row_newbcast row_xmask row_share row_mirror row_half quad",
             ),
             ("omod", "mul div"),
         ] {
@@ -182,20 +186,10 @@ fn operand(f: &mut Func, token: &str) -> Operand {
         .map_or((false, token), |t| (true, t));
     let inner = token.strip_prefix('|').and_then(|t| t.strip_suffix('|'));
     let (abs, token) = (inner.is_some(), inner.unwrap_or(token));
-    let mask = f.target.wave / 32;
-    let named = match token {
-        "vcc" => Some((106, mask)),
-        "vcc_lo" => Some((106, 1)),
-        "m0" => Some((125, 1)),
-        "exec" => Some((126, mask)),
-        "exec_lo" => Some((126, 1)),
-        "scc" => Some((253, 1)),
-        "null" => Some((124, 1)),
-        "off" => Some((124, 0)),
-        _ => token
-            .strip_prefix("ttmp")
-            .map(|n| (108 + n.parse::<u32>().unwrap(), 1)),
-    };
+    let named = f
+        .target
+        .register(token)
+        .or((token == "off").then_some((0, 0)));
     let arg = match named {
         Some((cell, n)) => Arg::Named(cell, n),
         None if token.starts_with('.') => Arg::Label(token.into()),

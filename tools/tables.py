@@ -22,15 +22,15 @@ RDNA, CDNA = "gfx12", "gfx9"
 LEFT_OUT = re.compile(
     "tbuffer|image|export|v_interp|v_dual|ds_(direct|param|gws|bvh|append|consume|ordered)|s_atomic|s_scratch"
     "|s_buffer_atomic|s_(setpc|swappc|call|rfe|set_gpr|setvskip|alloc_vgpr|cbranch_(cdbg|i_|g_|join))"
-    "|v_pipeflush|v_clrexcp|s_code_end|.*(movrel|swaprel|addtid|_fork|_sdwa)"
+    "|s_atc_probe|v_nop_dpp|v_pipeflush|v_clrexcp|s_code_end|.*(movrel|swaprel|addtid|_fork|_sdwa)"
 )
 # In AMD's list, but spelled otherwise by RDNA 4 assemblers.
-RENAMED = re.compile("v_mov_b16_e64|v_swap_b16|s_waitcnt|s_barrier_(init|join)|s_get_barrier")
+RENAMED = re.compile("v_mov_b16|v_swap_b16|s_waitcnt|s_barrier_(init|join)|s_get_barrier")
 
 UNITS = [
     ("Matrix", "v_(mfma|smfmac|wmma|swmmac)"),
     ("Valu", "v_"),
-    ("Smem", "s_(load|store|buffer|prefetch|dcache|atc_probe|memtime|memrealtime)"),
+    ("Smem", "s_(load|store|buffer|prefetch|dcache|memtime|memrealtime)"),
     ("Salu", "s_"),
     ("Ds", "ds_"),
     ("Vmem", ""),
@@ -84,7 +84,7 @@ FIELDS = [
     (RDNA, BUFFER, "", 'bits("offen", Flag, 62, 1)'),
     (RDNA, BUFFER, "", 'bits("idxen", Flag, 63, 1)'),
     (RDNA, BUFFER, "", 'bits("offset", Unsigned, 72, 23)'),
-    (RDNA, f"{FLAT}|{BUFFER}", ".*_load", 'bits("th", TH_LOAD, 52, 3)'),
+    (RDNA, f"{FLAT}|{BUFFER}", ".*_load|global_inv", 'bits("th", TH_LOAD, 52, 3)'),
     (RDNA, f"{FLAT}|{BUFFER}", ".*_store", 'bits("th", TH_STORE, 52, 3)'),
     (RDNA, f"{FLAT}|{BUFFER}", r".*_atomic(?!.*\+rtn)", 'bits("th", TH_ATOMIC, 52, 3)'),
     (RDNA, f"{FLAT}|{BUFFER}", r".*_atomic.*\+rtn", 'bits("th", TH_RETURN, 52, 3).must()'),
@@ -102,6 +102,7 @@ FIELDS = [
     (CDNA, "MUBUF", "", 'bits("sc1", Flag, 15, 1)'),
     (CDNA, "FLAT|GLOBAL|SCRATCH", "", 'bits("sc1", Flag, 25, 1)'),
     (CDNA, "FLAT|GLOBAL|SCRATCH|MUBUF", "", 'bits("nt", Flag, 17, 1)'),
+    (CDNA, "MUBUF", r".*\+lds", 'bits("lds", Flag, 16, 1).must()'),
     (CDNA, "SMEM", "(?!s_(dcache|mem))", 'bits("glc", Flag, 16, 1)'),
     ("", "DS", f"(?!ds_nop|{DWORDS2})", 'bits("offset", Unsigned, 0, 16)'),
     ("", "DS", DWORDS2, 'bits("offset0", Unsigned, 0, 8)'),
@@ -122,15 +123,17 @@ FIELDS = [
     ("", "VOP3PX2", "", 'bits("cbsz", Unsigned, 72, 3)'),
     ("", "VOP3PX2", "", 'bits("blgp", Unsigned, 125, 3)'),
     # The halves and signs of packed sources. A matrix op takes signs of floats of 16 bits and of C.
-    ("", "VOP3P", "v_(pk_|dot2_f32|fma_mix)", "op_sel 11 12 13"),
-    ("", "VOP3P", "v_(pk_|dot2_f32|fma_mix)", "op_sel_hi 59 60 14"),
-    ("", "VOP3P", "v_(pk_|dot(?!4_f32))|v_wmma_.*f16$", "neg_lo 61 62 63"),
-    ("", "VOP3P", "v_(pk_|dot(?!4_f32))|v_wmma_.*f16$", "neg_hi 8 9 10"),
-    ("", "VOP3P", "v_(dot4_f32|wmma_.*b?fp?8$)", "neg_lo _ _ 63"),
-    ("", "VOP3P", "v_(dot4_f32|wmma_.*b?fp?8$)", "neg_hi _ _ 10"),
-    ("", "VOP3P", "v_swmmac_.*f16$|v_s?wm.*_iu[48]$", "neg_lo 61 62 _"),
-    ("", "VOP3P", "v_swmmac_.*f16$", "neg_hi 8 9 _"),
-    ("", "VOP3P", "v_(pk_|dot(?!4_f32)|fma_mix)|.*_iu[48]$", 'bits("clamp", Flag, 15, 1)'),
+    ("", "VOP3P", "v_(pk_|fma_mix)", "op_sel 11 12 13"),
+    ("", "VOP3P", "v_(pk_|fma_mix)", "op_sel_hi 59 60 14"),
+    (RDNA, "VOP3P", "v_dot2_f32", "op_sel 11 12 13"),
+    (RDNA, "VOP3P", "v_dot2_f32", "op_sel_hi 59 60 14"),
+    ("", "VOP3P", "v_(pk_|dot(?!4_f32))|v_wmma_.*f16>", "neg_lo 61 62 63"),
+    ("", "VOP3P", "v_(pk_|dot(?!4_f32))|v_wmma_.*f16>", "neg_hi 8 9 10"),
+    ("", "VOP3P", "v_(dot4_f32|wmma_.*b?fp?8>)", "neg_lo _ _ 63"),
+    ("", "VOP3P", "v_(dot4_f32|wmma_.*b?fp?8>)", "neg_hi _ _ 10"),
+    ("", "VOP3P", "v_swmmac_.*f16>|v_s?wm.*_iu[48]>", "neg_lo 61 62 _"),
+    ("", "VOP3P", "v_swmmac_.*f16>", "neg_hi 8 9 _"),
+    ("", "VOP3P", "v_(pk_|dot(?!4_f32)|fma_mix)|.*_iu[48]>", 'bits("clamp", Flag, 15, 1)'),
     (RDNA, "VOP3|VOP3SD", rf"{SMALL}\w*_f\d+", 'bits("clamp", Flag, 15, 1)'),
     (RDNA, "VOP3|VOP3SD", r"v_(add|sub|subrev)_(co|nc)_[iu]\d+>|v_(max|med|min)3_[iu]16", 'bits("clamp", Flag, 15, 1)'),
     (RDNA, "VOP3|VOP3SD", "v_(mad|m?q?sad|mqsad|align|mul_(i32_i|u32_u)24)(?!.*_f)", 'bits("clamp", Flag, 15, 1)'),
@@ -142,11 +145,11 @@ FIELDS = [
     (CDNA, "VOP3", "v_permlane.*_swap", 'bits("bound_ctrl", On, 12, 1)'),
     (CDNA, "VOP3", "v_permlane.*_swap", 'bits("fi", On, 11, 1)'),
     (CDNA, "VOP3", r"v_(mad|(max|med|min)3|fma|div_fixup|pack_b32|cvt_pknorm)\w*_([iu]16|f16)(_[iu]16)?>", "op_sel 11 12 13 >14"),
-    (CDNA, "VOP3", "v_((add|sub)_i16|align|ashr_pk|bitop3_b16|pk_fmac|cvt_pk_b?fp?8)", "op_sel 11 12 13 >14"),
-    (CDNA, "VOP3", "v_cvt_(sr_b?f16|scalef32_(?!.*(pk32|2xpk16|pk_fp4_b?f16)))", "op_sel 11 12 13 >14"),
+    (CDNA, "VOP3", "v_((add|sub)_i16|align|ashr_pk|bitop3_b16|cvt_pk_b?fp?8)", "op_sel 11 12 13 >14"),
+    (CDNA, "VOP3", "v_cvt_(sr_b?f16|scalef32_(?!.*(pk32|2xpk16)|pk_fp4_b?f16))", "op_sel 11 12 13 >14"),
     (CDNA, "VOP3", "v_cvt_(sr_b?fp?8|scalef32_pk_fp4_b?f16)", "op_sel 11 12 >13 >14"),
     (CDNA, "VOP3|VOP3SD|VOP3_SDST", "v_(?!cvt_(scalef32|sr_b?f16)|ashr_pk|prng|bitop3|.*lane)", 'bits("clamp", Flag, 15, 1)'),
-    (CDNA, "VOP3|VOP3SD", "v_(?!cvt_(scalef32|sr_b?f16)|bitop3).*>B?F", 'bits("omod", OMOD, 59, 2)'),
+    (CDNA, "VOP3|VOP3SD", "v_(?!cvt_(scalef32|sr_b?f16)|bitop3).*>(PK2_)?B?F", 'bits("omod", OMOD, 59, 2)'),
     ("", "SOPP", r"s_wait_alu\(\)", 'bits("depctr_sa_sdst", Count, 0, 1)'),
     ("", "SOPP", r"s_wait_alu\(\)", 'bits("depctr_va_vcc", Count, 1, 1)'),
     ("", "SOPP", r"s_wait_alu\(\)", 'bits("depctr_vm_vsrc", Count, 2, 3)'),
@@ -167,7 +170,6 @@ SETS = [
     ("", ".*_DPP16", "", "bank_mask", 15),
     (RDNA, "VOP3_SDST", "v_cmpx", "vdst", 126),  # EXEC
     (RDNA, "VBUFFER", "", "format", 1),  # read by no untyped op, but what LLVM writes
-    (CDNA, "MUBUF", r".*\+lds", "lds", 1),
     ("", "VOP3P", "v_fma_mix", "opsel_hi", 0),
     ("", "VOP3P", "v_fma_mix", "opsel_hi2", 0),
     ("", "SMEM|MUBUF|GLOBAL", r".*\(\)", "soffset", 0),
@@ -185,7 +187,7 @@ TAKES = {
 }  # fmt: skip
 NUMS = {"F16": "Float", "F32": "Float", "F64": "Float", "I64": "SignExtended", "BF8": "Packed", "FP8": "Packed", "BF16": "Packed"}
 NO_SIGNS = {  # float sources that take none all the same
-    RDNA: "v_cvt_(pk|sr)_b?fp?8_",
+    RDNA: r"v_cvt_(pk|sr)_b?fp?8_|v_ldexp_f16_dpp.*\bsrc1",
     CDNA: r"v_mov_b32|.*(_pk32_|_2xpk16_)|v_(cmpx?_class|ldexp)_f16.*\bsrc1",
 }
 
@@ -340,21 +342,27 @@ class Table:
     def slot(self, op: str, cls: str, row: dict, i: int, field: str, fmt: str, last: int) -> tuple:
         """(role, number, bits, takes, what the bits depend on) of an operand."""
         kind, size = row["slots"][i][0][4:], row["slots"][i][1]
+        source = field.replace("vsrc", "src")
         role, by, encoding = row["roles"][i], "", row["encoding"]
         takes, num = TAKES.get(kind, "i"), NUMS.get(fmt, "Packed" if fmt.startswith("PK") else "Int")
         if cls.endswith("DPP16") and "v" in takes:
             takes = "v"
+        if re.match("v_pk_", op) or op.startswith("v_dot") and field[-1] in "01":
+            num = "Packed"  # which AMD's list says for some targets only
+        if re.match(r"v_(cmpx?_class|ldexp)_.*src1", f"{op} {source}"):
+            num = "Int"
+        if field == "SIMM32" and "_f16" in op:
+            size = 16
         if "fma_mix" in op or "f8f6f4" in op:
             num, takes = "Packed", takes.replace("k", "")
         if op.startswith("v_pk_fmac") and self.family == RDNA:
             takes = takes.replace("ck", "")  # its short form reads a constant as no other op does
-        source = field.replace("vsrc", "src")
-        signed = fmt in ("F16", "BF16", "F32", "F64") and not re.match(NO_SIGNS[self.family], f"{op} {source}")
-        signed |= bool(re.match("v_(mov|cndmask)_b", op)) and source != "src2" and self.family == RDNA
+        signed = bool(re.fullmatch("(PK2_)?B?F(16|32|64)", fmt)) and not re.match(NO_SIGNS[self.family], f"{op} {source}")
+        signed |= bool(re.match(r"v_(mov|cndmask)_b\d+$", op)) and source != "src2" and self.family == RDNA
         signed |= op.startswith("v_cndmask_b32") and source != "src2"
         signed = "fma_mix" in op or signed and not cls.startswith("VOP3P")
         if source in ("src0", "src1", "src2") and "r" in role and signed:
-            takes += "n" if "dot2" in op else "nm"
+            takes += "n" if "dot2" in op and self.family == RDNA else "nm"
         if "BUF" in encoding and field == "vaddr":
             takes, size = "vo", 64
             by = 'By::Fields(&["idxen", "offen"], &[0, 32, 32, 64])'

@@ -199,7 +199,7 @@ impl<'a> Fit<'a> {
             Arg::Named(cell, n) => self.register(k, (File::S, cell, n, 0), slot, field),
             Arg::Label(_) if slot.takes.label => Ok(()), // `encode` knows where it is.
             Arg::Label(_) => Err(Fault::Operand(k)),
-            Arg::Int(v) if slot.takes.imm => {
+            Arg::Int(v) if slot.takes.imm && field.holds != Holds::Scalar => {
                 let (lo, hi) = field.range();
                 if !(lo..=hi).contains(&v) {
                     return Err(Fault::Range(k, lo, hi));
@@ -240,10 +240,17 @@ impl<'a> Fit<'a> {
     ) -> Result<(), Fault> {
         let takes = slot.takes;
         let fits = match file {
-            File::V => takes.v && field.holds != Holds::Scalar,
-            File::A => takes.a && field.holds != Holds::Scalar,
-            File::S => (takes.s || takes.m0 && cell == M0) && field.holds != Holds::Vector,
+            File::V => takes.v,
+            File::A => takes.a,
+            File::S => takes.s || takes.m0 && cell == M0,
         };
+        let fits = fits
+            && match field.holds {
+                Holds::Source => true,
+                Holds::Vector => file != File::S,
+                Holds::Scalar => file == File::S,
+                _ => false,
+            };
         if !fits || n == 0 {
             return Err(Fault::Operand(k));
         }
@@ -256,6 +263,7 @@ impl<'a> Fit<'a> {
         let at = if placed { cell - file.base() } else { lo };
         let align = match (file, n) {
             (_, 1) => 1,
+            (File::S, _) if placed && at >= VCC => 1, // a named one is where it is
             (File::S, _) => n.next_power_of_two().min(4),
             _ => self.f.target.vector_align,
         };
@@ -297,7 +305,10 @@ impl<'a> Fit<'a> {
         slot: &Slot,
         field: &BitField,
     ) -> Result<(), Fault> {
-        if !slot.takes.inline && !slot.takes.literal || field.holds == Holds::Vector {
+        let own = slot.takes.literal && field.holds == Holds::Either; // a dword of its own in a longer word: K of v_fmaak
+        if !own && !matches!(field.holds, Holds::Scalar | Holds::Source)
+            || !slot.takes.inline && !own
+        {
             return Err(Fault::Operand(k));
         }
         if let Some(code) = inline(arg, slot).filter(|_| slot.takes.inline) {
@@ -305,8 +316,7 @@ impl<'a> Fit<'a> {
             return Ok(());
         }
         let bits = literal(arg, slot).map_err(|why| why(k))?;
-        if !slot.takes.inline {
-            // Its own dword of a longer word, as K of v_fmaak.
+        if own {
             field.put(&mut self.word.bits, u64::from(bits));
             self.scalars.push((LITERAL, 1));
             return Ok(());
@@ -341,21 +351,32 @@ impl<'a> Fit<'a> {
 /// The inline code of a constant, if it has one in `slot`.
 fn inline(arg: &Arg, slot: &Slot) -> Option<u32> {
     let float = |is: &dyn Fn(usize) -> bool| (0..9).find(|i| is(*i)).map(|i| 240 + i as u32);
+    let floats = match slot.bits {
+        16 => slot.num == Num::Float,
+        64 => matches!(slot.num, Num::Float | Num::Packed),
+        _ => true,
+    };
+    let double = (slot.bits, slot.num) == (64, Num::Float);
     match *arg {
         Arg::Int(v @ 0..=64) => Some(128 + v as u32),
         Arg::Int(v @ -16..=-1) => Some((192 - v) as u32),
+        Arg::Int(v @ 0xFFFF_FFF0..=0xFFFF_FFFF) if slot.bits == 32 && slot.num != Num::Packed => {
+            Some((0x1_0000_00C0 - v) as u32)
+        }
         Arg::Int(v) => match (slot.bits, slot.num) {
             (16, Num::Float) => float(&|i| HALVES[i] == v),
             (32, Num::Float | Num::Int | Num::SignExtended) => {
                 float(&|i| (FLOATS[i] as f32).to_bits() == v as u32 && v >> 32 <= 0)
             }
-            (64, Num::Float | Num::Int) => float(&|i| FLOATS[i].to_bits() as i64 == v),
+            (64, Num::Float | Num::Int | Num::SignExtended) => {
+                float(&|i| FLOATS[i].to_bits() as i64 == v)
+            }
             _ => None,
         },
         Arg::Float(x) if x.to_bits() == 0 => Some(128),
-        // f32's 1/(2π) names the constant at any width.
-        Arg::Float(x) if slot.num == Num::Float || slot.bits != 16 && slot.bits != 64 => {
-            float(&|i| FLOATS[i] == x || i == 8 && x as f32 == FLOATS[8] as f32)
+        // 1/(2π), also as f32 rounds it.
+        Arg::Float(x) if floats => {
+            float(&|i| FLOATS[i] == x || i == 8 && !double && x as f32 == FLOATS[8] as f32)
         }
         _ => None,
     }
@@ -368,7 +389,7 @@ fn literal(arg: &Arg, slot: &Slot) -> Result<u32, fn(usize) -> Fault> {
             let (lo, hi) = match (slot.bits, slot.num) {
                 (64, Num::Float) => return Err(Fault::Float),
                 (64, Num::Int) => (0, u32::MAX.into()),
-                (64, _) => (i32::MIN.into(), i32::MAX.into()),
+                (64, Num::SignExtended) => (i32::MIN.into(), i32::MAX.into()),
                 (16, _) => (i16::MIN.into(), u16::MAX.into()),
                 _ => (i32::MIN.into(), u32::MAX.into()),
             };
