@@ -7,6 +7,7 @@ use super::blocks::PAGE;
 use super::crowd::Crowd;
 use super::memory::{self, Memory, Words};
 use super::order::{Id, Order, Span};
+use super::semantics::Buffer;
 use super::wave::{pack, Compute, Wave};
 use super::Fault;
 use crate::ir::EXEC;
@@ -91,11 +92,10 @@ impl Descriptor {
         bytes: u32,
         to: &mut [u64; W],
     ) -> Result<u64, Fault> {
-        let [a, b, records, d] = std::array::from_fn(|n| wave.scalars[self.cell as usize + n]);
-        let base = u64::from(b & 0xFFFF) << 32 | u64::from(a);
-        let stride = u64::from(b >> 16 & 0x3FFF);
-        let (swizzled, by_lane) = (b >> 30 != 0, d >> 23 & 1 == 1);
-        if self.index.is_some() && (swizzled || by_lane || stride == 0) {
+        let buffer = Buffer::new(std::array::from_fn(|n| {
+            wave.scalars[self.cell as usize + n]
+        }));
+        if self.index.is_some() && (buffer.swizzled || buffer.stride == 0) {
             let why = "a swizzled buffer, or one of records of 0 bytes, is not modelled";
             return Err(Fault::Unknown(why.into()));
         }
@@ -104,13 +104,13 @@ impl Descriptor {
             let inside = match self.index {
                 Some(row) => {
                     let index = wave.vectors[usize::from(row)][l];
-                    *to += stride * u64::from(index);
-                    index < records
+                    *to += u64::from(buffer.stride) * u64::from(index);
+                    index < buffer.records
                 }
-                None => *to + u64::from(bytes) <= records.into(),
+                None => *to + u64::from(bytes) <= buffer.records.into(),
             };
             on |= u64::from(inside) << l;
-            *to = to.wrapping_add(base);
+            *to = to.wrapping_add(buffer.base);
         }
         Ok(on)
     }
@@ -344,14 +344,10 @@ impl Access {
             address: to[lane as usize],
         };
         // (A flat address says by its high dword which memory it is in.)
-        let [shared, private] = [SHARED_BASE, PRIVATE_BASE].map(|base| {
-            let flat = self.space == Space::Flat && to[lane as usize] >> 32 == base >> 32;
-            flat.then_some(base)
-        });
-        let (space, base) = match (shared, private, self.space) {
-            (Some(base), ..) => (Space::Lds, base),
-            (_, Some(base), _) => (Space::Scratch, base),
-            (_, _, space) => (space, 0),
+        let (space, base) = match (self.space, to[lane as usize] >> 32 << 32) {
+            (Space::Flat, SHARED_BASE) => (Space::Lds, SHARED_BASE),
+            (Space::Flat, PRIVATE_BASE) => (Space::Scratch, PRIVATE_BASE),
+            (space, _) => (space, 0),
         };
         let (words, ground, base, len, skew, apart) = match space {
             Space::Global | Space::Flat => {
@@ -509,13 +505,15 @@ impl Scalar {
         // Past a buffer's end it gives 0.
         let mut inside = u64::from(self.bytes);
         if let Some(cell) = self.descriptor {
-            let [a, b, len] = std::array::from_fn(|n| scalars[cell as usize + n]);
-            if b >> 16 & 0x3FFF != 0 {
+            let buffer = Buffer::new(std::array::from_fn(|n| scalars[cell as usize + n]));
+            if buffer.stride != 0 {
                 let why = "a scalar load from a buffer of records is not modelled";
                 return Err(Fault::Unknown(why.into()));
             }
-            inside = u64::from(len & !3).saturating_sub(to).min(inside);
-            to = to.wrapping_add(u64::from(b & 0xFFFF) << 32 | u64::from(a));
+            inside = u64::from(buffer.records & !3)
+                .saturating_sub(to)
+                .min(inside);
+            to = to.wrapping_add(buffer.base);
         }
         to &= !(inside.clamp(1, 4) - 1);
         let mut found = [0; 16];

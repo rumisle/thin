@@ -73,6 +73,31 @@ pub const INDEX: u32 = 0xFF;
 /// Those that say to which: a bit each for the first three sources, then one for the result.
 pub const INDEXED: u32 = 0xF000;
 
+/// What the four dwords of a buffer's descriptor say.
+#[derive(Clone, Copy, Debug)]
+pub struct Buffer {
+    /// Its address.
+    pub base: u64,
+    /// The bytes of a record; 0 if it has none.
+    pub stride: u32,
+    /// Its records, or its bytes if it has none.
+    pub records: u32,
+    /// Whether its records lie apart, or the lane is added to the index.
+    pub swizzled: bool,
+}
+
+impl Buffer {
+    /// Reads them.
+    pub fn new([a, b, records, d]: [u32; 4]) -> Buffer {
+        Buffer {
+            base: (b as u64 & 0xFFFF) << 32 | a as u64,
+            stride: b >> 16 & 0x3FFF,
+            records,
+            swizzled: b >> 30 != 0 || d >> 23 & 1 == 1,
+        }
+    }
+}
+
 /// The lane that lane `l` of `lanes` reads under DPP's `control`, by the codes of `DPP_RDNA4` and
 /// `DPP_CDNA`; inside, none where it would be past the row or the wave. A row is 16 lanes.
 /// (`row_bcast` measured on gfx942: the lanes with no row before them read themselves.)

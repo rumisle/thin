@@ -1,13 +1,13 @@
 //! The machine: workgroups, their waves, and the threads they run on.
 
 use std::ops::Range;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 
 use super::access::{Does, Reached};
 use super::claims::Said;
 use super::crowd::{self, Clash, Crowd};
 use super::entry::{Entry, Place};
-use super::memory::Memory;
+use super::memory::{Buffer, Memory};
 use super::order::Order;
 use super::program::{Do, Program};
 use super::wave::{Exec, Mode, Run, Size, Wave, Work, POISON};
@@ -37,15 +37,10 @@ pub struct Launch<'a> {
     /// Whether its waves stay on one compute unit of a workgroup processor.
     pub one_unit: bool,
     /// How many workgroups the chip holds at once.
-    pub resident: u32,
-    /// How many workgroups run: all, but for a look at some.
-    pub count: u64,
-    /// Which workgroup is the nth to start.
-    pub nth: Nth<'a>,
+    pub resident: usize,
+    /// The workgroups that run, in the order in which they start; all if it says nothing.
+    pub only: Option<&'a [u64]>,
 }
-
-/// An order of the workgroups.
-pub type Nth<'a> = &'a (dyn Fn(u64) -> u64 + Sync);
 
 /// A wave that was stopped.
 #[derive(Clone, Debug)]
@@ -85,8 +80,8 @@ struct Runner<const W: usize> {
     /// The lanes that were on before a step turned some off for one instruction.
     exec: u64,
     state: State,
-    barrier: Barrier,
-    /// How many barriers it passed.
+    /// How many times it signalled its workgroup's barrier, and passed it.
+    signalled: u32,
     passed: u32,
     /// Whether it loaded what other workgroups may tell it since it last jumped back, and how often
     /// memory had changed then.
@@ -145,17 +140,6 @@ fn digest<const W: usize>(rows: &[[u32; W]]) -> Vec<u32> {
     all.to_vec()
 }
 
-/// Where a wave is with its workgroup's barrier.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Barrier {
-    /// It has nothing to do with one.
-    None,
-    /// It signalled, but not every wave has.
-    Signalled,
-    /// Every wave has, and it may pass.
-    Open,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum State {
     Ready,
@@ -176,17 +160,17 @@ struct Group<const W: usize> {
     /// The number of its first wave for [`Order`].
     first: u32,
     waves: Vec<Runner<W>>,
+    /// How many times all of them had signalled the barrier.
+    opened: u32,
     lds: Vec<AtomicU32>,
     said: Said<W>,
 }
 
-/// The launches of a rank that a thread has yet to run.
+/// The launches of a rank that a thread has yet to run, and the workgroups of the first one that are
+/// this thread's to start: by their place in its order.
 struct Rank {
     launches: Range<usize>,
-    /// Workgroups of the first one that are this thread's to start.
-    mine: Range<u64>,
-    /// How many of it are in the machine.
-    alive: u32,
+    mine: Range<usize>,
 }
 
 /// What every thread runs.
@@ -194,14 +178,19 @@ struct Job<'a, const W: usize> {
     program: &'a Program<W>,
     launches: &'a [Launch<'a>],
     arrays: &'a Memory<'a>,
-    /// Who touched the arrays, if no workgroup can tell another one something.
+    /// Who touched the arrays, if workgroups are apart: if none can tell another one something.
     crowds: Vec<Crowd>,
-    apart: bool,
-    /// By launch, how many workgroups some thread took.
-    taken: Vec<AtomicU64>,
+    /// By launch, the workgroups that run, and how many of them some thread took.
+    order: Vec<(Vec<u64>, AtomicUsize)>,
     /// How many a thread takes at once: neighbours often touch the same pages.
-    share: u64,
+    share: usize,
     seed: Option<u64>,
+}
+
+impl<const W: usize> Job<'_, W> {
+    fn apart(&self) -> bool {
+        !self.crowds.is_empty()
+    }
 }
 
 /// What one thread runs with.
@@ -237,21 +226,26 @@ where
     let apart = launches.len() == 1 && !program.talks();
     // Those that may talk to each other share one model of the order, on one thread.
     let threads = if apart { threads } else { 1 };
-    let steps = program.steps.len();
-    let mut crowds = Vec::new();
-    if apart {
-        let groups = launches[0].groups.iter().map(|n| u64::from(*n)).product();
-        let crowd = |b: &super::memory::Buffer| Crowd::new(b.len, groups, steps);
-        crowds = arrays.buffers.iter().map(crowd).collect();
-    }
+    let groups = |launch: &Launch| launch.groups.iter().map(|n| u64::from(*n)).product();
+    let crowd = |b: &Buffer| Crowd::new(b.len, groups(&launches[0]), program.steps.len());
+    let mut chance = seed.map(Random::new);
+    let order = launches.iter().map(|launch| {
+        let mut order = launch
+            .only
+            .map_or_else(|| (0..groups(launch)).collect(), <[u64]>::to_vec);
+        chance
+            .iter_mut()
+            .for_each(|chance| chance.shuffle(&mut order));
+        (order, AtomicUsize::new(0))
+    });
+    let order: Vec<_> = order.collect();
     let job = Job {
         program,
         launches,
         arrays,
-        crowds,
-        apart,
-        taken: launches.iter().map(|_| AtomicU64::new(0)).collect(),
-        share: (launches[0].count / (16 * threads as u64)).max(1),
+        crowds: arrays.buffers.iter().filter(|_| apart).map(crowd).collect(),
+        share: (order[0].0.len() / (16 * threads)).max(1),
+        order,
         seed,
     };
     let one = || {
@@ -314,22 +308,23 @@ where
         }
     }
 
-    /// The launch and the number of a workgroup of `rank` that may start now.
-    fn next(&mut self, rank: &mut Rank) -> Option<(usize, u32)> {
-        let k = rank.launches.start;
-        let launch = self.job.launches[rank.launches.clone()].first()?;
-        if rank.alive == if self.job.apart { 1 } else { launch.resident } {
+    /// The launch and the number of a workgroup of `rank` that may start now, beside `groups`.
+    fn next(&mut self, rank: &mut Rank, groups: &[Group<W>]) -> Option<(usize, u32)> {
+        let k = rank.launches.clone().next()?;
+        let launch = &self.job.launches[k];
+        let alive = groups.iter().filter(|group| group.launch == k).count();
+        if alive == if self.job.apart() { 1 } else { launch.resident } {
             return None;
         }
+        let (order, taken) = &self.job.order[k];
         if rank.mine.is_empty() {
-            let from = self.job.taken[k].fetch_add(self.job.share, Relaxed);
-            rank.mine = from..launch.count.min(from + self.job.share);
+            let from = taken.fetch_add(self.job.share, Relaxed);
+            rank.mine = from..order.len().min(from + self.job.share);
         }
         if let Some(n) = rank.mine.next() {
-            rank.alive += 1;
-            return Some((k, (launch.nth)(n) as u32));
+            return Some((k, order[n] as u32));
         }
-        if rank.alive > 0 {
+        if alive > 0 {
             return None;
         }
         // Its next launch starts when this one ended.
@@ -337,7 +332,7 @@ where
         if !rank.launches.is_empty() {
             self.order.ended(launch.rank);
         }
-        self.next(rank)
+        self.next(rank, groups)
     }
 
     /// Runs what it can get.
@@ -348,13 +343,12 @@ where
             ranks.push(Rank {
                 launches: from..from + all.len(),
                 mine: 0..0,
-                alive: 0,
             });
         }
         let mut groups: Vec<Group<W>> = Vec::new();
         loop {
             for rank in &mut ranks {
-                while let Some((launch, number)) = self.next(rank) {
+                while let Some((launch, number)) = self.next(rank, &groups) {
                     let group = self.enter(launch, number);
                     groups.push(group);
                 }
@@ -377,19 +371,17 @@ where
                     continue;
                 }
                 (moved, self.idle) = (true, 0);
-                if self.job.apart {
+                if self.job.apart() {
                     crowd::gather(&self.job.crowds, &self.order, group.number);
                     self.order.clear();
                 }
-                let rank = ranks.iter_mut().find(|r| r.launches.start == group.launch);
-                rank.expect("its rank").alive -= 1;
                 self.spare[group.launch].push(group);
             }
             let alive: usize = groups.iter().map(|group| group.waves.len()).sum();
             if !moved || self.idle > PATIENCE[0] + PATIENCE[1] * alive as u64 {
                 let stuck = stuck(&mut groups);
                 // (Who waits for one that was stopped is not wrong itself.)
-                if self.job.apart || self.found.stopped.is_empty() {
+                if self.job.apart() || self.found.stopped.is_empty() {
                     self.found.stopped.extend(stuck);
                 }
                 self.idle = 0;
@@ -400,7 +392,7 @@ where
     /// A workgroup at its start.
     fn enter(&mut self, k: usize, number: u32) -> Group<W> {
         let launch = &self.job.launches[k];
-        if let (true, Some(seed)) = (self.job.apart, self.job.seed) {
+        if let (true, Some(seed)) = (self.job.apart(), self.job.seed) {
             // (Whichever thread runs it.)
             self.chance = Some(Random::new(seed ^ u64::from(number) << 32));
         }
@@ -413,7 +405,7 @@ where
                     .collect(),
                 exec: 0,
                 state: State::Ready,
-                barrier: Barrier::None,
+                signalled: 0,
                 passed: 0,
                 asked: false,
                 heard: 0,
@@ -427,13 +419,14 @@ where
                 place: self.places - 1,
                 first: 0,
                 waves: (0..launch.waves).map(runner).collect(),
+                opened: 0,
                 lds: (0..launch.lds.div_ceil(4))
                     .map(|_| AtomicU32::new(0))
                     .collect(),
                 said: Said::default(),
             }
         });
-        group.number = number;
+        (group.number, group.opened) = (number, 0);
         group.said.clear();
         let waves = group.waves.len();
         group.first = self.order.enter(launch.rank, number, waves, group.place);
@@ -448,8 +441,8 @@ where
                 wave: n,
             };
             launch.entry.enter(&mut w.wave, at);
-            (w.at, w.state, w.barrier) = (launch.start, State::Ready, Barrier::None);
-            w.passed = 0;
+            (w.at, w.state) = (launch.start, State::Ready);
+            (w.signalled, w.passed) = (0, 0);
         }
         group
     }
@@ -484,13 +477,18 @@ where
                     why,
                 });
             }
-            // The barrier is complete when every wave that is left has signalled.
-            let left = || group.waves.iter().filter(|w| w.state != State::Done);
-            if left().count() > 0 && left().all(|w| w.barrier == Barrier::Signalled) {
+            // The barrier opens when every wave that is left has signalled.
+            let mut left = group
+                .waves
+                .iter()
+                .filter(|w| w.state != State::Done)
+                .peekable();
+            if left.peek().is_some() && left.all(|w| w.signalled > group.opened) {
                 self.idle = 0;
                 self.order.complete(group.first);
-                for w in group.waves.iter_mut().filter(|w| w.state != State::Done) {
-                    (w.state, w.barrier) = (State::Ready, Barrier::Open);
+                group.opened += 1;
+                for w in group.waves.iter_mut().filter(|w| w.state == State::Waits) {
+                    w.state = State::Ready;
                 }
             }
         }
@@ -526,6 +524,7 @@ where
             if let Some(load) = order.in_flight(me, at) {
                 return Err(Fault::InFlight(load));
             }
+            let mut next = at + 1;
             match step {
                 Do::Compute(step) => {
                     let differs = w.wave.mode.0 ^ Mode::DEFAULT.0;
@@ -554,16 +553,10 @@ where
                 }
                 Do::Pc(cell, at) => keep(&mut w.wave.scalars, *cell, *at),
                 Do::Jump(from, back) => {
-                    let to = pair(&w.wave.scalars, *from);
+                    next = program.step_at(pair(&w.wave.scalars, *from));
                     if let Some((cell, at)) = back {
                         keep(&mut w.wave.scalars, *cell, *at);
                     }
-                    self.found.counts[at] += 1;
-                    w.at = program.step_at(to);
-                    if w.at <= at && w.laps(order.news) {
-                        return Ok(());
-                    }
-                    continue;
                 }
                 Do::Restore => w.wave.set_mask(EXEC as usize, w.exec),
                 Do::Part(part) => part.run(&mut w.wave),
@@ -601,34 +594,27 @@ where
                     }
                 }
                 Do::Go(when, to) => {
-                    let holds = when.is_none_or(|(holds, cell)| holds(w.wave.mask(cell.into())));
-                    self.found.counts[at] += 1;
-                    w.at = if holds { *to } else { at + 1 };
-                    if w.at <= at && w.laps(order.news) {
-                        return Ok(());
+                    if when.is_none_or(|(holds, cell)| holds(w.wave.mask(cell.into()))) {
+                        next = *to;
                     }
-                    continue;
                 }
                 Do::Land(most) => order.land(me, most),
-                Do::Signal => {
-                    if w.barrier != Barrier::None {
-                        return Err(Fault::Unknown("it signals twice before it waits".into()));
-                    }
-                    order.signal(me);
-                    w.barrier = Barrier::Signalled;
+                Do::Signal if w.signalled > w.passed => {
+                    return Err(Fault::Unknown("it signals twice before it waits".into()));
                 }
-                Do::Pass => match w.barrier {
-                    Barrier::None => return Err(Fault::Unsignalled),
-                    Barrier::Signalled => {
-                        w.state = State::Waits;
-                        return Ok(());
-                    }
-                    Barrier::Open => {
-                        order.pass(me);
-                        w.passed += 1;
-                        w.barrier = Barrier::None;
-                    }
-                },
+                Do::Signal => {
+                    order.signal(me);
+                    w.signalled += 1;
+                }
+                Do::Pass if w.signalled == w.passed => return Err(Fault::Unsignalled),
+                Do::Pass if w.passed == group.opened => {
+                    w.state = State::Waits;
+                    return Ok(());
+                }
+                Do::Pass => {
+                    order.pass(me);
+                    w.passed += 1;
+                }
                 Do::Claim(claim) => {
                     let who = [n as u32, w.passed];
                     let true_ = claim.check(&w.wave, who, &mut group.said);
@@ -637,14 +623,15 @@ where
                 Do::Nothing => {}
                 Do::End => {
                     order.land(me, &[0; COUNTERS]);
-                    self.found.counts[at] += 1;
-                    w.state = State::Done;
-                    return Ok(());
+                    (w.state, next) = (State::Done, at);
                 }
                 Do::Unknown(why) => return Err(Fault::Unknown(why.clone())),
             }
             self.found.counts[at] += 1;
-            w.at += 1;
+            w.at = next;
+            if next <= at && (w.state == State::Done || w.laps(order.news)) {
+                return Ok(());
+            }
         }
     }
 }

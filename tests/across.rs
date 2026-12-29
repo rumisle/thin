@@ -193,7 +193,7 @@ fn made(name: &str, lanes: u32, text: &str) -> Vec<u32> {
         global_store_b32 v1, v2, s[4:5]"
     );
     let t = target(name).expect("a target");
-    let outcome = common::emulate(t, &text, &[&x, &y], [1, lanes], &|n| n);
+    let outcome = common::emulate(t, &text, &[&x, &y], [1, lanes], None);
     assert!(outcome.stopped.is_empty(), "{:?}", outcome.stopped);
     y.iter().map(|x| x.load(Relaxed)).collect()
 }
