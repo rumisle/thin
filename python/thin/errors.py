@@ -25,9 +25,11 @@ __all__ = [
     "RunError",
     "ScheduleError",
     "Sites",
+    "Spot",
     "fail",
     "raised",
     "refusing",
+    "spot",
 ]
 
 
@@ -241,7 +243,9 @@ def _color(text: str, style: str) -> str:
 _RED, _BLUE, _BOLD = "1;31", "1;34", "1"
 
 
-class _Spot(NamedTuple):
+class Spot(NamedTuple):
+    """A place in a file, and what is said of it."""
+
     file: str
     line: int
     start: int
@@ -253,12 +257,23 @@ class _Spot(NamedTuple):
     number: type = str
     """How a line's number is written."""
 
+    @property
+    def where(self) -> str:
+        """The file and the line."""
+        return f"{_shown(self.file)}:{self.number(self.line)}"
 
-def _spot(call, text: str, main: bool) -> _Spot:
+    @property
+    def source(self) -> str:
+        """The line's text."""
+        return self.near.get(self.line, "").strip()
+
+
+def spot(call, text: str = "", main: bool = True) -> Spot:
+    """Where a call of the author's is."""
     code, at = call
     if isinstance(code, Disassembly):
         near = dict(code.around(at))
-        return _Spot(code.name, at, 0, len(near.get(at, "")), text, main, near, hex)
+        return Spot(code.name, at, 0, len(near.get(at, "")), text, main, near, hex)
     if hasattr(code, "co_positions"):
         line, last, start, end = next(itertools.islice(code.co_positions(), at // 2, None))
     else:
@@ -273,19 +288,19 @@ def _spot(call, text: str, main: bool) -> _Spot:
         start = len(raw[:start].decode())
         end = len(raw[:end].decode()) if last == line else len(source)
     near = {line: source} if source else {}
-    return _Spot(code.co_filename, line, start, max(end, start + 1), text, main, near)
+    return Spot(code.co_filename, line, start, max(end, start + 1), text, main, near)
 
 
-def _spots(labels: list) -> list[_Spot]:
+def _spots(labels: list) -> list[Spot]:
     if not labels:
         return []
     (calls, text), *rest = labels
-    out = [_spot(calls[0], text, True)]
-    out += [_spot(c, "in this call", False) for c in calls[1:]]
+    out = [spot(calls[0], text, True)]
+    out += [spot(c, "in this call", False) for c in calls[1:]]
     for other, text in rest:
         # A line of a function called twice explains nothing: the call that differs does.
         call = next((c for c in other if c not in calls), other[0])
-        out.append(_spot(call, text, False))
+        out.append(spot(call, text, False))
     return out
 
 
@@ -294,7 +309,7 @@ def _shown(file: str) -> str:
     return file if near.startswith("..") else near
 
 
-def _snippet(group: list[_Spot], width: int, paint) -> list[str]:
+def _snippet(group: list[Spot], width: int, paint) -> list[str]:
     def row(margin="", text=""):
         return f"{paint(f'{margin:>{width}} |', _BLUE)} {text}".rstrip()
 
@@ -327,7 +342,7 @@ def _render(f: Finding, paint) -> str:
     for file in files:
         group = [s for s in spots if s.file == file]
         arrow = "-->" if file == files[0] else ":::"
-        at = f"{_shown(file)}:{group[0].number(group[0].line)}"
+        at = group[0].where
         at += "" if group[0].number is hex else f":{group[0].start + 1}"
         out += [f"{'':{width}}{paint(arrow, _BLUE)} {at}", *_snippet(group, width, paint)]
         if file != files[-1] or f.notes or f.help:

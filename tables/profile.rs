@@ -24,7 +24,7 @@ impl Bits {
 
     /// Every bit of it.
     pub const fn all(self) -> u32 {
-        ((1u64 << self.1) - 1 << self.0) as u32
+        (((1u64 << self.1) - 1) << self.0) as u32
     }
 }
 

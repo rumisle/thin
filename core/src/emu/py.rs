@@ -25,7 +25,8 @@ pub struct Object(Arc<Image>);
 pub struct PyKernel {
     image: Arc<Image>,
     kernel: Kernel,
-    listing: Arc<Listing>,
+    /// What stands where in it.
+    pub listing: Arc<Listing>,
 }
 
 /// Findings, of which launch each of their places is, and of each launch how often its instructions

@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 use pyo3::prelude::*;
 
 use crate::diag::{Diag, Kind, Loc};
-use crate::emu::py::PyListing;
+use crate::emu::py::PyKernel;
 use crate::ir::{Arg, Inst, What as Of};
 use crate::listing::Listing;
 use crate::print;
@@ -265,10 +265,10 @@ fn steps(listing: &Listing, profile: &Profile) -> Vec<Step> {
 /// issued it, the clocks before it, and of those of a wait the row of what it waited for.
 type Row = (Loc, u32, String, u64, u64, Vec<(usize, u64)>);
 
-/// What the waves cost that `traces` have, and how many they are: a row for each instruction.
+/// What the waves of `kernel` cost that `traces` have, and how many they are: a row for each instruction.
 #[pyfunction]
-pub fn costs(listing: &PyListing, traces: Vec<(u32, Vec<u8>)>) -> PyResult<(u64, Vec<Row>)> {
-    let listing = &*listing.0;
+pub fn costs(kernel: &PyKernel, traces: Vec<(u32, Vec<u8>)>) -> PyResult<(u64, Vec<Row>)> {
+    let listing = &*kernel.listing;
     let profile = listing.f.target.profile.expect("a target that is profiled");
     let traces: Vec<_> = traces.iter().map(|(wgp, data)| (*wgp, &**data)).collect();
     let costs = follow(listing, profile, &traces).map_err(|d| refused(vec![d]))?;
