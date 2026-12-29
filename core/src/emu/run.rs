@@ -580,7 +580,12 @@ where
                 }
                 Do::Scalar(load) => {
                     let id = order.issue(me, at);
-                    load.run(&mut w.wave.scalars, self.job.arrays, order, id)?;
+                    load.run(
+                        (&mut w.wave.scalars, w.wave.mode),
+                        self.job.arrays,
+                        order,
+                        id,
+                    )?;
                 }
                 Do::Cache(cache) => {
                     order.issue(me, at);
@@ -593,6 +598,12 @@ where
                     }
                     if cache.scalar {
                         order.invalidate(me, true, Reach::System);
+                    }
+                }
+                Do::Skip(to) => {
+                    if w.wave.mode.0 & Mode::SKIPS != 0 {
+                        w.at = *to;
+                        continue;
                     }
                 }
                 Do::Go(when, to) => {
