@@ -163,6 +163,11 @@ class Lowering:
         signed = isinstance(x, Tree) and x.op in ("neg", "abs")
         return self.lower(x) if signed else self.operand(x, ty)
 
+    def whole(self, r, ty):
+        """An operand of ``ty``, in registers if it is 64 bits no literal holds."""
+        wide = type(r) is int and ty.dwords == 2 and not -16 <= r <= 64
+        return self.mov(self.temp("s", 2), r) if wide else r
+
     def copy(self, x, file: str):
         """A temporary holding an operand."""
         n = x[2] if type(x) is tuple and len(x) == 4 else 1
@@ -202,7 +207,7 @@ class Lowering:
         """
         if op is None or (swapped and not self._vector(srcs[1]) and self._vector(srcs[0])):
             op, srcs = swapped, srcs[::-1]
-        srcs, seen = list(srcs), [c[0] for c in carry]
+        srcs, seen = list(srcs), [c[:-1] for c in carry]
         room, one = self.target.constant_bus, False
         for k, x in enumerate(srcs):
             if type(x) is tuple:
@@ -391,6 +396,7 @@ class Lowering:
         srcs = [self.plain(b, x.type), self.plain(a, x.type)]
         two = x.type.dwords == 2
         if x.file == "s":
+            srcs = [self.whole(s, x.type) for s in srcs]
             self.scc(c)
             self.salu("s.cselect.b64" if two else "s.cselect.b32", d, srcs[::-1])
             return
@@ -571,7 +577,7 @@ class Lowering:
             self.scc(c)
             return self.salu(f"s.cselect.{b}", d, [-1, 0])
         t, negated = c.val
-        a, b = (self.operand(x, t) for x in c.args)
+        a, b = (self.whole(self.operand(x, t), t) for x in c.args)
 
         def named(op):
             if t is f32:
@@ -606,4 +612,12 @@ class Lowering:
             return
         t = c.val[0]
         name = "lg" if c.op == "ne" else c.op
-        self.salu(f"s.cmp.{name}.{t}", None, [self.operand(a, t), self.operand(b, t)])
+        if t.dwords == 2 and c.op not in ("eq", "ne"):
+            fail(
+                ExprError,
+                "no-scalar-order",
+                f"`{text(c)}`: 64 bits in SGPRs compare with == and != alone",
+                help=["order them in the lanes, V.u64(a) < b, and branch on any(..) of that"],
+            )
+        srcs = [self.whole(self.operand(x, t), t) for x in (a, b)]
+        self.salu(f"s.cmp.{name}.{t}", None, srcs)

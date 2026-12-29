@@ -152,6 +152,8 @@ OPERATORS = {
 }
 """What each sort of values can be asked."""
 OPERATORS = {sort: ops.split() for sort, ops in OPERATORS.items()}
+SUMS = {"add", "sub"}
+"""How a 64-bit value and a 32-bit one meet."""
 
 
 def _operation(op: str, *args, before: tuple = ()) -> DslType:
@@ -164,9 +166,9 @@ def _operation(op: str, *args, before: tuple = ()) -> DslType:
         t = tb
     elif ta.sort == tb.sort == "lanes":
         t = cond
-    elif ta.sort == "wide" and tb.sort in ("int", "wide"):
+    elif ta.sort == tb.sort == "wide" or (ta.sort == "wide" and tb.sort == "int" and op in SUMS):
         t = ta
-    elif tb.sort == "wide" and ta.sort == "int" and op != "sub":
+    elif ta.sort == "int" and tb.sort == "wide" and op == "add":
         t = tb
     takes = OPERATORS[t.sort] if t else ()
     if t and t is not f32x2 and (op in takes or op not in _SIGNS):

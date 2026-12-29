@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import textwrap
 
 import pytest
@@ -107,4 +108,15 @@ def test_an_arm_after_the_chain_ended():
         pass
     b.nop()
     with pytest.raises(FlowError, match="no when or elif_ block ends right before"), b.otherwise():
+        pass
+
+
+@pytest.mark.parametrize(
+    ("condition", "code"),
+    [("w < 5", "no-scalar-order"), ("w == x", "mixed-types"), ("V.u64(w) < 5", "lane-condition")],
+)
+def test_64_bits_in_order(condition, code):
+    b = dsl.Builder()
+    scope = {"w": b.s.u64(name="w"), "x": b.s.u32(name="x"), "V": b.v}
+    with pytest.raises(Diag, match=re.escape(f"error[{code}]")), b.when(eval(condition, scope)):
         pass

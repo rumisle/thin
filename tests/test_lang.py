@@ -15,6 +15,7 @@ import pytest
 
 from thin import codegen, dsl
 from thin.errors import Diag
+from thin.target import targeting
 
 ROOT = Path(__file__).parent.parent
 DOC, README = ROOT / "docs" / "lang.md", ROOT / "README.md"
@@ -90,6 +91,16 @@ def test_operator(x, file, ty, want):
     b.emit(dsl.O.op(*use, out))
     got = re.findall(r"^\t(\w+)", instructions(b), re.M)
     assert [op for op in got if not op.startswith(("s_delay", "s_wait"))][:-1] == want
+
+
+def test_a_literal_like_the_number_of_a_value():
+    with targeting("gfx942"):
+        b = dsl.Builder()
+        s, v = b.s.u32(name="s", at=4), b.v.u32(name="v", at=0)
+        for k in range(100):
+            m = b.s.mask(v == s, name=f"m{k}")
+            b.v.u32(dsl.select(m, s, m.reg[0]), name=f"v{k}")
+        assert "v_cndmask_b32" in instructions(b)
 
 
 if __name__ == "__main__":
