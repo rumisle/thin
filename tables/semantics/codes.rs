@@ -29,6 +29,17 @@ impl Mode {
     /// CDNA's that adds [`INDEX`] of M0 to the numbers of the vector registers that [`INDEXED`] says.
     pub const INDEXES: u32 = 1 << 27;
 
+    /// What a kernel's descriptor says of it before the first instruction, by its fields.
+    pub const DESCRIBED: &[(&str, u32)] = &[
+        ("float_round_mode_32", 0x3),
+        ("float_round_mode_16_64", 0xC),
+        ("float_denorm_mode_32", 0x30),
+        ("float_denorm_mode_16_64", 0xC0),
+        ("dx10_clamp", Mode::CLAMPS),
+        ("ieee_mode", Mode::SIGNALS),
+        ("fp16_overflow", Mode::SATURATE),
+    ];
+
     /// Whether arithmetic is as the host does it.
     #[inline(always)]
     pub const fn is_default(self) -> bool {

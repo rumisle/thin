@@ -3,7 +3,7 @@
 //! A row is the names of instructions and a function:
 //!
 //! ```text
-//! op!("v_lshl_or_b32" => |a: u32, by: u32, b: u32| a << (by & 31) | b),
+//! op!("v_lshl_or_b32" => |a: u32, by: u32, b: u32| a << (by % 32) | b),
 //! op!("v_max_f32" f32, "v_max_f16" F16 => |m, a: T, b: T| max(m, Signals, a, b); on(CDNA).copied("gfx942")),
 //! ```
 //!
