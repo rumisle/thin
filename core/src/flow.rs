@@ -1,6 +1,6 @@
 //! Control flow and the one dataflow solver every analysis uses.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use crate::diag::{Diag, Kind};
@@ -101,24 +101,45 @@ impl Cfg {
         })
     }
 
+    /// The loops.
+    pub fn loops(&self) -> Vec<Loop> {
+        let of = |&head: &usize| {
+            let back = self.pred[head].iter();
+            let back = back.filter(|&&p| self.closes(p, head) && self.order.contains(&p));
+            let back: Vec<usize> = back.map(|&p| self.blocks[p].end - 1).collect();
+            let items = self.blocks[head].start..*back.iter().max()? + 1;
+            Some(Loop { items, back })
+        };
+        self.order.iter().filter_map(of).collect()
+    }
+
     /// Whether the edge `from -> to` closes a loop.
     pub fn closes(&self, from: usize, to: usize) -> bool {
         to <= from
     }
 }
 
-/// The waves to analyze apart: one of each class that takes its own path
-/// through the wave blocks, or none for every wave at once.
-pub fn classes(f: &Func) -> Vec<Option<u32>> {
+/// A loop.
+#[derive(Clone, Debug)]
+pub struct Loop {
+    /// Its items, from its head to its last branch back.
+    pub items: Range<usize>,
+    /// The items that go back to its head.
+    pub back: Vec<usize>,
+}
+
+/// The graphs to analyze `f` on: one per class of waves that takes its own
+/// path through the wave blocks, or one for every wave at once.
+pub fn graphs(f: &Func) -> Result<Vec<Cfg>, Vec<Diag>> {
     let skips: Vec<u64> = f.insts().filter_map(|(_, i)| i.waves).collect();
     if !f.by_wave || skips.is_empty() {
-        return vec![None];
+        return Ok(vec![Cfg::new(f, None)?]);
     }
     let path = |w: u32| skips.iter().map(|s| s >> w & 1).collect::<Vec<u64>>();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     (0..f.wgsize.div_ceil(f.target.wave))
         .filter(|&w| seen.insert(path(w)))
-        .map(Some)
+        .map(|w| Cfg::new(f, Some(w)))
         .collect()
 }
 
@@ -173,47 +194,29 @@ pub trait Flow {
 /// Per block, what is known where the flow enters it (its start going
 /// forward, its end going backward); none for a block it never reaches.
 pub fn solve<F: Flow>(g: &Cfg, flow: &F) -> Vec<Option<F::State>> {
-    let edge = |&&b: &&usize| match F::WAY {
-        Way::Forward => b == 0,
-        // A loop no end is reached from still has facts going backward.
-        Way::Backward => g.succ[b].is_empty() || Some(&b) == g.order.last(),
-    };
-    let seeds = g.order.iter().filter(edge).map(|&b| (b, flow.boundary()));
-    solve_from(g, flow, seeds.collect(), 0..g.blocks.len())
-}
-
-/// [`solve`] from given states, inside `within` only and never back into a
-/// seed: one trip through a loop's blocks, from its head.
-pub fn solve_from<F: Flow>(
-    g: &Cfg,
-    flow: &F,
-    seeds: Vec<(usize, F::State)>,
-    within: Range<usize>,
-) -> Vec<Option<F::State>> {
-    let whole = within.len() == g.blocks.len();
-    let forward = F::WAY == Way::Forward;
-    let (order, next): (Vec<usize>, _) = match forward {
-        true => (g.order.clone(), &g.succ),
-        false => (g.order.iter().rev().copied().collect(), &g.pred),
-    };
     let mut states: Vec<Option<F::State>> = vec![None; g.blocks.len()];
     let mut dirty = vec![false; g.blocks.len()];
-    let heads: Vec<usize> = seeds.iter().map(|s| s.0).collect();
-    for (b, state) in seeds {
-        states[b] = Some(state);
-        dirty[b] = true;
+    let forward = F::WAY == Way::Forward;
+    let mut order = g.order.clone();
+    if !forward {
+        order.reverse();
     }
-    while dirty.iter().any(|&d| d) {
+    for &b in &order {
+        // A loop no end is reached from still has facts going backward.
+        let last = g.succ[b].is_empty() || Some(&b) == g.order.last();
+        if if forward { b == 0 } else { last } {
+            states[b] = Some(flow.boundary());
+            dirty[b] = true;
+        }
+    }
+    while dirty.contains(&true) {
         for &b in &order {
             if !std::mem::take(&mut dirty[b]) {
                 continue;
             }
             let mut out = states[b].clone().expect("a dirty block has a state");
             walk(g, flow, b, &mut out, |_, _| {});
-            for &t in &next[b] {
-                if !whole && (heads.contains(&t) || !within.contains(&t)) {
-                    continue;
-                }
+            for &t in if forward { &g.succ[b] } else { &g.pred[b] } {
                 let closes = if forward {
                     g.closes(b, t)
                 } else {
@@ -251,6 +254,25 @@ pub fn walk<F: Flow>(
     }
 }
 
+/// Solves `flow` and shows `see` the state each item is met in.
+pub fn visit<F: Flow>(g: &Cfg, flow: &F, mut see: impl FnMut(usize, &F::State)) {
+    for (b, state) in solve(g, flow).into_iter().enumerate() {
+        if let Some(mut state) = state {
+            walk(g, flow, b, &mut state, &mut see);
+        }
+    }
+}
+
+/// A range as words of a [`Bits`] and the bits it has of each.
+fn spread(ks: Range<u32>) -> impl Iterator<Item = (usize, u64)> {
+    let words = ks.start / 64..ks.end.div_ceil(64).max(ks.start / 64);
+    words.map(move |w| {
+        let from = ks.start.max(w * 64) % 64;
+        let to = ks.end.min(w * 64 + 64) - w * 64;
+        (w as usize, u64::MAX << from & u64::MAX >> (64 - to))
+    })
+}
+
 /// A set of small numbers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Bits(Vec<u64>);
@@ -268,12 +290,17 @@ impl Bits {
 
     /// Adds `ks`.
     pub fn add(&mut self, ks: Range<u32>) {
-        ks.for_each(|k| self.0[k as usize / 64] |= 1 << (k % 64));
+        spread(ks).for_each(|(w, m)| self.0[w] |= m);
     }
 
     /// Takes `ks` out.
     pub fn cut(&mut self, ks: Range<u32>) {
-        ks.for_each(|k| self.0[k as usize / 64] &= !(1 << (k % 64)));
+        spread(ks).for_each(|(w, m)| self.0[w] &= !m);
+    }
+
+    /// Whether any of `ks` is in it.
+    pub fn any(&self, ks: Range<u32>) -> bool {
+        spread(ks).any(|(w, m)| self.0[w] & m != 0)
     }
 
     /// Adds `other`; whether that changed it.

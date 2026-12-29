@@ -407,8 +407,6 @@ class Builder(Lowering):
             yield from self._trip(it)
         if n is not None and (counted or peel):
             self._branch(it.i < n, False, it.end())
-        if self._loads:
-            self._wait([], [], ("auto",), [], None, f"the arguments, before the loop {name}")
         top = self.new_label(name)
         self._label(top, conservative)
         yield from self._trip(it)

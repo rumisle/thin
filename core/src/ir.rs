@@ -331,7 +331,7 @@ impl Inst {
 impl Func {
     /// The instruction at `k`, if it is one.
     pub fn inst(&self, k: usize) -> Option<&Inst> {
-        match &self.items[k].what {
+        match &self.items.get(k)?.what {
             What::Inst(i) => Some(i),
             _ => None,
         }
@@ -346,6 +346,15 @@ impl Func {
     pub fn cells(&self, r: Reg) -> Range<Cell> {
         let first = self.values[r.val as usize].cell + r.lo;
         first..first + r.n
+    }
+
+    /// How many registers of a file it may use.
+    pub fn limit(&self, file: File) -> u32 {
+        match file {
+            File::V => self.limits[0],
+            File::S => self.limits[1],
+            File::A => self.target.files[2],
+        }
     }
 
     /// Per item, how many lane regions are open before it.
@@ -401,6 +410,29 @@ impl Func {
             arg: None,
         });
         explicit.chain(implied).collect()
+    }
+
+    /// Part of a value as the author writes it: `x`, `x[1]`, `x[0:2]`.
+    pub fn reg_name(&self, r: Reg) -> String {
+        let v = &self.values[r.val as usize];
+        match r.n {
+            n if n == v.n => v.name.clone(),
+            1 => format!("{}[{}]", v.name, r.lo),
+            n => format!("{}[{}:{}]", v.name, r.lo, r.lo + n),
+        }
+    }
+
+    /// What the instruction at `k` touches at `t`, as the author writes it.
+    pub fn name_of(&self, k: usize, t: &Touch) -> String {
+        let arg = t.arg.and_then(|a| Some(&self.inst(k)?.args[a].arg));
+        match (arg, t.cells.start) {
+            (Some(&Arg::Reg(r)), _) => self.reg_name(r),
+            (_, VCC) => "vcc".into(),
+            (_, EXEC) => "exec".into(),
+            (_, SCC) => "scc".into(),
+            (_, M0) => "m0".into(),
+            (_, cell) => format!("ttmp{}", cell.saturating_sub(108)),
+        }
     }
 
     /// Puts each new item before the item at its place; equal places keep

@@ -1,0 +1,182 @@
+//! What is refused as surely a mistake.
+
+mod common;
+
+use _core::flow::graphs;
+use _core::{check, table};
+
+fn report(text: &str) -> String {
+    let mut f = common::read(
+        table::target("gfx1201").expect("a target"),
+        text.trim_start(),
+    );
+    common::unplaced(&mut f);
+    let graphs = graphs(&f).expect("labels");
+    common::report(&check::check(&f, &graphs))
+}
+
+fn refuse(text: &str, want: &str) {
+    let want: Vec<&str> = want.trim().lines().map(str::trim).collect();
+    assert_eq!(report(text), want.join("\n"));
+}
+
+fn accept(text: &str) {
+    assert_eq!(report(text), "");
+}
+
+#[test]
+fn a_select_reads_a_compare() {
+    refuse(
+        "
+        let x r: s
+        s_cmp_eq_u32 s1, 2
+        s_add_co_u32 x, s1, 1
+        s_cselect_b32 r, 1, x
+        s_endpgm",
+        "
+        wrong-scc: `s_cselect_b32` reads the SCC of `s_add_co_u32`, not of a compare
+        4: needs its condition or carry
+        3: writes SCC over
+        help: move it before the compare, or `s_cselect_b32` to right after that",
+    );
+    refuse(
+        "
+        s_cbranch_scc1 .L1
+        .L1:
+        s_endpgm",
+        "
+        wrong-scc: `s_cbranch_scc1` reads SCC where nothing may have written it
+        1: needs a compare before it on every path",
+    );
+}
+
+#[test]
+fn a_carry_reads_an_add() {
+    let pair = |between: &str| {
+        format!(
+            "
+            let lo hi: s
+            s_add_co_u32 lo, s1, s2
+            {between}
+            s_add_co_ci_u32 hi, s3, 0
+            s_endpgm"
+        )
+    };
+    accept(&pair("v_mov_b32 v1, 1"));
+    assert!(report(&pair("s_cmp_eq_u32 s1, 2")).starts_with("wrong-scc"));
+}
+
+#[test]
+fn a_value_is_written_before_it_is_read_on_every_path() {
+    refuse(
+        "
+        let r out: s
+        s_cmp_eq_u32 s1, 2
+        s_cbranch_scc1 .L1
+        s_mov_b32 r, 5
+        .L1:
+        s_mov_b32 out, r
+        s_endpgm",
+        "
+        unwritten: `s_mov_b32` reads `r`, which may hold nothing yet
+        6: a path from the entry comes here without the write
+        4: `r` is first written here
+        help: write it on every path, a default before the branch",
+    );
+    refuse(
+        "
+        let q: v[4]
+        v_mov_b32 q[1], 1
+        global_store_b64 v0, q[1:2], s[0:1]
+        s_endpgm",
+        "
+        unwritten: `global_store_b64` reads `q[2]`, which may hold nothing yet
+        3: nothing writes it
+        help: write it first, or give its register at the entry: at=",
+    );
+}
+
+#[test]
+fn a_value_is_read_before_it_is_written_again() {
+    refuse(
+        "
+        let w: v
+        v_mov_b32 w, 1
+        v_mov_b32 w, 2
+        global_store_b32 v0, w, s[0:1]
+        s_endpgm",
+        "
+        dead-write: `w` is written again before anything reads it
+        2: this write is lost
+        3: written again here
+        help: drop the write
+        help: or say why it stays: b.discard(w, why)",
+    );
+    accept(
+        "
+        let w: v
+        v_mov_b32 w, 1
+        discard w
+        v_mov_b32 w, 2
+        global_store_b32 v0, w, s[0:1]
+        s_endpgm",
+    );
+}
+
+#[test]
+fn a_write_in_a_region_leaves_the_other_lanes_to_read() {
+    accept(
+        "
+        let w: v
+        let m: s
+        v_mov_b32 w, 1
+        v_cmp_gt_f32_e64 m, v0, 1.0
+        s_mov_b32 exec, m
+        enter
+        v_mov_b32 w, 2
+        leave
+        s_mov_b32 exec, -1
+        global_store_b32 v0, w, s[0:1]
+        s_endpgm",
+    );
+}
+
+#[test]
+fn exec_is_the_lane_regions_to_write() {
+    refuse(
+        "
+        s_mov_b32 exec, 255
+        s_mov_b32 exec, -1
+        s_endpgm",
+        "
+        exec-write: `s_mov_b32` writes EXEC outside `b.raw_exec`
+        1: turns lanes on or off behind the lane regions
+        help: narrow the lanes with a region: with b.lanes(condition):
+        help: or take the mask over: with b.raw_exec(why):",
+    );
+}
+
+#[test]
+fn a_region_that_replaces_exec_starts_with_every_lane_on() {
+    let body = |restore: &str| {
+        format!(
+            "
+            raw s_mov_b32 exec, 255
+            {restore}
+            s_mov_b32 exec, s4
+            enter
+            leave
+            s_mov_b32 exec, -1
+            s_endpgm"
+        )
+    };
+    accept(&body("raw s_mov_b32 exec, -1"));
+    refuse(
+        &body(""),
+        "
+        partial-exec: a lane region starts where some lanes may be off already
+        3: turns them on again
+        1: EXEC is written here
+        help: keep the mask from before: b.lanes(..., save=True)",
+    );
+}

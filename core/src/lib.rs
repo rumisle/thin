@@ -6,14 +6,17 @@
 //! it found wrong; the first step with findings ends the compilation.
 
 pub mod alloc;
+pub mod check;
 pub mod compile;
 pub mod diag;
 pub mod encode;
 pub mod flow;
 pub mod hazards;
 pub mod ir;
+pub mod live;
 pub mod object;
 pub mod print;
 mod py;
 pub mod table;
 pub mod verify;
+pub mod waits;
