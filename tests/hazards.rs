@@ -5,15 +5,10 @@ mod common;
 
 use _core::flow::Cfg;
 use _core::hazards;
-use _core::table;
 
 fn check(name: &str, listing: &str) {
-    let lines = listing.lines().map(str::trim).filter(|l| !l.is_empty());
-    let (want, source): (Vec<&str>, Vec<&str>) = (
-        lines.clone().collect(),
-        lines.filter(|l| !l.starts_with('+')).collect(),
-    );
-    let mut f = common::read(table::target(name).expect("a target"), &source.join("\n"));
+    let (want, given) = common::listing(listing);
+    let mut f = common::read(_core::table::target(name).expect("a target"), &given);
     let g = Cfg::new(&f, None).expect("labels");
     let mut new: Vec<(usize, String)> = hazards::place(&f, &g)
         .into_iter()

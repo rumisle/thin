@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use crate::diag::{Diag, Kind};
-use crate::flow::Cfg;
+use crate::flow::{self, Cfg};
 use crate::ir::{Func, Item, What};
 use crate::object::Usage;
 use crate::table::{Flag, Unit};
-use crate::{alloc, encode, hazards, object, print, verify};
+use crate::{alloc, check, encode, hazards, object, print, verify, waits};
 
 /// What the compiler passes on and does not read, but for the layout as JSON.
 #[derive(Clone, Debug, Default)]
@@ -37,11 +37,15 @@ pub fn compile(f: &mut Func, notes: &Notes) -> Result<Output, Vec<Diag>> {
     let step = |found: Vec<Diag>| if found.is_empty() { Ok(()) } else { Err(found) };
     end(f);
     step(verify::check(f))?;
-    let g = Cfg::new(f, None)?;
-    alloc::place(f);
+    let graphs = flow::graphs(f)?;
+    step(waits::place(f, &graphs))?;
+    let graphs = flow::graphs(f)?;
+    step(check::check(f, &graphs))?;
+    alloc::place(f, &graphs)?;
     let used = Usage::of(f);
     let fit = Fit::of(f, &used);
     step(fit.check(f, &used))?;
+    let g = Cfg::new(f, None)?;
     f.insert(hazards::place(f, &g));
     let (code, _) = encode::encode(f)?;
     let mix = mix(f);
