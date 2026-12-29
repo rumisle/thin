@@ -131,7 +131,7 @@ def refusing(call, *args, sites=None):
 # --- Where the author is ----------------------------------------------------------------
 
 _THIN = os.path.dirname(__file__)
-_OWN = {os.path.join(_THIN, "dsl", f) for f in os.listdir(os.path.join(_THIN, "dsl"))}
+_OWN = {os.path.join(_THIN, d, f) for d in ("dsl", "lib") for f in os.listdir(f"{_THIN}/{d}")}
 _OWN |= {os.path.join(_THIN, f) for f in ("codegen.py", "emu.py", "gpu.py", "kernel.py")}
 _PYTHON = os.path.dirname(os.__file__)
 _WITH = contextlib.contextmanager.__code__.co_filename

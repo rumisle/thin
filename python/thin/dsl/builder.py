@@ -205,15 +205,12 @@ class Builder(Lowering):
             fail(ScheduleError, "bad-range", f"assume lo={lo}, hi={hi}: a range of u32 values")
         self._claim("assume", (x,), why, lo, hi)
 
-    def need(self, what: str, why: str, arg: str | None = None) -> None:
-        """Asks something of the launch: ``co_resident``, or ``same_grid`` for an argument."""
-        if what not in ("same_grid", "co_resident") or (arg is None) == (what == "same_grid"):
-            how = ['need("co_resident", why)', 'need("same_grid", why, argument)']
-            fail(ScheduleError, "bad-need", f"no launch honours {what!r} of {arg}", help=how)
-        if what == "same_grid":
-            self.needs.setdefault(what, {})[arg] = why
-        else:
-            self.needs[what] = why
+    def need(self, what: str, why: str) -> None:
+        """Asks something of the launch: ``co_resident``, that every workgroup is there at once."""
+        if what != "co_resident":
+            how = ['need("co_resident", why)']
+            fail(ScheduleError, "bad-need", f"no launch honours {what!r}", help=how)
+        self.needs[what] = why
 
     # --- Waits
 

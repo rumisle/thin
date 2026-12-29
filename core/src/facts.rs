@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use crate::table::{self, Flag, Holds, Op, Unit};
+use crate::table::{self, Clock, Flag, Holds, Op, Reach, Target, Unit};
 
 /// A target's facts.
 #[derive(IntoPyObject)]
@@ -25,8 +25,41 @@ pub struct Facts {
     vop3_literal: bool,
     wgids: &'static [&'static str],
     barrier: Vec<(&'static str, &'static [i64])>,
+    /// The fields of an access that whoever is so far may see, or of work on the caches between, and
+    /// those of an atomic.
+    reach: Fields,
+    atomic_reach: Fields,
+    /// How far away one must be for a store to need a write-back before it is seen.
+    write_back: Vec<&'static str>,
+    core_clock: Clock,
+    real_clock: Clock,
+    real_mhz: u32,
     /// The offsets each kind of memory op takes, from the least to the greatest.
     offsets: BTreeMap<&'static str, (i64, i64)>,
+}
+
+type Fields = BTreeMap<&'static str, BTreeMap<&'static str, u32>>;
+
+const REACHES: [(&str, Reach); 3] = [
+    ("group", Reach::Group),
+    ("agent", Reach::Agent),
+    ("system", Reach::System),
+];
+
+/// The fields of the first code that goes so far, for each distance.
+fn fields_to(t: &Target, codes: &[Reach; 4]) -> Fields {
+    let fields = |far: Reach| {
+        let code = codes.iter().position(|r| *r >= far).expect("one is all") as u32;
+        let mut at = 0;
+        let mut one = |(name, bits): &(&'static str, u32)| {
+            let x = code >> at & ((1 << bits) - 1);
+            at += bits;
+            (*name, x)
+        };
+        let all: Vec<_> = t.scopes.fields.iter().map(&mut one).collect();
+        all.into_iter().filter(|(_, x)| *x != 0).collect()
+    };
+    REACHES.map(|(name, far)| (name, fields(far))).into()
 }
 
 #[pyfunction]
@@ -63,6 +96,16 @@ pub fn facts(name: &str) -> PyResult<Facts> {
         vop3_literal: valu.any(|c| c.bytes == 8 && c.literal),
         wgids: t.wgids,
         barrier: t.barrier.to_vec(),
+        reach: fields_to(t, &t.scopes.plain),
+        atomic_reach: fields_to(t, &t.scopes.atomic),
+        write_back: REACHES
+            .iter()
+            .filter(|r| r.1 > t.scopes.shared)
+            .map(|r| r.0)
+            .collect(),
+        core_clock: t.core_clock,
+        real_clock: t.real_clock,
+        real_mhz: t.real_mhz,
         offsets: BTreeMap::from([
             ("ds", reach(|o| o.unit == Unit::Ds)),
             ("global", reach(|o| o.is(Flag::Flat))),

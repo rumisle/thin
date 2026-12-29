@@ -62,6 +62,7 @@ from thin.dsl import (
     u32,
 )
 from thin.dsl import min as vmin
+from thin.lib import xwg
 
 BN = 256  # a workgroup's columns of D
 BLOCK = 64  # the bytes of a row a block of K holds: 32 f16 or 64 8-bit elements
@@ -136,11 +137,8 @@ class Tile:
 TILE = Tile()
 
 
-def SK_COUNTS(threads):  # noqa: N802 - a declaration
-    """Stream-K's arrival counts (xwg.Counts; every launch leaves them zero)."""
-    from thin.lib import xwg
-
-    return xwg.Counts("sk_counts", wgsize=threads)
+SK_COUNTS = xwg.Counts("sk_counts")
+"""Stream-K's arrival counts."""
 
 
 # ================================================================================================
@@ -340,7 +338,7 @@ def _arguments(lay, wf, scales, output, epilogue, side16, ldb):
         fields["sk_tn"] = u32.within(1, 1 << 22).divisor()  # the tiles along N
         fields["sk_i"] = u32.within(1, 1 << 16).divisor()  # a tile's units of 4 blocks
         fields["skp"] = scratch  # the cut tiles' partial sums: 2 slots a workgroup
-        fields |= SK_COUNTS(tl.threads).args()
+        fields |= SK_COUNTS.args()
     args = Args(**fields)
 
     def check(a):
@@ -363,8 +361,6 @@ def _arguments(lay, wf, scales, output, epilogue, side16, ldb):
         units = shared * -(-a["k"] // unit)
         return (tiles - shared + min(lay.slots, units),)
 
-    counts = SK_COUNTS(tl.threads)
-
     def derived(a):
         # (a count a shared tile and wave: a cut piece arrives at its tile's, by its index among
         # the shared tiles -- not by its slot, so 2 slots' worth would not do for few slots)
@@ -372,10 +368,10 @@ def _arguments(lay, wf, scales, output, epilogue, side16, ldb):
             "sk_tn": -(-a["n"] // tl.bn),
             "sk_i": -(-a["k"] // unit),
             "skp": 2 * lay.slots * tl.bm * tl.bn * 4,
-            **counts.sizes(max(1, shared_of(a)[1]) * tl.waves),
+            **SK_COUNTS.sizes(max(1, shared_of(a)[1]) * tl.waves),
         }
 
-    own = ("sk_tn", "sk_i", "skp", *counts.args())
+    own = ("sk_tn", "sk_i", "skp", *SK_COUNTS.args())
     return (
         args,
         host_of(contract, [x for x in args.names() if x not in own], check, derived),
@@ -1171,12 +1167,9 @@ class _StreamK:
             cw = s.u32(trel * (threads // 32) + wave, name="cw")
             # (the lane from fr, fh, live anyway: kern.lane would keep tid live through the loop)
             lane_ = v.u32(fr + 16 * fh, name="sklane")
-            cnt = SK_COUNTS(threads).begin(
-                b, SimpleNamespace(wgsize=kern.wgsize, lane=lane_, load=kern.load)
-            )
-            arr = cnt.arrive(cw, s.u32(shi - slo + 1, name="ncontrib"))
-            last[...] = arr.last
-            with b.when(arr.last == 1):
+            counts = SK_COUNTS.begin(b, SimpleNamespace(lane=lane_, load=kern.load))
+            last[...] = counts.arrive(cw, s.u32(shi - slo + 1, name="ncontrib"))
+            with b.when(last == 1):
                 _clear(acc)
                 s2 = s.u32(slo, name="s2")
                 for _ in b.loop(s.u32(shi - slo + 1, name="nsum"), name="fix"):
@@ -1198,5 +1191,4 @@ class _StreamK:
                                 else:
                                     acc[i][j][4 * h + e] = a + x[e]
                     s2[...] = s2 + 1
-                cnt.reset(cw, arr)
         return s.u32(select(piece.full == 1, 1, last), name="fin")

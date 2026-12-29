@@ -59,7 +59,7 @@ from examples.gfx1201.gemm.formats.layout import STRIPED
 from thin import KernelDef
 from thin.dsl import Args, Counter, O, first_lane, mul_wide, ptr, u32
 from thin.dsl import min as vmin
-from thin.lib import _hooks
+from thin.target import target
 
 PLAIN = ("f16",)  # W already 16-bit (f16 or bf16, as `half`): no decode
 WGS = 128  # the most workgroups along x: 4 a WGP
@@ -360,17 +360,14 @@ class Body:
         base, off = self.claimed
         b.wait(Counter("store"), comment="the stores before a device-scope atomic")
         with b.lanes(self.lane == 0):
-            b.emit(
-                O.op(
-                    _hooks.hook("returning_atomic_add"),
-                    self.pending if into is None else into,
-                    v.u32(off, name="clo"),
-                    v.u32(1, name="cl1"),
-                    base,
-                    **_hooks.returning(),
-                    **_hooks.coherent(),
-                    comment="the walk's unit claimed",
-                )
+            b.global_atomic(
+                "add",
+                v.u32(off, name="clo"),
+                v.u32(1, name="cl1"),
+                base,
+                ret=self.pending if into is None else into,
+                **target().atomic_reach["agent"],
+                comment="the walk's unit claimed",
             )
 
     def _claim_put(self, j, got=None):

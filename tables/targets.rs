@@ -44,6 +44,9 @@ pub static GFX1201: Target = Target {
         ("smem", &[3]),
     ],
     wgids: &["ttmp9", "ttmp7"],
+    core_clock: ("s_getreg_b32", &[29 | 31 << 11], 1), // SHADER_CYCLES_LO, all of it
+    real_clock: ("s_sendmsg_rtn_b64", &[0x83], 2), // MSG_RTN_GET_REALTIME
+    real_mhz: 100,
     barrier: &[("s_barrier_signal", &[-1]), ("s_barrier_wait", &[0xFFFF])],
     pairs: Some(Pairs { banks: [4, 4, 2], scalars: 2 }),
     prefetch: Some(Prefetch {
@@ -238,6 +241,9 @@ const CDNA: Target = Target {
     joint: &[],
     groups: &[("vm", &[0]), ("lgkm", &[1]), ("smem", &[1])],
     wgids: &[],
+    core_clock: ("s_memtime", &[], 2),
+    real_clock: ("s_memrealtime", &[], 2),
+    real_mhz: 100,
     barrier: &[("s_barrier", &[])],
     pairs: None,
     prefetch: None,

@@ -464,6 +464,10 @@ pub struct Scopes {
 /// A counter by index, and the lowest bit and the width of its count in a wait on several.
 pub type Share = (usize, u32, u32);
 
+/// A clock that a wave reads: by which instruction, which one of that if it has several, and how many
+/// dwords it is.
+pub type Clock = (&'static str, &'static [i64], usize);
+
 /// How a target finds a pair of instructions in one word to go together (RDNA 4 ISA guide 7.8).
 #[derive(Clone, Copy, Debug)]
 pub struct Pairs {
@@ -620,6 +624,12 @@ pub struct Target {
     /// The registers a workgroup's id is in at entry, x first; empty where the SGPRs after the
     /// arguments hold it.
     pub wgids: &'static [&'static str],
+    /// The clock its waves run at. Of one dword, it is a register's and there at once.
+    pub core_clock: Clock,
+    /// One that goes on always.
+    pub real_clock: Clock,
+    /// And its rate.
+    pub real_mhz: u32,
     /// The instructions that wait for the workgroup.
     pub barrier: &'static [(&'static str, &'static [i64])],
     /// Its pairs of instructions, if it has any.
