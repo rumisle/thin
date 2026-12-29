@@ -196,12 +196,17 @@ where
         } else {
             (1, self.resident)
         };
+        // Neighbours often touch the same pages: a thread takes some at once.
+        let share = (groups / (16 * threads as u64)).max(1);
         let one = || {
             let mut machine = Machine::new(self, arrays, &crowds);
+            let mut mine = 0..0;
             let take = || {
-                Some(next.fetch_add(1, Relaxed))
-                    .filter(|n| *n < groups)
-                    .map(self.nth)
+                if mine.is_empty() {
+                    let from = next.fetch_add(share, Relaxed);
+                    mine = from..groups.min(from + share);
+                }
+                mine.next().map(self.nth)
             };
             machine.run(take, resident as usize);
             machine.found
