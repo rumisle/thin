@@ -4,4 +4,5 @@ pub mod convert;
 pub mod divide;
 pub mod float;
 pub mod format;
+pub mod int;
 pub mod trans;
