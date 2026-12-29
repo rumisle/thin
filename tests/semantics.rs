@@ -2,10 +2,10 @@
 
 use std::collections::BTreeSet;
 
-use _core::emu::semantics::{find, rows, Known, Sem};
+use _core::emu::semantics::{find, known, rows, Known, Sem};
 use _core::emu::wave::Kernel;
 use _core::ir::EXEC;
-use _core::table::{Role, Target, Unit, TARGETS};
+use _core::table::{target, Role, Target, Unit, TARGETS};
 
 fn ops() -> impl Iterator<Item = (&'static Target, &'static _core::table::Op)> {
     TARGETS
@@ -63,15 +63,27 @@ fn a_function_has_the_shape_of_its_instruction() {
 /// Every name in a row is an instruction's.
 #[test]
 fn no_row_is_for_nothing() {
-    let known: BTreeSet<_> = ops()
+    let named: BTreeSet<_> = ops()
         .flat_map(|(_, op)| [op.base, op.canon.split_once('.').map_or("", |x| x.1)])
         .collect();
     let names = rows().flat_map(|row| row.name.split_whitespace().map(move |name| (name, row)));
     let unknown: Vec<_> = names
-        .filter(|(name, _)| !known.contains(name))
+        .filter(|(name, _)| !named.contains(name))
         .map(|x| x.0)
         .collect();
     assert!(unknown.is_empty(), "{unknown:?}");
+}
+
+#[test]
+fn how_we_know() {
+    let of = |t: &str, name: &str| {
+        let t = target(t).expect("a target");
+        let op = t.ops.iter().find(|op| op.base == name);
+        known(t.name, op.expect("an op"))
+    };
+    assert_eq!(of("gfx1201", "v_exp_f32"), Some(Known::Measured));
+    assert_eq!(of("gfx950", "v_exp_f32"), Some(Known::Copied("gfx942")));
+    assert_eq!(of("gfx950", "v_xor_b32"), Some(Known::Manual));
 }
 
 /// What has no row, by target.
@@ -83,5 +95,4 @@ fn missing() {
         let names: BTreeSet<_> = without.map(|(_, op)| op.base).collect();
         println!("{} {}: {names:?}", t.name, names.len());
     }
-    let _ = Known::Manual;
 }

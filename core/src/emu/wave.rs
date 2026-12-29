@@ -140,6 +140,8 @@ pub enum Place {
 pub struct From {
     /// Where it is.
     pub place: Place,
+    /// Its first and its last row, if it can be read where it is.
+    pub rows: Option<[u16; 2]>,
     /// How far up its low and its high half are, in bits; of a pair, 16 is the second dword.
     pub at: [u8; 2],
     /// The bits of its first and of its last dword that stay: all but the sign, for an absolute
@@ -266,15 +268,15 @@ impl Compute {
 pub trait Size: Sized {
     /// What runs a step of it.
     type Run;
-    /// The function of this size.
-    fn of(kernel: Kernel) -> Self::Run;
+    /// The function of this size, for so many operands.
+    fn of(kernel: Kernel, sources: usize) -> Self::Run;
 }
 
 impl Size for Wave<32> {
     type Run = Run<32>;
-    fn of(kernel: Kernel) -> Run<32> {
+    fn of(kernel: Kernel, sources: usize) -> Run<32> {
         match kernel {
-            Kernel::Lanes(_) => run_lanes,
+            Kernel::Lanes(_) => run_lanes(sources),
             Kernel::Scalar(_) => run_scalar,
             Kernel::Wave(run, _) => run,
         }
@@ -283,41 +285,45 @@ impl Size for Wave<32> {
 
 impl Size for Wave<64> {
     type Run = Run<64>;
-    fn of(kernel: Kernel) -> Run<64> {
+    fn of(kernel: Kernel, sources: usize) -> Run<64> {
         match kernel {
-            Kernel::Lanes(_) => run_lanes,
+            Kernel::Lanes(_) => run_lanes(sources),
             Kernel::Scalar(_) => run_scalar,
             Kernel::Wave(_, run) => run,
         }
     }
 }
 
-/// Runs a step of lanes.
-fn run_lanes<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, work: &mut Work<W>) {
-    let Kernel::Lanes(kernel) = step.compute.kernel else {
-        return;
-    };
-    const NOTHING: [u32; 64] = [0; 64];
-    let mut given = [[NOTHING.as_slice(); DWORDS]; SOURCES];
-    let sources = step.from.iter().zip(step.compute.takes).zip(&mut work.from);
-    for (given, ((from, shape), spread)) in given.iter_mut().zip(sources) {
-        *given = from.rows(wave, spread, *shape).map(|row| &row[..]);
-    }
-    for (part, made) in work.to.iter_mut().enumerate().take(W / 32) {
-        let part: Given = given.map(|rows| rows.map(|row| lanes_of(row, part)));
-        kernel(wave.mode, &part, made);
-    }
-    for (n, (to, shape)) in step.to.iter().zip(step.compute.gives).enumerate() {
-        to.lanes(wave, &work.to, n, *shape);
+/// What runs a step of lanes with so many operands.
+fn run_lanes<const W: usize>(sources: usize) -> Run<W> {
+    match sources {
+        1 => run::<W, 1>,
+        2 => run::<W, 2>,
+        3 => run::<W, 3>,
+        4 => run::<W, 4>,
+        _ => run::<W, SOURCES>,
     }
 }
 
-/// Lanes 0 to 31 of a row, or for `part` 1 the others.
-#[inline(always)]
-fn lanes_of(row: &[u32], part: usize) -> &[u32; 32] {
-    row[32 * part..]
-        .first_chunk()
-        .expect("a row has 32 or 64 lanes")
+fn run<const W: usize, const N: usize>(wave: &mut Wave<W>, step: &Step<W>, work: &mut Work<W>) {
+    static NOTHING: [u32; 32] = [0; 32];
+    let Kernel::Lanes(kernel) = step.compute.kernel else {
+        return;
+    };
+    let mut rows = [[&[0; W]; DWORDS]; N];
+    for (n, spread) in work.from.iter_mut().enumerate().take(N) {
+        rows[n] = step.from[n].rows(wave, spread, step.compute.takes[n]);
+    }
+    for (part, made) in work.to.iter_mut().enumerate().take(W / 32) {
+        let mut given = [[&NOTHING; DWORDS]; SOURCES];
+        for n in 0..N {
+            given[n] = rows[n].map(|row| &row.as_chunks().0[part]);
+        }
+        kernel(wave.mode, &given, made);
+    }
+    for (n, shape) in step.compute.gives.iter().enumerate() {
+        step.to[n].lanes(wave, &work.to, n, *shape);
+    }
 }
 
 /// Runs a step on scalars.
@@ -326,13 +332,12 @@ fn run_scalar<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W
         return;
     };
     let mut given = [[0; DWORDS]; SOURCES];
-    let sources = step.from.iter().zip(step.compute.takes);
-    for (given, (from, shape)) in given.iter_mut().zip(sources) {
-        *given = from.scalar(&wave.scalars, shape.dwords);
+    for (n, shape) in step.compute.takes.iter().enumerate() {
+        given[n] = step.from[n].scalar(&wave.scalars, shape.dwords);
     }
     let made = kernel(wave.mode, &given);
-    for (made, (to, shape)) in made.iter().zip(step.to.iter().zip(step.compute.gives)) {
-        to.scalar(&mut wave.scalars, *made, shape.dwords);
+    for (n, shape) in step.compute.gives.iter().enumerate() {
+        step.to[n].scalar(&mut wave.scalars, made[n], shape.dwords);
     }
 }
 
@@ -449,17 +454,11 @@ impl From {
         spread: &'a mut Rows<W>,
         shape: Shape,
     ) -> [&'a [u32; W]; DWORDS] {
-        let last = shape.dwords - 1;
-        match self.place {
-            Place::Row(first) if self.is_plain() => {
-                let first = first as usize;
-                [&wave.vectors[first], &wave.vectors[first + last]]
-            }
-            _ => {
-                self.spread(wave, spread, shape);
-                [&spread[0], &spread[last]]
-            }
+        if let Some(rows) = self.rows {
+            return rows.map(|row| &wave.vectors[usize::from(row)]);
         }
+        self.spread(wave, spread, shape);
+        [&spread[0], &spread[shape.dwords - 1]]
     }
 
     fn is_plain(&self) -> bool {
@@ -493,13 +492,19 @@ impl From {
     }
 
     /// The first and the last dword of a scalar here.
+    #[inline(always)]
     pub fn scalar(&self, scalars: &[u32; 256], dwords: usize) -> [u32; DWORDS] {
         let dword = |n: usize| match self.place {
             Place::Scalar(cell) => scalars[cell as usize + n],
             Place::Constant(x) => (x >> (32 * n)) as u32,
             Place::Row(_) | Place::Nowhere => 0,
         };
-        self.modified([dword(0), dword(dwords - 1)], dwords)
+        let x = [dword(0), dword(dwords - 1)];
+        if self.is_plain() {
+            x
+        } else {
+            self.modified(x, dwords)
+        }
     }
 
     /// The first and the last of some dwords after the modifiers, twice the same if it is one.
@@ -582,6 +587,7 @@ impl To {
     }
 
     /// Writes a scalar.
+    #[inline(always)]
     pub fn scalar(&self, scalars: &mut [u32; 256], x: [u32; DWORDS], dwords: usize) {
         if let Place::Scalar(cell) = self.place {
             let x = self.output.map_or(x, |(modify, output)| modify(x, output));
@@ -814,6 +820,7 @@ where
 
     let nowhere = From {
         place: Place::Nowhere,
+        rows: None,
         at: [0, 16],
         keep: [!0; 2],
         flip: [0; 2],
@@ -879,6 +886,7 @@ where
             };
             from.push(From {
                 place,
+                rows: None,
                 at,
                 keep: signs.map(|s| if o.abs { !s } else { !0 }),
                 flip: std::array::from_fn(|n| flip[n] ^ if o.neg { signs[n] } else { 0 }),
@@ -911,7 +919,7 @@ where
         return Err(format!("{} operands and {} results", from.len(), to.len()));
     }
     let mut step = Step {
-        run: Wave::<W>::of(sem.kernel),
+        run: Wave::<W>::of(sem.kernel, from.len()),
         compute: *sem,
         from: [nowhere; SOURCES],
         to: [To {
@@ -921,6 +929,13 @@ where
             output: None,
         }; RESULTS],
     };
+    for (k, one) in from.iter_mut().enumerate() {
+        let last = sem.takes.get(k).map_or(1, |shape| shape.dwords) as u16 - 1;
+        one.rows = match one.place {
+            Place::Row(first) if one.is_plain() => Some([first, first + last]),
+            _ => None,
+        };
+    }
     step.from[..from.len()].copy_from_slice(&from);
     step.to[..to.len()].copy_from_slice(&to);
     Ok(step)

@@ -5,7 +5,7 @@ use super::across;
 use super::wave::{self, Compute};
 use crate::table::{Flag, Op};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 #[path = "../../../tables/semantics.rs"]
@@ -49,7 +49,7 @@ pub struct Row {
     pub targets: &'static [&'static str],
     /// What it computes.
     pub sem: Sem,
-    /// How we know.
+    /// How we know, where it was not measured.
     pub known: Known,
 }
 
@@ -69,6 +69,21 @@ const fn does(name: &'static str, targets: &'static [&'static str], sem: Sem, kn
         sem,
         known,
     }
+}
+
+/// How we know what `op` does on `target`.
+pub fn known(target: &str, op: &Op) -> Option<Known> {
+    static MEASURED: LazyLock<HashSet<(&str, &str)>> = LazyLock::new(|| {
+        let names = |t: &(&'static str, &'static str)| {
+            let target = t.0;
+            t.1.split_whitespace().map(move |name| (target, name))
+        };
+        table::MEASURED.iter().flat_map(names).collect()
+    });
+    if MEASURED.contains(&(target, op.base)) {
+        return Some(Known::Measured);
+    }
+    find(target, op).map(|row| row.known)
 }
 
 /// Every row.

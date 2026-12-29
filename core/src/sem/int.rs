@@ -65,7 +65,7 @@ pub fn quads(x: u64) -> u64 {
 
 /// Every bit twice, side by side.
 pub fn doubled(x: u32) -> u64 {
-    (0..32).fold(0, |all, n| all | u64::from(x >> n & 1) * 3 << (2 * n))
+    (0..32).fold(0, |all, n| all | (u64::from(x >> n & 1) * 3) << (2 * n))
 }
 
 /// The bits `table` has for each three bits of `a`, `b` and `c`, `a`'s the highest.
