@@ -63,6 +63,8 @@ struct Wave {
 pub struct Costs {
     /// How many there are from their start to their end.
     pub waves: u64,
+    /// The clocks before their first instruction, and those after the last.
+    pub around: [u64; 2],
     /// The cost of each instruction, by its item in the listing.
     pub each: BTreeMap<usize, Cost>,
 }
@@ -75,8 +77,8 @@ pub fn follow(
 ) -> Result<Costs, Diag> {
     let steps = steps(listing, profile);
     let mut costs = Costs {
-        waves: 0,
         each: steps.iter().map(|s| (s.item, Cost::default())).collect(),
+        ..Costs::default()
     };
     for (wgp, data) in traces {
         engine(&steps, profile, u64::from(*wgp), data, &mut costs)
@@ -219,7 +221,15 @@ impl Wave {
 impl Costs {
     fn add(&mut self, steps: &[Step], wave: Wave) {
         self.waves += 1;
-        for (step, clocks, waited) in wave.did {
+        let (first, last) = (0, wave.did.len() - 1);
+        for (k, (step, mut clocks, waited)) in wave.did.into_iter().enumerate() {
+            for (at, n) in [first, last].into_iter().zip(&mut self.around) {
+                *n += if k == at {
+                    std::mem::take(&mut clocks)
+                } else {
+                    0
+                };
+            }
             let cost = self.each.entry(steps[step].item).or_default();
             cost.times += 1;
             cost.clocks += clocks;
@@ -265,9 +275,13 @@ fn steps(listing: &Listing, profile: &Profile) -> Vec<Step> {
 /// issued it, the clocks before it, and of those of a wait the row of what it waited for.
 type Row = (Loc, u32, String, u64, u64, Vec<(usize, u64)>);
 
-/// What the waves of `kernel` cost that `traces` have, and how many they are: a row for each instruction.
+/// Of the waves of `kernel` that `traces` have: how many they are, their clocks before the first
+/// instruction and after the last, and a row for each instruction.
 #[pyfunction]
-pub fn costs(kernel: &PyKernel, traces: Vec<(u32, Vec<u8>)>) -> PyResult<(u64, Vec<Row>)> {
+pub fn costs(
+    kernel: &PyKernel,
+    traces: Vec<(u32, Vec<u8>)>,
+) -> PyResult<(u64, [u64; 2], Vec<Row>)> {
     let listing = &*kernel.listing;
     let profile = listing.f.target.profile.expect("a target that is profiled");
     let traces: Vec<_> = traces.iter().map(|(wgp, data)| (*wgp, &**data)).collect();
@@ -280,5 +294,6 @@ pub fn costs(kernel: &PyKernel, traces: Vec<(u32, Vec<u8>)>) -> PyResult<(u64, V
         let at = listing.at[*item];
         (i.loc, at, text, cost.times, cost.clocks, waits.collect())
     };
-    Ok((costs.waves, costs.each.iter().map(row).collect()))
+    let rows = costs.each.iter().map(row).collect();
+    Ok((costs.waves, costs.around, rows))
 }

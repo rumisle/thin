@@ -187,16 +187,6 @@ impl Plan {
     pub fn before(&self, shape: &Shape, trace: u64) -> Vec<u32> {
         let mut c = Stream::default();
         c.set(GRBM_GFX_INDEX, EVERYWHERE);
-        c.set(CP_PERFMON_CNTL, STATE.of(0));
-        c.set(SQ_PERFCOUNTER_CTRL, COMPUTE_WAVES.of(1));
-        c.set(SQ_PERFCOUNTER_CTRL2, FORCE.of(1) | VMIDS.all());
-        for (count, n) in &self.counters {
-            let (Reg(first), step) = count.block.select;
-            c.set(Reg(first + n * step), count.event);
-        }
-        c.set(COMPUTE_PERFCOUNT_ENABLE, 1);
-        c.set(CP_PERFMON_CNTL, STATE.of(1));
-
         c.flush();
         c.set(SPI_SQG_EVENT_CTL, TOP_AND_BOTTOM.all());
         for ([se, sa, wgp], base) in shape
@@ -219,6 +209,16 @@ impl Plan {
         c.set(GRBM_GFX_INDEX, EVERYWHERE);
         c.set(COMPUTE_THREAD_TRACE_ENABLE, 1);
         c.flush();
+
+        c.set(CP_PERFMON_CNTL, STATE.of(0));
+        c.set(SQ_PERFCOUNTER_CTRL, COMPUTE_WAVES.of(1));
+        c.set(SQ_PERFCOUNTER_CTRL2, FORCE.of(1) | VMIDS.all());
+        for (count, n) in &self.counters {
+            let (Reg(first), step) = count.block.select;
+            c.set(Reg(first + n * step), count.event);
+        }
+        c.set(COMPUTE_PERFCOUNT_ENABLE, 1);
+        c.set(CP_PERFMON_CNTL, STATE.of(1));
         c.0
     }
 

@@ -21,9 +21,10 @@ fn a_recorded_trace_fits_its_kernel() {
     assert_eq!(costs.waves, 32);
     assert!(costs.each.values().all(|c| c.times == 32));
     let name = |k: &usize| listing.f.inst(*k).unwrap().op.name;
-    // (As tinygrad's decoder has them, but for the first, whose clocks are since the wave's start.)
+    assert_eq!(costs.around, [48328, 7510]);
+    // (As tinygrad's decoder has them.)
     let clocks = [
-        48328, 364, 44, 40, 52, 46202, 34, 550, 288, 574, 32, 52634, 32, 544, 32, 7510,
+        0, 364, 44, 40, 52, 46202, 34, 550, 288, 574, 32, 52634, 32, 544, 32, 0,
     ];
     assert!(costs.each.values().map(|c| c.clocks).eq(clocks));
     let waits = costs

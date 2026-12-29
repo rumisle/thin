@@ -10,13 +10,13 @@ wait are of the line that loaded what it waited for.
 from __future__ import annotations
 
 import ctypes
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
 import numpy as np
 
 from thin import _core
-from thin.errors import LaunchError, Spot, fail, refusing, spot
+from thin.errors import LaunchError, fail, refusing, spot
 from thin.kernel import Call, Kernel, cdiv
 from thin.profile.drm import Peak
 from thin.profile.hsa import Queue
@@ -24,24 +24,29 @@ from thin.target import target
 
 __all__ = ["STANDARD", "Line", "Profile", "profile"]
 
-STANDARD = "SQ_WAVE_CYCLES", "SQ_INSTS_VALU", "GL2C_HIT", "GL2C_MISS", "GL2C_EA_RDREQ"
+STANDARD = "SQ_INSTS_VALU", "GL2C_HIT", "GL2C_MISS", "GL2C_EA_RDREQ"
 """The counters of a profile that names none."""
-ALWAYS = "SQ_WAVES", "GRBM_GUI_ACTIVE"
+ALWAYS = "SQ_WAVES", "SQ_WAVE_CYCLES"
+
+
+SHOWN = 24
+"""Lines that a printed profile has at most."""
 
 
 @dataclass(frozen=True)
 class Line:
-    """A line of the author's, and what it cost a wave."""
+    """A line of the author's, and what it cost a traced wave."""
 
     share: float
     """Of the clocks of the traced waves."""
     clocks: float
     times: float
     """How often a wave ran it."""
-    spot: Spot
-    """Where it is, and its text."""
-    waited: Spot | None
-    """The line that waited longest for what this one loads."""
+    text: str
+    where: str
+    """Its file and number; none for the time before a wave's first line and after its last."""
+    waited: str
+    """The line that waited longest for what this one loads, if one did."""
 
 
 @dataclass(frozen=True)
@@ -55,6 +60,8 @@ class Profile:
     """How many waves the trace has from start to end."""
     lost: int
     """How many shader engines' traces lost something, and are left out."""
+    around: tuple[int, int]
+    """The clocks of the traced waves before their first instruction and after their last."""
     rows: list = field(repr=False)
     """Each instruction: its place, its address, its text, how often the traced waves issued it, the
     clocks before it, and of those of a wait the row of what it waited for."""
@@ -62,37 +69,37 @@ class Profile:
     @property
     def clocks(self) -> int:
         """Those of all traced waves."""
-        return sum(row[4] for row in self.rows)
+        return sum(self.around) + sum(row[4] for row in self.rows)
 
     def lines(self) -> list[Line]:
         """The author's lines, the costliest first."""
-        clocks, times, waits, spots = Counter(), Counter(), {}, {}
-
-        def at(row) -> tuple:
-            if row[0] not in spots:
-                spots[row[0]] = spot(self.kernel.sites.place(row[0])[0])
-            return spots[row[0]].file, spots[row[0]].line
-
-        by = {}
-        for row in self.rows:
-            here = at(row)
-            by.setdefault(here, spots[row[0]])
+        clocks, times, waits, texts = Counter(), Counter(), defaultdict(Counter), {}
+        places = [spot(self.kernel.sites.place(row[0])[0]) for row in self.rows]
+        for row, place in zip(self.rows, places, strict=True):
+            here = place.where
+            texts[here] = place.source
             times[here] = max(times[here], row[3])
             clocks[here] += row[4]
             for k, n in row[5]:
-                there = at(self.rows[k])
-                by.setdefault(there, spots[self.rows[k][0]])
+                there = places[k].where
                 clocks[here] -= n
                 clocks[there] += n
-                waits.setdefault(there, Counter())[here] += n
+                waits[there][here] += n
+        texts |= {"": "(before its first instruction)", " ": "(after its last)"}
+        clocks[""], clocks[" "] = self.around
+        times[""] = times[" "] = self.waves
         all_, waves = max(self.clocks, 1), max(self.waves, 1)
         return [
-            Line(n / all_, n / waves, times[x] / waves, by[x], self._longest(waits.get(x), by))
+            Line(
+                share=n / all_,
+                clocks=n / waves,
+                times=times[x] / waves,
+                text=texts[x],
+                where=x.strip(),
+                waited=next((y for y, _ in waits[x].most_common(1)), ""),
+            )
             for x, n in clocks.most_common()
         ]
-
-    def _longest(self, waits: Counter | None, by: dict) -> Spot | None:
-        return by[waits.most_common(1)[0][0]] if waits else None
 
     def listing(self) -> str:
         """Its instructions, each with its line and the clocks before it: their share."""
@@ -104,32 +111,26 @@ class Profile:
         return "\n".join(out)
 
     def __str__(self) -> str:
-        c = self.counters
-        clocks, waves = c["GRBM_GUI_ACTIVE"], c["SQ_WAVES"]
-        out = [f"`{self.kernel.name}`: {waves:,} waves in {clocks:,} clocks"]
-        if "SQ_WAVE_CYCLES" in c:
-            out[0] += f", {c['SQ_WAVE_CYCLES'] / max(clocks, 1):,.0f} at a time"
+        c, waves = self.counters, max(self.waves, 1)
+        out = f"`{self.kernel.name}`: {c['SQ_WAVES']:,} waves"
+        out += f" of {c['SQ_WAVE_CYCLES'] / max(c['SQ_WAVES'], 1):,.0f} clocks"
         if asked := c.get("GL2C_HIT", 0) + c.get("GL2C_MISS", 0):
-            out[0] += f"; the L2 had {c.get('GL2C_HIT', 0) / asked:.0%} of what they asked it for"
-        each = self.clocks / max(self.waves, 1)
-        out += [f"{self.waves} waves were traced, which took {each:,.0f} clocks each"]
+            out += f"; the L2 had {c.get('GL2C_HIT', 0) / asked:.0%} of what they asked it for"
+        out += f"\n{self.waves} of them traced, of {self.clocks / waves:,.0f} clocks"
         if self.lost:
-            out[-1] += f"; the traces of {self.lost} shader engines lost something"
-        if self.waves:
-            out += ["", f"{'share':>6} {'clocks':>8} {'times':>6}"]
-        seen = 0.0
-        for line in self.lines() if self.waves else []:
-            if seen > 0.98:
-                break
-            seen += line.share
-            what = f"{line.share:6.1%} {line.clocks:8,.0f} {line.times:6.4g} | {line.spot.source}"
-            wait = f", waited for at line {line.waited.line}" if line.waited else ""
-            out.append(f"{what:<78} {line.spot.where}{wait}")
-        out += [
-            "",
-            "The clocks are those of the GPU's peak power state: compare shares, not times.",
-        ]
-        return "\n".join(out)
+            out += f"; the traces of {self.lost} shader engines lost something"
+        if not self.waves:
+            return out + "\nnone ran where the trace looks: give it more workgroups"
+        lines = self.lines()
+        first = [x for x in lines[:SHOWN] if x.share >= 0.001]
+        rows = [f"{x.share:6.1%} {x.clocks:8,.0f} {x.times:6.4g} | {x.text}" for x in first]
+        waits = [x.waited and f", waited for at {x.waited.rpartition(':')[2]}" for x in first]
+        out += f"\n\n{'share':>6} {'clocks':>8} {'times':>6}"
+        for row, x, wait in zip(rows, first, waits, strict=True):
+            out += f"\n{row:<78} {x.where}{wait}".rstrip()
+        if rest := lines[len(first) :]:
+            out += f"\n{sum(x.share for x in rest):6.1%} on {len(rest)} other lines"
+        return out + "\n\nThe clocks are of the GPU's peak power state: compare shares, not times."
 
 
 def profile(call: Call, counters=STANDARD, *, seconds: float = 10) -> Profile:
@@ -169,9 +170,9 @@ def profile(call: Call, counters=STANDARD, *, seconds: float = 10) -> Profile:
             data = np.empty(size, np.uint8)
             trace.read(data, of, k * plan.WINDOW)
             traces.append((wgp, data.tobytes()))
-    waves, rows = refusing(_core.costs, kernel._core, traces)
+    waves, around, rows = refusing(_core.costs, kernel._core, traces)
     placed.back()
-    return Profile(kernel, counted, waves, len(engines) - len(traces), rows)
+    return Profile(kernel, counted, waves, len(engines) - len(traces), tuple(around), rows)
 
 
 def _stop(on, pci: str, of: str) -> None:
@@ -190,7 +191,7 @@ def _check(call: Call, counted: dict, held: bool) -> None:
         why = "it left its peak power state while the kernel ran: something else sets it"
     elif counted["SQ_WAVES"] != waves:
         why = f"it counted {counted['SQ_WAVES']} waves, and the launch has {waves}"
-    elif waves and counted.get("SQ_INSTS_VALU") == 0 == counted.get("SQ_WAVE_CYCLES", 0):
+    elif waves and counted.get("SQ_INSTS_VALU") == 0:
         why = "its counters stood still"
     if why:
         what = f"what the GPU counted of `{call.kernel.name}` cannot be right"

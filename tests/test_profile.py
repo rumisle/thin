@@ -79,7 +79,7 @@ def follow(kernel, trace: Trace):
 
 
 def steps(kernel) -> list:
-    return [(row[1], row[2]) for row in _core.costs(kernel._core, [])[1]]
+    return [(row[1], row[2]) for row in _core.costs(kernel._core, [])[2]]
 
 
 @pytest.fixture(scope="module")
@@ -98,26 +98,36 @@ def report(kernel, waves: int = 2) -> Profile:
 
     for slot in range(waves):
         trace.wave(code, [True, True, False], clocks, slot)
-    counted = {"SQ_WAVES": waves, "GRBM_GUI_ACTIVE": 1000, "GL2C_HIT": 3, "GL2C_MISS": 1}
-    return Profile(kernel, counted, *follow(kernel, trace)[:1], 0, follow(kernel, trace)[1])
+    counted = {"SQ_WAVES": waves, "SQ_WAVE_CYCLES": 1000 * waves, "GL2C_HIT": 3, "GL2C_MISS": 1}
+    traced, around, rows = follow(kernel, trace)
+    return Profile(kernel, counted, traced, 0, around, rows)
 
 
 def test_the_clocks_of_a_wait_are_of_the_line_that_loads(kernel):
     first, second, *rest = report(kernel).lines()
-    assert (first.spot.source[-7:], first.times) == ("# loads", 3)
-    assert first.clocks == 303 and first.waited.source.endswith("# adds")
-    assert second.spot.source.endswith("# meets") and 40 <= second.clocks <= 42
-    adds = next(x for x in rest if x.spot.source.endswith("# adds"))
-    assert (adds.clocks, adds.times, adds.waited) == (3, 3, None)
+    adds = next(x for x in rest if x.text.endswith("# adds"))
+    assert (first.text[-7:], first.times) == ("# loads", 3)
+    assert first.clocks == 303 and first.waited == adds.where
+    assert second.text.endswith("# meets") and 40 <= second.clocks <= 42
+    assert (adds.clocks, adds.times, adds.waited) == (3, 3, "")
+    assert {x.text: x.clocks for x in rest if not x.where} == {
+        "(before its first instruction)": 1,
+        "(after its last)": 0,
+    }
     assert abs(first.share + second.share + sum(x.share for x in rest) - 1) < 1e-9
 
 
 def test_what_it_prints(kernel):
     said = str(report(kernel)).splitlines()
-    assert said[0] == "`chase`: 2 waves in 1,000 clocks; the L2 had 75% of what they asked it for"
-    assert re.match(r"2 waves were traced, which took \d+ clocks each$", said[1])
-    line = r" *\d+\.\d% +303 +3 \| b.global_load\(c, off, x\) +# loads +\S+:\d+, waited for at line \d+"
-    assert re.match(line, said[4])
+    assert said[0] == "`chase`: 2 waves of 1,000 clocks; the L2 had 75% of what they asked it for"
+    assert re.match(r"2 of them traced, of \d+ clocks$", said[1])
+    where = r"\S+:\d+, waited for at \d+$"
+    line = r" *\d+\.\d% +303 +3 \| b.global_load\(c, off, x\) +# loads +"
+    assert re.match(line + where, said[4])
+
+
+def test_waves_that_ran_elsewhere_are_said_to(kernel):
+    assert "give it more workgroups" in str(report(kernel, waves=0))
 
 
 def test_a_listing_has_every_instruction_and_its_line(kernel):
