@@ -33,8 +33,14 @@ pub fn effects(f: &Func) -> Vec<Effect> {
         What::Claim(claim, regs) => {
             let regs = regs.iter().map(|&r| f.cells(r)).collect();
             match claim {
-                Claim::Undefined => Effect { ends_all: regs, ..Effect::default() },
-                _ => Effect { reads: regs, ..Effect::default() },
+                Claim::Undefined => Effect {
+                    ends_all: regs,
+                    ..Effect::default()
+                },
+                _ => Effect {
+                    reads: regs,
+                    ..Effect::default()
+                },
             }
         }
         _ => Effect::default(),
@@ -82,12 +88,19 @@ impl<'a> Live<'a> {
         if all {
             end.add(0..f.ncells() as u32);
         }
-        Live { f, effects, depths: f.depths(), end }
+        Live {
+            f,
+            effects,
+            depths: f.depths(),
+            end,
+        }
     }
 
     /// Whether any lane reads one of `cells` later.
     pub fn any(&self, state: &[Bits], cells: &[Range<Cell>]) -> bool {
-        cells.iter().any(|c| state.iter().any(|ring| ring.any(c.clone())))
+        cells
+            .iter()
+            .any(|c| state.iter().any(|ring| ring.any(c.clone())))
     }
 
     /// Whether item `k` is the Builder's own and does nothing.
@@ -168,10 +181,17 @@ impl Flow for Written<'_> {
     }
 
     fn join(&self, into: &mut Bits, from: &Bits, _: bool) -> bool {
-        if self.always { into.and(from) } else { into.or(from) }
+        if self.always {
+            into.and(from)
+        } else {
+            into.or(from)
+        }
     }
 
     fn step(&self, k: usize, state: &mut Bits) {
-        self.effects[k].writes.iter().for_each(|c| state.add(c.clone()));
+        self.effects[k]
+            .writes
+            .iter()
+            .for_each(|c| state.add(c.clone()));
     }
 }

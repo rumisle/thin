@@ -2,15 +2,13 @@
 //! must insert, so each program is checked with and without its waits.
 
 mod common;
-#[path = "common/target.rs"]
-mod target;
 
 use _core::flow::Cfg;
 use _core::hazards;
 
 fn check(name: &str, listing: &str) {
     let (want, given) = common::listing(listing);
-    let mut f = common::read(target::target(name), &given);
+    let mut f = common::read(_core::table::target(name).expect("a target"), &given);
     let g = Cfg::new(&f, None).expect("labels");
     let mut new: Vec<(usize, String)> = hazards::place(&f, &g)
         .into_iter()

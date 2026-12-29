@@ -209,7 +209,10 @@ fn written(f: &Func, k: usize) -> Counts {
         return counts;
     };
     for (c, counter) in f.target.counters.iter().enumerate() {
-        let packed = i.fields.iter().find(|x| x.0 == counter.field);
+        let packed = i
+            .fields
+            .iter()
+            .find(|x| Some(x.0.as_str()) == counter.field);
         let count = match (packed, i.args.first().map(|a| &a.arg)) {
             (Some((_, Field::Int(n))), _) | (None, Some(Arg::Int(n))) => *n as u32,
             _ => continue,
@@ -442,24 +445,25 @@ fn instructions(f: &Func, counts: &Counts, loc: u32, text: &str) -> Vec<Item> {
         if count == FREE.0 {
             continue;
         }
-        let packed = !counter.field.is_empty();
-        let field = (counter.field.clone(), Field::Int(count.into()));
-        if let (true, Some(What::Inst(i))) = (packed, out.last_mut().map(|i| &mut i.what)) {
-            i.fields.push(field);
+        let field = counter
+            .field
+            .map(|n| (n.to_owned(), Field::Int(count.into())));
+        if let (Some(field), Some(What::Inst(i))) = (&field, out.last_mut().map(|i| &mut i.what)) {
+            i.fields.push(field.clone());
             continue;
         }
-        let args = if packed {
+        let args = if field.is_some() {
             vec![]
         } else {
             vec![Arg::Int(count.into())]
         };
         let op = f
             .target
-            .op(counter.wait, args.len())
+            .op(counter.wait, args.len(), &[])
             .expect("the target has it");
         let mut item = Item::inst(op, args, loc, text);
-        if let (What::Inst(i), true) = (&mut item.what, packed) {
-            i.fields.push(field);
+        if let What::Inst(i) = &mut item.what {
+            i.fields.extend(field);
         }
         out.push(item);
     }

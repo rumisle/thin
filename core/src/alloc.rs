@@ -8,22 +8,21 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use crate::diag::{Diag, Kind, Loc};
-use crate::flow::{solve, visit, walk, Bits, Cfg};
-use crate::ir::{Cell, File, Func, What, VIRTUAL};
+use crate::diag::{Diag, Kind};
+use crate::flow::{solve, visit, walk, Bits, Cfg, Flow};
+use crate::ir::{Cell, File, Func, VIRTUAL};
 use crate::live::{effects, Effect, Live, Written};
 use crate::table::{Flag, Unit};
 use crate::waits::Flight;
 
 /// Gives each value of `f` its hardware registers, and drops the Builder's
-/// moves nothing reads. The registers used of each file, by [`File`].
-pub fn place(f: &mut Func, graphs: &[Cfg]) -> Result<[u32; 3], Vec<Diag>> {
+/// moves nothing reads.
+pub fn place(f: &mut Func, graphs: &[Cfg]) -> Result<(), Vec<Diag>> {
     let rows = Rows::new(f, graphs);
     let mut order: Vec<Storage> = storages(f, &rows);
     order.sort_by_key(|s| (s.pin.is_none(), s.first));
     let mut taken = vec![Bits::new(rows.len as usize); 768];
     let mut placed = HashMap::new();
-    let mut used = [0; 3];
     for s in &order {
         let limit = f.limit(s.file);
         let mut bases = match s.pin {
@@ -44,16 +43,15 @@ pub fn place(f: &mut Func, graphs: &[Cfg]) -> Result<[u32; 3], Vec<Diag>> {
         };
         for j in 0..s.n {
             let taken = &mut taken[(base + at + j) as usize];
-            rows.of(s.cell + j).iter().for_each(|r| taken.add(r.clone()));
-        }
-        if s.first < rows.len {
-            used[s.file as usize] = used[s.file as usize].max(at + s.n);
+            rows.of(s.cell + j)
+                .iter()
+                .for_each(|r| taken.add(r.clone()));
         }
         placed.insert(s.cell, base + at);
     }
     f.values.iter_mut().for_each(|v| v.cell = placed[&v.cell]);
     f.remove(&rows.dropped);
-    Ok(used)
+    Ok(())
 }
 
 /// The registers one value, or several that share them, need.
@@ -112,7 +110,9 @@ impl Rows {
         let mut rows = Rows {
             runs: vec![Vec::new(); f.ncells() - VIRTUAL as usize],
             len: (2 * n * graphs.len()) as u32,
-            dropped: (0..n).map(|k| f.inst(k).is_some_and(|i| i.droppable)).collect(),
+            dropped: (0..n)
+                .map(|k| f.inst(k).is_some_and(|i| i.droppable))
+                .collect(),
         };
         for (class, g) in graphs.iter().enumerate() {
             let from = (2 * n * class) as u32;
@@ -135,7 +135,11 @@ impl Rows {
     /// The rows where a written value is still read.
     fn live(&mut self, f: &Func, g: &Cfg, effects: &[Effect], from: u32) {
         let live = Live::new(f, effects, false);
-        let written = Written { f, effects, always: false };
+        let written = Written {
+            f,
+            effects,
+            always: false,
+        };
         let entered = solve(g, &written);
         for (b, state) in solve(g, &live).into_iter().enumerate() {
             let (Some(mut state), Some(entry)) = (state, &entered[b]) else {
@@ -154,7 +158,9 @@ impl Rows {
             walk(g, &live, b, &mut state, |k, state| {
                 let row = from + 2 * k as u32 + 1;
                 open.close(self, row, state, &have);
-                fresh[k - items.start].iter().for_each(|&c| have.cut(c..c + 1));
+                fresh[k - items.start]
+                    .iter()
+                    .for_each(|&c| have.cut(c..c + 1));
                 if live.drops(k, state) {
                     return;
                 }
@@ -193,9 +199,8 @@ impl Rows {
 
 /// Whether item `k` has read its sources before it writes.
 fn overwrites_sources(f: &Func, k: usize) -> bool {
-    f.inst(k).is_none_or(|i| {
-        matches!(i.op.unit, Unit::Salu | Unit::Valu) && !i.op.is(Flag::CrossLane)
-    })
+    f.inst(k)
+        .is_none_or(|i| matches!(i.op.unit, Unit::Salu | Unit::Valu) && !i.op.is(Flag::CrossLane))
 }
 
 /// The runs a walk back through a block has open.
@@ -209,7 +214,11 @@ struct Open {
 
 impl Open {
     fn new(ncells: usize, end: u32) -> Open {
-        Open { now: vec![0; ncells.div_ceil(64)], end: vec![0; ncells], row: end }
+        Open {
+            now: vec![0; ncells.div_ceil(64)],
+            end: vec![0; ncells],
+            row: end,
+        }
     }
 
     /// From `row` on, up to what was looked at before, the cells of `state`
@@ -231,4 +240,73 @@ impl Open {
         }
         self.row = row;
     }
+}
+
+/// The finding that `s` has no room, with what is live where most is.
+fn no_room(f: &Func, rows: &Rows, order: &[Storage], s: &Storage) -> Diag {
+    let mine = || order.iter().filter(|o| o.file == s.file);
+    let mut load = vec![0i64; rows.len as usize + 1];
+    for c in mine().flat_map(|o| o.cell..o.cell + o.n) {
+        for r in merged(rows.of(c)) {
+            load[r.start as usize] += 1;
+            load[r.end as usize] -= 1;
+        }
+    }
+    let mut now = 0;
+    let loads = load.iter().enumerate().map(|(row, d)| {
+        now += d;
+        (now, std::cmp::Reverse(row))
+    });
+    let (peak, std::cmp::Reverse(row)) = loads.max().expect("a row");
+    let there = |o: &&Storage| {
+        let mut runs = (o.cell..o.cell + o.n).flat_map(|c| rows.of(c));
+        runs.any(|r| r.contains(&(row as u32)))
+    };
+    let mut live: Vec<&Storage> = mine().filter(there).collect();
+    live.sort_by_key(|o| std::cmp::Reverse(o.n));
+    let loc = |row: u32| f.items[(row as usize / 2) % f.items.len()].loc;
+    let kind = match s.file {
+        File::V => "VGPR",
+        File::S => "SGPR",
+        File::A => "AGPR",
+    };
+    let (limit, name) = (f.limit(s.file), &f.values[s.value].name);
+    let message = match s.pin {
+        Some(p) => format!("`{name}` is pinned to {kind} {p}, which another value holds"),
+        None => format!("`{name}` does not fit in the {limit} {kind}s"),
+    };
+    let mut diag = Diag::new(Kind::Assign, "no-room", loc(s.first), message)
+        .here("it is first written here")
+        .label(
+            loc(row as u32),
+            format!("the most are live here: {peak} {kind}s"),
+        );
+    for o in live.iter().take(8) {
+        let takes = format!("`{}` takes {}", f.values[o.value].name, o.n);
+        diag = match o.pin {
+            Some(_) => diag.note(format!("{takes} from the entry on")),
+            None => diag.label(loc(o.first), takes),
+        };
+    }
+    let rest: u32 = live.iter().skip(8).map(|o| o.n).sum();
+    if rest > 0 {
+        diag = diag.note(format!(
+            "{} smaller values take the other {rest}",
+            live.len() - 8
+        ));
+    }
+    diag
+}
+
+fn merged(runs: &[Range<u32>]) -> Vec<Range<u32>> {
+    let mut runs = runs.to_vec();
+    runs.sort_by_key(|r| r.start);
+    let mut out: Vec<Range<u32>> = Vec::new();
+    for r in runs {
+        match out.last_mut() {
+            Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+            _ => out.push(r),
+        }
+    }
+    out
 }

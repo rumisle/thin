@@ -341,6 +341,15 @@ impl Func {
         first..first + r.n
     }
 
+    /// How many registers of a file it may use.
+    pub fn limit(&self, file: File) -> u32 {
+        match file {
+            File::V => self.limits[0],
+            File::S => self.limits[1],
+            File::A => self.target.files[2],
+        }
+    }
+
     /// Per item, how many lane regions are open before it.
     pub fn depths(&self) -> Vec<u32> {
         let mut depth = 0;

@@ -2,15 +2,13 @@
 //! the pass must insert.
 
 mod common;
-#[path = "common/target.rs"]
-mod target;
 
 use _core::flow::graphs;
 use _core::waits;
 
 fn check(name: &str, listing: &str) {
     let (want, given) = common::listing(listing);
-    let mut f = common::read(target::target(name), &given);
+    let mut f = common::read(_core::table::target(name).expect("a target"), &given);
     let graphs = graphs(&f).expect("labels");
     let diags = waits::place(&mut f, &graphs);
     assert_eq!(common::report(&diags), "");
@@ -29,7 +27,10 @@ fn check(name: &str, listing: &str) {
 }
 
 fn refuse(text: &str, want: &str) {
-    let mut f = common::read(target::target("gfx1201"), text.trim_start());
+    let mut f = common::read(
+        _core::table::target("gfx1201").expect("a target"),
+        text.trim_start(),
+    );
     let graphs = graphs(&f).expect("labels");
     let want: Vec<&str> = want.trim().lines().map(str::trim).collect();
     let diags = waits::place(&mut f, &graphs);
@@ -72,12 +73,12 @@ fn scalar_loads_land_in_any_order() {
 #[test]
 fn counters_of_one_instruction_share_it_and_scalar_loads_do_not_age_lds() {
     check(
-        "packed",
+        "gfx942",
         "
-        ds_load_b32 v1, v0
-        ds_load_b32 v2, v0
-        s_load_b32 s8, s[0:1], 0
-        global_load_b32 v3, v0, s[2:3]
+        ds_read_b32 v1, v0
+        ds_read_b32 v2, v0
+        s_load_dword s8, s[0:1], 0
+        global_load_dword v3, v0, s[2:3]
         wait v3
         wait v1
         + s_waitcnt vmcnt:0 lgkmcnt:1
@@ -177,7 +178,10 @@ fn a_loop_does_not_wait_on_every_trip_for_its_first() {
         help: or give the first trip its own copy: b.loop(..., peel=1)
         help: or keep the longer wait: b.loop(..., conservative=True)",
     );
-    let mut f = common::read(target::target("gfx1201"), &body(".L1: conservative"));
+    let mut f = common::read(
+        _core::table::target("gfx1201").expect("a target"),
+        &body(".L1: conservative"),
+    );
     let graphs = graphs(&f).expect("labels");
     assert_eq!(common::report(&waits::place(&mut f, &graphs)), "");
 }
