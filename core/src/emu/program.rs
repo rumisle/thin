@@ -9,7 +9,7 @@ use super::semantics::{find, Cache, Sem};
 use super::wave::{self, Place, Run, Size, Step, Wave};
 use crate::decode::Decoded;
 use crate::ir::{Arg, Inst, NULL};
-use crate::table::{By, Flag, Op, Reach, Role, Target, Unit};
+use crate::table::{By, Flag, Op, Reach, Role, Target, Unit, COUNTERS};
 
 /// A condition on the two scalars from a cell on.
 pub type When = (fn(u64) -> bool, u8);
@@ -42,9 +42,6 @@ pub enum Do<const W: usize> {
     Unknown(String),
 }
 
-/// Counters a target has at most.
-pub const COUNTERS: usize = 4;
-
 /// A kernel bound for waves of `W` lanes.
 #[derive(Debug)]
 pub struct Program<const W: usize> {
@@ -54,7 +51,8 @@ pub struct Program<const W: usize> {
     pub steps: Vec<Do<W>>,
     /// Of each step, what the checks ask of it.
     pub kinds: Vec<Kind>,
-    /// Of an instruction's first step, the registers it uses; and of each, those it loads.
+    /// Of an instruction's first step, the registers it uses but for those it loads; and of each,
+    /// those.
     pub uses: Vec<[Registers; 2]>,
     /// Of each step, the address of its instruction in the code.
     pub at: Vec<u32>,
@@ -133,8 +131,12 @@ where
                 let loaded = i.op.counter.is_some() && slot.role != Role::R;
                 for cell in (cell..cell + n).filter(|_| cell != NULL) {
                     let bit = 1 << (cell % 64);
-                    all[0][cell as usize / 64] |= bit;
-                    all[1][cell as usize / 64] |= if loaded { bit } else { 0 };
+                    if loaded {
+                        all[1][cell as usize / 64] |= bit;
+                    }
+                    if !loaded || slot.role == Role::RW {
+                        all[0][cell as usize / 64] |= bit;
+                    }
                 }
             }
             for cell in i.op.reads.iter().chain(i.op.writes).cloned().flatten() {
@@ -175,6 +177,7 @@ where
             load,
             store,
             scalar: op.unit == Unit::Smem,
+            in_order: op.unit == Unit::Vmem && (self.target.loads_in_order || op.is(Flag::Partial)),
             unordered: op.is(Flag::Unordered),
             counters: bit(op.counter) | bit(op.also),
             bytes: op.bytes,
@@ -190,7 +193,12 @@ where
         if op.is(Flag::End) {
             self.steps.push(Do::End);
         } else if op.is(Flag::Wait) {
-            self.steps.push(Do::Land(self.limits(i)?));
+            let most = self.target.leaves(i);
+            if most == [None; COUNTERS] {
+                return Err("which counters does it wait for?".into());
+            }
+            let most = most.map(|n| n.map_or(u8::MAX, |n| n as u8));
+            self.steps.push(Do::Land(most));
         } else if op.is(Flag::Branch) && op.is(Flag::Always) {
             self.steps
                 .push(Do::Go(None, d.to.ok_or("where does it go?")?));
@@ -221,26 +229,6 @@ where
             }
         }
         Ok(())
-    }
-
-    /// What a wait instruction leaves in flight.
-    fn limits(&self, i: &Inst) -> Result<[u8; COUNTERS], String> {
-        let number = i.args.iter().find_map(|o| match o.arg {
-            Arg::Int(n) => Some(n as u64),
-            _ => None,
-        });
-        let mut limits = [u8::MAX; COUNTERS];
-        for (limit, c) in limits.iter_mut().zip(self.target.counters) {
-            let given = i.fields.iter().any(|x| Some(x.0.as_str()) == c.field);
-            let n = c.field.map_or(number, |f| i.bits(f).filter(|_| given));
-            if let Some(n) = n.filter(|_| c.wait == i.op.name) {
-                *limit = n as u8;
-            }
-        }
-        let known = limits != [u8::MAX; COUNTERS];
-        known
-            .then_some(limits)
-            .ok_or("which counters does it wait for?".into())
     }
 
     /// Binds an instruction that reaches memory.

@@ -405,19 +405,6 @@ pub struct Counter {
     pub max: u32,
 }
 
-/// A counter by index, and the lowest bit and the width of its count in a wait on several.
-pub type Share = (usize, u32, u32);
-
-/// How a target finds a pair of instructions in one word to go together (RDNA 4 ISA guide 7.8).
-#[derive(Clone, Copy, Debug)]
-pub struct Pairs {
-    /// The banks the VGPRs are in, a register's number modulo this, for each of the three
-    /// sources: the two instructions must read different ones, or for the first two one register.
-    pub banks: [u32; 3],
-    /// The scalars, or scalars and a literal, that the two may read.
-    pub scalars: usize,
-}
-
 impl Chip {
     /// How many workgroups one holds, of so many waves of so many VGPRs and with so many bytes of
     /// LDS, and what bounds that.
@@ -459,6 +446,19 @@ pub struct Scopes {
     pub near: Reach,
     /// The widest circle whose stores need no write-back.
     pub shared: Reach,
+}
+
+/// A counter by index, and the lowest bit and the width of its count in a wait on several.
+pub type Share = (usize, u32, u32);
+
+/// How a target finds a pair of instructions in one word to go together (RDNA 4 ISA guide 7.8).
+#[derive(Clone, Copy, Debug)]
+pub struct Pairs {
+    /// The banks the VGPRs are in, a register's number modulo this, for each of the three
+    /// sources: the two instructions must read different ones, or for the first two one register.
+    pub banks: [u32; 3],
+    /// The scalars, or scalars and a literal, that the two may read.
+    pub scalars: usize,
 }
 
 /// How a target reads code ahead.
@@ -588,6 +588,9 @@ pub struct Target {
     pub vector_align: u32,
     /// M0's operand code.
     pub m0: u32,
+    /// Whether loads of global memory and scratch write their registers in the order they were
+    /// issued, so that a later one may overwrite an earlier one's (LLVM: not on GFX12).
+    pub loads_in_order: bool,
     /// Whether an op whose result has 16 bits clears the rest of its dword.
     pub half_clears: bool,
     /// The most LDS a workgroup may have.

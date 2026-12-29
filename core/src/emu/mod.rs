@@ -18,8 +18,13 @@ pub mod semantics;
 /// What stops a wave.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fault {
-    /// This lane's address is in no array.
-    Unmapped(u32),
+    /// A lane's address is in no array, or not all of its bytes are.
+    Unmapped {
+        /// The lane.
+        lane: u32,
+        /// Its address; in LDS and in scratch, the byte.
+        address: u64,
+    },
     /// It uses a register that the load of this step has not landed in.
     InFlight(u32),
     /// Nothing orders it and an earlier access.

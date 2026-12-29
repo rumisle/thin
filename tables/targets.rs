@@ -18,6 +18,7 @@ pub static GFX1201: Target = Target {
     files: [256, 106, 0],
     vector_align: 1,
     m0: 125,
+    loads_in_order: false,
     half_clears: false,
     lds_max: 65536,
     counters: &[
@@ -214,6 +215,7 @@ const CDNA: Target = Target {
     files: [256, 102, 256],
     vector_align: 2,
     m0: 124,
+    loads_in_order: true,
     half_clears: true, // measured on gfx950
     lds_max: 0,
     counters: &[

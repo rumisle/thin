@@ -308,12 +308,17 @@ impl Flight<'_> {
         found.into_values().collect()
     }
 
-    /// Whether item `k` only loads `cells` as the load at item `op` does, and lands after it.
+    /// Whether item `k` only loads `cells` as the load at item `op` does, and lands after it or in
+    /// the other half of them.
     fn follows(&self, k: usize, op: usize, cells: &Cells) -> bool {
         let [new, old] = [k, op].map(|k| self.f.inst(k).expect("an instruction"));
-        let in_order = !new.op.is(Flag::Unordered) && new.op.counter == old.op.counter;
-        let loads = new.op.unit == Unit::Vmem && new.op.unit == old.op.unit;
-        loads && in_order && !self.f.uses(new).any(|t| meet(&t.cells, cells))
+        let loads = [new, old]
+            .map(|i| i.op)
+            .iter()
+            .all(|op| op.unit == Unit::Vmem);
+        let halves = new.op.is(Flag::Partial) && old.op.is(Flag::Partial);
+        let after = self.f.target.loads_in_order || halves;
+        loads && after && !self.f.uses(new).any(|t| meet(&t.cells, cells))
     }
 
     /// The registers `i`, item `k`, touches while their load may be in flight.

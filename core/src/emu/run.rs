@@ -11,7 +11,7 @@ use super::order::Order;
 use super::program::{Do, Program};
 use super::wave::{Mode, Run, Size, Wave, Work};
 use super::Fault;
-use crate::table::Reach;
+use crate::table::{Reach, COUNTERS};
 
 /// A launch, ready to run.
 #[derive(Clone, Copy)]
@@ -313,7 +313,7 @@ where
             }
         });
         group.number = number;
-        group.first = self.order.enter(0, group.waves.len());
+        group.first = self.order.enter(0, number, group.waves.len());
         group.lds.iter_mut().for_each(|x| *x.get_mut() = 0);
         let [x, y, _] = launch.groups;
         let place = [number % x, number / x % y, number / x / y];
@@ -444,7 +444,7 @@ where
                 },
                 Do::Nothing => {}
                 Do::End => {
-                    order.land(me, &[0; super::program::COUNTERS]);
+                    order.land(me, &[0; COUNTERS]);
                     self.found.counts[at] += 1;
                     w.state = State::Done;
                     return Ok(());
