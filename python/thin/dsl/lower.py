@@ -81,9 +81,13 @@ def constant(c, ty):
         if ty is not None:
             fail(ExprError, "bad-constant", f"{c} is a float where a {ty} is computed")
         return c
-    bits = 64 if ty is not None and ty.sort == "wide" else 32
+    bits = 32
+    if ty is not None and ty.sort == "wide":
+        bits = 64
+        if not -(1 << 63) <= c < 1 << 64:
+            fail(ExprError, "bad-constant", f"{text(c)} does not fit in 64 bits")
     if not -(1 << bits - 1) <= c < 1 << bits:
-        fail(ExprError, "bad-constant", f"{text(c)} does not fit in {bits} bits")
+        c &= M32  # as the arithmetic of 32 bits does
     return c - (1 << bits) if c >= (1 << bits) - 16 else c
 
 

@@ -1848,12 +1848,16 @@ An `Address` is a region plus a byte offset, an int or a u32 formula:
 `Pointer`, a value holding an element's address (`R.pointer(*idx,
 name=None)`), moved by constant indices with `p.at(*d)`. The DS
 families split an address into a register and the instruction's
-16-bit offset: the constant part goes into the field.
+16-bit offset: the constant part goes into the field. An index is multiplied
+by its stride, with 24-bit factors where that is no power of two: an index
+that nothing bounds is refused there ([7.5](#75-ranges)), so the example,
+whose inputs come from nowhere, says what its row is.
 
 ```python
 L = b.lds()
 Tile = L.region("Tile", (32, 96), "u32", pitch=400)
 r, c = V.u32(name="r", at=3), V.u32(name="c", at=5)
+b.assume(r, hi=29, why="the tile has 32 rows, and cur.at moves by 2")
 acc = V.u32(n=3, name="acc")
 cur = Tile.pointer(r, c, name="cur")
 b.emit(O.ds_read(acc[0], cur.at(0, 3)))
@@ -1967,11 +1971,13 @@ b.wait(y)
 A global family takes `addr, base` (a VGPR offset and an SGPR pointer)
 or one formula, `ptr + u32 terms`: the families put a constant term into
 the 24-bit signed `offset` field, the scalar pointer into the base and
-the rest into a VGPR offset.
+the rest into a VGPR offset. `mul24` needs factors known to have 24 bits, here
+by a claim, in a whole kernel by the ranges of its arguments.
 
 ```python
 src = S.ptr(name="src", at=2)
 i, j = V.u32(name="i", at=4), V.u32(name="j", at=5)
+b.assume(j, hi=4095, why="the matrix has 4096 rows")
 x = V.u32(name="x")
 b.emit(O.global_load(x, src + mul24(j, 768) + i * 8 + 4))
 b.wait(x)
