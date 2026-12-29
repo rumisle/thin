@@ -78,6 +78,8 @@ impl<'a> Memory<'a> {
 
     /// The buffer that `address` is in, or the last one below it.
     pub fn below(&self, address: u64) -> Option<usize> {
-        self.buffers.partition_point(|b| b.base <= address).checked_sub(1)
+        self.buffers
+            .partition_point(|b| b.base <= address)
+            .checked_sub(1)
     }
 }

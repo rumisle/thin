@@ -11,10 +11,10 @@
 //! SCC, are `bool`. One that depends on MODE takes it first: `|m, a: f32|`.
 
 use crate::encode;
-use crate::ir::{Arg, Cell, File, Func, Inst, EXEC, NULL};
+use crate::ir::{Arg, Cell, Field, File, Inst, EXEC, NULL};
 pub use crate::sem::float::Mode;
 use crate::sem::float::{self, Real, F16};
-use crate::table::{Role, Slot};
+use crate::table::{Num, Role, Slot, Target, Unit};
 
 /// Dwords the registers of one operand's type take at most.
 const DWORDS: usize = 2;
@@ -89,6 +89,14 @@ impl<const W: usize> Wave<W> {
     }
 }
 
+/// Eight flags as bits.
+#[inline(always)]
+pub fn pack(flags: &[bool]) -> u8 {
+    // Bytes of 0 or 1: the product has their bits side by side on top.
+    let bytes = u64::from_le_bytes(std::array::from_fn(|l| flags[l].into()));
+    (bytes.wrapping_mul(0x0102_0408_1020_4080) >> 56) as u8
+}
+
 /// Where an operand's first dword is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Place {
@@ -155,7 +163,7 @@ pub struct Step<const W: usize> {
 
 /// What an instruction computes, for waves of either size.
 #[derive(Clone, Copy, Debug)]
-pub struct Sem {
+pub struct Compute {
     /// On 32 lanes.
     pub w32: Run<32>,
     /// On 64.
@@ -166,10 +174,10 @@ pub struct Sem {
     pub fields: &'static [&'static str],
 }
 
-impl Sem {
+impl Compute {
     /// This, for one on floats that MODE does not change.
-    pub const fn any_mode(self) -> Sem {
-        Sem {
+    pub const fn any_mode(self) -> Compute {
+        Compute {
             any_mode: true,
             ..self
         }
@@ -177,8 +185,8 @@ impl Sem {
 
     /// This, for one that takes the values of these fields too, as `u32` after its operands; a
     /// list's first is the lowest bit.
-    pub const fn fields(self, fields: &'static [&'static str]) -> Sem {
-        Sem { fields, ..self }
+    pub const fn fields(self, fields: &'static [&'static str]) -> Compute {
+        Compute { fields, ..self }
     }
 }
 
@@ -187,19 +195,19 @@ pub trait Size: Sized {
     /// What runs a step of it.
     type Run;
     /// The function of this size.
-    fn of(sem: &Sem) -> Self::Run;
+    fn of(sem: &Compute) -> Self::Run;
 }
 
 impl Size for Wave<32> {
     type Run = Run<32>;
-    fn of(sem: &Sem) -> Run<32> {
+    fn of(sem: &Compute) -> Run<32> {
         sem.w32
     }
 }
 
 impl Size for Wave<64> {
     type Run = Run<64>;
-    fn of(sem: &Sem) -> Run<64> {
+    fn of(sem: &Compute) -> Run<64> {
         sem.w64
     }
 }
@@ -379,10 +387,8 @@ impl To {
             Place::Scalar(cell) => {
                 let mut mask = 0;
                 for (n, row) in rows[0].chunks_exact(8).enumerate() {
-                    // Eight bytes of 0 or 1: the product has their bits side by side on top.
-                    let bytes = u64::from_le_bytes(std::array::from_fn(|l| row[l] as u8));
-                    let bits = bytes.wrapping_mul(0x0102_0408_1020_4080) >> 56;
-                    mask |= bits << (8 * n);
+                    let eight: [bool; 8] = std::array::from_fn(|l| row[l] != 0);
+                    mask |= u64::from(pack(&eight)) << (8 * n);
                 }
                 wave.set_mask(cell as usize, mask & exec);
             }
@@ -536,7 +542,7 @@ macro_rules! scalar {
 #[macro_export]
 macro_rules! sem {
     ($how:ident($($work:ident)?) |$m:ident, $($x:ident: $t:ty),+| $f:expr) => {{
-        use $crate::emu::wave::{Function, Mode, Sem, Step, Wave, Work};
+        use $crate::emu::wave::{Compute, Function, Mode, Step, Wave, Work};
         fn run<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _work: &mut Work<W>) {
             $(let $work = _work;)?
             if wave.mode.is_default() {
@@ -547,15 +553,15 @@ macro_rules! sem {
                 Function::$how(|$($x: $t),+| $f, wave, step $(, $work)?);
             }
         }
-        Sem { w32: run::<32>, w64: run::<64>, any_mode: true, fields: &[] }
+        Compute { w32: run::<32>, w64: run::<64>, any_mode: true, fields: &[] }
     }};
     ($how:ident($($work:ident)?) $f:expr) => {{
-        use $crate::emu::wave::{on_floats, Function, Sem, Step, Wave, Work};
+        use $crate::emu::wave::{on_floats, Compute, Function, Step, Wave, Work};
         fn run<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _work: &mut Work<W>) {
             $(let $work = _work;)?
             Function::$how($f, wave, step $(, $work)?);
         }
-        Sem { w32: run::<32>, w64: run::<64>, any_mode: !on_floats(&$f), fields: &[] }
+        Compute { w32: run::<32>, w64: run::<64>, any_mode: !on_floats(&$f), fields: &[] }
     }};
 }
 
@@ -564,7 +570,7 @@ macro_rules! sem {
 #[macro_export]
 macro_rules! wave {
     ($f:ident) => {
-        $crate::emu::wave::Sem {
+        $crate::emu::wave::Compute {
             w32: $f::<32>,
             w64: $f::<64>,
             any_mode: false,
@@ -573,34 +579,46 @@ macro_rules! wave {
     };
 }
 
-/// Resolves the operands of instruction `i` of the placed `f`, for the function of `sem`. `agprs`:
-/// the row of the first AGPR. If there is something in it that this does not know, says what.
+/// Resolves the operands of a decoded instruction for the function of `sem`. `agprs`: the row of
+/// the first AGPR. If there is something in it that this does not know, says what.
 pub fn step<const W: usize>(
-    f: &Func,
+    t: &Target,
     i: &Inst,
-    sem: &Sem,
+    sem: &Compute,
     agprs: usize,
 ) -> Result<Step<W>, String>
 where
     Wave<W>: Size<Run = Run<W>>,
 {
-    let mut left: Vec<&(String, Field)> = i.fields.iter().filter(|x| !x.1.is_zero()).collect();
+    let mut left: Vec<&(String, Field)> = i.fields.iter().collect();
     let mut take = |name: &str| {
         let k = left.iter().position(|x| x.0 == name)?;
-        Some(left.remove(k).1.bits())
+        let field = i.op.modifiers().iter().find(|f| f.name == name)?;
+        field.code(&left.remove(k).1)
     };
-    let given: Vec<u64> = sem.fields.iter().map(|name| take(name).unwrap_or(0)).collect();
+    let given: Vec<u64> = sem
+        .fields
+        .iter()
+        .map(|name| take(name).unwrap_or(0))
+        .collect();
     let any = |of: fn(&Slot) -> bool| i.op.slots.iter().any(of);
     let (mut op_sel, mut packed) = (0, [0, !0, 0, 0]);
     if any(|slot| slot.bits == 16) {
         op_sel = take("op_sel").unwrap_or(0);
     } else if any(|slot| slot.num == Num::Packed) {
-        for (n, name) in ["op_sel", "op_sel_hi", "neg_lo", "neg_hi"].iter().enumerate() {
+        for (n, name) in ["op_sel", "op_sel_hi", "neg_lo", "neg_hi"]
+            .iter()
+            .enumerate()
+        {
             packed[n] = take(name).unwrap_or(packed[n]);
         }
     }
     let mut output = Output::default();
-    if i.op.slots.first().is_some_and(|slot| slot.role != Role::R && slot.num == Num::Float) {
+    if i.op
+        .slots
+        .first()
+        .is_some_and(|slot| slot.role != Role::R && slot.num == Num::Float)
+    {
         output.scale = take("omod").unwrap_or(0) as u8;
         output.clamp = take("clamp").is_some();
     }
@@ -617,10 +635,10 @@ where
     let mut from = Vec::new();
     let mut to = Vec::new();
     for (k, (o, slot)) in i.args.iter().zip(i.op.slots).enumerate() {
-        let cells = f.cells_of(&o.arg);
-        let place = match &cells {
-            Some(cells) => place(cells.start, agprs),
-            None => Place::Constant(constant(&o.arg, slot)?),
+        let (cell, place) = match o.arg {
+            Arg::Named(_, 0) => (NULL, place(NULL, agprs)),
+            Arg::Named(cell, _) => (cell, place(cell, agprs)),
+            _ => (NULL, Place::Constant(constant(&o.arg, slot)?)),
         };
         // Its place among the sources; the bits of a list are in their order, then the result's.
         let source = from.len();
@@ -629,9 +647,9 @@ where
             let sources = i.op.slots.iter().filter(|s| s.role.has(Role::R)).count();
             let high = slot.bits == 16 && k == 0 && bit(op_sel, sources) == 1;
             let rest = if high { 0xFFFF } else { 0xFFFF_0000 };
-            let kept = slot.bits == 16 && (high || !f.target.half_clears);
+            let kept = slot.bits == 16 && (high || !t.half_clears);
             to.push(To {
-                place: if cells.is_some_and(|c| c.start == NULL) { Place::Nowhere } else { place },
+                place: if cell == NULL { Place::Nowhere } else { place },
                 high,
                 keep: if kept { rest } else { 0 },
                 output: if k == 0 { output } else { Output::default() },
@@ -658,9 +676,18 @@ where
     }
     // A lane that is off computes nothing, so that a function of lanes needs no EXEC.
     let lanes = i.op.unit != Unit::Salu;
-    let implied = i.op.reads.iter().filter(|cells| !(lanes && cells.start == EXEC));
-    from.extend(implied.map(|cells| From { place: place(cells.start, agprs), ..nowhere }));
-    from.extend(given.iter().map(|x| From { place: Place::Constant(*x), ..nowhere }));
+    let implied =
+        i.op.reads
+            .iter()
+            .filter(|cells| !(lanes && cells.start == EXEC));
+    from.extend(implied.map(|cells| From {
+        place: place(cells.start, agprs),
+        ..nowhere
+    }));
+    from.extend(given.iter().map(|x| From {
+        place: Place::Constant(*x),
+        ..nowhere
+    }));
     to.extend(i.op.writes.iter().map(|cells| To {
         place: place(cells.start, agprs),
         high: false,
@@ -674,7 +701,12 @@ where
         run: Wave::<W>::of(sem),
         any_mode: sem.any_mode,
         from: [nowhere; SOURCES],
-        to: [To { place: Place::Nowhere, high: false, keep: 0, output: Output::default() }; RESULTS],
+        to: [To {
+            place: Place::Nowhere,
+            high: false,
+            keep: 0,
+            output: Output::default(),
+        }; RESULTS],
     };
     step.from[..from.len()].copy_from_slice(&from);
     step.to[..to.len()].copy_from_slice(&to);
