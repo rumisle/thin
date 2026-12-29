@@ -155,7 +155,7 @@ pub static GFX1201: Target = Target {
             (".wavefront_size", Meta::Int(|_| 32)),
             (".workgroup_processor_mode", Meta::Int(|_| 1)),
         ],
-        models: &[("wavefront_size32", 1), ("uses_dynamic_stack", 0), ("fp16_overflow", 0)],
+        models: &[("wavefront_size32", 1), ("uses_dynamic_stack", 0)],
         // No SGPR has a workgroup id. (RDNA 4 ISA guide 3.5.3.4; what the wave's place and the
         // launch's number are was read off a gfx1201.)
         system: &[
@@ -318,7 +318,6 @@ const CDNA: Target = Target {
             ("dx10_clamp", 1),
             ("ieee_mode", 1),
             ("uses_dynamic_stack", 0),
-            ("fp16_overflow", 0),
         ],
         system: &[ // AMDGPUUsage, "Initial Kernel Execution State"
             next(&["system_sgpr_workgroup_id_x"], 1, &[(Group(0), 0, 32)]),
@@ -356,6 +355,15 @@ pub const USER: &[Load] = &[
 pub const SHARED_BASE: u64 = 1 << 48;
 /// Where it is the lane's scratch, as many.
 pub const PRIVATE_BASE: u64 = 2 << 48;
+
+/// The lowest bit in MODE of what the descriptor says a wave starts with.
+pub const MODE: &[(&str, u32)] = &[
+    ("float_round_mode_32", 0),
+    ("float_round_mode_16_64", 2),
+    ("float_denorm_mode_32", 4),
+    ("float_denorm_mode_16_64", 6),
+    ("fp16_overflow", 23),
+];
 
 /// Where in `v0` a lane's place in its workgroup is, x first: 10 bits each.
 pub const LANE_IDS: [u32; 3] = [0, 10, 20];

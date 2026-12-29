@@ -8,7 +8,7 @@ use crate::diag::{Diag, Kind};
 use crate::emu::wave::{Mode, Wave};
 use crate::image::{Kernel, Passed};
 use crate::ir::EXEC;
-use crate::table::{Fill, Load, Target, LANE_IDS, PACKET, USER};
+use crate::table::{Fill, Load, Target, LANE_IDS, MODE, PACKET, USER};
 
 /// The most lanes a workgroup has on any chip.
 const LANES: u64 = 1024;
@@ -250,10 +250,8 @@ impl Launch<'_> {
             differs: Vec::new(),
             dimensions: k.says("system_vgpr_workitem_id") as usize + 1,
             mode: Mode(
-                (k.says("float_round_mode_32")
-                    | k.says("float_round_mode_16_64") << 2
-                    | k.says("float_denorm_mode_32") << 4
-                    | k.says("float_denorm_mode_16_64") << 6) as u8,
+                MODE.iter()
+                    .fold(0, |all, (name, at)| all | k.says(name) << at),
             ),
         };
         let free = entry.load(USER, 0);

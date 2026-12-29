@@ -144,7 +144,7 @@ fn waves(
             let mut w = Wave::<32>::new(1);
             entry.enter(&mut w, Place { group, wave });
             let mut dwords = vec![0; 3];
-            (dwords[1], dwords[2]) = (w.exec() as u32, w.mode.0.into());
+            (dwords[1], dwords[2]) = (w.exec() as u32, w.mode.0);
             dwords.extend(&w.scalars[..25]);
             dwords.extend(&w.scalars[114..118]);
             dwords.extend(
@@ -200,14 +200,8 @@ fn arguments_in_registers_are_there_and_their_loads_skipped() {
         wave: 1,
     };
     launch.entry(&block).enter(&mut w, at);
-    let args = [
-        0x0302_0100,
-        0x0706_0504,
-        0x0B0A_0908,
-        0x0F0E_0D0C,
-        0x1312_1110,
-    ];
-    let expected = [&[0x2345_6700, 1], &args[..4], &[2, 3]].concat();
+    let args = [0x0302_0100, 0x0706_0504, 0x0B0A_0908, 0x0F0E_0D0C];
+    let expected = [&[0x2345_6700, 1][..], &args, &[2, 3]].concat();
     assert_eq!(w.scalars[..expected.len()], expected);
     assert_eq!(w.exec(), (1 << 36) - 1);
     assert_eq!(w.vectors[0][..3], [64, 65, 66]);
