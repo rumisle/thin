@@ -341,8 +341,6 @@ const CDNA: Target = Target {
         ],
         models: &[
             ("tg_split", 0),
-            ("dx10_clamp", 1),
-            ("ieee_mode", 1),
             ("uses_dynamic_stack", 0),
         ],
         system: &[ // AMDGPUUsage, "Initial Kernel Execution State"
@@ -389,13 +387,15 @@ pub const fn lds_load_apart(bytes: u32) -> u32 {
     if bytes <= 4 { 4 } else { 16 }
 }
 
-/// The lowest bit in MODE of what the descriptor says a wave starts with.
-pub const MODE: &[(&str, u32)] = &[
-    ("float_round_mode_32", 0),
-    ("float_round_mode_16_64", 2),
-    ("float_denorm_mode_32", 4),
-    ("float_denorm_mode_16_64", 6),
-    ("fp16_overflow", 23),
+/// The lowest bit in MODE of what the descriptor says a wave starts with, and how many there are.
+pub const MODE: &[(&str, u32, u32)] = &[
+    ("float_round_mode_32", 0, 2),
+    ("float_round_mode_16_64", 2, 2),
+    ("float_denorm_mode_32", 4, 2),
+    ("float_denorm_mode_16_64", 6, 2),
+    ("dx10_clamp", 8, 1),
+    ("ieee_mode", 9, 1),
+    ("fp16_overflow", 23, 1),
 ];
 
 /// Where in `v0` a lane's place in its workgroup is, x first: 10 bits each.

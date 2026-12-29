@@ -375,7 +375,7 @@ fn register_bits(code: u32) -> (u32, u32) {
 /// Whether we know the register that `code` means bits of, to write them: MODE, and of that the
 /// fields of floats, of prefetching, which no result shows, and of indexed registers.
 pub fn may_write(code: u64) -> bool {
-    let known = Mode::FIELDS | 1 << 24 | INDEXED;
+    let known = Mode::FIELDS | Mode::NANS | 1 << 24 | INDEXED;
     code & 63 == 1 && register_bits(code as u32).1 & !known == 0
 }
 

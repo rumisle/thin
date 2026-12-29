@@ -9,6 +9,7 @@ An array is used in place. What a run did wrong is raised, a finding for each ca
 from __future__ import annotations
 
 import os
+import random
 import struct
 from dataclasses import dataclass
 from typing import NamedTuple
@@ -110,13 +111,16 @@ class Kernel:
         grid,
         group=None,
         memory: Memory | None = None,
+        lds: int = 0,
+        only: list | None = None,
         seed: int | None = None,
         threads: int | None = None,
     ) -> Run:
         """Runs ``grid`` lanes in workgroups of ``group``, each a number or one for x, y and z.
 
         ``memory`` has arrays that other launches use too, or whose addresses are in other arrays.
-        ``seed`` starts the workgroups in another order.
+        ``lds`` is bytes of LDS beside the kernel's own that no argument has. ``only`` are the
+        workgroups to run, by x, y and z. ``seed`` starts them in another order.
         """
         group = group or self.group
         if group is None:
@@ -127,12 +131,18 @@ class Kernel:
             what = f"a grid of {grid} lanes is no whole number of workgroups of {group}"
             fail(LaunchError, "bad-launch", what)
         shape = [[n // g for n, g in zip(grid, group, strict=True)], group]
+        (nx, ny, nz), order = shape[0], None
+        if only is not None:
+            order = [x + nx * (y + ny * z) for x, y, z in only]
+        if seed is not None:
+            order = list(range(nx * ny * nz)) if order is None else order
+            random.Random(seed).shuffle(order)
         memory = memory or Memory()
         given = self._given(args, memory)
         arrays = [(name, at, here, size) for name, at, _, here, size in memory._arrays]
         threads = threads or len(os.sched_getaffinity(0))
         found, counts, unverified = _refused(
-            self._core.run, arrays, given, shape, seed, threads, sites=self._sites
+            self._core.run, arrays, given, shape, lds, order, threads, sites=self._sites
         )
         run = Run(dict(counts), dict(unverified))
         if found:
@@ -164,7 +174,7 @@ class Kernel:
 def _record(a: dict) -> tuple:
     """An argument of the manifest as a code object's metadata has one."""
     kind = "buffer" if a["kind"] == "ptr" and a["ranks"] is None else "value"
-    return a["name"], kind, a["kind"], a["bytes"]
+    return a["name"], kind, a["kind"], a["offset"], a["bytes"]
 
 
 FLOATS = {2: "e", 4: "f", 8: "d"}
@@ -172,7 +182,7 @@ INTS = ("u32", "i32", "u64")
 """What a manifest calls them."""
 
 
-def _value(name: str, kind: str, ctype: str, size: int, v, memory: Memory):
+def _value(name: str, kind: str, ctype: str, _at: int, size: int, v, memory: Memory):
     """What the machine is given for one: an address, bytes, or how much LDS."""
 
     def refuse(takes: str):

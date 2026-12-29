@@ -191,6 +191,8 @@ pub fn ran(
         groups: [groups, 1, 1],
         lanes: [lanes, 1, 1],
         threads,
+        lds: 0,
+        count: groups.into(),
         nth,
     };
     call.run()

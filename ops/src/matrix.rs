@@ -40,11 +40,7 @@ macro_rules! dot {
 
 /// `run` under those MODEs that the unit is known to do the same under.
 pub const fn modes<U: Unit>(run: Compute) -> Compute {
-    if U::ANY_MODE {
-        run.any_mode()
-    } else {
-        run.only(0)
-    }
+    run.only(U::MODES)
 }
 
 /// The first of the VGPRs that an operand is.

@@ -11,6 +11,7 @@
 //! AMD's `matrix_calculator.py` has it. `tests/captures.py` says where all of that is.
 
 use crate::sem::dot::{integers, to_i32, to_u32, Adder, Elem::{self, *}, Sum::{self, *}, Target};
+use crate::sem::float::Mode;
 use crate::sem::format::{self, Format};
 use crate::sem::matrix::{Form, Unit};
 use super::{row, Known::*, Row};
@@ -63,34 +64,39 @@ const CDNA_BYTES: Adder = cdna(8, 24, 25);
 /// gfx950's unit for `f8f6f4`: eight products, of fewer bits.
 const CDNA_SMALL: Adder = cdna(8, 13, FAR);
 
+/// The bits of MODE a unit goes on the same under. CDNA's round to the nearest and keep subnormals whatever MODE
+/// says, but for those of the f32 that `Single` multiplies (CDNA 3 and 4 guides, `V_MFMA_*`; gfx1201 measured).
+const ANY: u32 = Mode::FIELDS;
+const ROUNDING: u32 = Mode::FIELDS & !Mode::SUBNORMALS;
+
 /// A unit, and the products of its step: a group's one after another.
 macro_rules! unit {
-    ($name:ident, $lanes:expr, $any_mode:expr, $sum:expr, $order:expr) => {
+    ($name:ident, $lanes:expr, $modes:expr, $sum:expr, $order:expr) => {
         pub struct $name;
         impl Unit for $name {
             const LANES: usize = $lanes;
-            const ANY_MODE: bool = $any_mode;
+            const MODES: u32 = $modes;
             const SUM: Sum = $sum;
             const ORDER: &'static [usize] = &$order;
         }
     };
 }
-unit!(RdnaF32, 32, true, Aligned(&RDNA_F32), [0, 1, 2, 3]);
-unit!(RdnaF16, 32, true, Aligned(&RDNA_F16), [0, 1, 2, 3]);
-unit!(RdnaBf16, 32, true, Aligned(&RDNA_BF16), [0, 1, 2, 3]);
-unit!(RdnaBytes, 32, true, Aligned(&RDNA_BYTES), [0, 1, 2, 3, 4, 5, 6, 7]);
-unit!(Words, 64, false, Aligned(&CDNA_WORDS), [0, 1, 2, 3, 4, 5, 6, 7]);
+unit!(RdnaF32, 32, ANY, Aligned(&RDNA_F32), [0, 1, 2, 3]);
+unit!(RdnaF16, 32, ANY, Aligned(&RDNA_F16), [0, 1, 2, 3]);
+unit!(RdnaBf16, 32, ANY, Aligned(&RDNA_BF16), [0, 1, 2, 3]);
+unit!(RdnaBytes, 32, ANY, Aligned(&RDNA_BYTES), [0, 1, 2, 3, 4, 5, 6, 7]);
+unit!(Words, 64, ANY, Aligned(&CDNA_WORDS), [0, 1, 2, 3, 4, 5, 6, 7]);
 // xf32, and forms that have no more products.
-unit!(FourWords, 64, false, Aligned(&CDNA_WORDS), [0, 1, 2, 3]);
+unit!(FourWords, 64, ANY, Aligned(&CDNA_WORDS), [0, 1, 2, 3]);
 // The even bytes and the odd ones.
-unit!(Bytes, 64, false, Aligned(&CDNA_BYTES), [0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15]);
-unit!(Small, 64, false, Aligned(&CDNA_SMALL), [0, 1, 2, 3, 4, 5, 6, 7]);
-unit!(Single, 64, false, Fused32, [0]);
-unit!(Double, 64, false, Fused64, [0]);
-unit!(Integers, 64, true, Integer, [0, 1, 2, 3]);
+unit!(Bytes, 64, ANY, Aligned(&CDNA_BYTES), [0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15]);
+unit!(Small, 64, ANY, Aligned(&CDNA_SMALL), [0, 1, 2, 3, 4, 5, 6, 7]);
+unit!(Single, 64, ROUNDING, Fused32, [0]);
+unit!(Double, 64, 0, Fused64, [0]);
+unit!(Integers, 64, ANY, Integer, [0, 1, 2, 3]);
 // These clamp after each step.
-unit!(Integers8, 32, true, Integer, [0, 1, 2, 3, 4, 5, 6, 7]);
-unit!(Integers16, 32, true, Integer, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+unit!(Integers8, 32, ANY, Integer, [0, 1, 2, 3, 4, 5, 6, 7]);
+unit!(Integers16, 32, ANY, Integer, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
 
 /// `v_wmma`: rows of D eight to a lane; A and B two dwords at a time.
 const fn wmma(k: usize, a: &'static [Elem], b: &'static [Elem]) -> Form {

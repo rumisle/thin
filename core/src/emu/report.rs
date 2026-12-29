@@ -82,9 +82,9 @@ impl<const W: usize> Seen<'_, W> {
                 help.into_iter().fold(diag, Diag::help)
             }
             Fault::InFlight(load) => {
-                let uses = &self.program.uses[s.step as usize][0];
+                let [uses, writes] = &self.program.uses[s.step as usize];
                 let loads = &self.program.uses[*load as usize][1];
-                let both = std::array::from_fn(|n| uses[n] & loads[n]);
+                let both = std::array::from_fn(|n| (uses[n] | writes[n]) & loads[n]);
                 let mut both = cells(&both);
                 let first = both.next().unwrap_or(0);
                 let n = (1..).zip(both).take_while(|(n, c)| *c == first + n).count();

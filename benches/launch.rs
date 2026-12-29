@@ -152,6 +152,8 @@ impl Saved {
             groups: self.groups,
             lanes: self.lanes,
             threads,
+            lds: 0,
+            count: self.groups.iter().map(|n| u64::from(*n)).product(),
             nth: &|n| n,
         };
         let ran = call.run();

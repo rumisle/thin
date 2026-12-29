@@ -53,12 +53,13 @@ where
     let high = take("op_sel_hi").unwrap_or(!0);
     let [neg_lo, neg_hi] = ["neg_lo", "neg_hi"].map(|name| take(name).unwrap_or(0));
     let byte = take("byte_sel").unwrap_or(op_sel & 3) as u8;
-    let mut output = None;
+    let (mut output, mut clamps) = (None, false);
     if let Some(modify) = sem.output {
         let asked = Output {
             scale: take("omod").unwrap_or(0) as u8,
             clamp: take("clamp").is_some(),
         };
+        clamps = asked.clamp;
         output = (asked != Output::default()).then_some((modify, asked));
     }
     if let Some((name, _)) = left.first() {
@@ -172,7 +173,10 @@ where
     }
     let mut step = Step {
         run: Wave::<W>::of(sem.kernel, from.len()),
-        compute: *sem,
+        compute: Compute {
+            modes: sem.modes | if clamps { Mode::CLAMPS } else { 0 },
+            ..*sem
+        },
         held: i.op.slots.iter().filter(|s| s.role == Role::RW).count(),
         from: [NOWHERE; SOURCES],
         to: [To {

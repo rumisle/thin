@@ -47,6 +47,10 @@ pub struct Call<'a> {
     pub lanes: [u32; 3],
     /// Threads to run on.
     pub threads: usize,
+    /// Bytes of LDS beside the kernel's own and its arguments'.
+    pub lds: u32,
+    /// How many workgroups run: all, but for a look at some.
+    pub count: u64,
     /// Which workgroup is the nth to start.
     pub nth: Nth<'a>,
 }
@@ -96,7 +100,7 @@ impl Call<'_> {
             kernel,
             groups: self.groups,
             lanes: self.lanes,
-            lds: added.sum(),
+            lds: self.lds + added.sum::<u32>(),
             number: 0,
             at: Addresses::default(),
         };
@@ -139,6 +143,7 @@ impl Call<'_> {
             one_unit: W == 32 && kernel.says("workgroup_processor_mode") == 0,
             resident: chip.cus * chip.holds(launch.waves(), launch.vectors(), lds).0.max(1),
             threads: self.threads,
+            count: self.count,
             nth: self.nth,
         };
         let outcome = run.run(&memory);
