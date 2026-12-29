@@ -530,6 +530,7 @@ fn takes(slot: &Slot) -> String {
         (t.imm, "a number".into()),
         (t.label, "a label".into()),
         (t.off, "`\"off\"`".into()),
+        (t.zero, "0".into()),
     ];
     let mut all: Vec<String> = all.into_iter().filter(|t| t.0).map(|t| t.1).collect();
     let last = all.pop().unwrap_or_default();

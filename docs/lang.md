@@ -362,11 +362,13 @@ b.emit(O.op("v_and_b32", u, u, w, clamp=True))
 ```
 
 ```error
-error[no-encoding]: `v_and_b32`: Field("clamp")
+error[unknown-field]: `v_and_b32` has no field `clamp`
  --> kernel.py:2:1
   |
 2 | b.emit(O.op("v_and_b32", u, u, w, clamp=True))
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: it has none
 ```
 
 Three keywords are not fields: `comment=` (the text after `//`), `tag=`
@@ -460,6 +462,8 @@ error[operand-count]: `v_mul_lo_u32` takes 3 operands, not 4
   |
 2 | b.emit(O.op("v_mul_lo_u32", u, w, w, 3))
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: it takes: a VGPR it writes; a VGPR, an SGPR or a constant; a VGPR, an SGPR or a constant
 ```
 
 an operand of the wrong file or width for its slot, a VALU instruction reading more than two SGPRs or literals
@@ -473,11 +477,13 @@ b.emit(O.op("v_add3_u32", u, k0, k1, k2))
 ```
 
 ```error
-error[no-encoding]: `v_add3_u32`: Bus(2)
+error[constant-bus]: `v_add3_u32` reads 3 scalars, `k0`, `k1`, `k2`, and gfx1201 lets it read 2
  --> kernel.py:3:1
   |
 3 | b.emit(O.op("v_add3_u32", u, k0, k1, k2))
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: write `V.u32(k2)` in place of `k2`: a copy in a VGPR
 ```
 
 ```python
@@ -486,11 +492,13 @@ b.emit(O.op("ds_store_b32", u, w, offset=65536))
 ```
 
 ```error
-error[no-encoding]: `ds_store_b32`: Value("offset")
+error[field-value]: `offset` of `ds_store_b32` is 0 to 65535, not `65536`
  --> kernel.py:2:1
   |
 2 | b.emit(O.op("ds_store_b32", u, w, offset=65536))
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: add the rest to the address
 ```
 
 a modifier on a slot that takes none, and an unknown `th` or `scope`. What

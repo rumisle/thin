@@ -49,8 +49,9 @@ const REFUSED: [&str; 11] = [
     "[Field(\"omod\")] v_cvt",
 ];
 
-/// What neither takes and does no harm: a wait for nothing, 1/(2π) as a bf16 and EXEC as a VALU result.
-const TAKEN: [&str; 4] = ["s_wait_alu", "s_waitcnt", "v_wmma_bf16", "v_s_"];
+/// What neither takes and does no harm: a wait for nothing, 1/(2π) as a bf16, EXEC as a VALU result,
+/// and 0 for a scalar offset, which LLVM wants written `null`.
+const TAKEN: [&str; 5] = ["s_wait_alu", "s_waitcnt", "v_wmma_bf16", "v_s_", "buffer_"];
 
 #[test]
 fn lines_encode_as_llvm_and_the_old_thin_do() {

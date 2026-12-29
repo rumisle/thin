@@ -201,6 +201,10 @@ impl<'a> Fit<'a> {
             Arg::Named(cell, n) => self.register(k, (File::S, cell, n, 0), slot, field),
             Arg::Label(_) if slot.takes.label => Ok(()), // `encode` knows where it is.
             Arg::Label(_) => Err(Fault::Operand(k)),
+            Arg::Int(0) if slot.takes.zero => {
+                field.put(&mut self.word.bits, NULL.into());
+                Ok(())
+            }
             Arg::Int(v) if slot.takes.imm && field.holds != Holds::Scalar => {
                 let (lo, hi) = field.range();
                 if !(lo..=hi).contains(&v) {

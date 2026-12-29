@@ -51,7 +51,7 @@ FLAGS = {
     "Flat": "global_|flat_|scratch_",
     "Unordered": "s_(buffer_)?load|s_memtime|s_memrealtime|s_sendmsg_rtn",
     "CrossLane": f"v_(mfma|smfmac|wmma|swmmac|permlane|readlane)|.*_dpp$|{PERMUTE}",
-    "Partial": "v_writelane|.*(_d16|mixlo|mixhi)|.*_dpp$",
+    "Partial": "v_writelane|v_permlanex?16_(?!swap)|.*(_d16|mixlo|mixhi)|.*_dpp$",
     "WritesExec": "v_cmpx|s_.*(saveexec|wrexec)",
     "Trans": r"v_(exp|log|rcp|rsq|sqrt|sin|cos|rcp_iflag|(exp|log)_legacy)_f\d+$",
     "SccCompare": "s_cmpk?_|s_bitcmp",
@@ -170,8 +170,8 @@ TAKES = {
     "SRC_VGPR_OR_ACCVGPR": "va", "SRC_VGPR_OR_ACCVGPR_OR_CONST": "vac", "ACCVGPR": "a",
     "SRC_ACCVGPR": "a", "SRC": "vsck", "SRC_NOLDS": "vsck", "SRC_SIMPLE": "vsc", "SRC_NOLIT":
     "vsc", "SRC_VGPR_OR_INLINE": "vc", "SSRC": "sck", "SSRC_NOLIT": "sc", "SSRC_LANESEL": "sc0",
-    "SSRC_BARRIER_ID": "c0", "SMEM_OFFSET": "si", "SMEM_OFFSET_NOK": "s", "SREG": "s",
-    "SREG_NOVCC": "s", "SREG_M0": "s", "SREG_LITERAL": "sk", "SDST": "s", "VCC": "s", "LABEL":
+    "SSRC_BARRIER_ID": "c0", "SMEM_OFFSET": "si", "SMEM_OFFSET_NOK": "sz", "SREG": "s",
+    "SREG_NOVCC": "s", "SREG_M0": "sz", "SREG_LITERAL": "sk", "SDST": "s", "VCC": "s", "LABEL":
     "l", "SIMM32": "k", "HWREG": "h",
 }  # fmt: skip
 NUMS = [("B?FP?8|BF16|PK.*", "Packed"), ("F..", "Float"), ("I64", "SignExtended"), ("", "Int")]
@@ -436,13 +436,13 @@ class Table:
         for same in slots:
             role, _, size, _, by = same[0]
             num, all_ = same[-1][1], "".join(s[3] for s in same)
-            takes = "".join(c for c in "vsa0ocknmlih" if c in all_)
+            takes = "".join(c for c in "vsa0oczknmlih" if c in all_)
             text.append(f'{role}({num}, {size}, "{takes}"){f".by({by})" * bool(by)}')
         lds, rtn = rows[0]["encoding"].endswith(" lds"), rows[0]["mnemonic"].endswith("+rtn")
         unit = next(u for u, p in UNITS if re.match(p, name))
         flags = [f for f, p in FLAGS.items() if re.match(p, name + "+lds" * lds)]
         first = slots[0][0] if slots else ("", "", 0, "")
-        if unit == "Valu" and "w" in first[0] and first[2] == 16 and "v" in first[3]:
+        if unit == "Valu" and "w" in first[0] and first[2] < 32 and "v" in first[3]:
             flags += ["Partial"] * ("Partial" not in flags)
         facts = ""
         counter = self.counter(name, unit, flags, rtn or "w" in first[0])

@@ -77,6 +77,7 @@ fn operand(f: &Func, o: &Operand, slot: &Slot) -> String {
             let id = named.map_or_else(|| id.to_string(), |r| r.0.to_owned());
             format!("hwreg({id}, {from}, {size})")
         }
+        Arg::Int(0) if slot.takes.zero => "null".into(),
         Arg::Int(v) => v.to_string(),
         // What is encoded: its bits, where no decimal of the slot's type was written.
         Arg::Float(x) => match round(*x, slot) {
@@ -119,6 +120,10 @@ fn modifier(field: &BitField, value: &Field) -> String {
         (Holds::Hex, Field::Int(v)) => format!(" {name}:{v:#x}"),
         (Holds::Count, Field::Int(v)) => format!(" {name}({v})"),
         (Holds::Control(_), Field::Name(text)) => format!(" {text}"),
+        (Holds::Control(all), Field::Int(v)) => {
+            let named = all.iter().find(|c| c.3 == 0 && c.1 as i64 == *v);
+            named.map_or_else(String::new, |c| format!(" {}", c.0))
+        }
         (_, Field::Int(v)) => format!(" {name}:{v}"),
         (_, Field::Name(text)) => format!(" {name}:{text}"),
         (_, Field::Bits(bits)) => {
