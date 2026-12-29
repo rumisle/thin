@@ -9,6 +9,14 @@ fn saved<T: PartialEq + Default + Copy>(old: T, new: T) -> (T, T, bool) {
     (old, new, new != T::default())
 }
 
+/// Whether `hwreg(..)` means bits of MODE that we know: those of all targets and `more`.
+fn may_write(code: u64, more: u32) -> bool {
+    codes::of_mode(code).is_some_and(|bits| bits & !(Mode::FIELDS | more) == 0)
+}
+
+/// How often a clock goes on that no result should rest on.
+const RATE: &str = "how often its clock goes on is a guess";
+
 pub static ROWS: &[&[Row]] = &[
     op!("s_mov_b32" u32, "s_mov_b64" u64 => |a: T| a),
     op!("s_movk_i32" => |a: i16| i32::from(a)),
@@ -86,7 +94,8 @@ pub static ROWS: &[&[Row]] = &[
     op!("s_mul_i32" u32, "s_mul_u64" u64 => |a: T, b: T| a.wrapping_mul(b)),
     op!("s_mulk_i32" => |d: i32, a: i16| d.wrapping_mul(a.into())),
 
-    // M0 is added to the number of the source's register, of the result's, or ten bits to each.
+    // M0 is added to the number of the source's register, of the result's, or ten bits to each. Past the
+    // last the source is s0, and a result is not written.
     op!("s_movrels_b32" => across move_scalar(1, |m0| [m0, 0])),
     op!("s_movrels_b64" => across move_scalar(2, |m0| [m0, 0])),
     op!("s_movreld_b32" => across move_scalar(1, |m0| [0, m0])),
@@ -97,15 +106,15 @@ pub static ROWS: &[&[Row]] = &[
     op!("s_set_gpr_idx_off" => across index_off),
     op!("s_set_gpr_idx_idx" => across write_index(codes::INDEX)),
     op!("s_set_gpr_idx_mode" => across write_index(codes::INDEXED)),
-    op!("s_setreg_b32 s_setreg_imm32_b32" => across write_register; about(codes::may_write)),
+    op!("s_setreg_b32 s_setreg_imm32_b32" => across write_register; about(|x| may_write(x, Mode::PREFETCHES)).on(GFX1201)),
+    op!("s_setreg_b32 s_setreg_imm32_b32" => across write_register; about(|x| may_write(x, Mode::NANS | Mode::INDEXES | Mode::SKIPS)).on(CDNA)),
     op!("s_round_mode" => across write_mode(Mode::ROUNDS)),
     op!("s_denorm_mode" => across write_mode(Mode::SUBNORMALS)),
     op!("s_getreg_b32" => across read_register(Mode::NANS); about(|x| [codes::MODE, codes::CYCLES[0], codes::CYCLES[1]].contains(&(x as u32 & 63))).on(GFX1201)),
     op!("s_getreg_b32" => across read_register(0); about(|x| x as u32 & 63 == codes::MODE).on(CDNA)),
-    // (How often the clock of real time goes on is a guess.)
-    op!("s_memtime" => across read_clock(1, 2)),
-    op!("s_memrealtime" => across read_clock(20, 2)),
-    op!("s_sendmsg_rtn_b32" => across read_clock(20, 1); about(|x| x == codes::GET_REALTIME)),
-    op!("s_sendmsg_rtn_b64" => across read_clock(20, 2); about(|x| x == codes::GET_REALTIME)),
+    op!("s_memtime" => across read_clock(1, 2); assumed(RATE)),
+    op!("s_memrealtime" => across read_clock(20, 2); assumed(RATE)),
+    op!("s_sendmsg_rtn_b32" => across read_clock(20, 1); about(|x| x == codes::GET_REALTIME).assumed(RATE)),
+    op!("s_sendmsg_rtn_b64" => across read_clock(20, 2); about(|x| x == codes::GET_REALTIME).assumed(RATE)),
     op!("s_sendmsg" => Sem::Last(codes::DEALLOC_VGPRS)),
 ];

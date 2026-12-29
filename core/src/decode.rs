@@ -260,6 +260,8 @@ impl Word {
             _ if code == self.t.m0 => {
                 (slot.takes(Take::S) || slot.takes(Take::M0)).then_some(Arg::Named(M0, 1))
             }
+            // (Another target's M0.)
+            M0 => None,
             NULL => named(NULL, 1),
             128..=192 => inline(Arg::Int(i64::from(code) - 128)),
             193..=208 => inline(Arg::Int(192 - i64::from(code))),

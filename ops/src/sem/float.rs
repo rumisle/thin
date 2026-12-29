@@ -480,6 +480,17 @@ pub fn med3<T: Real>(m: Mode, rule: NanRule, a: T, b: T, c: T) -> T {
     }
 }
 
+/// `x` times `by`, as `omod` does it: a subnormal result and -0 are +0.
+pub fn scaled<T: Float>(x: T, by: f64) -> T {
+    let f = T::FORMAT;
+    let code = f.flushed(T::nearest(x.wide() * by).code(), true);
+    T::of(if code == neg(T::of(0)).code() {
+        0
+    } else {
+        code
+    })
+}
+
 /// Kept from 0 to 1; a NaN is 0.
 #[inline(always)]
 pub fn unit<T: Float>(x: T) -> T {

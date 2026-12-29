@@ -20,6 +20,7 @@ pub static GFX1201: Target = Target {
     m0: 125,
     loads_in_order: false,
     half_clears: false,
+    scales_always: true,
     lds_max: 65536,
     counters: &[
         counter("load", "s_wait_loadcnt", None, 63),
@@ -174,7 +175,12 @@ pub static GFX1201: Target = Target {
             (".wavefront_size", Meta::Int(|_| 32)),
             (".workgroup_processor_mode", Meta::Int(|_| 1)),
         ],
-        models: &[("wavefront_size32", 1), ("uses_dynamic_stack", 0)],
+        models: &[
+            ("wavefront_size32", 1),
+            ("uses_dynamic_stack", 0),
+            ("memory_ordered", 1),
+            ("forward_progress", 1),
+        ],
         // No SGPR has a workgroup id. (RDNA 4 ISA guide 3.5.3.4; what the wave's place and the
         // launch's number are was read off a gfx1201.)
         system: &[
@@ -221,6 +227,7 @@ const CDNA: Target = Target {
     m0: 124,
     loads_in_order: true,
     half_clears: true, // measured on gfx950
+    scales_always: false,
     lds_max: 0,
     counters: &[
         counter("vm", "s_waitcnt", Some("vmcnt"), 63),
@@ -380,6 +387,10 @@ pub const USER: &[Load] = &[
     next(&["user_sgpr_dispatch_id"], 2, &[(Launch, 0, 64)]),
     next(&["user_sgpr_private_segment_size"], 1, &[(Scratch, 0, 32)]),
 ];
+
+/// The ELF header's flags about ECC of memory and registers, and what they are where the code is for a
+/// GPU without. (LLVM's `EF_AMDGPU_FEATURE_SRAMECC_V4`.)
+pub const NO_ECC: [u32; 2] = [0xC00, 0x800];
 
 /// Where a flat address is the LDS: 4 GiB from here (Linux, `kfd_flat_memory.c`).
 pub const SHARED_BASE: u64 = 1 << 48;

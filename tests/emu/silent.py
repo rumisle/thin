@@ -136,8 +136,9 @@ CASES = [
     # Registers that nobody fills.
     Case("ttmp6 is read", R, move("ttmp6")),
     Case("ttmp7 is read, where no workgroup id in it was asked for", R, move("ttmp7")),
-    Case("ttmp7 is read", C, move("ttmp7")),
-    Case("ttmp9 is read", C, move("ttmp9")),
+    # (Outside a trap handler they read as 0: the CDNA 4 guide.)
+    Case("ttmp7 is read", C, move("ttmp7"), 0),
+    Case("ttmp9 is read", C, move("ttmp9"), 0),
     # (Only a trap handler can.)
     Case("ttmp9 is written", R, f"s_mov_b32 ttmp9, 5\n{move('ttmp9')}", 0),
     *(Case("SCC is read first", t, f"s_cselect_b32 s6, 1, 2\n{move('s6')}") for t in (R, C)),
@@ -270,7 +271,8 @@ CASES = [
         R,
         f"s_load_b32 s6, s[0:1], 8\ns_wait_kmcnt 0\n{move('s6')}",
     ),
-    Case("a lane's y, which it did not ask for", R, "v_bfe_u32 v1, v7, 10, 10"),
+    # (LLVM takes the whole of v0 for x then: `allocateSpecialEntryInputVGPRs`.)
+    Case("a lane's y, which it did not ask for", R, "v_bfe_u32 v1, v7, 10, 10", 0),
     Case("loads out of order", R, SEVEN, fields={"memory_ordered": 0}),
     Case("no promise of progress", R, SEVEN, fields={"forward_progress": 0}),
     # What no assembler writes. (The comment is what it says.)

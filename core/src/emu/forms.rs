@@ -5,6 +5,7 @@
 use super::wave::{From, Place, Run, Size, Step, Wave};
 use crate::ir::{Inst, EXEC};
 use crate::table::{Role, Slot};
+use ops::WIDE_DPP;
 
 use super::semantics::{lane_of, part_of};
 
@@ -191,6 +192,9 @@ where
         let Place::Row(first) = from.place else {
             return Err("a DPP form of a scalar is not modelled".into());
         };
+        if rows == 2 && !(eights.is_none() && WIDE_DPP.contains(&control)) {
+            return Err("a DPP form on 64 bits takes one lane of each row only".into());
+        }
         let source = (0..W).map(|l| match eights {
             Some(lanes) => Some(Some((l & !7) as u8 | (lanes >> (3 * (l % 8)) & 7) as u8)),
             None => lane_of(control, l, W).map(|s| s.map(|s| s as u8)),

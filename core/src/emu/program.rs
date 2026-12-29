@@ -7,13 +7,15 @@ use super::access::{Access, Address, Descriptor, Does, Scalar, Space};
 use super::claims::Claimed as Checked;
 use super::forms::{self, Form, Lanes, Part, Put};
 use super::semantics::{find, Cache, Sem};
-use super::wave::{self, Compute, Exec, Place, Run, Size, Step, Wave};
+use super::wave::{self, Compute, Exec, From, Mode, Place, Run, Size, Step, Wave, NOWHERE};
 use super::waves::{self, Kind, Registers};
 use super::Fault;
+use ops::TTMPS;
+
 use crate::decode::Decoded;
 use crate::encode::{self, Why};
 use crate::foreign;
-use crate::ir::{Arg, Cell, File, Func, Inst, Operand, EXEC, M0, NULL, TTMP};
+use crate::ir::{Arg, Cell, File, Func, Inst, Operand, EXEC, M0, NULL};
 use crate::listing::{Claimed, Listing};
 use crate::table::{
     lds_load_apart, By, Flag, Op, Reach, Role, Target, Unit, APERTURES, COUNTERS, LDS_LOAD_FROM,
@@ -96,6 +98,8 @@ struct Code<'a> {
     files: [u32; 3],
     /// A function without an instruction, as [`encode::word`] asks for one.
     none: Func,
+    /// Whether a load of half a register clears the other half.
+    clears: bool,
     /// Whether it may add to the numbers of vector registers.
     indexes: bool,
 }
@@ -118,23 +122,31 @@ where
     }
 
     /// Adds a kernel's code, which is at `base` in memory, after all there is. `files` are the
-    /// registers it was allotted, by [`File`], and `listing` what its author claims.
+    /// registers it was allotted, by [`File`], `ecc` whether registers have that, and `listing` what its
+    /// author claims.
     pub fn add(
         &mut self,
         code: &BTreeMap<usize, Decoded>,
         base: u64,
         files: [u32; 3],
+        ecc: bool,
         listing: Option<&Listing>,
     ) {
         let claims = listing.map(Listing::claims).unwrap_or_default();
+        // Whether some instruction is one of these, or writes this bit of MODE.
+        let any = |flag: Flag, bit: u32| {
+            let mut all = code.values().map(|d| &d.insts[0]);
+            all.any(|i| i.op.is(flag) || of_mode(i).is_some_and(|bits| bits & bit != 0))
+        };
         let of = Code {
             code,
             base,
             files,
             none: foreign::stream(self.target, code, std::iter::empty()),
-            indexes: code.values().any(|d| d.insts[0].op.is(Flag::Indexes)),
+            clears: self.target.half_clears && ecc,
+            indexes: any(Flag::Indexes, Mode::INDEXES),
         };
-        let skips = code.values().any(|d| d.insts[0].op.is(Flag::Skips));
+        let skips = any(Flag::Skips, Mode::SKIPS);
         let vector = |op: &Op| !matches!(op.unit, Unit::Salu | Unit::Smem);
         let from = self.steps.len();
         let mut first = BTreeMap::new();
@@ -334,7 +346,7 @@ where
     /// Whether `i` is as the compiler would have it, of registers the kernel was allotted, and what
     /// is in those with a name is known.
     fn known(&self, of: &Code, i: &Inst) -> Result<(), String> {
-        for (o, slot) in i.args.iter().zip(i.op.slots) {
+        for o in &i.args {
             let Arg::Named(cell, n @ 1..) = o.arg else {
                 continue;
             };
@@ -353,9 +365,6 @@ where
                     }
                 }
             }
-            if slot.role.has(Role::W) && TTMP.contains(&cell) {
-                return Err(format!("only a trap handler writes `{}`", name()));
-            }
             let named = |c: Cell| {
                 let mut all = self.target.registers.iter();
                 all.any(|(name, first, _)| *first == c && !["vccz", "execz"].contains(name))
@@ -367,6 +376,14 @@ where
             };
             if !known {
                 return Err(format!("nobody says what `{}` holds there", name()));
+            }
+        }
+        // (LLVM, `validateMFMA`: what a unit of several passes writes, it still adds to.)
+        if let (Unit::Matrix, [to, _, _, sum]) = (i.op.unit, &i.args[..]) {
+            if let (Arg::Named(to, n @ 5..), Arg::Named(sum, more)) = (&to.arg, &sum.arg) {
+                if to != sum && *to < sum + more && *sum < to + n {
+                    return Err("its result is over a part of what it adds to".into());
+                }
             }
         }
         // (A field that it was decoded with is one it has.)
@@ -408,7 +425,17 @@ where
         if let (true, true, Some(to)) = (op.is(Flag::Branch), op.is(Flag::Always), d.to) {
             return one(Do::Go(None, to));
         }
-        match self.row(op)? {
+        let sem = self.row(op)?;
+        let mut args = i.args.iter().zip(op.slots);
+        let ttmp = |cell| TTMPS.contains(&cell);
+        if !matches!(sem, Sem::Compute(_))
+            && args.any(|(o, s)| {
+                s.role.has(Role::W) && matches!(o.arg, Arg::Named(cell, _) if ttmp(cell))
+            })
+        {
+            return Err("only a trap handler writes these registers".into());
+        }
+        match sem {
             Sem::Compute(f) => self.compute(of, i, f),
             Sem::Go(when) => match (op.reads, d.to) {
                 ([Range { start, .. }], Some(to)) => one(Do::Go(Some((*when, *start as u8)), to)),
@@ -604,7 +631,14 @@ where
         // What is smaller than a dword, or on its way into LDS, passes through rows of its own.
         let through = of.rows() as u16;
         let (dwords, made) = (op.bytes.div_ceil(4) as u16, |f, from: &[u16], to| {
-            Some(Box::new(wave::between(f, from, to)))
+            let mut step = wave::between(f, from, to);
+            if from.len() > 1 && of.clears {
+                step.from[1] = From {
+                    place: Place::Constant(0),
+                    ..NOWHERE
+                };
+            }
+            Some(Box::new(step))
         });
         // What it does at the `n`th of its places, and what makes its result or its data.
         let does = |n: u16| -> Result<_, String> {
@@ -678,6 +712,15 @@ where
             Do::Restore,
         ])
     }
+}
+
+/// The bits of MODE that an instruction writes by the number of the register.
+fn of_mode(i: &Inst) -> Option<u32> {
+    let mut args = i.args.iter().zip(i.op.slots);
+    args.find_map(|(o, slot)| match o.arg {
+        Arg::Int(code) if slot.role == Role::W => ops::of_mode(code as u64),
+        _ => None,
+    })
 }
 
 /// Whether every field of an instruction that reaches memory is known.

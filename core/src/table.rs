@@ -16,8 +16,8 @@ use ops::{Buffers, CDNA_BUFFERS, RDNA4_BUFFERS};
 #[rustfmt::skip]
 mod targets;
 pub use targets::{
-    lds_load_apart, APERTURES, HIDDEN, LANE_IDS, LDS_LOAD_FROM, PACKET, PRIVATE_BASE, SHARED_BASE,
-    USER,
+    lds_load_apart, APERTURES, HIDDEN, LANE_IDS, LDS_LOAD_FROM, NO_ECC, PACKET, PRIVATE_BASE,
+    SHARED_BASE, USER,
 };
 
 /// The unit that runs an op.
@@ -603,8 +603,11 @@ pub struct Target {
     /// Whether loads of global memory and scratch, and those of LDS, write their registers in the
     /// order they were issued, so that a later one may overwrite an earlier one's (LLVM: not on GFX12).
     pub loads_in_order: bool,
-    /// Whether an op whose result has 16 bits clears the rest of its dword.
+    /// Whether an op whose result has 16 bits clears the rest of its dword, and so does a load of 16
+    /// bits where registers have ECC.
     pub half_clears: bool,
+    /// Whether `omod` works whatever MODE says.
+    pub scales_always: bool,
     /// The most LDS a workgroup may have.
     pub lds_max: u32,
     /// Its counters.

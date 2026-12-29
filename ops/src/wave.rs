@@ -233,6 +233,8 @@ pub struct To {
 pub struct Output {
     /// `omod`: 1 doubles it, 2 is times four, 3 halves it.
     pub scale: u8,
+    /// Whether that is done whatever MODE says, as the target's row has it.
+    pub always: bool,
     /// Whether it is brought into 0 to 1, a NaN to 0.
     pub clamp: bool,
 }
@@ -303,7 +305,7 @@ pub enum Exec {
 pub type Refusal = (fn(&[u64]) -> bool, &'static str);
 
 /// Applies output modifiers to a value.
-pub type Modify = fn([u32; DWORDS], Output) -> [u32; DWORDS];
+pub type Modify = fn([u32; DWORDS], Mode, Output) -> [u32; DWORDS];
 
 impl Compute {
     /// This, for one on floats that MODE does not change.
@@ -483,8 +485,11 @@ fn run_scalar<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W
     for (n, shape) in step.compute.takes.iter().enumerate() {
         given[n] = step.from[n].scalar(&wave.scalars, shape.dwords);
     }
-    let made = kernel(wave.mode, &given);
+    let mut made = kernel(wave.mode, &given);
     for (n, shape) in step.compute.gives.iter().enumerate() {
+        if let Some((modify, output)) = step.to[n].output {
+            made[n] = modify(made[n], wave.mode, output);
+        }
         step.to[n].scalar(&mut wave.scalars, made[n], shape.dwords);
     }
 }
@@ -496,7 +501,7 @@ pub trait Value: Copy {
     /// Whether it is a float, so that MODE may matter.
     const FLOAT: bool = !matches!(Self::SHAPE.number, Number::Int);
     /// It after the output modifiers.
-    fn output(self, _: Output) -> Self {
+    fn output(self, _: Mode, _: Output) -> Self {
         self
     }
     /// From its low and its high dword.
@@ -537,9 +542,10 @@ macro_rules! floats {
             #[inline(always)]
             fn dwords(self) -> [u32; DWORDS] { self.code().dwords() }
             #[inline(always)]
-            fn output(self, o: Output) -> $t {
+            fn output(self, m: Mode, o: Output) -> $t {
                 let by = [1.0, 2.0, 4.0, 0.5][usize::from(o.scale)];
-                let x = if o.scale == 0 { self } else { Float::nearest(self.wide() * by) };
+                let scales = o.scale != 0 && (o.always || m.scales(<$t as Float>::FORMAT));
+                let x = if scales { float::scaled(self, by) } else { self };
                 if o.clamp { float::unit(x) } else { x }
             }
         }
@@ -566,7 +572,7 @@ macro_rules! pairs {
                 if $dwords == 1 { [lo | hi << 16, 0] } else { [lo, hi] }
             }
             #[inline(always)]
-            fn output(self, o: Output) -> [$t; 2] { self.map(|x| x.output(o)) }
+            fn output(self, m: Mode, o: Output) -> [$t; 2] { self.map(|x| x.output(m, o)) }
         }
     )*};
 }
@@ -689,7 +695,7 @@ impl To {
             let mut new = made[n];
             if let Some((modify, output)) = self.output {
                 for l in 0..32 {
-                    let x = modify([new[0][l], new[shape.dwords - 1][l]], output);
+                    let x = modify([new[0][l], new[shape.dwords - 1][l]], wave.mode, output);
                     (0..shape.dwords).for_each(|d| new[d][l] = x[d]);
                 }
             }
@@ -730,7 +736,6 @@ impl To {
     #[inline(always)]
     pub fn scalar(&self, scalars: &mut [u32; 256], x: [u32; DWORDS], dwords: usize) {
         if let Place::Scalar(cell) = self.place {
-            let x = self.output.map_or(x, |(modify, output)| modify(x, output));
             scalars[cell as usize..][..dwords].copy_from_slice(&x[..dwords]);
         }
     }
@@ -745,7 +750,7 @@ pub trait Results: Copy {
     /// Their dwords.
     fn put(self) -> ScalarResults;
     /// The first's dwords after output modifiers.
-    fn modify(x: [u32; DWORDS], output: Output) -> [u32; DWORDS];
+    fn modify(x: [u32; DWORDS], mode: Mode, output: Output) -> [u32; DWORDS];
 }
 
 macro_rules! results {
@@ -760,8 +765,8 @@ macro_rules! results {
                 $(all[$n] = self.$n.dwords();)*
                 all
             }
-            fn modify(x: [u32; DWORDS], output: Output) -> [u32; DWORDS] {
-                $first::from_dwords(x[0], x[1]).output(output).dwords()
+            fn modify(x: [u32; DWORDS], mode: Mode, output: Output) -> [u32; DWORDS] {
+                $first::from_dwords(x[0], x[1]).output(mode, output).dwords()
             }
         }
     )*};
@@ -776,8 +781,8 @@ impl<T: Value> Results for T {
     fn put(self) -> ScalarResults {
         (self,).put()
     }
-    fn modify(x: [u32; DWORDS], output: Output) -> [u32; DWORDS] {
-        <(T,)>::modify(x, output)
+    fn modify(x: [u32; DWORDS], mode: Mode, output: Output) -> [u32; DWORDS] {
+        <(T,)>::modify(x, mode, output)
     }
 }
 

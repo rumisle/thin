@@ -9,8 +9,9 @@ use pyo3::FromPyObject;
 use crate::diag::{Diag, Kind};
 use crate::emu::wave::{Mode, Wave, POISON};
 use crate::image::{Kernel, Passed};
-use crate::ir::{Cell, EXEC, M0, TTMP};
+use crate::ir::{Cell, EXEC, M0};
 use crate::table::{Fill, Load, Target, LANE_IDS, PACKET, USER};
+use ops::TTMPS;
 
 /// The most lanes a workgroup has on any chip.
 const LANES: u64 = 1024;
@@ -292,8 +293,8 @@ impl Launch<'_> {
         let system = self.target.object.system;
         let trap = system.iter().any(|load| load.cell.is_some());
         let free = |cell: usize| match cell as Cell {
-            cell if TTMP.contains(&cell) => trap,
-            cell => cell < TTMP.start || cell == M0,
+            cell if TTMPS.contains(&cell) => trap,
+            cell => cell < TTMPS.start || cell == M0,
         };
         let mut entry = Entry {
             launch: self,

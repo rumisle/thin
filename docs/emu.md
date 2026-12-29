@@ -106,6 +106,8 @@ not compiled here the place is an address, with the disassembly around it.
 - **Wait states** are not watched as code runs. The compiler puts them in; `kernel.check()` finds what other code lacks.
 - **f64 `rcp`, `rsq`, `sqrt`** are approximations whose bits nobody knows. Here they are the exact result with 26 bits,
   about as far off as the chip's. On gfx950 a rare sum of `f8f6f4` products differs in its last bit.
+- **SDWA with a carry**, as `v_add_co_u32_sdwa`, is read as LLVM writes it: the carry is VCC, and `dst_sel` counts.
+  AMD's XML has a register for the carry in its place.
 - **Time.** Clocks go on, at a rate that means nothing. How fast a kernel is, the emulator does not say.
 - **Not modelled:** images, formatted and swizzled buffers, `ds_append` and `ds_consume`, GWS, traps, `v_sin` and
   `v_cos`, and some others. A wave that reaches one stops with its name.
@@ -183,7 +185,9 @@ reason; what is right again must be taken out. Each of these is a command too, a
 | `kernels` | whole kernels as a gfx1201 ran them |
 | `bugs` | small kernels, right as they stand and wrong in each way `bugs.txt` marks |
 | `manual` | the programs AMD's guides give for the instructions, run beside ours |
+| `silent`, `encodings` | what is not modelled and must be refused; every bit of every instruction, for one that does nothing |
 | `ops` | every form of every instruction, beside the emulator of the thin this replaces |
+| `silent`, `encodings` | what is not modelled and must be refused, not ignored; every bit of every instruction, turned over |
 | `programs`, `real`, `scan` | the fuzzer's kernels and other libraries', beside the same one; `bench` for time and memory |
 
 Where two differ a capture decides, else the guide. Where a guide contradicts itself the row says `assumed`, and why.

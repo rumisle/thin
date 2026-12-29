@@ -1,5 +1,7 @@
 //! What the bits of MODE, of M0 and of some fields stand for.
 
+use std::ops::Range;
+
 use crate::sem::format::{self, Env, Format, Round};
 
 /// The MODE register: how f32 is rounded and its subnormals treated (and bf16's), and how f16 and
@@ -26,10 +28,10 @@ impl Mode {
     pub const SATURATE: u32 = 1 << 23;
     /// Scalar prefetching is on, which no result shows.
     pub const PREFETCHES: u32 = 1 << 24;
-    /// Vector instructions are passed over.
-    pub const SKIPS: u32 = 1 << 28;
     /// CDNA's that adds [`INDEX`] of M0 to the numbers of the vector registers that [`INDEXED`] says.
     pub const INDEXES: u32 = 1 << 27;
+    /// CDNA's that has vector instructions passed over.
+    pub const SKIPS: u32 = 1 << 28;
 
     /// What a kernel's descriptor says of it before the first instruction, by its fields.
     pub const DESCRIBED: &[(&str, u32)] = &[
@@ -53,6 +55,12 @@ impl Mode {
         Mode(self.0 & Mode::SUBNORMALS | Mode::NANS)
     }
 
+    /// Whether `omod` scales a result of `f` on CDNA: where subnormals are flushed and it is not IEEE
+    /// mode. Compute kernels have it otherwise, so there it does nothing in nearly all code.
+    pub fn scales(self, f: Format) -> bool {
+        self.0 & Mode::SIGNALS == 0 && self.env(f).flush_out
+    }
+
     /// What it asks of an op on numbers of `f`.
     pub fn env(self, f: Format) -> Env {
         let by = if f == format::F16 || f == format::F64 {
@@ -69,6 +77,11 @@ impl Mode {
         }
     }
 }
+
+/// The scalars that only a trap handler writes: from others a write is ignored, and SCC stays.
+pub const TTMPS: Range<u32> = 108..124;
+/// Those that a move by M0 may reach from one of them: the SGPRs with VCC, or these.
+pub const REACHES: [Range<u32>; 2] = [0..108, TTMPS];
 
 /// The bits of M0 that hold the number to add.
 pub const INDEX: u32 = 0xFF;
@@ -185,6 +198,10 @@ pub fn lane_of(control: u64, l: usize, lanes: usize) -> Option<Option<usize>> {
     })
 }
 
+/// The controls of DPP that an instruction on 64 bits may have: one lane for the whole row (LLVM,
+/// `isLegalDPALU_DPPControl`).
+pub const WIDE_DPP: Range<u64> = 0x150..0x160;
+
 /// The lowest bit and the width of the part of a dword that an SDWA select is, by the codes of
 /// `SEL`. (The guide calls the bytes reserved; LLVM emits them.)
 pub fn part_of(select: u64) -> (u32, u32) {
@@ -227,11 +244,10 @@ pub const MODE: u32 = 1;
 /// Those of the low and the high half of gfx1201's count of cycles.
 pub const CYCLES: [u32; 2] = [29, 30];
 
-/// Whether it is known what writing the bits that `hwreg(..)` means does.
-pub fn may_write(code: u64) -> bool {
+/// The bits of MODE among those that `hwreg(..)` means.
+pub fn of_mode(code: u64) -> Option<u32> {
     let (register, _, bits) = register(code as u32);
-    let known = Mode::FIELDS | Mode::NANS | Mode::PREFETCHES | Mode::INDEXES;
-    register == MODE && bits & !known == 0
+    (register == MODE).then_some(bits)
 }
 
 /// The message that gives the time.

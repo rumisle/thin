@@ -365,7 +365,7 @@ fn pair(code: &[u8]) -> [f32; 4] {
     let t = target("gfx1201").expect("a target");
     let code = _core::decode::program(t, code, std::iter::once(0..code.len()));
     let mut program = Program::<32>::new(t);
-    program.add(&code, 0, [6, 102, 0], None);
+    program.add(&code, 0, [6, 102, 0], true, None);
     let (mut wave, mut work) = (Wave::new([6, 102, 0]), Work::default());
     (0..4).for_each(|n| wave.vectors[n] = [(n as f32 + 1.0).to_bits(); 32]);
     for step in &program.steps[..3] {

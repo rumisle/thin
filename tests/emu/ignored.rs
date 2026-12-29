@@ -24,7 +24,7 @@ where
     Wave<W>: Size<Run = Run<W>>,
 {
     let mut program = Program::<W>::new(t);
-    program.add(&BTreeMap::from([(0, d.clone())]), 0, t.files, None);
+    program.add(&BTreeMap::from([(0, d.clone())]), 0, t.files, true, None);
     let refused = |step: &Do<W>| matches!(step, Do::Unknown(_));
     let steps = &program.steps;
     let all = || format!("{steps:?} {:?}", program.kinds);
