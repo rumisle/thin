@@ -183,19 +183,13 @@ where
             Place::Row(row) => wave.vectors[row as usize][lane as usize],
             _ => 0,
         };
-<<<<<<< HEAD
-        let cells = waves::cells(&self.kinds[k].uses);
-||||||| 0733711
-        let cells = order::cells(&self.uses[k][0]);
-=======
         let first = self.at.partition_point(|at| *at < self.at[k]);
         let steps = (first..).take_while(|n| self.at.get(*n) == Some(&self.at[k]));
         let mut uses = Registers::default();
         for n in steps {
-            uses = std::array::from_fn(|w| uses[w] | self.uses[n][0][w]);
+            uses = std::array::from_fn(|w| uses[w] | self.kinds[n].uses[w]);
         }
-        let cells = order::cells(&uses);
->>>>>>> main
+        let cells = waves::cells(&uses);
         cells.map(|cell| (cell, value(cell))).collect()
     }
 

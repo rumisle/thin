@@ -7,20 +7,10 @@ use std::mem::discriminant;
 use super::access::Space;
 use super::crowd::Clash;
 use super::memory::Memory;
-<<<<<<< HEAD
-||||||| 0733711
-use super::order::{cells, Kind};
-=======
-use super::order::cells;
->>>>>>> main
 use super::program::{Do, Program};
 use super::run::{Outcome, Queued, Stopped};
-<<<<<<< HEAD
-use super::waves::{cells, Kind};
-||||||| 0733711
-=======
 use super::semantics::Buffer;
->>>>>>> main
+use super::waves::cells;
 use super::{Awaited, Fault};
 use crate::diag::{Diag, Kind as Class};
 use crate::foreign;
