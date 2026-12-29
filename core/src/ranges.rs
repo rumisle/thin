@@ -5,7 +5,7 @@
 //! lane of the workgroup as far as it comes from the lane's number, plus an
 //! interval for what is not known. So the waves need no run of their own.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use crate::diag::{Diag, Kind};
@@ -220,31 +220,15 @@ struct Fact {
     keep: Span,
 }
 
-type Values = Vec<(Cell, Value)>;
+type Values = BTreeMap<Cell, Value>;
 
-/// What is known at a point, ordered by cell.
-#[derive(Clone, Debug, Default)]
+/// What is known at a point.
+#[derive(Clone, Default)]
 struct Known {
     values: Values,
     facts: Vec<Fact>,
     /// The values where each open lane region starts.
     outside: Vec<Rc<Values>>,
-}
-
-impl Known {
-    fn get(&self, c: Cell) -> Option<&Value> {
-        let at = self.values.binary_search_by_key(&c, |v| v.0).ok()?;
-        Some(&self.values[at].1)
-    }
-
-    fn set(&mut self, c: Cell, value: Option<Value>) {
-        match (self.values.binary_search_by_key(&c, |v| v.0), value) {
-            (Ok(at), Some(value)) => self.values[at].1 = value,
-            (Ok(at), None) => _ = self.values.remove(at),
-            (Err(at), Some(value)) => self.values.insert(at, (c, value)),
-            (Err(_), None) => {}
-        }
-    }
 }
 
 /// The analysis of a kernel.
@@ -313,7 +297,7 @@ impl<'a> Ranges<'a> {
     fn operand(&self, known: &Known, i: &Inst, n: usize) -> Option<Value> {
         match i.args.get(n).filter(|o| !o.neg && !o.abs)?.arg {
             Arg::Int(v) => Some(Value::from((v, v))),
-            _ => known.get(self.cell(i, n)?).cloned(),
+            _ => known.values.get(&self.cell(i, n)?).cloned(),
         }
     }
 
@@ -439,79 +423,79 @@ impl Flow for Ranges<'_> {
 
     fn boundary(&self) -> Known {
         let (f, l) = (self.f, &self.f.launch);
-        let mut known = Known::default();
         let grid = |d: usize| {
             let most = *l.max_grid.get(d).filter(|_| d < l.wg as usize)?;
             Some(Value::from((0, most as i64 - 1)))
         };
-        for (d, id) in f.target.wgids.iter().enumerate() {
-            if let Some((c, _)) = f.target.register(id) {
-                known.set(c, grid(d));
-            }
-        }
+        let ids = f.target.wgids.iter().enumerate();
+        let ids = ids.filter_map(|(d, id)| Some((f.target.register(id)?.0, grid(d)?)));
         let arguments = 2..2 + l.preload;
-        for v in f.values.iter().filter(|v| v.n == 1) {
-            let value = match (v.file, v.pin) {
-                (File::V, Some(0)) => Some(Value::of((0..l.wgsize.into()).map(|l| Some((l, l))))),
-                (File::S, Some(p)) if arguments.contains(&p) => self.argument(4 * i64::from(p - 2)),
-                (File::S, Some(p)) if p >= arguments.end && f.target.wgids.is_empty() => {
-                    grid((p - arguments.end) as usize)
-                }
-                _ => None,
-            };
-            known.set(v.cell, value);
+        let at_entry = |v: &crate::ir::Value| match (v.file, v.pin?) {
+            (File::V, 0) => Some(Value::of((0..l.wgsize.into()).map(|l| Some((l, l))))),
+            (File::S, p) if arguments.contains(&p) => self.argument(4 * i64::from(p - 2)),
+            (File::S, p) if p >= arguments.end && f.target.wgids.is_empty() => {
+                grid((p - arguments.end) as usize)
+            }
+            _ => None,
+        };
+        let values = f.values.iter().filter(|v| v.n == 1);
+        let values = values.filter_map(|v| Some((v.cell, at_entry(v)?)));
+        Known {
+            values: ids.chain(values).collect(),
+            ..Known::default()
         }
-        known
     }
 
     fn join(&self, into: &mut Known, from: &Known, closes: bool) -> bool {
         let facts = into.facts.len();
         into.facts.retain(|x| from.facts.contains(x));
-        let outside = into.outside.iter_mut().zip(&from.outside);
-        for (a, b) in outside.filter(|(a, b)| !Rc::ptr_eq(a, b)) {
-            meet(Rc::make_mut(a), b, closes);
+        let mut changed = into.facts.len() != facts;
+        for (a, b) in into.outside.iter_mut().zip(&from.outside) {
+            if !Rc::ptr_eq(a, b) {
+                changed |= join(Rc::make_mut(a), b, closes);
+            }
         }
-        meet(&mut into.values, &from.values, closes) | (into.facts.len() != facts)
+        join(&mut into.values, &from.values, closes) | changed
     }
 
     fn step(&self, k: usize, known: &mut Known) {
         let f = self.f;
         match &f.items[k].what {
-            What::Label { .. } => known.values.retain(|v| self.last[v.0 as usize] > k),
+            What::Label { .. } => known.values.retain(|&c, _| self.last[c as usize] > k),
             What::Claim(Claim::Assume(lo, hi), regs) => {
                 for c in regs.iter().flat_map(|&r| f.cells(r)) {
-                    let before = known.get(c).filter(|v| !v.wraps());
+                    let before = known.values.get(&c).filter(|v| !v.wraps());
                     let both = before.map(|v| v.within((*lo, *hi), self.lanes));
-                    known.set(c, Some(both.unwrap_or(Value::from((*lo, *hi)))));
+                    known
+                        .values
+                        .insert(c, both.unwrap_or(Value::from((*lo, *hi))));
                 }
             }
             What::Enter => {
                 known.outside.push(Rc::new(known.values.clone()));
-                for fact in known.facts.clone().iter().filter(|x| x.mask == EXEC) {
-                    let narrow = known.get(fact.x).map(|v| v.within(fact.keep, self.lanes));
-                    known.set(fact.x, narrow);
+                for fact in known.facts.iter().filter(|x| x.mask == EXEC) {
+                    if let Some(v) = known.values.get_mut(&fact.x) {
+                        *v = v.within(fact.keep, self.lanes);
+                    }
                 }
             }
             // Where a lane was off, its vector registers are as they were.
             What::Leave => {
                 let outside = known.outside.pop().unwrap_or_default();
-                let before = |c| outside.binary_search_by_key(&c, |v| v.0).ok();
-                for (c, v) in known.values.iter_mut().filter(|v| self.vectors.has(v.0)) {
-                    *v = before(*c).map_or(v.clone(), |at| v.or(&outside[at].1));
+                for (c, v) in known.values.iter_mut().filter(|v| self.vectors.has(*v.0)) {
+                    *v = outside.get(c).map_or(v.clone(), |before| v.or(before));
                 }
             }
             What::Inst(i) => {
                 let facts = self.facts(known, i);
-                let result = self.result(known, k, i);
+                let result = self.cell(i, 0).zip(self.result(known, k, i));
                 for c in f.defs(i).flat_map(|t| t.cells) {
-                    known.set(c, None);
+                    known.values.remove(&c);
                     known.facts.retain(|x| x.mask != c && x.x != c);
                 }
-                if let Some(c) = self.cell(i, 0).filter(|_| result.is_some()) {
-                    known.set(c, result);
-                }
-                let loaded = self.loaded(i).into_iter();
-                loaded.for_each(|(c, v)| known.set(c, Some(v)));
+                known
+                    .values
+                    .extend(result.into_iter().chain(self.loaded(i)));
                 known.facts.extend(facts.into_iter().flatten());
             }
             _ => {}
@@ -521,16 +505,12 @@ impl Flow for Ranges<'_> {
 
 /// Keeps what is known on both sides, each value either one. One that changes on
 /// a third trip through a loop is not known.
-fn meet(into: &mut Values, from: &Values, closes: bool) -> bool {
+fn join(into: &mut Values, from: &Values, closes: bool) -> bool {
     let mut changed = false;
-    let mut from = from.iter().peekable();
-    into.retain_mut(|(c, v)| {
-        while from.next_if(|x| x.0 < *c).is_some() {}
-        let joined = from.next_if(|x| x.0 == *c).map(|x| v.or(&x.1));
-        if joined
-            .as_ref()
-            .is_some_and(|j| (&j.lanes, j.span) == (&v.lanes, v.span))
-        {
+    into.retain(|c, v| {
+        let joined = from.get(c).map(|other| v.or(other));
+        let same = |j: &Value| (&j.lanes, j.span) == (&v.lanes, v.span);
+        if joined.as_ref().is_some_and(same) {
             return true;
         }
         changed = true;
@@ -590,7 +570,7 @@ impl Ranges<'_> {
     fn address(&self, known: &Known, k: usize, i: &Inst, proof: &mut Proof) {
         let dma = i.op.unit == Unit::Vmem && i.op.is(Flag::Lds);
         let offset = offset(i).map(|n| (self.name(k, n), self.operand(known, i, n)));
-        let m0 = dma.then(|| ("m0".into(), known.get(M0).cloned()));
+        let m0 = dma.then(|| ("m0".into(), known.values.get(&M0).cloned()));
         for (name, value) in offset.into_iter().chain(m0) {
             let Some(value) = value else {
                 proof.addresses[1] += 1;

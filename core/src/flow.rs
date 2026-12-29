@@ -33,15 +33,9 @@ impl Cfg {
                 What::Label { name, .. } => {
                     starts.insert(k);
                     if let Some(first) = labels.insert(name.as_str(), k) {
-                        errors.push(
-                            Diag::new(
-                                Kind::Schedule,
-                                "duplicate-label",
-                                item.loc,
-                                format!("label `{name}` is placed twice"),
-                            )
-                            .label(f.items[first].loc, "first placed here"),
-                        );
+                        let message = format!("label `{name}` is placed twice");
+                        let diag = Diag::new(Kind::Schedule, "duplicate-label", item.loc, message);
+                        errors.push(diag.label(f.items[first].loc, "first placed here"));
                     }
                 }
                 What::Inst(i) if i.op.is(Flag::Branch) || i.op.is(Flag::End) => {
@@ -53,36 +47,33 @@ impl Cfg {
         let starts: Vec<usize> = starts.into_iter().filter(|&s| s < n).collect();
         let ends = starts.iter().skip(1).copied().chain([n]);
         let blocks: Vec<Range<usize>> = starts.iter().zip(ends).map(|(&a, z)| a..z).collect();
-        let block_of = |k: usize| starts.partition_point(|&s| s <= k) - 1;
         let mut succ = vec![Vec::new(); blocks.len()];
         for (b, items) in blocks.iter().enumerate() {
-            let last = items.end - 1;
-            let i = f
-                .inst(last)
-                .filter(|i| i.op.is(Flag::Branch) || i.op.is(Flag::End));
-            let forced = i.and_then(|i| Some(i.waves? >> wave? & 1 == 1));
-            let falls = i.is_none_or(|i| !i.op.is(Flag::Always)) && forced != Some(true);
+            let last = f.inst(items.end - 1);
+            let branch = last.filter(|i| i.op.is(Flag::Branch));
+            let leaves = branch.or(last.filter(|i| i.op.is(Flag::End)));
+            let forced = leaves.and_then(|i| Some(i.waves? >> wave? & 1 == 1));
+            let falls = leaves.is_none_or(|i| !i.op.is(Flag::Always)) && forced != Some(true);
             if falls && b + 1 < blocks.len() {
                 succ[b].push(b + 1);
             }
-            let Some(i) = i.filter(|i| i.op.is(Flag::Branch) && forced != Some(false)) else {
+            let Some(i) = branch.filter(|_| forced != Some(false)) else {
                 continue;
             };
-            let target = i.args.iter().find_map(|o| match &o.arg {
-                Arg::Label(name) => Some(name),
-                _ => None,
-            });
-            match target.and_then(|t| labels.get(t.as_str())) {
-                Some(&k) => succ[b].push(block_of(k)),
-                None => errors.push(Diag::new(
-                    Kind::Schedule,
-                    "unknown-label",
-                    i.loc,
-                    format!(
-                        "no label `{}` in this kernel",
-                        target.map_or("", String::as_str)
-                    ),
-                )),
+            for to in i.args.iter().filter_map(|o| {
+                if let Arg::Label(to) = &o.arg {
+                    Some(to)
+                } else {
+                    None
+                }
+            }) {
+                match labels.get(to.as_str()) {
+                    Some(k) => succ[b].push(starts.partition_point(|s| s <= k) - 1),
+                    None => {
+                        let message = format!("no label `{to}` in this kernel");
+                        errors.push(Diag::new(Kind::Schedule, "unknown-label", i.loc, message));
+                    }
+                }
             }
         }
         if !errors.is_empty() {
@@ -222,21 +213,20 @@ pub trait Flow {
 pub fn solve<F: Flow>(g: &Cfg, flow: &F) -> Vec<Option<F::State>> {
     let mut states: Vec<Option<F::State>> = vec![None; g.blocks.len()];
     let mut dirty = vec![false; g.blocks.len()];
-    let forward = F::WAY == Way::Forward;
     let mut order = g.order.clone();
-    if !forward {
-        order.reverse();
-    }
-    let boundary = |b: &usize| {
-        if forward {
-            *b == 0
-        } else {
-            g.succ[*b].is_empty()
+    let (next, last) = match F::WAY {
+        Way::Forward => (&g.succ, &g.pred),
+        Way::Backward => {
+            order.reverse();
+            (&g.pred, &g.succ)
         }
     };
-    let (bounds, rest): (Vec<usize>, Vec<usize>) = order.iter().partition(|b| boundary(b));
+    let (ends, rest): (Vec<usize>, _) = order.iter().partition(|&&b| match F::WAY {
+        Way::Forward => b == 0,
+        Way::Backward => last[b].is_empty(),
+    });
     // Going backward, a loop that no end is reached from is one itself.
-    for start in bounds.into_iter().chain(rest) {
+    for start in ends.into_iter().chain(rest) {
         if states[start].is_none() {
             states[start] = Some(flow.boundary());
             dirty[start] = true;
@@ -248,18 +238,16 @@ pub fn solve<F: Flow>(g: &Cfg, flow: &F) -> Vec<Option<F::State>> {
                 }
                 let mut out = states[b].clone().expect("a dirty block has a state");
                 walk(g, flow, b, &mut out, |_, _| {});
-                for &t in if forward { &g.succ[b] } else { &g.pred[b] } {
-                    let closes = if forward {
-                        g.closes(b, t)
+                for &t in &next[b] {
+                    let (from, to) = if F::WAY == Way::Forward {
+                        (b, t)
                     } else {
-                        g.closes(t, b)
+                        (t, b)
                     };
+                    let closes = g.closes(from, to);
                     dirty[t] |= match &mut states[t] {
                         Some(s) => flow.join(s, &out, closes),
-                        none => {
-                            *none = Some(out.clone());
-                            true
-                        }
+                        none => none.replace(out.clone()).is_none(),
                     };
                 }
             }
@@ -292,6 +280,33 @@ pub fn visit<F: Flow>(g: &Cfg, flow: &F, mut see: impl FnMut(usize, &F::State)) 
     for (b, state) in solve(g, flow).into_iter().enumerate() {
         if let Some(mut state) = state {
             walk(g, flow, b, &mut state, &mut see);
+        }
+    }
+}
+
+/// The items that came last of those `is` picks, none where none came yet.
+pub struct Last<P: Fn(usize) -> bool> {
+    /// Whether it is one.
+    pub is: P,
+}
+
+impl<P: Fn(usize) -> bool> Flow for Last<P> {
+    type State = BTreeSet<Option<usize>>;
+    const WAY: Way = Way::Forward;
+
+    fn boundary(&self) -> Self::State {
+        BTreeSet::from([None])
+    }
+
+    fn join(&self, into: &mut Self::State, from: &Self::State, _: bool) -> bool {
+        let had = into.len();
+        into.extend(from);
+        into.len() > had
+    }
+
+    fn step(&self, k: usize, state: &mut Self::State) {
+        if (self.is)(k) {
+            *state = BTreeSet::from([Some(k)]);
         }
     }
 }

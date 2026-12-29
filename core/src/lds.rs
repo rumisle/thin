@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use pyo3::IntoPyObject;
 
 use crate::diag::{Diag, Kind};
-use crate::flow::{paths, solve, visit, Bits, Cfg, Flow, Way};
+use crate::flow::{paths, solve, visit, Bits, Cfg, Flow, Last, Way};
 use crate::ir::{Access, Claim, Func, Inst, Region, What};
 use crate::live::vectors;
 use crate::ranges::{Proof, Span};
@@ -265,8 +265,8 @@ struct Lds<'a> {
     ops: Vec<Op<'a>>,
     /// Per item, the op it is.
     of: Vec<Option<usize>>,
-    /// The ops of each epoch, by the item that starts it.
-    epochs: BTreeMap<usize, BTreeSet<usize>>,
+    /// The ops of each epoch, by the barrier that starts it.
+    epochs: BTreeMap<Option<usize>, BTreeSet<usize>>,
 }
 
 impl<'a> Lds<'a> {
@@ -292,14 +292,17 @@ impl<'a> Lds<'a> {
                 whole,
             });
         }
-        let mut epochs = BTreeMap::<usize, BTreeSet<usize>>::new();
+        let mut epochs = BTreeMap::<Option<usize>, BTreeSet<usize>>::new();
+        let barriers = Last {
+            is: |k| f.inst(k).is_some_and(|i| i.op.is(Flag::Barrier)),
+        };
         for (waves, g) in paths(f)? {
-            visit(&g, &Epochs(f), |k, starts| {
+            visit(&g, &barriers, |k, starts| {
                 let Some(n) = of[k] else { return };
                 ops[n].waves |= waves;
-                for &start in starts {
-                    epochs.entry(start).or_default().insert(n);
-                }
+                starts
+                    .iter()
+                    .for_each(|&s| _ = epochs.entry(s).or_default().insert(n));
             });
         }
         Ok(Lds { f, ops, of, epochs })
@@ -392,7 +395,7 @@ impl<'a> Lds<'a> {
             visit(g, &flight, |k, flying| {
                 let after = self
                     .epochs
-                    .get(&k)
+                    .get(&Some(k))
                     .into_iter()
                     .flatten()
                     .map(|&b| &self.ops[b]);
@@ -465,31 +468,6 @@ fn shared(a: &[Span], b: &[Span]) -> Option<Span> {
         (i, j) = if x.1 <= y.1 { (i + 1, j) } else { (i, j + 1) };
     }
     None
-}
-
-/// The epochs an item may be in, by the items that start them.
-struct Epochs<'a>(&'a Func);
-
-impl Flow for Epochs<'_> {
-    type State = BTreeSet<usize>;
-    const WAY: Way = Way::Forward;
-
-    /// (The first starts at no item.)
-    fn boundary(&self) -> Self::State {
-        BTreeSet::from([usize::MAX])
-    }
-
-    fn join(&self, into: &mut Self::State, from: &Self::State, _: bool) -> bool {
-        let had = into.len();
-        into.extend(from);
-        into.len() > had
-    }
-
-    fn step(&self, k: usize, state: &mut Self::State) {
-        if self.0.inst(k).is_some_and(|i| i.op.is(Flag::Barrier)) {
-            *state = BTreeSet::from([k]);
-        }
-    }
 }
 
 /// The stores the LDS may still hold something of. One to a region takes the

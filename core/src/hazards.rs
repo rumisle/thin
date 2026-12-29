@@ -97,6 +97,11 @@ struct Rule {
     apart: fn(&Site, &Site) -> u32,
 }
 
+const VALU: &[Unit] = &[Unit::Valu];
+const MATRIX: &[Unit] = &[Unit::Matrix];
+const VECTOR: &[Unit] = &[Unit::Valu, Unit::Matrix];
+const MEMORY: &[Unit] = &[Unit::Vmem, Unit::Ds];
+
 /// Rows of: the earlier, the later, how they are linked => how far apart.
 macro_rules! rules {
     ($a:ident $b:ident $($from:expr, $to:expr, $link:expr => $apart:expr;)*) => {
@@ -113,7 +118,7 @@ macro_rules! rules {
 #[allow(unused_variables)]
 const RDNA4: &[Rule] = rules! { a b
     a.is(Flag::Cmpx), b.is(Flag::Permlane), true => 1;
-    a.matrix(), b.matrix(), b.reads(a, Site::no_c) => 1;
+    a.on(MATRIX), b.on(MATRIX), b.reads(a, |b, t| !b.c(t)) => 1;
 };
 
 /// Counted in wait states (CDNA 3 and 4 ISA guides, 4.5 and 7.6, and LLVM's
@@ -123,33 +128,37 @@ const RDNA4: &[Rule] = rules! { a b
 #[allow(unused_variables)]
 const CDNA: &[Rule] = rules! { a b
     // SGPRs, VCC, EXEC and M0, by name.
-    a.valu(), b.valu() || b.matrix(), b.reads(a, Site::scalar) => 2;
-    a.valu(), b.is(Flag::Lane), b.reads(a, Site::lane) => 4;
-    a.valu(), b.is(Flag::DivFmas), b.reads(a, Site::vcc) => 4;
-    a.valu(), b.unit(Unit::Vmem) || b.unit(Unit::Smem), b.reads(a, Site::scalar) => 5;
-    a.is(Flag::HwReg), b.is(Flag::HwReg) || b.vector() || b.memory(), true => 2;
-    a.writes_m0(), !b.unit(Unit::Smem), b.reads(a, Site::m0) => 1;
+    a.on(VALU), b.on(VECTOR), b.reads(a, |_, t| scalar(t)) => 2;
+    a.on(VALU), b.is(Flag::Lane), b.reads(a, |_, t| scalar(t) && t.arg == Some(2)) => 4;
+    a.on(VALU), b.is(Flag::DivFmas), b.reads(a, |_, t| t.cells.start == VCC) => 4;
+    a.on(VALU), b.on(&[Unit::Vmem, Unit::Smem]), b.reads(a, |_, t| scalar(t)) => 5;
+    a.is(Flag::HwReg), b.is(Flag::HwReg) || b.on(VECTOR) || b.on(MEMORY), true => 2;
+    a.writes_m0(), !b.on(&[Unit::Smem]), b.reads(a, |_, t| t.cells.start == M0) => 1;
     // EXEC as the mask of lanes, where a pipe looks at it early.
     a.is(Flag::Cmpx), b.is(Flag::Dpp), true => 5;
-    a.is(Flag::Cmpx), b.is(Flag::Lane) || b.matrix() || b.permlane(), true => 4;
+    a.is(Flag::Cmpx), b.is(Flag::Lane) || b.on(MATRIX) || b.permlane(), true => 4;
     // Vector registers a VALU op writes, where they do not forward.
-    a.valu(), b.is(Flag::Lane), b.reads(a, Site::any) => 1;
-    a.valu(), b.is(Flag::Dpp) || b.permlane(), b.reads(a, Site::any) => 2;
-    a.is(Flag::Trans), b.valu(), b.reads(a, Site::any) => 1;
-    a.half, b.valu(), b.touches(a) => 1;
-    a.valu() && !a.is(Flag::Dot), b.matrix(), b.reads(a, Site::any) => 2;
-    a.is(Flag::Dot), b.valu(), b.same(a) && b.reads(a, Site::no_src2) => 3;
-    a.is(Flag::Dot), b.valu() || b.memory(), !b.same(a) && b.touches(a) => 3;
+    a.on(VALU), b.is(Flag::Lane), b.reads(a, |_, _| true) => 1;
+    a.on(VALU), b.is(Flag::Dpp) || b.permlane(), b.reads(a, |_, _| true) => 2;
+    a.is(Flag::Trans), b.on(VALU), b.reads(a, |_, _| true) => 1;
+    a.half, b.on(VALU), b.touches(a) => 1;
+    a.on(VALU) && !a.is(Flag::Dot), b.on(MATRIX), b.reads(a, |_, _| true) => 2;
+    a.is(Flag::Dot), b.on(VALU), b.same(a) && b.reads(a, |_, t| t.arg != Some(3)) => 3;
+    a.is(Flag::Dot), b.on(VALU) || b.on(MEMORY), !b.same(a) && b.touches(a) => 3;
     // What a matrix op writes, by its passes.
-    a.matrix(), b.valu(), b.touches(a) => a.lands(6, 11, 19);
-    a.matrix(), b.memory(), b.reads(a, Site::any) => a.lands(9, 18, 18);
-    a.matrix(), b.matrix(), b.reads(a, Site::no_c) => a.lands(6, 11, 19);
-    a.matrix(), b.matrix(), b.reads(a, Site::c) => a.lands_in_c(b);
-    a.matrix() && a.is(Flag::Double), b.valu() && b.is(Flag::Double), true => 2;
+    a.on(MATRIX), b.on(VALU), b.touches(a) => a.lands(6, 11, 19);
+    a.on(MATRIX), b.on(MEMORY), b.reads(a, |_, _| true) => a.lands(9, 18, 18);
+    a.on(MATRIX), b.on(MATRIX), b.reads(a, |b, t| !b.c(t)) => a.lands(6, 11, 19);
+    a.on(MATRIX), b.on(MATRIX), b.reads(a, Site::c) => a.lands_in_c(b);
+    a.on(MATRIX) && a.is(Flag::Double), b.on(VALU) && b.is(Flag::Double), true => 2;
     // What the earlier still reads: a matrix op its C, a store wide data.
-    a.reads_c_late(), b.valu() || b.memory(), b.spoils(a, 3, 1) => a.passes - 1;
-    a.fixed_store(), b.valu(), b.spoils(a, 1, 3) || b.spoils(a, 0, 3) => 2;
+    a.reads_c_late(), b.on(VALU) || b.on(MEMORY), b.spoils(a, 3, 1) => a.passes - 1;
+    a.fixed_store(), b.on(VALU), b.spoils(a, 1, 3) || b.spoils(a, 0, 3) => 2;
 };
+
+fn scalar(t: &Touch) -> bool {
+    t.cells.start < File::V.base()
+}
 
 /// The pipe of a matrix op, by its inputs: f64, f32, or less.
 #[derive(Clone, Copy, PartialEq)]
@@ -192,7 +201,9 @@ impl Site {
         let accumulator = if in_place { 0 } else { 3 };
         let nop = i.op.is(Flag::Nop);
         let moves = match i.args.first().map(|a| &a.arg) {
-            _ if f.target.hazards == Hazards::Rdna4 => u32::from(vector(i) && !nop),
+            _ if f.target.hazards == Hazards::Rdna4 => {
+                u32::from(VECTOR.contains(&i.op.unit) && !nop)
+            }
             Some(Arg::Int(n)) if nop => *n as u32 + 1,
             _ => 1,
         };
@@ -224,24 +235,8 @@ impl Site {
         self.op.is(flag)
     }
 
-    fn unit(&self, unit: Unit) -> bool {
-        self.op.unit == unit
-    }
-
-    fn valu(&self) -> bool {
-        self.unit(Unit::Valu)
-    }
-
-    fn matrix(&self) -> bool {
-        self.unit(Unit::Matrix)
-    }
-
-    fn vector(&self) -> bool {
-        self.valu() || self.matrix()
-    }
-
-    fn memory(&self) -> bool {
-        self.unit(Unit::Vmem) || self.unit(Unit::Ds)
+    fn on(&self, units: &[Unit]) -> bool {
+        units.contains(&self.op.unit)
     }
 
     fn permlane(&self) -> bool {
@@ -251,44 +246,15 @@ impl Site {
     /// A store at an offset that is no SGPR's.
     fn fixed_store(&self) -> bool {
         let offset = self.reads.iter().find(|t| t.arg == Some(3));
-        self.memory() && self.is(Flag::Store) && offset.is_none_or(|t| !self.scalar(t))
+        self.on(MEMORY) && self.is(Flag::Store) && offset.is_none_or(|t| !scalar(t))
     }
 
     fn same(&self, b: &Site) -> bool {
         self.op.name == b.op.name && self.passes == b.passes
     }
 
-    fn any(&self, _: &Touch) -> bool {
-        true
-    }
-
-    fn scalar(&self, t: &Touch) -> bool {
-        t.cells.start < File::V.base()
-    }
-
-    fn vcc(&self, t: &Touch) -> bool {
-        t.cells.start == VCC
-    }
-
-    fn m0(&self, t: &Touch) -> bool {
-        t.cells.start == M0
-    }
-
-    /// The lane an SGPR gives.
-    fn lane(&self, t: &Touch) -> bool {
-        self.scalar(t) && t.arg == Some(2)
-    }
-
     fn c(&self, t: &Touch) -> bool {
         t.arg == Some(self.accumulator)
-    }
-
-    fn no_src2(&self, t: &Touch) -> bool {
-        t.arg != Some(3)
-    }
-
-    fn no_c(&self, t: &Touch) -> bool {
-        !self.c(t)
     }
 
     /// Whether it reads what `a` writes, as one of these.
@@ -317,7 +283,7 @@ impl Site {
 
     /// An XDL op with a C of its own, not one it adds into in place.
     fn reads_c_late(&self) -> bool {
-        self.matrix() && self.pipe() == Pipe::Xdl && self.accumulator == 3
+        self.on(MATRIX) && self.pipe() == Pipe::Xdl && self.accumulator == 3
     }
 
     fn pipe(&self) -> Pipe {
@@ -403,10 +369,6 @@ impl Rules {
     }
 }
 
-fn vector(i: &Inst) -> bool {
-    matches!(i.op.unit, Unit::Valu | Unit::Matrix)
-}
-
 impl Flow for Rules {
     type State = Vec<(usize, u32)>;
     const WAY: Way = Way::Forward;
@@ -479,11 +441,8 @@ impl Sgprs<'_> {
     /// has confirmed it.)
     fn alu(&self, k: usize) -> Option<(&Inst, bool)> {
         let i = self.f.inst(k)?;
-        match i.op.unit {
-            Unit::Valu | Unit::Matrix => Some((i, true)),
-            Unit::Salu => Some((i, false)),
-            _ => None,
-        }
+        let valu = VECTOR.contains(&i.op.unit);
+        (valu || i.op.unit == Unit::Salu).then_some((i, valu))
     }
 }
 
@@ -561,7 +520,7 @@ impl Delays {
         if i.op.is(Flag::Wait) {
             self.forget();
         }
-        if vector(i) {
+        if VECTOR.contains(&i.op.unit) {
             // What the op implies is VCC, or EXEC, which no hint is for.
             let hinted = |t: &Touch| t.arg.is_some() || t.cells.start == VCC;
             let (mut value, mut text) = (0, Vec::new());

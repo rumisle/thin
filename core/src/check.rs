@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use crate::diag::{Diag, Kind};
-use crate::flow::{visit, Bits, Cfg, Flow, Way};
+use crate::flow::{visit, Bits, Cfg, Last};
 use crate::ir::{meet, Arg, Cell, Cells, Func, Inst, What, EXEC, SCC, VIRTUAL};
 use crate::live::{effects, Effect, Live, Written};
 use crate::table::Flag;
@@ -35,31 +35,10 @@ pub fn check(f: &Func, graphs: &[Cfg]) -> Vec<Diag> {
     found.into_values().collect()
 }
 
-/// The items that may have written a cell last; none where nothing has.
-struct Writers<'a> {
-    f: &'a Func,
-    cell: Cell,
-}
-
-impl Flow for Writers<'_> {
-    type State = Vec<Option<usize>>;
-    const WAY: Way = Way::Forward;
-
-    fn boundary(&self) -> Self::State {
-        vec![None]
-    }
-
-    fn join(&self, into: &mut Self::State, from: &Self::State, _: bool) -> bool {
-        let had = into.len();
-        let new: Vec<_> = from.iter().filter(|w| !into.contains(w)).copied().collect();
-        into.extend(new);
-        into.len() > had
-    }
-
-    fn step(&self, k: usize, state: &mut Self::State) {
-        if self.f.inst(k).is_some_and(|i| writes(self.f, i, self.cell)) {
-            *state = vec![Some(k)];
-        }
+/// The items that may have written `cell` last.
+fn writers(f: &Func, cell: Cell) -> Last<impl Fn(usize) -> bool + '_> {
+    Last {
+        is: move |k| f.inst(k).is_some_and(|i| writes(f, i, cell)),
     }
 }
 
@@ -73,7 +52,7 @@ fn reads(f: &Func, i: &Inst, cell: Cell) -> bool {
 
 /// A select or a branch reads a compare's SCC, a carry in an add's.
 fn conditions(f: &Func, g: &Cfg, found: &mut Found) {
-    visit(g, &Writers { f, cell: SCC }, |k, last| {
+    visit(g, &writers(f, SCC), |k, last| {
         let Some(i) = f.inst(k) else { return };
         let (flag, meant) = match () {
             _ if !reads(f, i, SCC) => return,
@@ -112,7 +91,7 @@ fn masks(f: &Func, g: &Cfg, found: &mut Found) {
     let enters = |k: usize| matches!(f.items.get(k + 1), Some(i) if matches!(i.what, What::Enter));
     let leaves = |k: usize| k > 0 && matches!(f.items[k - 1].what, What::Leave);
     let fills = |i: &Inst| i.args.last().is_some_and(|a| a.arg == Arg::Int(-1));
-    visit(g, &Writers { f, cell: EXEC }, |k, last| {
+    visit(g, &writers(f, EXEC), |k, last| {
         let Some(i) = f.inst(k).filter(|i| writes(f, i, EXEC)) else {
             return;
         };
