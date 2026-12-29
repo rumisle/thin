@@ -20,6 +20,8 @@ impl Mode {
     pub const FIELDS: u32 = Mode::SATURATE | 0xFF;
     /// The fields of subnormals.
     pub const SUBNORMALS: u32 = 0xF0;
+    /// The fields only f32 goes by: its rounding and its subnormals.
+    pub const F32: u32 = 0x33;
     /// CDNA's two of NaNs; other chips do as if they were set.
     pub const NANS: u32 = Mode::CLAMPS | Mode::SIGNALS;
     /// A clamp makes 0 of a NaN.

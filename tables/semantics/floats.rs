@@ -110,9 +110,9 @@ pub static ROWS: &[&[Row]] = &[
         row("v_s_exp_f16", GFX1201, scalar!(|a: F16| half(a, f64::exp2)), Assumed("as v_exp_f16")),
         row("v_s_log_f16", GFX1201, scalar!(|a: F16| half(a, f64::log2)), Assumed("as v_log_f16")),
         // The other chips only come near: refused there.
-        row("v_rcp_f64", GFX950, lanes!(|a: f64| settle(a.recip(), [a])), Assumed("the nearest")),
-        row("v_rsq_f64", GFX950, lanes!(|a: f64| settle(a.sqrt().recip(), [a])), Assumed("the nearest, rounded twice")),
-        row("v_sqrt_f64", GFX950, lanes!(|a: f64| settle(a.sqrt(), [a])), Assumed("the nearest")),
+        row("v_rcp_f64", GFX950, lanes!(|a: f64| settle(a.recip(), [a])).only(Mode::F32), Assumed("the nearest")),
+        row("v_rsq_f64", GFX950, lanes!(|a: f64| settle(a.sqrt().recip(), [a])).only(Mode::F32), Assumed("the nearest, rounded twice")),
+        row("v_sqrt_f64", GFX950, lanes!(|a: f64| settle(a.sqrt(), [a])).only(Mode::F32), Assumed("the nearest")),
         row("v_div_fixup_f16", ALL, lanes!(|a: F16, den: F16, num: F16| fixup_half(a, den, num)), Manual),
     ],
     // (How they round under another MODE is not known.)
