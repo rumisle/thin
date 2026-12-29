@@ -483,7 +483,11 @@ fn forms(t: &'static Target, op: &'static Op, seen: &mut Seen) -> Option<Vec<For
                 Use::Data => at + wide.saturating_sub(n),
                 _ => at,
             };
-            if plain.args[k].starts_with(file) && (file == 'v' || !memory(op)) {
+            // (An address is not the same number on two emulators, nor is a mask in a VGPR.)
+            let shown = usage(op, k) != Use::Address || n == 1;
+            let there =
+                plain.args[0].starts_with(['v', 'a', 's']) && !plain.args[0].starts_with("vcc");
+            if shown && there && plain.args[k].starts_with(file) && (file == 'v' || !memory(op)) {
                 for at in BTreeSet::from([at, last]) {
                     let mut form = plain.clone();
                     form.args[k] = registers(file, at, n);

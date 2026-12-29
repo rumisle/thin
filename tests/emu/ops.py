@@ -27,7 +27,7 @@ from pathlib import Path
 import numpy as np
 
 from tests.emu import values
-from tests.emu.emulators import ROOT, Emulator, Launch
+from tests.emu.emulators import ROOT, Emulator, Launch, Run
 
 TARGETS = "gfx1201", "gfx942", "gfx950"
 STATE = "scc", "exec_lo", "vcc_lo", "m0", "exec_hi", "vcc_hi"
@@ -147,15 +147,37 @@ class Answer:
 
 def run(emulator: Emulator, forms: Forms, file: File, given: np.ndarray) -> Answer:
     """Runs a file's cases. One the emulator stops at makes way for ``s_nop``, and it runs again."""
-    image, refused = bytearray(file.image), {}
+    refused = {}
     # What the memory ops find, beside where the results go.
     some = values.vectors((100_003,), 1, np.random.default_rng(2))
     before = np.resize(some, (file.grid, file.rows, forms.wave))
+    ends = [*(c.first for c in file.cases[1:]), file.end]
+
+    def launch(grid: int, without) -> Run:
+        image = bytearray(file.image)
+        for k in without:
+            first, end = file.start + file.cases[k].first, file.start + ends[k]
+            image[first:end] = bytes.fromhex("000080bf") * ((end - first) // 4)
+        args = [given[:grid], before[:grid].copy()]
+        return emulator.launch(Launch(bytes(image), args, grid, forms.wave, trusted=True))
+
+    def dies(grid: int, last: int) -> bool:
+        try:
+            launch(grid, {*refused, *range(last + 1, len(file.cases))})
+        except RuntimeError:
+            return True
+        return False
+
     grid = 1  # until it runs through: what is refused is so whatever the numbers, but for a few
     while True:
-        out = before[:grid].copy()
-        launch = Launch(bytes(image), [given[:grid], out], grid, forms.wave, trusted=True)
-        run = emulator.launch(launch)
+        try:
+            run = launch(grid, refused)
+        except RuntimeError as e:
+            k = bisect.bisect(range(len(file.cases)), 0, key=lambda last: dies(grid, last))
+            if k == len(file.cases):
+                raise
+            refused[k] = f"it died: {e}"
+            continue
         stop = run.refused or next(iter(run.findings), None)
         if not stop and grid == file.grid:
             return Answer(run.memory[1], refused)
@@ -167,9 +189,6 @@ def run(emulator: Emulator, forms: Forms, file: File, given: np.ndarray) -> Answ
         if k < 0 or k in refused:
             raise RuntimeError(f"stopped outside the cases, at {at}: {stop.text}")
         refused[k] = stop.text
-        after = file.cases[k + 1].first if k + 1 < len(file.cases) else file.end
-        first, after = file.start + file.cases[k].first, file.start + after
-        image[first:after] = bytes.fromhex("000080bf") * ((after - first) // 4)
 
 
 # Telling what came of it.

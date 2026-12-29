@@ -1,8 +1,8 @@
 What the emulator gets wrong: a test, then a name and why a line. `known.py` reads it.
 
 == captures
-probes_scale_r3_gfx1201/V_RCP_F64 # an approximation whose bits nobody knows
-probes_scale_r3_gfx1201/V_SQRT_F64 # an approximation whose bits nobody knows
+probes_scale_r3_gfx1201/V_RCP_F64 # `v_rcp_f64_e32`: it has no row in `tables/semantics/`
+probes_scale_r3_gfx1201/V_SQRT_F64 # `v_sqrt_f64_e32`: it has no row in `tables/semantics/`
 gfx950/c0r2/c0r2 # the rounding of f8f6f4 sums
 gfx950/c1r0/c1r0 # the rounding of f8f6f4 sums
 gfx950/c2r0/c2r0 # the rounding of f8f6f4 sums
@@ -15,13 +15,17 @@ gfx950/c3r3/c3r3 # the rounding of f8f6f4 sums
 
 == kernels
 scan # no way to launch with LDS that no argument has
-lookup # `s_getpc_b64`: it has no row in `tables/semantics/`
+lookup # `s_wait_expcnt`: which counters does it wait for?
 scratch # src_private_base reads as 0
 tt_softmax # no way to launch with LDS that no argument has
 tt_layernorm # no way to launch with LDS that no argument has
-tt_matmul # no way to launch with LDS that no argument has
+tt_matmul # `v_mov_b16_e32`: its field `op_sel` is not modelled
 
 == bugs
-gfx1201, All waves count in one word, without `barrier` # a plain access and an atomic one, in the LDS
-gfx942, All waves count in one word, without `barrier` # a plain access and an atomic one, in the LDS
-gfx950, All waves count in one word, without `barrier` # a plain access and an atomic one, in the LDS
+gfx1201, All waves count in one word, without `barrier` # an atomic after another wave's plain store, in the LDS
+gfx942, All waves count in one word, without `barrier` # an atomic after another wave's plain store, in the LDS
+gfx950, All waves count in one word, without `barrier` # an atomic after another wave's plain store, in the LDS
+gfx1201, A value and its flag in one piece of 16 bytes # 16 bytes come as one on gfx1201
+gfx1201, Nobody loaded the line before the store # the cache had not loaded the line
+gfx942, Nobody loaded the line before the store # the cache had not loaded the line
+gfx950, Nobody loaded the line before the store # the cache had not loaded the line
