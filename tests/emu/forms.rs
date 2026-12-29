@@ -991,22 +991,22 @@ impl Kernel<'_> {
         f.launch.lds = LOCAL_BYTES;
         let graph = Cfg::new(&f, None).expect("a graph");
         f.insert(hazards::place(&f, &graph));
-        let mut code = encode(&f).unwrap_or_else(|d| panic!("{}", common::report(&d)));
+        let code = encode(&f).unwrap_or_else(|d| panic!("{}", common::report(&d)));
         // Where the cases' lines went.
-        let (mut at, mut places) = (0, BTreeMap::new());
-        for item in &f.items {
+        let mut places = BTreeMap::new();
+        for (item, at) in f.items.iter().zip(&code.at) {
             if let What::Inst(i) = &item.what {
                 let size = word(&f, i).expect("encoded").size();
-                places.insert(item.loc as usize, (at, size));
-                at += size;
+                places.insert(item.loc as usize, (*at as usize, size));
             }
         }
+        let mut code = code.bytes;
         for (line, bytes) in &self.pairs {
             let at = places[line].0;
             code[at..at + bytes.len()].copy_from_slice(bytes);
             places.insert(*line, (at, bytes.len()));
         }
-        let mut object = elf(&Placed::new(&f), &code);
+        let (mut object, _) = elf(&Placed::new(&f), &code);
         private(&mut object);
         let start = object
             .windows(code.len())
