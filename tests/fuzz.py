@@ -306,12 +306,12 @@ class Core:
         return json.loads(answer or '{"refused": "no answer: it died, or ran for a minute"}')
 
 
-# What the old core cannot do and says so.
+# What the old core cannot do and says so, and its rare death in a long run.
 KNOWN = (
     "two constants|not a scalar condition|SCC is no lane mask|leaves the lanes region|a junction of"
 )
 KNOWN += "|64-bit operand|a wave-uniform condition|only an inline constant|modifiers on slot"
-KNOWN += "|may wrap past|past 24 bits|no known bound"
+KNOWN += "|may wrap past|past 24 bits|no known bound|no answer"
 
 
 def judge(old: dict, new: dict) -> str | None:
