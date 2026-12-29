@@ -6,7 +6,7 @@
 //! each other wave: a barrier hands it on, and so does a flag that one wave stores and another
 //! reads. An access is ordered before another if the other's wave knows that it landed.
 //!
-//! A place in memory remembers the last access that changed it, and those that read it since. A
+//! A place in memory remembers the last access that changed it, and a few of those that read it since. A
 //! store that changes nothing counts as a read, and is checked against nothing: who sees memory
 //! cannot tell whether it was there.
 
@@ -15,13 +15,12 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 
+use super::blocks::{Blocks, BLOCK, PAGE};
 use crate::ir::Cell;
 use crate::table::{Counter, Reach, Scopes, COUNTERS};
 
 /// An access; 0 is none.
 pub type Id = u32;
-/// The bit of a number that is no access but a set of them.
-const SET: Id = 1 << 31;
 /// How many numbers a wave is given at once.
 const CHUNK: usize = 16;
 
@@ -210,11 +209,6 @@ pub struct Span {
 }
 
 impl Span {
-    /// The largest places, `1 << this` bytes and 4 at most, that each lane has whole ones of.
-    pub fn shift(&self) -> u32 {
-        (self.at | self.each | self.bytes).trailing_zeros().min(2)
-    }
-
     /// Its bytes, a page's at once.
     pub fn pages(&self) -> impl Iterator<Item = Range<usize>> {
         pages(self.at..self.at + self.bytes)
@@ -281,9 +275,6 @@ struct Book<'a> {
     /// The step of each access, and the wave of each chunk of them.
     steps: Vec<u32>,
     owners: Vec<u32>,
-    /// Sets of accesses: the rest and the latest; and the number of each.
-    sets: Vec<[Id; 2]>,
-    numbers: Quick<[Id; 2], Id>,
     /// The flag an atomic replaced, by its place.
     replaced: Quick<(Place, Id), Id>,
     /// By workgroup, what those that signalled know, and what the last barrier gave.
@@ -357,34 +348,6 @@ impl Book<'_> {
         }
     }
 
-    /// A set without its latest access, and that one.
-    fn split(&self, set: Id) -> [Id; 2] {
-        match set & SET {
-            0 => [0, set],
-            _ => self.sets[(set & !SET) as usize],
-        }
-    }
-
-    /// The accesses of a set, the latest first.
-    fn members(&self, mut set: Id) -> impl Iterator<Item = Id> + '_ {
-        std::iter::from_fn(move || {
-            let [rest, id] = self.split(set);
-            set = rest;
-            (id != 0).then_some(id)
-        })
-    }
-
-    fn set(&mut self, rest: Id, id: Id) -> Id {
-        if rest == 0 {
-            return id;
-        }
-        let sets = &mut self.sets;
-        *self.numbers.entry([rest, id]).or_insert_with(|| {
-            sets.push([rest, id]);
-            SET | (sets.len() - 1) as Id
-        })
-    }
-
     /// Whether `known` has it that `a`, of a wave so far `apart`, landed and got that far.
     fn covers(&self, known: &Known, a: Id, apart: Reach) -> bool {
         let wave = self.owner(a);
@@ -430,13 +393,8 @@ impl Book<'_> {
 
     /// Whether load `id` may read the bytes `at` of `span`, which are places that remember `was`;
     /// whether that is all to know of others like them.
-    fn reads(
-        &mut self,
-        id: Id,
-        span: &Span,
-        at: Range<usize>,
-        [store, readers]: [Id; 2],
-    ) -> Result<bool, Race> {
+    fn reads(&mut self, id: Id, span: &Span, at: Range<usize>, was: Past) -> Result<bool, Race> {
+        let store = was.store;
         let (me, kind) = (self.owner(id), self.kind(id));
         let wave = &self.waves[me as usize];
         let apart = self.apart(self.owner(store), me);
@@ -463,9 +421,10 @@ impl Book<'_> {
             self.waves[me as usize].flags.extend(flags);
             return Ok(false);
         }
-        // It may have stored the same value itself.
-        let mine = |a: Id| self.owner(a) == me && self.kind(a).store;
-        if !self.kind(store).atomic() && self.members(readers).any(mine) {
+        // It may have stored the same value itself, and that may be forgotten if others did too.
+        let full = was.reads[READS - 1] != 0;
+        let mine = |a: Id| self.kind(a).store && (full || self.owner(a) == me);
+        if !self.kind(store).atomic() && was.reads().any(mine) {
             return Ok(true);
         }
         let stale = own && kind.scalar || self.covers(&wave.view.knows, store, apart);
@@ -473,13 +432,8 @@ impl Book<'_> {
     }
 
     /// Whether store `id` may come after all that is remembered of byte `at` of `span`.
-    fn follows(
-        &mut self,
-        id: Id,
-        span: &Span,
-        at: usize,
-        [store, readers]: [Id; 2],
-    ) -> Result<(), Race> {
+    fn follows(&mut self, id: Id, span: &Span, at: usize, was: Past) -> Result<(), Race> {
+        let store = was.store;
         match self.after(span, id, store) {
             Some(true) if self.kind(id).load => {
                 let place = (span.ground, span.lane(at).1 as u64);
@@ -489,7 +443,7 @@ impl Book<'_> {
             None => return Err(self.race(span, at, store, false)),
         }
         let before = |a: &Id| self.after(span, id, *a).is_none();
-        match self.members(readers).find(before) {
+        match was.reads().find(before) {
             Some(a) => Err(self.race(span, at, a, false)),
             None => Ok(()),
         }
@@ -513,37 +467,32 @@ impl Book<'_> {
         }
     }
 
-    /// `readers` and `id`, without those that a later store follows if it follows `id`.
-    fn reader(&mut self, readers: Id, id: Id) -> Id {
+    /// `was` once `id` read it, without the reads that a later store follows if it follows `id`.
+    fn read(&self, was: Past, id: Id) -> Past {
         let (me, kind) = (self.owner(id), self.kind(id));
         let knows = &self.waves[me as usize].view.knows;
-        let gone = |a: &Id| {
+        let stays = |a: &Id| {
             let (owner, before) = (self.owner(*a), self.kind(*a));
             let first = match owner == me {
                 true => before.counters == kind.counters && !before.unordered,
                 false => self.covers(knows, *a, self.apart(owner, me)),
             };
-            first && before.store == kind.store
+            !first || before.store != kind.store
         };
-        // (One that reads again and again: the others were looked at the last time.)
-        let [rest, last] = self.split(readers);
-        if last != 0 && self.owner(last) == me && gone(&last) {
-            return self.set(rest, id);
+        Past {
+            store: was.store,
+            reads: few(was.reads().filter(stays).chain([id])),
         }
-        if !self.members(readers).any(|a| gone(&a)) {
-            return self.set(readers, id);
-        }
-        let mut left: Vec<Id> = self.members(readers).filter(|a| !gone(a)).collect();
-        left.insert(0, id);
-        left.iter().rev().fold(0, |set, a| self.set(set, *a))
     }
 
-    /// What an atomic leaves for others to follow: another atomic need not follow it.
-    fn plain(&mut self, [store, readers]: [Id; 2]) -> Id {
-        let mut all: Vec<Id> = self.members(readers).collect();
-        all.extend((store != 0).then_some(store));
-        all.retain(|a| !self.kind(*a).atomic());
-        all.iter().rev().fold(0, |set, a| self.set(set, *a))
+    /// What atomic `id` leaves for others to follow: another atomic need not follow it.
+    fn swapped(&self, was: Past, id: Id) -> Past {
+        let all = std::iter::once(was.store).chain(was.reads());
+        let plain = |a: &Id| *a != 0 && !self.kind(*a).atomic();
+        Past {
+            store: id,
+            reads: few(all.filter(plain)),
+        }
     }
 
     /// Lets `wave` know what the wave of the flag `store` at `place` knew then, and of those
@@ -567,10 +516,42 @@ impl Book<'_> {
     }
 }
 
-/// How many bytes a page of memory has.
-pub const PAGE: usize = 4096;
-/// How many a line of any cache has.
+/// How many bytes a line of any cache has: whole blocks.
 const LINE: usize = 128;
+const _: () = assert!(LINE % BLOCK == 0);
+/// How many reads a place remembers.
+const READS: usize = 3;
+
+/// What a place remembers.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Past {
+    /// The last access that changed it.
+    store: Id,
+    /// Some that read it since, the oldest first; if that one was atomic, of those before it too
+    /// that were not.
+    reads: [Id; READS],
+}
+
+impl Past {
+    fn reads(&self) -> impl Iterator<Item = Id> + '_ {
+        self.reads.iter().copied().take_while(|a| *a != 0)
+    }
+}
+
+/// As many of `all` as a place remembers: the first, whose wave may have told nobody of it since,
+/// and the last ones.
+fn few(all: impl Iterator<Item = Id>) -> [Id; READS] {
+    let (mut few, mut n) = ([0; READS], 0);
+    for id in all {
+        if n == READS {
+            few.copy_within(2.., 1);
+            n -= 1;
+        }
+        few[n] = id;
+        n += 1;
+    }
+    few
+}
 
 /// A page's places.
 #[derive(Debug, Default)]
@@ -578,13 +559,7 @@ struct Page {
     /// Which of the tables it is in, and which page there.
     table: usize,
     page: u32,
-    /// A place has `1 << shift` bytes: 4, or fewer once a smaller access came.
-    shift: u32,
-    /// The last access that changed it, and the set of those that read it since; if that one was
-    /// atomic, those before it too that were not.
-    places: Vec<[Id; 2]>,
-    /// The places in use are among these.
-    used: [usize; 2],
+    past: Blocks<Past>,
     /// Its lines, in the vector caches and in the scalar cache.
     lines: [Lines; 2],
     /// By line, the last store that changed something in it.
@@ -604,24 +579,14 @@ struct Lines {
 const MANY: u32 = u32::MAX;
 
 impl Page {
-    /// Forgets what its places remember.
+    /// Forgets everything.
     fn wipe(&mut self) {
-        let [from, to] = std::mem::replace(&mut self.used, [usize::MAX, 0]);
-        self.places[from.min(to)..to].fill([0; 2]);
+        self.past.clear();
         (self.lines, self.stored) = Default::default();
-    }
-
-    /// Splits the places until none is larger than `1 << shift` bytes.
-    fn split(&mut self, shift: u32) {
-        while self.shift > shift {
-            self.places = self.places.iter().flat_map(|p| [*p; 2]).collect();
-            self.used = self.used.map(|x| x.saturating_mul(2)); // (None: from the largest to 0.)
-            self.shift -= 1;
-        }
     }
 }
 
-/// Places of a page, and the step that read them first.
+/// Bytes of a page, and the step that read them first.
 pub type Run = (Range<usize>, u32);
 
 /// What is remembered of memory, where it was touched.
@@ -633,9 +598,8 @@ struct Pages {
     /// Those in use, then some to use again.
     pages: Vec<Page>,
     used: usize,
-    /// Places read before a store of the same workgroup changed them: their memory, page and
-    /// shift, then the place in it and the step.
-    early: Vec<((usize, usize, u32), Run)>,
+    /// Bytes read before a store of the same workgroup changed them, by memory and page.
+    early: Vec<([usize; 2], Run)>,
 }
 
 impl Pages {
@@ -660,12 +624,7 @@ impl Pages {
                 self.pages.push(Page::default());
             }
             let new = &mut self.pages[self.used];
-            if new.shift != 2 {
-                new.shift = 2;
-                new.places = vec![[0; 2]; PAGE / 4];
-            }
             (new.table, new.page) = (table, page as u32);
-            new.used = [usize::MAX, 0];
             self.used += 1;
             pages[page] = self.used as u32;
         }
@@ -682,7 +641,7 @@ pub struct Order<'a> {
     /// How often memory was changed.
     pub news: u64,
     /// What the last access did last: to places that remembered what, and what they do now.
-    memo: ((Id, bool, [Id; 2]), [Id; 2]),
+    memo: ((Id, bool, Past), Past),
 }
 
 impl<'a> Order<'a> {
@@ -704,8 +663,6 @@ impl<'a> Order<'a> {
                 entered: 0,
                 steps: Vec::new(),
                 owners: Vec::new(),
-                sets: Vec::new(),
-                numbers: Quick::default(),
                 replaced: Quick::default(),
                 barriers: Vec::new(),
                 ranks: Vec::new(),
@@ -731,8 +688,6 @@ impl<'a> Order<'a> {
         b.steps.resize(CHUNK, u32::MAX);
         b.owners.clear();
         b.owners.push(u32::MAX);
-        b.sets.clear();
-        b.numbers.clear();
         b.replaced.clear();
         b.barriers.clear();
         let Pages {
@@ -985,95 +940,80 @@ impl<'a> Order<'a> {
         changed: bool,
     ) -> Result<(), Race> {
         self.news += u64::from(changed);
-        let shift = span.shift();
         let lds = || self.arrays + self.book.waves[self.book.owner(id) as usize].lds as usize;
         let table = (span.ground as usize).checked_sub(1).unwrap_or_else(lds);
         for part in pages(at) {
             let here = part.start / PAGE;
             let n = self.pages.find(table, here);
-            let Order {
-                book, pages, memo, ..
-            } = self;
-            let page = &mut pages.pages[n];
-            page.split(shift);
-            let first = (part.start % PAGE) >> page.shift;
-            let last = first + (part.len() >> page.shift);
-            page.used = [page.used[0].min(first), page.used[1].max(last)];
+            let Order { book, memo, .. } = self;
+            let Pages { pages, early, .. } = &mut self.pages;
+            let page = &mut pages[n];
             let kind = book.kind(id);
-            let lines = part.start % PAGE / LINE..(part.end - 1) % PAGE / LINE + 1;
+            let first = part.start % PAGE;
+            let part = first..first + part.len();
+            let lines = part.start / LINE..part.end.div_ceil(LINE);
             lines.for_each(|line| book.cached(id, page, line, changed));
             let old = page.lines[usize::from(kind.scalar)].old;
-            let mut from = first;
-            while from < last {
-                // As many places at once as remember the same.
-                let was = page.places[from];
-                let all = page.places[from..last].iter();
-                let like = match all.clone().fold(true, |all, x| all & (*x == was)) {
-                    true => last - from,
-                    false => all.take_while(|x| **x == was).count(),
-                };
-                let run = from..from + like;
-                from = run.end;
-                let now = if memo.0 == (id, changed, was) {
-                    memo.1
+            page.past.change(part, |run, was| {
+                if memo.0 == (id, changed, was) {
+                    return Ok(memo.1);
+                }
+                let at = here * PAGE + run.start..here * PAGE + run.end;
+                let mut again = true;
+                if was.store != 0 && kind.load {
+                    again = match book.reads(id, span, at.clone(), was) {
+                        // Nobody can hold what was before, if nobody loaded it.
+                        Err(race) if race.stale && old >> (run.start / LINE) & 1 == 0 => false,
+                        other => other?,
+                    };
+                }
+                let now = if !changed {
+                    book.read(was, id)
                 } else {
-                    let byte = |k: usize| here * PAGE + (k << page.shift);
-                    let at = byte(run.start)..byte(run.end);
-                    let mut again = true;
-                    if was[0] != 0 && kind.load {
-                        again = match book.reads(id, span, at.clone(), was) {
-                            // Nobody can hold what was before, if nobody loaded it.
-                            Err(race) if race.stale => {
-                                let mut all = run.clone();
-                                match all.find(|k| old >> ((k << page.shift) / LINE) & 1 == 1) {
-                                    Some(k) => return Err(book.race(span, byte(k), was[0], true)),
-                                    None => false,
-                                }
-                            }
-                            other => other?,
-                        };
-                    }
-                    let mut now = [id, 0];
-                    if !changed {
-                        now = [was[0], book.reader(was[1], id)];
-                    } else if was != [0; 2] {
+                    if was != Past::default() {
                         book.follows(id, span, at.start, was)?;
-                        if kind.load {
-                            (now[1], again) = (book.plain(was), false);
-                        }
-                        if let Some(step) = book.outside(was) {
-                            let place = (table, here, page.shift);
-                            pages.early.push((place, (run.clone(), step)));
-                            again = false;
-                        }
                     }
-                    if again {
-                        *memo = ((id, changed, was), now);
+                    if let Some(step) = book.outside(was) {
+                        early.push(([table, here], (run, step)));
+                        again = false;
                     }
-                    now
+                    again &= !kind.load;
+                    match kind.load {
+                        true => book.swapped(was, id),
+                        false => Past {
+                            store: id,
+                            ..Past::default()
+                        },
+                    }
                 };
-                page.places[run].fill(now);
-            }
+                if again {
+                    *memo = ((id, changed, was), now);
+                }
+                Ok(now)
+            })?;
         }
         Ok(())
     }
 
-    /// Calls `f` for the places whose first access was a load, a page of an array at once: the
-    /// bytes of one as a shift, and runs of places read first by one step.
-    pub fn outside(&self, mut f: impl FnMut(usize, usize, u32, &[Run])) {
-        for ((table, page, shift), run) in &self.pages.early {
-            f(*table, *page, *shift, std::slice::from_ref(run));
+    /// Calls `f` for the bytes whose first access was a load, a page of an array at once: those read
+    /// first by one step together.
+    pub fn outside(&self, mut f: impl FnMut(usize, usize, &[Run])) {
+        for ([table, page], run) in &self.pages.early {
+            f(*table, *page, std::slice::from_ref(run));
         }
-        let mut runs = Vec::new();
+        let mut runs: Vec<Run> = Vec::new();
         for page in &self.pages.pages[..self.pages.used] {
             runs.clear();
-            let mut from = page.used[0];
-            for all in page.places[from..page.used[1]].chunk_by(|a, b| a == b) {
-                let run = from..from + all.len();
-                from = run.end;
-                runs.extend(self.book.outside(all[0]).map(|step| (run, step)));
+            for (at, past) in page.past.runs() {
+                let Some(step) = self.book.outside(*past) else {
+                    continue;
+                };
+                match runs.last_mut() {
+                    Some(last) if last.0.end == at.start && last.1 == step => last.0.end = at.end,
+                    _ => runs.push((at, step)),
+                }
             }
-            f(page.table, page.page as usize, page.shift, &runs);
+            f(page.table, page.page as usize, &runs);
         }
     }
 }
@@ -1090,8 +1030,8 @@ impl Book<'_> {
     }
 
     /// The step that first read a place, if it was not stored to before.
-    fn outside(&self, [store, readers]: [Id; 2]) -> Option<u32> {
-        let first = self.members(readers).last().filter(|_| store == 0)?;
+    fn outside(&self, was: Past) -> Option<u32> {
+        let first = was.reads().next().filter(|_| was.store == 0)?;
         let load = !self.kind(first).store;
         load.then(|| self.steps[first as usize])
     }

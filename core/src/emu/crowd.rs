@@ -161,7 +161,7 @@ impl Crowd {
 
 /// Adds what workgroup `group` read to the arrays' visitors, but for what it had stored before.
 pub fn gather(crowds: &[Crowd], order: &Order, group: u32) {
-    order.outside(|array, page, shift, runs| {
+    order.outside(|array, page, runs| {
         let Some(crowd) = crowds.get(array) else {
             return;
         };
@@ -169,10 +169,11 @@ pub fn gather(crowds: &[Crowd], order: &Order, group: u32) {
             return;
         }
         let mut page = crowd.lock(page);
-        for (run, step) in runs {
+        for (at, step) in runs {
             let id = crowd.visitor(group, *step);
-            page.change(run.start << shift..run.end << shift, |place| {
+            let Ok(()) = page.change(at.clone(), |_, mut place| {
                 add(&mut place.reads, id, crowd.each);
+                Ok::<_, Infallible>(place)
             });
         }
     });
