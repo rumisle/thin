@@ -633,7 +633,8 @@ class Table:
         if self.family == CDNA:
             return {"Vmem": "VM", "Ds": "LGKM", "Smem": "LGKM"}.get(unit)
         if unit == "Vmem":
-            return "STORE" if "Store" in flags or ("Atomic" in flags and not returns) else "LOAD"
+            stores = "Store" in flags or ("Atomic" in flags and not returns)
+            return "STORE" if stores or name.startswith("global_wb") else "LOAD"
         return "KM" if name.startswith("s_sendmsg_rtn") else {"Ds": "DS", "Smem": "KM"}.get(unit)
 
     def text(self) -> str:

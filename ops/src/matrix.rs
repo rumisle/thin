@@ -1,6 +1,6 @@
 //! The matrix and dot instructions on a wave: where their operands are.
 
-use super::wave::{Compute, Place, Shape, Step, Wave};
+use super::wave::{Place, Shape, Step, Wave};
 use crate::sem::dot::{Elem, Factor, Four};
 use crate::sem::format::F32;
 use crate::sem::matrix::{Form, Unit};
@@ -14,7 +14,7 @@ macro_rules! matrix {
         fn run<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
             $crate::matrix::multiply::<$unit, W>(&FORM, wave, step);
         }
-        let compute = $crate::matrix::modes::<$unit>($crate::wave!(run));
+        let compute = $crate::wave!(run).any_mode();
         let reserved = "its `cbsz` or `blgp` is reserved";
         compute
             .fields(FORM.fields)
@@ -33,14 +33,9 @@ macro_rules! dot {
         }
         $crate::wave::Compute {
             output: Some(<f32 as $crate::wave::Results>::modify),
-            ..$crate::matrix::modes::<$unit>($crate::wave!(run))
+            ..$crate::wave!(run).any_mode()
         }
     }};
-}
-
-/// `run` under those MODEs that the unit is known to do the same under.
-pub const fn modes<U: Unit>(run: Compute) -> Compute {
-    run.only(U::MODES)
 }
 
 /// The first of the VGPRs that an operand is.
@@ -80,13 +75,13 @@ pub fn multiply<U: Unit, const W: usize>(form: &Form, wave: &mut Wave<W>, step: 
     let mut d = [[0; W]; 32];
     let d = &mut d[..m * n * form.blocks * bits / (W * 32)];
     if let Place::Constant(x) = from(c) {
-        // An inline constant: an integer from -16 to 64, or a float, which comes as binary32.
-        let whole = (-16..=64).contains(&(x as i64));
-        let single = f32::from_bits(x as u32);
-        let x = if whole {
-            x
-        } else {
-            target.encode(single.into())
+        // An inline constant, for every element: an integer from -16 to 64, or a float, of which an
+        // integer is given the binary32. (LLVM makes one of a C of equal elements.)
+        let float = f64::from_bits(x);
+        let x = match target {
+            _ if (-16..=64).contains(&(x as i64)) => x,
+            Elem::Signed(_) => (float as f32).to_bits().into(),
+            _ => target.encode(float),
         };
         let x = if bits == 16 {
             (x & 0xFFFF) * 0x1_0001
@@ -107,7 +102,9 @@ pub fn multiply<U: Unit, const W: usize>(form: &Form, wave: &mut Wave<W>, step: 
     let scales = scales.as_ref().map(|s| [&s[0][..], &s[1][..]]);
     let index = form.sparse.then(|| &wave.vectors[row(from(more))]);
     let sides = [a, a + 1].map(|n| &wave.vectors[row(from(n))..]);
-    form.run::<U, W>(&form.options(field), sides, index, scales, d);
+    let mut options = form.options(field);
+    options.flush = U::FLUSHES && wave.mode.env(F32).flush_in;
+    form.run::<U, W>(&options, sides, index, scales, d);
     wave.vectors[row(step.to[0].place)..][..d.len()].copy_from_slice(d);
 }
 

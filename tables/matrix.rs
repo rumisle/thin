@@ -5,13 +5,14 @@
 //! on the greater of the two grids. Halves of a dword are one group of eight.
 //!
 //! gfx1201: 2.3 million dwords of its 22 matrix instructions, no bit differs. gfx942: 1.9 million of
-//! 15 forms on an MI300X; one differs, of `bf8_fp8`, by the last bit. gfx950: the layouts of 26 forms
+//! 15 forms on an MI300X, none of them sparse; one differs, of `bf8_fp8`, by the last bit. gfx950: the layouts of 26 forms
 //! on an MI355X, and 4,096 sums of `v_mfma_f32_16x16x128_f8f6f4` that round: 27 differ, by a last
 //! bit of the partial sums, and nobody knows why. How `cbsz`, `abid` and `blgp` spread blocks is as
-//! AMD's `matrix_calculator.py` has it. `tests/captures.py` says where all of that is.
+//! AMD's `matrix_calculator.py` has it. What MODE does is the word of the CDNA 3 guide (6.4, 7.3) and
+//! the CDNA 4 guide (6.4, 7.4). They also say that `v_dot2` takes subnormals for 0: on the MI300X it does
+//! not those of its f16 inputs, and nobody tried the sum. `tests/captures.py` says where all of that is.
 
 use crate::sem::dot::{integers, to_i32, to_u32, Adder, Elem::{self, *}, Sum::{self, *}, Target};
-use crate::sem::float::Mode;
 use crate::sem::format::{self, Format};
 use crate::sem::matrix::{Form, Unit};
 use super::{row, Known::*, Row};
@@ -64,39 +65,34 @@ const CDNA_BYTES: Adder = cdna(8, 24, 25);
 /// gfx950's unit for `f8f6f4`: eight products, of fewer bits.
 const CDNA_SMALL: Adder = cdna(8, 13, FAR);
 
-/// The bits of MODE a unit goes on the same under. CDNA's round to the nearest and keep subnormals whatever MODE
-/// says, but for those of the f32 that `Single` multiplies (CDNA 3 and 4 guides, `V_MFMA_*`; gfx1201 measured).
-const ANY: u32 = Mode::FIELDS;
-const ROUNDING: u32 = Mode::FIELDS & !Mode::SUBNORMALS;
-
 /// A unit, and the products of its step: a group's one after another.
 macro_rules! unit {
-    ($name:ident, $lanes:expr, $modes:expr, $sum:expr, $order:expr) => {
+    ($name:ident, $lanes:expr, $flushes:expr, $sum:expr, $order:expr) => {
         pub struct $name;
         impl Unit for $name {
             const LANES: usize = $lanes;
-            const MODES: u32 = $modes;
+            const FLUSHES: bool = $flushes;
             const SUM: Sum = $sum;
             const ORDER: &'static [usize] = &$order;
         }
     };
 }
-unit!(RdnaF32, 32, ANY, Aligned(&RDNA_F32), [0, 1, 2, 3]);
-unit!(RdnaF16, 32, ANY, Aligned(&RDNA_F16), [0, 1, 2, 3]);
-unit!(RdnaBf16, 32, ANY, Aligned(&RDNA_BF16), [0, 1, 2, 3]);
-unit!(RdnaBytes, 32, ANY, Aligned(&RDNA_BYTES), [0, 1, 2, 3, 4, 5, 6, 7]);
-unit!(Words, 64, ANY, Aligned(&CDNA_WORDS), [0, 1, 2, 3, 4, 5, 6, 7]);
+unit!(RdnaF32, 32, false, Aligned(&RDNA_F32), [0, 1, 2, 3]);
+unit!(RdnaF16, 32, false, Aligned(&RDNA_F16), [0, 1, 2, 3]);
+unit!(RdnaBf16, 32, false, Aligned(&RDNA_BF16), [0, 1, 2, 3]);
+unit!(RdnaBytes, 32, false, Aligned(&RDNA_BYTES), [0, 1, 2, 3, 4, 5, 6, 7]);
+unit!(Words, 64, false, Aligned(&CDNA_WORDS), [0, 1, 2, 3, 4, 5, 6, 7]);
 // xf32, and forms that have no more products.
-unit!(FourWords, 64, ANY, Aligned(&CDNA_WORDS), [0, 1, 2, 3]);
+unit!(FourWords, 64, false, Aligned(&CDNA_WORDS), [0, 1, 2, 3]);
 // The even bytes and the odd ones.
-unit!(Bytes, 64, ANY, Aligned(&CDNA_BYTES), [0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15]);
-unit!(Small, 64, ANY, Aligned(&CDNA_SMALL), [0, 1, 2, 3, 4, 5, 6, 7]);
-unit!(Single, 64, ROUNDING, Fused32, [0]);
-unit!(Double, 64, 0, Fused64, [0]);
-unit!(Integers, 64, ANY, Integer, [0, 1, 2, 3]);
+unit!(Bytes, 64, false, Aligned(&CDNA_BYTES), [0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15]);
+unit!(Small, 64, false, Aligned(&CDNA_SMALL), [0, 1, 2, 3, 4, 5, 6, 7]);
+unit!(Single, 64, true, Fused32, [0]);
+unit!(Double, 64, false, Fused64, [0]);
+unit!(Integers, 64, false, Integer, [0, 1, 2, 3]);
 // These clamp after each step.
-unit!(Integers8, 32, ANY, Integer, [0, 1, 2, 3, 4, 5, 6, 7]);
-unit!(Integers16, 32, ANY, Integer, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+unit!(Integers8, 32, false, Integer, [0, 1, 2, 3, 4, 5, 6, 7]);
+unit!(Integers16, 32, false, Integer, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
 
 /// `v_wmma`: rows of D eight to a lane; A and B two dwords at a time.
 const fn wmma(k: usize, a: &'static [Elem], b: &'static [Elem]) -> Form {
@@ -166,15 +162,15 @@ pub static ROWS: &[Row] = &[
     row("v_mfma_f32_32x32x8_f16", GFX950, matrix!(Words, mfma([32, 32, 8], 1, &[F16], &[F16])), Copied("gfx942")),
     row("v_mfma_f32_4x4x4_16b_f16", GFX942, matrix!(FourWords, mfma([4, 4, 4], 16, &[F16], &[F16])), Measured),
     row("v_mfma_f32_4x4x4_16b_f16", GFX950, matrix!(FourWords, mfma([4, 4, 4], 16, &[F16], &[F16])), Copied("gfx942")),
-    row("v_mfma_f32_16x16x4_4b_f16", GFX942, matrix!(FourWords, mfma([16, 16, 4], 4, &[F16], &[F16])), Measured),
+    row("v_mfma_f32_16x16x4_4b_f16", GFX942, matrix!(FourWords, mfma([16, 16, 4], 4, &[F16], &[F16])), Copied("other shapes")),
     row("v_mfma_f32_16x16x4_4b_f16", GFX950, matrix!(FourWords, mfma([16, 16, 4], 4, &[F16], &[F16])), Copied("gfx942")),
-    row("v_mfma_f32_32x32x4_2b_f16", GFX942, matrix!(FourWords, mfma([32, 32, 4], 2, &[F16], &[F16])), Measured),
+    row("v_mfma_f32_32x32x4_2b_f16", GFX942, matrix!(FourWords, mfma([32, 32, 4], 2, &[F16], &[F16])), Copied("other shapes")),
     row("v_mfma_f32_32x32x4_2b_f16", GFX950, matrix!(FourWords, mfma([32, 32, 4], 2, &[F16], &[F16])), Copied("gfx942")),
     row("v_mfma_f32_16x16x32_f16", GFX950, matrix!(Words, mfma([16, 16, 32], 1, &[F16], &[F16])), Copied("gfx942")),
     row("v_mfma_f32_32x32x16_f16", GFX950, matrix!(Words, mfma([32, 32, 16], 1, &[F16], &[F16])), Copied("gfx942")),
-    row("v_smfmac_f32_16x16x32_f16", GFX942, matrix!(Words, smfmac(16, 16, &[F16], &[F16])), Measured),
+    row("v_smfmac_f32_16x16x32_f16", GFX942, matrix!(Words, smfmac(16, 16, &[F16], &[F16])), Copied("other shapes")),
     row("v_smfmac_f32_16x16x32_f16", GFX950, matrix!(Words, smfmac(16, 16, &[F16], &[F16])), Copied("gfx942")),
-    row("v_smfmac_f32_32x32x16_f16", GFX942, matrix!(Words, smfmac(32, 8, &[F16], &[F16])), Measured),
+    row("v_smfmac_f32_32x32x16_f16", GFX942, matrix!(Words, smfmac(32, 8, &[F16], &[F16])), Copied("other shapes")),
     row("v_smfmac_f32_32x32x16_f16", GFX950, matrix!(Words, smfmac(32, 8, &[F16], &[F16])), Copied("gfx942")),
     row("v_smfmac_f32_16x16x64_f16", GFX950, matrix!(Words, smfmac(16, 32, &[F16], &[F16])), Copied("gfx942")),
     row("v_smfmac_f32_32x32x32_f16", GFX950, matrix!(Words, smfmac(32, 16, &[F16], &[F16])), Copied("gfx942")),
@@ -182,60 +178,60 @@ pub static ROWS: &[Row] = &[
     row("v_mfma_f32_16x16x16_bf16", GFX950, matrix!(Words, mfma([16, 16, 16], 1, &[BF16], &[BF16])), Copied("gfx942")),
     row("v_mfma_f32_32x32x8_bf16", GFX942, matrix!(Words, mfma([32, 32, 8], 1, &[BF16], &[BF16])), Measured),
     row("v_mfma_f32_32x32x8_bf16", GFX950, matrix!(Words, mfma([32, 32, 8], 1, &[BF16], &[BF16])), Copied("gfx942")),
-    row("v_mfma_f32_4x4x4_16b_bf16", GFX942, matrix!(FourWords, mfma([4, 4, 4], 16, &[BF16], &[BF16])), Measured),
+    row("v_mfma_f32_4x4x4_16b_bf16", GFX942, matrix!(FourWords, mfma([4, 4, 4], 16, &[BF16], &[BF16])), Copied("other shapes")),
     row("v_mfma_f32_4x4x4_16b_bf16", GFX950, matrix!(FourWords, mfma([4, 4, 4], 16, &[BF16], &[BF16])), Copied("gfx942")),
-    row("v_mfma_f32_16x16x4_4b_bf16", GFX942, matrix!(FourWords, mfma([16, 16, 4], 4, &[BF16], &[BF16])), Measured),
+    row("v_mfma_f32_16x16x4_4b_bf16", GFX942, matrix!(FourWords, mfma([16, 16, 4], 4, &[BF16], &[BF16])), Copied("other shapes")),
     row("v_mfma_f32_16x16x4_4b_bf16", GFX950, matrix!(FourWords, mfma([16, 16, 4], 4, &[BF16], &[BF16])), Copied("gfx942")),
-    row("v_mfma_f32_32x32x4_2b_bf16", GFX942, matrix!(FourWords, mfma([32, 32, 4], 2, &[BF16], &[BF16])), Measured),
+    row("v_mfma_f32_32x32x4_2b_bf16", GFX942, matrix!(FourWords, mfma([32, 32, 4], 2, &[BF16], &[BF16])), Copied("other shapes")),
     row("v_mfma_f32_32x32x4_2b_bf16", GFX950, matrix!(FourWords, mfma([32, 32, 4], 2, &[BF16], &[BF16])), Copied("gfx942")),
     row("v_mfma_f32_16x16x32_bf16", GFX950, matrix!(Words, mfma([16, 16, 32], 1, &[BF16], &[BF16])), Copied("gfx942")),
     row("v_mfma_f32_32x32x16_bf16", GFX950, matrix!(Words, mfma([32, 32, 16], 1, &[BF16], &[BF16])), Copied("gfx942")),
-    row("v_smfmac_f32_16x16x32_bf16", GFX942, matrix!(Words, smfmac(16, 16, &[BF16], &[BF16])), Measured),
+    row("v_smfmac_f32_16x16x32_bf16", GFX942, matrix!(Words, smfmac(16, 16, &[BF16], &[BF16])), Copied("other shapes")),
     row("v_smfmac_f32_16x16x32_bf16", GFX950, matrix!(Words, smfmac(16, 16, &[BF16], &[BF16])), Copied("gfx942")),
-    row("v_smfmac_f32_32x32x16_bf16", GFX942, matrix!(Words, smfmac(32, 8, &[BF16], &[BF16])), Measured),
+    row("v_smfmac_f32_32x32x16_bf16", GFX942, matrix!(Words, smfmac(32, 8, &[BF16], &[BF16])), Copied("other shapes")),
     row("v_smfmac_f32_32x32x16_bf16", GFX950, matrix!(Words, smfmac(32, 8, &[BF16], &[BF16])), Copied("gfx942")),
     row("v_smfmac_f32_16x16x64_bf16", GFX950, matrix!(Words, smfmac(16, 32, &[BF16], &[BF16])), Copied("gfx942")),
     row("v_smfmac_f32_32x32x32_bf16", GFX950, matrix!(Words, smfmac(32, 16, &[BF16], &[BF16])), Copied("gfx942")),
     row("v_mfma_f32_16x16x8_xf32", GFX942, matrix!(FourWords, mfma([16, 16, 8], 1, &[Xf32], &[Xf32])), Measured),
-    row("v_mfma_f32_32x32x4_xf32", GFX942, matrix!(FourWords, mfma([32, 32, 4], 1, &[Xf32], &[Xf32])), Measured),
+    row("v_mfma_f32_32x32x4_xf32", GFX942, matrix!(FourWords, mfma([32, 32, 4], 1, &[Xf32], &[Xf32])), Copied("other shapes")),
 
     row("v_mfma_f32_16x16x32_fp8_fp8", GFX942, matrix!(Bytes, mfma([16, 16, 32], 1, &[FP8_FNUZ], &[FP8_FNUZ])), Measured),
     row("v_mfma_f32_16x16x32_fp8_fp8", GFX950, matrix!(Bytes, mfma([16, 16, 32], 1, &[FP8], &[FP8])), Copied("gfx942")),
     row("v_mfma_f32_32x32x16_fp8_fp8", GFX942, matrix!(Bytes, mfma([32, 32, 16], 1, &[FP8_FNUZ], &[FP8_FNUZ])), Measured),
     row("v_mfma_f32_32x32x16_fp8_fp8", GFX950, matrix!(Bytes, mfma([32, 32, 16], 1, &[FP8], &[FP8])), Copied("gfx942")),
-    row("v_smfmac_f32_16x16x64_fp8_fp8", GFX942, matrix!(Bytes, smfmac(16, 32, &[FP8_FNUZ], &[FP8_FNUZ])), Measured),
+    row("v_smfmac_f32_16x16x64_fp8_fp8", GFX942, matrix!(Bytes, smfmac(16, 32, &[FP8_FNUZ], &[FP8_FNUZ])), Copied("other shapes")),
     row("v_smfmac_f32_16x16x64_fp8_fp8", GFX950, matrix!(Bytes, smfmac(16, 32, &[FP8], &[FP8])), Copied("gfx942")),
-    row("v_smfmac_f32_32x32x32_fp8_fp8", GFX942, matrix!(Bytes, smfmac(32, 16, &[FP8_FNUZ], &[FP8_FNUZ])), Measured),
+    row("v_smfmac_f32_32x32x32_fp8_fp8", GFX942, matrix!(Bytes, smfmac(32, 16, &[FP8_FNUZ], &[FP8_FNUZ])), Copied("other shapes")),
     row("v_smfmac_f32_32x32x32_fp8_fp8", GFX950, matrix!(Bytes, smfmac(32, 16, &[FP8], &[FP8])), Copied("gfx942")),
     row("v_smfmac_f32_16x16x128_fp8_fp8", GFX950, matrix!(Bytes, smfmac(16, 64, &[FP8], &[FP8])), Copied("gfx942")),
     row("v_smfmac_f32_32x32x64_fp8_fp8", GFX950, matrix!(Bytes, smfmac(32, 32, &[FP8], &[FP8])), Copied("gfx942")),
-    row("v_mfma_f32_16x16x32_fp8_bf8", GFX942, matrix!(Bytes, mfma([16, 16, 32], 1, &[FP8_FNUZ], &[BF8_FNUZ])), Measured),
+    row("v_mfma_f32_16x16x32_fp8_bf8", GFX942, matrix!(Bytes, mfma([16, 16, 32], 1, &[FP8_FNUZ], &[BF8_FNUZ])), Copied("other shapes")),
     row("v_mfma_f32_16x16x32_fp8_bf8", GFX950, matrix!(Bytes, mfma([16, 16, 32], 1, &[FP8], &[BF8])), Copied("gfx942")),
-    row("v_mfma_f32_32x32x16_fp8_bf8", GFX942, matrix!(Bytes, mfma([32, 32, 16], 1, &[FP8_FNUZ], &[BF8_FNUZ])), Measured),
+    row("v_mfma_f32_32x32x16_fp8_bf8", GFX942, matrix!(Bytes, mfma([32, 32, 16], 1, &[FP8_FNUZ], &[BF8_FNUZ])), Copied("other shapes")),
     row("v_mfma_f32_32x32x16_fp8_bf8", GFX950, matrix!(Bytes, mfma([32, 32, 16], 1, &[FP8], &[BF8])), Copied("gfx942")),
-    row("v_smfmac_f32_16x16x64_fp8_bf8", GFX942, matrix!(Bytes, smfmac(16, 32, &[FP8_FNUZ], &[BF8_FNUZ])), Measured),
+    row("v_smfmac_f32_16x16x64_fp8_bf8", GFX942, matrix!(Bytes, smfmac(16, 32, &[FP8_FNUZ], &[BF8_FNUZ])), Copied("other shapes")),
     row("v_smfmac_f32_16x16x64_fp8_bf8", GFX950, matrix!(Bytes, smfmac(16, 32, &[FP8], &[BF8])), Copied("gfx942")),
-    row("v_smfmac_f32_32x32x32_fp8_bf8", GFX942, matrix!(Bytes, smfmac(32, 16, &[FP8_FNUZ], &[BF8_FNUZ])), Measured),
+    row("v_smfmac_f32_32x32x32_fp8_bf8", GFX942, matrix!(Bytes, smfmac(32, 16, &[FP8_FNUZ], &[BF8_FNUZ])), Copied("other shapes")),
     row("v_smfmac_f32_32x32x32_fp8_bf8", GFX950, matrix!(Bytes, smfmac(32, 16, &[FP8], &[BF8])), Copied("gfx942")),
     row("v_smfmac_f32_16x16x128_fp8_bf8", GFX950, matrix!(Bytes, smfmac(16, 64, &[FP8], &[BF8])), Copied("gfx942")),
     row("v_smfmac_f32_32x32x64_fp8_bf8", GFX950, matrix!(Bytes, smfmac(32, 32, &[FP8], &[BF8])), Copied("gfx942")),
     row("v_mfma_f32_16x16x32_bf8_fp8", GFX942, matrix!(Bytes, mfma([16, 16, 32], 1, &[BF8_FNUZ], &[FP8_FNUZ])), Measured),
     row("v_mfma_f32_16x16x32_bf8_fp8", GFX950, matrix!(Bytes, mfma([16, 16, 32], 1, &[BF8], &[FP8])), Copied("gfx942")),
-    row("v_mfma_f32_32x32x16_bf8_fp8", GFX942, matrix!(Bytes, mfma([32, 32, 16], 1, &[BF8_FNUZ], &[FP8_FNUZ])), Measured),
+    row("v_mfma_f32_32x32x16_bf8_fp8", GFX942, matrix!(Bytes, mfma([32, 32, 16], 1, &[BF8_FNUZ], &[FP8_FNUZ])), Copied("other shapes")),
     row("v_mfma_f32_32x32x16_bf8_fp8", GFX950, matrix!(Bytes, mfma([32, 32, 16], 1, &[BF8], &[FP8])), Copied("gfx942")),
-    row("v_smfmac_f32_16x16x64_bf8_fp8", GFX942, matrix!(Bytes, smfmac(16, 32, &[BF8_FNUZ], &[FP8_FNUZ])), Measured),
+    row("v_smfmac_f32_16x16x64_bf8_fp8", GFX942, matrix!(Bytes, smfmac(16, 32, &[BF8_FNUZ], &[FP8_FNUZ])), Copied("other shapes")),
     row("v_smfmac_f32_16x16x64_bf8_fp8", GFX950, matrix!(Bytes, smfmac(16, 32, &[BF8], &[FP8])), Copied("gfx942")),
-    row("v_smfmac_f32_32x32x32_bf8_fp8", GFX942, matrix!(Bytes, smfmac(32, 16, &[BF8_FNUZ], &[FP8_FNUZ])), Measured),
+    row("v_smfmac_f32_32x32x32_bf8_fp8", GFX942, matrix!(Bytes, smfmac(32, 16, &[BF8_FNUZ], &[FP8_FNUZ])), Copied("other shapes")),
     row("v_smfmac_f32_32x32x32_bf8_fp8", GFX950, matrix!(Bytes, smfmac(32, 16, &[BF8], &[FP8])), Copied("gfx942")),
     row("v_smfmac_f32_16x16x128_bf8_fp8", GFX950, matrix!(Bytes, smfmac(16, 64, &[BF8], &[FP8])), Copied("gfx942")),
     row("v_smfmac_f32_32x32x64_bf8_fp8", GFX950, matrix!(Bytes, smfmac(32, 32, &[BF8], &[FP8])), Copied("gfx942")),
-    row("v_mfma_f32_16x16x32_bf8_bf8", GFX942, matrix!(Bytes, mfma([16, 16, 32], 1, &[BF8_FNUZ], &[BF8_FNUZ])), Measured),
+    row("v_mfma_f32_16x16x32_bf8_bf8", GFX942, matrix!(Bytes, mfma([16, 16, 32], 1, &[BF8_FNUZ], &[BF8_FNUZ])), Copied("other shapes")),
     row("v_mfma_f32_16x16x32_bf8_bf8", GFX950, matrix!(Bytes, mfma([16, 16, 32], 1, &[BF8], &[BF8])), Copied("gfx942")),
-    row("v_mfma_f32_32x32x16_bf8_bf8", GFX942, matrix!(Bytes, mfma([32, 32, 16], 1, &[BF8_FNUZ], &[BF8_FNUZ])), Measured),
+    row("v_mfma_f32_32x32x16_bf8_bf8", GFX942, matrix!(Bytes, mfma([32, 32, 16], 1, &[BF8_FNUZ], &[BF8_FNUZ])), Copied("other shapes")),
     row("v_mfma_f32_32x32x16_bf8_bf8", GFX950, matrix!(Bytes, mfma([32, 32, 16], 1, &[BF8], &[BF8])), Copied("gfx942")),
-    row("v_smfmac_f32_16x16x64_bf8_bf8", GFX942, matrix!(Bytes, smfmac(16, 32, &[BF8_FNUZ], &[BF8_FNUZ])), Measured),
+    row("v_smfmac_f32_16x16x64_bf8_bf8", GFX942, matrix!(Bytes, smfmac(16, 32, &[BF8_FNUZ], &[BF8_FNUZ])), Copied("other shapes")),
     row("v_smfmac_f32_16x16x64_bf8_bf8", GFX950, matrix!(Bytes, smfmac(16, 32, &[BF8], &[BF8])), Copied("gfx942")),
-    row("v_smfmac_f32_32x32x32_bf8_bf8", GFX942, matrix!(Bytes, smfmac(32, 16, &[BF8_FNUZ], &[BF8_FNUZ])), Measured),
+    row("v_smfmac_f32_32x32x32_bf8_bf8", GFX942, matrix!(Bytes, smfmac(32, 16, &[BF8_FNUZ], &[BF8_FNUZ])), Copied("other shapes")),
     row("v_smfmac_f32_32x32x32_bf8_bf8", GFX950, matrix!(Bytes, smfmac(32, 16, &[BF8], &[BF8])), Copied("gfx942")),
     row("v_smfmac_f32_16x16x128_bf8_bf8", GFX950, matrix!(Bytes, smfmac(16, 64, &[BF8], &[BF8])), Copied("gfx942")),
     row("v_smfmac_f32_32x32x64_bf8_bf8", GFX950, matrix!(Bytes, smfmac(32, 32, &[BF8], &[BF8])), Copied("gfx942")),
@@ -247,9 +243,9 @@ pub static ROWS: &[Row] = &[
 
     row("v_mfma_f32_4x4x1_16b_f32", GFX942, matrix!(Single, mfma([4, 4, 1], 16, &[F32], &[F32])), Measured),
     row("v_mfma_f32_4x4x1_16b_f32", GFX950, matrix!(Single, mfma([4, 4, 1], 16, &[F32], &[F32])), Copied("gfx942")),
-    row("v_mfma_f32_16x16x1_4b_f32", GFX942, matrix!(Single, mfma([16, 16, 1], 4, &[F32], &[F32])), Measured),
+    row("v_mfma_f32_16x16x1_4b_f32", GFX942, matrix!(Single, mfma([16, 16, 1], 4, &[F32], &[F32])), Copied("other shapes")),
     row("v_mfma_f32_16x16x1_4b_f32", GFX950, matrix!(Single, mfma([16, 16, 1], 4, &[F32], &[F32])), Copied("gfx942")),
-    row("v_mfma_f32_32x32x1_2b_f32", GFX942, matrix!(Single, mfma([32, 32, 1], 2, &[F32], &[F32])), Measured),
+    row("v_mfma_f32_32x32x1_2b_f32", GFX942, matrix!(Single, mfma([32, 32, 1], 2, &[F32], &[F32])), Copied("other shapes")),
     row("v_mfma_f32_32x32x1_2b_f32", GFX950, matrix!(Single, mfma([32, 32, 1], 2, &[F32], &[F32])), Copied("gfx942")),
     row("v_mfma_f32_16x16x4_f32", GFX942, matrix!(Single, mfma([16, 16, 4], 1, &[F32], &[F32])), Measured),
     row("v_mfma_f32_16x16x4_f32", GFX950, matrix!(Single, mfma([16, 16, 4], 1, &[F32], &[F32])), Copied("gfx942")),
@@ -259,21 +255,21 @@ pub static ROWS: &[Row] = &[
     row("v_mfma_f64_16x16x4_f64", GFX950, matrix!(Double, dgemm(16, 1)), Copied("gfx942")),
     row("v_mfma_f64_4x4x4_4b_f64", GFX942, matrix!(Double, dgemm(4, 4)), Measured),
     row("v_mfma_f64_4x4x4_4b_f64", GFX950, matrix!(Double, dgemm(4, 4)), Copied("gfx942")),
-    row("v_mfma_i32_4x4x4_16b_i8", GFX942, matrix!(Integers, mfma([4, 4, 4], 16, &[I8], &[I8])), Measured),
+    row("v_mfma_i32_4x4x4_16b_i8", GFX942, matrix!(Integers, mfma([4, 4, 4], 16, &[I8], &[I8])), Copied("other shapes")),
     row("v_mfma_i32_4x4x4_16b_i8", GFX950, matrix!(Integers, mfma([4, 4, 4], 16, &[I8], &[I8])), Copied("gfx942")),
-    row("v_mfma_i32_16x16x4_4b_i8", GFX942, matrix!(Integers, mfma([16, 16, 4], 4, &[I8], &[I8])), Measured),
+    row("v_mfma_i32_16x16x4_4b_i8", GFX942, matrix!(Integers, mfma([16, 16, 4], 4, &[I8], &[I8])), Copied("other shapes")),
     row("v_mfma_i32_16x16x4_4b_i8", GFX950, matrix!(Integers, mfma([16, 16, 4], 4, &[I8], &[I8])), Copied("gfx942")),
-    row("v_mfma_i32_32x32x4_2b_i8", GFX942, matrix!(Integers, mfma([32, 32, 4], 2, &[I8], &[I8])), Measured),
+    row("v_mfma_i32_32x32x4_2b_i8", GFX942, matrix!(Integers, mfma([32, 32, 4], 2, &[I8], &[I8])), Copied("other shapes")),
     row("v_mfma_i32_32x32x4_2b_i8", GFX950, matrix!(Integers, mfma([32, 32, 4], 2, &[I8], &[I8])), Copied("gfx942")),
     row("v_mfma_i32_16x16x32_i8", GFX942, matrix!(Integers, mfma([16, 16, 32], 1, &[I8], &[I8])), Measured),
     row("v_mfma_i32_16x16x32_i8", GFX950, matrix!(Integers, mfma([16, 16, 32], 1, &[I8], &[I8])), Copied("gfx942")),
-    row("v_mfma_i32_32x32x16_i8", GFX942, matrix!(Integers, mfma([32, 32, 16], 1, &[I8], &[I8])), Measured),
+    row("v_mfma_i32_32x32x16_i8", GFX942, matrix!(Integers, mfma([32, 32, 16], 1, &[I8], &[I8])), Copied("other shapes")),
     row("v_mfma_i32_32x32x16_i8", GFX950, matrix!(Integers, mfma([32, 32, 16], 1, &[I8], &[I8])), Copied("gfx942")),
     row("v_mfma_i32_16x16x64_i8", GFX950, matrix!(Integers, mfma([16, 16, 64], 1, &[I8], &[I8])), Copied("gfx942")),
     row("v_mfma_i32_32x32x32_i8", GFX950, matrix!(Integers, mfma([32, 32, 32], 1, &[I8], &[I8])), Copied("gfx942")),
-    row("v_smfmac_i32_16x16x64_i8", GFX942, matrix!(Integers, smfmac(16, 32, &[I8], &[I8])), Measured),
+    row("v_smfmac_i32_16x16x64_i8", GFX942, matrix!(Integers, smfmac(16, 32, &[I8], &[I8])), Copied("other shapes")),
     row("v_smfmac_i32_16x16x64_i8", GFX950, matrix!(Integers, smfmac(16, 32, &[I8], &[I8])), Copied("gfx942")),
-    row("v_smfmac_i32_32x32x32_i8", GFX942, matrix!(Integers, smfmac(32, 16, &[I8], &[I8])), Measured),
+    row("v_smfmac_i32_32x32x32_i8", GFX942, matrix!(Integers, smfmac(32, 16, &[I8], &[I8])), Copied("other shapes")),
     row("v_smfmac_i32_32x32x32_i8", GFX950, matrix!(Integers, smfmac(32, 16, &[I8], &[I8])), Copied("gfx942")),
     row("v_smfmac_i32_16x16x128_i8", GFX950, matrix!(Integers, smfmac(16, 64, &[I8], &[I8])), Copied("gfx942")),
     row("v_smfmac_i32_32x32x64_i8", GFX950, matrix!(Integers, smfmac(32, 32, &[I8], &[I8])), Copied("gfx942")),

@@ -572,3 +572,96 @@ fn a_wait_without_an_end_is_found() {
     let unsignalled = two(false, "s_barrier_wait 0xffff", "").1;
     assert_eq!(unsignalled, Some(Fault::Unsignalled));
 }
+
+/// Runs the kernels of each rank, of one lane, on four dwords: them, and what was found.
+fn ranks(texts: &[&[&str]], seed: Option<u64>) -> ([u32; 4], Option<Fault>) {
+    let t = target("gfx1201").expect("a target");
+    let out: Vec<AtomicU32> = (0..4).map(|_| AtomicU32::new(0)).collect();
+    let texts: Vec<Vec<String>> = texts
+        .iter()
+        .map(|all| all.iter().map(|x| format!("{HEAD}\n{x}")).collect())
+        .collect();
+    let texts: Vec<Vec<&str>> = texts
+        .iter()
+        .map(|all| all.iter().map(|x| &**x).collect())
+        .collect();
+    let texts: Vec<&[&str]> = texts.iter().map(|all| &**all).collect();
+    let ran = common::ranks(t, &texts, &[&out], [1, 1], &|n| n, (1, seed));
+    (
+        std::array::from_fn(|n| out[n].load(Relaxed)),
+        first(ran.outcome),
+    )
+}
+
+#[test]
+fn a_rank_s_launches_follow_each_other() {
+    let stored = "global_store_b32 v1, v2, s[4:5]";
+    let copied = "global_load_b32 v3, v1, s[4:5]\n s_wait_loadcnt 0
+        global_store_b32 v1, v3, s[4:5] offset:4";
+    let idle = "v_mov_b32 v3, 0";
+    // What ended is written back, and what starts has empty caches.
+    let read = format!("{copied}\n global_load_b32 v3, v1, s[4:5]");
+    let (out, found) = ranks(&[&[stored, &read], &[idle]], None);
+    assert_eq!((out[1], found), (9, None));
+    // Nothing orders two ranks.
+    assert!(races(ranks(&[&[stored], &[copied]], None).1));
+    assert!(races(
+        ranks(&[&[idle, stored], &[idle, idle, copied]], None).1
+    ));
+}
+
+#[test]
+fn a_flag_reaches_another_rank_at_system_scope() {
+    let raise = "global_store_b32 v1, v2, s[4:5]
+        s_wait_storecnt 0
+        global_wb scope:SCOPE_SYS
+        s_wait_storecnt 0
+        global_atomic_add_u32 v1, v4, s[4:5] offset:8 scope:SCOPE_SYS";
+    let poll = format!(
+        ".Lpoll:
+        global_atomic_add_u32 v3, v1, v5, s[4:5] offset:8 th:TH_ATOMIC_RETURN scope:SCOPE_SYS
+        s_wait_loadcnt 0
+        v_readfirstlane_b32 s7, v3
+        s_cmp_eq_u32 s7, 0
+        s_cbranch_scc1 .Lpoll
+        global_inv scope:SCOPE_SYS
+        {READ}"
+    );
+    for seed in [None, Some(1), Some(2)] {
+        let (out, found) = ranks(&[&[&poll, raise], &[raise]], seed);
+        assert_eq!((out[1], found), (9, None), "{seed:?}");
+    }
+    let near = raise.replace("SCOPE_SYS", "SCOPE_DEV");
+    assert!(races(ranks(&[&[&poll], &[&near]], None).1));
+    // One that waits for its own next launch waits for ever.
+    let found = ranks(&[&[&poll, raise], &["v_mov_b32 v3, 0"]], None).1;
+    assert!(matches!(found, Some(Fault::Stuck(_))), "{found:?}");
+}
+
+#[test]
+fn turns_by_chance_are_the_same_from_one_seed() {
+    // Each wave takes a number and stores it at its place.
+    let text = format!(
+        "{HEAD}
+        global_atomic_add_u32 v3, v1, v4, s[4:5] th:TH_ATOMIC_RETURN scope:SCOPE_DEV
+        s_wait_loadcnt 0
+        s_lshr_b32 s6, s6, 5
+        v_mul_u32_u24 v7, 16, v6
+        v_mad_u32_u24 v7, 4, s6, v7
+        global_store_b32 v7, v3, s[4:5] offset:4"
+    );
+    let t = target("gfx1201").expect("a target");
+    let run = |seed| {
+        let out: Vec<AtomicU32> = (0..18).map(|_| AtomicU32::new(0)).collect();
+        let ran = common::ranks(t, &[&[&text]], &[&out], [4, 128], &|n| n, (4, seed));
+        assert_eq!(first(ran.outcome), None);
+        let out: Vec<u32> = out.iter().map(|x| x.load(Relaxed)).collect();
+        out
+    };
+    let some: Vec<_> = (0..8).map(|seed| run(Some(seed))).collect();
+    assert!(some
+        .iter()
+        .enumerate()
+        .all(|(n, x)| *x == run(Some(n as u64))));
+    assert!(some.iter().any(|x| *x != run(None)) && some[1..].iter().any(|x| *x != some[0]));
+}

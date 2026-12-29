@@ -160,12 +160,22 @@ pub fn ran(
     target: &'static Target,
     text: &str,
     arrays: &[&[AtomicU32]],
-    [groups, lanes]: [u32; 2],
+    shape: [u32; 2],
     nth: Nth,
     threads: usize,
 ) -> Ran {
-    let file = object(target, text, lanes, arrays.len());
-    let image = Image::read(&file, None).expect("an image");
+    ranks(target, &[&[text]], arrays, shape, nth, (threads, None))
+}
+
+/// The same for several ranks, each with kernels that it runs one after another.
+pub fn ranks(
+    target: &'static Target,
+    texts: &[&[&str]],
+    arrays: &[&[AtomicU32]],
+    [groups, lanes]: [u32; 2],
+    nth: Nth,
+    (threads, seed): (usize, Option<u64>),
+) -> Ran {
     let mut end = 0;
     let mut laid: Vec<Array> = Vec::new();
     for words in arrays {
@@ -182,20 +192,34 @@ pub fn ran(
         });
     }
     let block: Vec<u8> = laid.iter().flat_map(|a| a.at.to_le_bytes()).collect();
-    let kernel = image.kernel(None).expect("a kernel");
-    let call = Call {
-        rank: 0,
-        image: &image,
-        kernel: &kernel,
-        listing: &Listing::of(target, &image.program(&kernel)),
-        args: &[Given::Bytes(&block)],
-        groups: [groups, 1, 1],
-        lanes: [lanes, 1, 1],
-        lds: 0,
-        count: groups.into(),
-        nth,
-    };
-    launch::run(&[call], &laid, threads, None).unwrap_or_else(|found| panic!("{}", report(&found)))
+    let mut loaded = Vec::new();
+    for (rank, text) in (0..)
+        .zip(texts)
+        .flat_map(|(r, all)| all.iter().map(move |t| (r, t)))
+    {
+        let file = object(target, text, lanes, arrays.len());
+        let image = Image::read(&file, None).expect("an image");
+        let kernel = image.kernel(None).expect("a kernel");
+        let listing = Listing::of(target, &image.program(&kernel));
+        loaded.push((rank, image, kernel, listing));
+    }
+    let args = [Given::Bytes(&block)];
+    let calls: Vec<Call> = loaded
+        .iter()
+        .map(|(rank, image, kernel, listing)| Call {
+            rank: *rank,
+            image,
+            kernel,
+            listing,
+            args: &args,
+            groups: [groups, 1, 1],
+            lanes: [lanes, 1, 1],
+            lds: 0,
+            count: groups.into(),
+            nth,
+        })
+        .collect();
+    launch::run(&calls, &laid, threads, seed).unwrap_or_else(|found| panic!("{}", report(&found)))
 }
 
 /// Runs the steps of a kernel in assembly on `wave`, whatever they jump over: why one is unknown.

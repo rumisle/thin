@@ -6,7 +6,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::io::Read;
 
-use _core::emu::wave::{Run, Size, Wave};
+use _core::emu::wave::{Mode, Run, Size, Wave};
 use common::run;
 
 /// Those the units differ in, and in how many dwords at most.
@@ -142,4 +142,44 @@ fn a_reserved_format_is_refused() {
     let reserved = Err("its `cbsz` or `blgp` is reserved".into());
     assert_eq!(one("7], v[8:11], 0 cbsz:5 blgp:4"), reserved);
     assert_eq!(one("7], v[8:15], 0 cbsz:1 blgp:7"), reserved);
+}
+
+/// What an instruction on these v0 and v1, the same in every lane, gives in v4 to v7 under a MODE.
+fn sums<const W: usize>(name: &str, text: &str, [a, b]: [u32; 2], mode: u32) -> Vec<u32>
+where
+    Wave<W>: Size<Run = Run<W>>,
+{
+    let mut wave = Wave::<W>::new(16);
+    wave.mode = Mode(mode);
+    (wave.vectors[0], wave.vectors[1]) = ([a; W], [b; W]);
+    run(name, &mut wave, text).unwrap();
+    let mut all = wave.vectors[4..8].concat();
+    all.dedup();
+    all
+}
+
+#[test]
+fn only_inputs_of_32_bits_are_flushed() {
+    let (kept, flushed) = (0xF0, 0xC5);
+    let one = |text, rows, mode| sums::<64>("gfx942", text, rows, mode);
+    let single = "v_mfma_f32_4x4x1_16b_f32 v[4:7], v0, v1, 0";
+    let subnormal = [0x0040_0000, 0x7F00_0000];
+    assert_eq!(one(single, subnormal, kept), [1.0f32.to_bits()]);
+    assert_eq!(one(single, subnormal, flushed), [0]);
+    let half = "v_mfma_f32_4x4x4_16b_f16 v[4:7], v[0:1], v[2:3], 1.0";
+    assert_eq!(
+        one(half, [0x1, 0x3C00], flushed),
+        one(half, [0x1, 0x3C00], kept)
+    );
+}
+
+#[test]
+fn an_inline_constant_is_every_element_of_c() {
+    let integer = "v_mfma_i32_4x4x4_16b_i8 v[4:7], v0, v1, 0.5";
+    assert_eq!(sums::<64>("gfx942", integer, [0; 2], 0xF0), [0x3F00_0000]);
+    let double = "v_mfma_f64_4x4x4_4b_f64 v[4:5], v[0:1], v[2:3], 0.15915494309189532";
+    let twice = sums::<64>("gfx942", double, [0; 2], 0xF0);
+    assert_eq!(twice[..2], [0x6DC9_C882, 0x3FC4_5F30]);
+    let half = "v_wmma_f16_16x16x16_f16 v[4:7], v[0:3], v[8:11], 2.0";
+    assert_eq!(sums::<32>("gfx1201", half, [0; 2], 0xF0), [0x4000_4000]);
 }

@@ -41,8 +41,8 @@ pub struct Form {
 pub trait Unit {
     /// The lanes of the waves it works for.
     const LANES: usize;
-    /// The bits of MODE it is known to do the same under any value of.
-    const MODES: u32;
+    /// Whether MODE says if the subnormals of A and B are 0. It says nothing else to any unit.
+    const FLUSHES: bool;
     /// How.
     const SUM: Sum;
     /// The products of a step, by their place among as many.
@@ -61,6 +61,8 @@ pub struct Options {
     neg_c: bool,
     /// Whether integers stay in their range after each step.
     clamp: bool,
+    /// Whether subnormals of A and B are 0.
+    pub flush: bool,
     /// Every block of so many reads one block of A.
     share: usize,
     /// Which one, or which index set of a sparse form.
@@ -116,6 +118,7 @@ struct Side<'a, const W: usize> {
     line: Line,
     /// The signs to flip, in the even and the odd elements.
     flip: [bool; 2],
+    flush: bool,
     /// Which sixteen lanes are read for each sixteen.
     quarters: [usize; 4],
     /// The codes its lines are scaled by.
@@ -129,7 +132,11 @@ impl<const W: usize> Side<'_, W> {
         let (lane, place) = self.line.at(block, n);
         let lane = self.quarters[(lane + line) / 16] * 16 + (lane + line) % 16;
         let codes = read(self.rows, self.elem.bits(), (lane, place));
-        let mut four = self.elem.decode(codes);
+        let mut four = self.elem.decode(if self.flush {
+            self.elem.flushed(codes)
+        } else {
+            codes
+        });
         if self.flip[n % 2] {
             four.value = four.value * -1.0;
         }
@@ -219,6 +226,7 @@ impl Form {
             abs_c: flips && bit(neg_hi, 2),
             neg_c: both(2)[0],
             clamp: field("clamp") != 0,
+            flush: false,
             share: if self.sparse { 1 } else { share },
             pick: if self.sparse && share > 1 {
                 0
@@ -251,6 +259,7 @@ impl Form {
             elem: o.a,
             line: Line::new(W, m, blocks, k, turn(0, o.a)),
             flip: o.flip[0],
+            flush: o.flush,
             quarters: [0, 1, 2, 3],
             scales: scales.map(|s| s[0]),
         };
@@ -259,6 +268,7 @@ impl Form {
             elem: o.b,
             line: Line::new(W, n, blocks, k * per, turn(1, o.b)),
             flip: o.flip[1],
+            flush: o.flush,
             quarters: o.quarters,
             scales: scales.map(|s| s[1]),
         };
