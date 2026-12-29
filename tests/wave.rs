@@ -122,3 +122,30 @@ fn another_mode_reaches_the_ones_that_take_it() {
         [false, true, true]
     );
 }
+
+#[test]
+fn a_row_can_refuse_what_its_fields_say() {
+    let t = target("gfx950").expect("a target");
+    let code = common::program(
+        t,
+        "v_mfma_f32_16x16x16_f16 a[0:3], v[0:1], v[2:3], a[0:3] cbsz:3",
+    );
+    let sem = _core::wave!(nothing).fields(&["cbsz"]);
+    let sem = sem.refuses(|f| f[0] > 2, "its `cbsz` is reserved");
+    let one = step::<64>(t, &code[&0].insts[0], &sem, 256);
+    assert_eq!(one.unwrap_err(), "its `cbsz` is reserved");
+}
+
+fn nothing<const W: usize>(_: &mut Wave<W>, _: &Step<W>, _: &mut Work<W>) {}
+
+#[test]
+fn a_whole_operand_has_no_halves_to_negate() {
+    let t = target("gfx1201").expect("a target");
+    let code = common::program(t, "v_dot2_f32_f16 v0, v1, v2, v3 neg_lo:[0,0,1]");
+    let row = find("gfx1201", code[&0].insts[0].op).expect("a row");
+    let Sem::Compute(f) = &row.sem else {
+        panic!("{:?}", row.sem)
+    };
+    let one = step::<32>(t, &code[&0].insts[0], f, 256);
+    assert!(one.unwrap_err().contains("source 2, which has no halves"));
+}

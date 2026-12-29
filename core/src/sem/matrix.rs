@@ -181,6 +181,17 @@ fn choice<T: Copy>(of: &[T], by: usize) -> T {
 }
 
 impl Form {
+    /// Whether one of these values of its fields chooses what there is none of.
+    pub fn reserved(&self, given: &[u64]) -> bool {
+        let past = |name: &str, choices: usize| {
+            let value = self.fields.iter().zip(given).find(|x| *x.0 == name);
+            choices > 1 && value.is_some_and(|x| *x.1 >= choices as u64)
+        };
+        past("cbsz", self.a.len())
+            || past("blgp", self.b.len())
+            || past("blgp", self.quarters.len())
+    }
+
     /// What the values of its fields, by name, make of it.
     pub fn options(&self, field: impl Fn(&str) -> usize) -> Options {
         let (neg_lo, neg_hi, neg) = (field("neg_lo"), field("neg_hi"), field("neg"));

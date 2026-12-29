@@ -14,7 +14,11 @@ macro_rules! matrix {
         fn run<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
             $crate::emu::matrix::multiply::<$unit, W>(&FORM, wave, step);
         }
-        $crate::emu::matrix::modes::<$unit>($crate::wave!(run)).fields(FORM.fields)
+        let compute = $crate::emu::matrix::modes::<$unit>($crate::wave!(run));
+        let reserved = "its `cbsz` or `blgp` is reserved";
+        compute
+            .fields(FORM.fields)
+            .refuses(|given| FORM.reserved(given), reserved)
     }};
 }
 

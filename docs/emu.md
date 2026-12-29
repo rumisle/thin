@@ -114,10 +114,12 @@ landed. It replaces the old LDS shadow, race shadow, flight model and scope mode
   written back and invalidated (by the target's scope table). Two accesses of different waves are ordered by a barrier, or
   by a flag one released and the other acquired, after the first is complete and visible.
 - Two accesses to one byte, one a write, not both atomic, that nothing orders, are a race. A write of the value that is
-  there already is none. A plain access that could be an atomic one (LLVM writes atomic loads and stores as plain ones) is
-  taken as such where a scope covers both: `docs/dev/emu-code-objects.md` 12 of the old repository has the cases.
+  there already is none. A plain access to global memory that could be an atomic one (LLVM writes atomic loads and stores
+  as plain ones) is taken as such where a scope covers both: `docs/dev/emu-code-objects.md` 12 of the old repository has
+  the cases. On the LDS, where nothing says so, it is not: a sum made with atomics is read after a barrier.
 - A load's registers are in flight until its counter is waited for: reading or writing one before is a missing wait. A
   memory instruction whose counter is full waits as the hardware does.
+- Registers and LDS that nobody wrote hold a pattern that spoils results, not zeros. Reading them is no finding.
 - A finding is about what this run did. A clean run is no proof.
 
 ## Findings

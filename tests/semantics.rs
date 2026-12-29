@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use _core::emu::semantics::{find, known, rows, Known, Sem};
-use _core::emu::wave::Kernel;
+use _core::emu::wave::{Kernel, Mode};
 use _core::ir::EXEC;
 use _core::table::{target, Role, Target, Unit, TARGETS};
 
@@ -76,14 +76,18 @@ fn no_row_is_for_nothing() {
 
 #[test]
 fn how_we_know() {
-    let of = |t: &str, name: &str| {
+    let under = |mode, t: &str, name: &str| {
         let t = target(t).expect("a target");
         let op = t.ops.iter().find(|op| op.base == name);
-        known(t.name, op.expect("an op"))
+        known(t.name, op.expect("an op"), mode)
     };
+    let of = |t: &str, name: &str| under(Mode::DEFAULT, t, name);
     assert_eq!(of("gfx1201", "v_exp_f32"), Some(Known::Measured));
     assert_eq!(of("gfx950", "v_exp_f32"), Some(Known::Copied("gfx942")));
     assert_eq!(of("gfx950", "v_xor_b32"), Some(Known::Manual));
+    assert_eq!(of("gfx1201", "v_cvt_pk_fp8_f32"), Some(Known::Measured));
+    let flushing = under(Mode(0xC0), "gfx1201", "v_cvt_pk_fp8_f32");
+    assert!(matches!(flushing, Some(Known::Assumed(_))));
 }
 
 /// What has no row, by target.
