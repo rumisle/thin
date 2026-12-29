@@ -177,12 +177,10 @@ def test_a_queue_ends_before_what_it_runs_is_given_back():
     done = []
 
     class Library:
-        def __getattr__(self, name):
+        def __getitem__(self, name):
             def call(*args):
                 done.append(name)
-                return 0
 
-            setattr(self, name, call)
             return call
 
     queue = Queue(Library(), "0000:03:00.0", "x")

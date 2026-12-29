@@ -9,7 +9,6 @@ wait are of the line that loaded what it waited for.
 
 from __future__ import annotations
 
-import ctypes
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
@@ -123,11 +122,11 @@ class Profile:
             return out + "\nnone ran where the trace looks: give it more workgroups"
         lines = self.lines()
         first = [x for x in lines[:SHOWN] if x.share >= 0.001]
-        rows = [f"{x.share:6.1%} {x.clocks:8,.0f} {x.times:6.4g} | {x.text}" for x in first]
+        rows = [f"{x.share:6.1%} {x.clocks:8,.0f} {x.times:6.4g} | {x.text:.52}" for x in first]
         waits = [x.waited and f", waited for at {x.waited.rpartition(':')[2]}" for x in first]
         out += f"\n\n{'share':>6} {'clocks':>8} {'times':>6}"
         for row, x, wait in zip(rows, first, waits, strict=True):
-            out += f"\n{row:<78} {x.where}{wait}".rstrip()
+            out += f"\n{row:<77} {x.where}{wait}".rstrip()
         if rest := lines[len(first) :]:
             out += f"\n{sum(x.share for x in rest):6.1%} on {len(rest)} other lines"
         return out + "\n\nThe clocks are of the GPU's peak power state: compare shares, not times."
@@ -142,44 +141,39 @@ def profile(call: Call, counters=STANDARD, *, seconds: float = 10) -> Profile:
     placed, _ = place(call)
     on, of, pci = placed.on, kernel.name, placed.on.pci()
     on.call("hipDeviceSynchronize", of=of)
+    placed.there()
+    block = Room(on, len(placed.block), of)
+    block.write(np.frombuffer(placed.block or bytes(4), np.uint8), of)
     with Peak(pci) as peak:
-        shape = peak.shape
-        trace = Room(on, plan.WINDOW * len({w[0] for w in shape[0]}), of)
-        block = Room(on, len(placed.block), of)
-        block.write(np.frombuffer(placed.block or bytes(4), np.uint8), of)
-        placed.there()
+        room = Room(on, plan.room(peak.shape), of)
+        before, after = plan.packets(peak.shape, room.address)
         try:
             with Queue(on.library, pci, of) as queue:
-                results = queue.room(plan.results(shape))
-                queue.packets(plan.before(shape, trace.address))
+                queue.packets(before)
                 queue.launch(kernel.co, of, call.grid, call.group, call.lds, block.address)
-                queue.packets(plan.after(shape, results))
+                queue.packets(after)
                 if why := queue.wait(seconds):
                     on.lose(f"`{of}`: {why}")
-                got = ctypes.string_at(results, plan.results(shape))
         except BaseException:
-            _stop(on, pci, of)
+            # (Or the trace would go on into memory that is given back.)
+            with Queue(on.library, pci, of) as queue:
+                queue.packets(plan.stop())
+                queue.wait(1)
             raise
         held = peak.held
-    counted, engines = plan.read(shape, got)
+
+    def read(start: int, size: int) -> bytes:
+        out = np.empty(size, np.uint8)
+        room.read(out, of, start)
+        return out.tobytes()
+
+    counted, traces = plan.read(peak.shape, read(0, plan.HEAD))
     counted = dict(counted)
     _check(call, counted, held)
-    traces = []
-    for k, (wgp, size, lost) in enumerate(engines):
-        if not lost:
-            data = np.empty(size, np.uint8)
-            trace.read(data, of, k * plan.WINDOW)
-            traces.append((wgp, data.tobytes()))
-    waves, around, rows = refusing(_core.costs, kernel._core, traces)
+    whole = [(wgp, read(at, size)) for wgp, at, size, lost in traces if not lost]
+    waves, around, rows = refusing(_core.costs, kernel._core, whole)
     placed.back()
-    return Profile(kernel, counted, waves, len(engines) - len(traces), tuple(around), rows)
-
-
-def _stop(on, pci: str, of: str) -> None:
-    """Turns the trace off, before the memory it goes to is given back."""
-    with Queue(on.library, pci, of) as queue:
-        queue.packets(_core.Plan.stop())
-        queue.wait(1)
+    return Profile(kernel, counted, waves, len(traces) - len(whole), tuple(around), rows)
 
 
 def _check(call: Call, counted: dict, held: bool) -> None:

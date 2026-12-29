@@ -130,6 +130,8 @@ error[out-of-bounds]: `global_load_b32` reads past the end of `x`, which has 400
 
 [docs/emu.md](docs/emu.md) says what it finds, what it does not, and how it works.
 
+`call.profile()` runs a kernel on the GPU and says on which of your lines its time goes: [docs/profile.md](docs/profile.md).
+
 ## What the compiler refuses
 
 The vector add without the `b.wait(a, c)`:
