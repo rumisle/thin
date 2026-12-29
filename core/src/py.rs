@@ -364,6 +364,6 @@ fn facts<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyDict>> {
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(compile_record, m)?)?;
     m.add_function(wrap_pyfunction!(facts, m)?)?;
-    m.add("TARGETS", table::NAMES.to_vec())?;
+    m.add("TARGETS", table::TARGETS.map(|t| t.name).to_vec())?;
     m.add("Refused", m.py().get_type::<Refused>())
 }

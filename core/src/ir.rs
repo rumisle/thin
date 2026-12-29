@@ -101,6 +101,13 @@ pub enum Arg {
     Label(String),
 }
 
+impl Arg {
+    /// Whether it is `off`: no register, where one may be left out.
+    pub fn is_off(&self) -> bool {
+        matches!(self, Arg::Named(_, 0))
+    }
+}
+
 /// An operand and its source modifiers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Operand {

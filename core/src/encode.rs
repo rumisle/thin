@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use crate::diag::{Diag, Kind};
 use crate::ir::{Arg, Cell, File, Func, Inst, Operand, What, M0, VCC, VIRTUAL};
-use crate::table::{BitField, Class, Encoding, Holds, Num, Place, Role, Slot};
+use crate::table::{BitField, By, Class, Holds, Num, Role, Slot};
 use crate::verify;
 
 /// The code of a literal in a source field.
@@ -85,8 +85,8 @@ pub enum Fault {
 /// changes is checked.
 pub fn word(f: &Func, i: &Inst) -> Result<Word, Vec<Fault>> {
     let mut closest: Option<Vec<Fault>> = None;
-    for e in &i.op.encodings {
-        let mut fit = Fit::new(f, i, e);
+    for (class, opcode) in i.op.encodings {
+        let mut fit = Fit::new(f, i, class, *opcode);
         fit.operands();
         fit.fields();
         if fit.faults.is_empty() {
@@ -103,21 +103,19 @@ pub fn word(f: &Func, i: &Inst) -> Result<Word, Vec<Fault>> {
 struct Fit<'a> {
     f: &'a Func,
     i: &'a Inst,
-    e: &'a Encoding,
     class: &'static Class,
     word: Word,
     faults: Vec<Fault>,
     /// The scalars it reads, once each.
     scalars: Vec<(Cell, u32)>,
     /// Per bit that says AGPR, the file and the operand that set it.
-    banks: Vec<(u32, File, usize)>,
+    banks: Vec<(u8, File, usize)>,
 }
 
 impl<'a> Fit<'a> {
-    fn new(f: &'a Func, i: &'a Inst, e: &'a Encoding) -> Fit<'a> {
-        let class = &f.target.classes[e.class];
+    fn new(f: &'a Func, i: &'a Inst, class: &'static Class, opcode: u32) -> Fit<'a> {
         let word = Word {
-            bits: class.base | e.opcode << class.op,
+            bits: class.base | u128::from(opcode) << class.op,
             len: class.bytes,
             literal: None,
         };
@@ -125,7 +123,6 @@ impl<'a> Fit<'a> {
         Fit {
             f,
             i,
-            e,
             class,
             word,
             faults: Vec::new(),
@@ -135,11 +132,16 @@ impl<'a> Fit<'a> {
     }
 
     fn operands(&mut self) {
-        let slots = self.i.args.iter().zip(&self.i.op.slots).zip(&self.e.places);
-        for (k, ((o, slot), place)) in slots.enumerate() {
-            let put = match place {
-                Place::Vcc => self.vcc(k, o, slot),
-                Place::Field(p) => self.operand(k, o, slot, &self.class.fields[*p]),
+        let slots = self
+            .i
+            .args
+            .iter()
+            .zip(self.i.op.slots)
+            .zip(self.class.operands);
+        for (k, ((o, slot), field)) in slots.enumerate() {
+            let put = match field.holds {
+                Holds::Vcc => self.vcc(k, o, slot),
+                _ => self.operand(k, o, slot, field),
             };
             self.faults.extend(put.err());
         }
@@ -187,14 +189,14 @@ impl<'a> Fit<'a> {
         match o.arg {
             Arg::Reg(r) => {
                 let file = self.f.values[r.val as usize].file;
-                self.register(k, file, self.f.cells(r).start, r.n, r.lo, slot, field)
+                self.register(k, (file, self.f.cells(r).start, r.n, r.lo), slot, field)
             }
             Arg::Named(_, 0)
-                if slot.takes.off && (slot.by.is_none() || self.dwords(slot) == Some(0)) =>
+                if slot.takes.off && (slot.by == By::Nothing || self.dwords(slot) == Some(0)) =>
             {
                 Ok(())
             }
-            Arg::Named(cell, n) => self.register(k, File::S, cell, n, 0, slot, field),
+            Arg::Named(cell, n) => self.register(k, (File::S, cell, n, 0), slot, field),
             Arg::Label(_) if slot.takes.label => Ok(()), // `encode` knows where it is.
             Arg::Label(_) => Err(Fault::Operand(k)),
             Arg::Int(v) if slot.takes.imm => {
@@ -211,37 +213,28 @@ impl<'a> Fit<'a> {
 
     /// The dwords of a register in `slot`; none for what a wrong field gives.
     fn dwords(&self, slot: &Slot) -> Option<u32> {
-        let Some((by, bits)) = &slot.by else {
-            return Some(slot.bits.div_ceil(32));
-        };
-        let value = |name: &&str| {
-            let at = self.class.fields.iter().position(|f| f.name == *name)?;
-            let field = &self.class.fields[at];
-            if let Some(k) = self.e.places.iter().position(|p| *p == Place::Field(at)) {
-                return Some((
-                    1,
-                    u64::from(!matches!(self.i.args[k].arg, Arg::Named(_, 0))),
-                ));
+        let bits = match slot.by {
+            By::Nothing => slot.bits,
+            By::Base(k) if self.i.args[k].arg.is_off() => 64,
+            By::Base(_) => 32,
+            By::Fields(names, bits) => {
+                let mut index = 0;
+                for name in names {
+                    let field = self.class.modifiers.iter().find(|f| f.name == *name)?;
+                    let given = self.i.fields.iter().find(|(n, _)| n == name);
+                    let v = given.map_or(Some(0), |(_, v)| field.code(v))?;
+                    index = index << field.width() | v as usize;
+                }
+                bits[index]
             }
-            let given = self.i.fields.iter().find(|(n, _)| n == name);
-            let v = given.map_or(Some(0), |(_, v)| self.f.target.code(field, v))?;
-            Some((field.width(), v))
         };
-        let index = by.iter().map(value);
-        let index = index
-            .into_iter()
-            .try_fold(0, |all, v| v.map(|(w, v)| all << w | v))?;
-        Some(bits[index as usize].div_ceil(32))
+        Some(bits.div_ceil(32))
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn register(
         &mut self,
         k: usize,
-        file: File,
-        cell: Cell,
-        n: u32,
-        lo: u32,
+        (file, cell, n, lo): (File, Cell, u32, u32),
         slot: &Slot,
         field: &BitField,
     ) -> Result<(), Fault> {
@@ -330,28 +323,19 @@ impl<'a> Fit<'a> {
     }
 
     fn fields(&mut self) {
-        let operands = &self.e.places;
-        let modifiers = self.class.fields.iter().enumerate();
-        let modifiers = modifiers.filter(|(at, _)| !operands.contains(&Place::Field(*at)));
-        let modifiers: Vec<&BitField> = modifiers.map(|(_, f)| f).collect();
         for (name, value) in &self.i.fields {
-            match modifiers.iter().find(|f| f.name == name && is_modifier(f)) {
+            match self.class.modifiers.iter().find(|f| f.name == name) {
                 None => self.faults.push(Fault::Field(name.clone())),
-                Some(field) => match self.f.target.code(field, value) {
+                Some(field) => match field.code(value) {
                     Some(v) => field.put(&mut self.word.bits, v),
                     None => self.faults.push(Fault::Value(name.clone())),
                 },
             }
         }
-        let given = |f: &&&BitField| self.i.fields.iter().any(|(name, _)| name == f.name);
-        let missing = modifiers.iter().filter(|f| f.required && !given(f));
+        let given = |f: &&BitField| self.i.fields.iter().any(|(name, _)| name == f.name);
+        let missing = (self.class.modifiers.iter()).filter(|f| f.required && !given(f));
         self.faults.extend(missing.map(|f| Fault::Missing(f.name)));
     }
-}
-
-/// Whether a field is given by its name rather than as an operand.
-pub fn is_modifier(f: &BitField) -> bool {
-    !matches!(f.holds, Holds::Vector | Holds::Scalar | Holds::Source)
 }
 
 /// The inline code of a constant, if it has one in `slot`.
@@ -362,7 +346,7 @@ fn inline(arg: &Arg, slot: &Slot) -> Option<u32> {
         Arg::Int(v @ -16..=-1) => Some((192 - v) as u32),
         Arg::Int(v) => match (slot.bits, slot.num) {
             (16, Num::Float) => float(&|i| HALVES[i] == v),
-            (32, Num::Float | Num::Int | Num::Signed) => {
+            (32, Num::Float | Num::Int | Num::SignExtended) => {
                 float(&|i| (FLOATS[i] as f32).to_bits() == v as u32 && v >> 32 <= 0)
             }
             (64, Num::Float | Num::Int) => float(&|i| FLOATS[i].to_bits() as i64 == v),
@@ -443,15 +427,18 @@ pub fn encode(f: &Func) -> Result<(Vec<u8>, Vec<usize>), Vec<Diag>> {
     }
     let mut code = Vec::with_capacity(at);
     for (k, i, mut w) in words {
-        let field =
-            (i.args.iter().zip(&i.op.encodings[0].places)).find_map(|(o, p)| match (&o.arg, p) {
-                (Arg::Label(l), Place::Field(p)) => Some((l, *p)),
+        let fields = i.op.encodings[0].0.operands;
+        let label = i
+            .args
+            .iter()
+            .zip(fields)
+            .find_map(|(o, field)| match &o.arg {
+                Arg::Label(l) => Some((l, field)),
                 _ => None,
             });
-        if let Some((label, p)) = field {
+        if let Some((label, field)) = label {
             // In dwords from the next instruction.
             let far = (labels[label] as i64 - (places[k] + w.len) as i64) / 4;
-            let field = &f.target.classes[i.op.encodings[0].class].fields[p];
             let (lo, hi) = field.range();
             if !(lo..=hi).contains(&far) {
                 let what = format!(
