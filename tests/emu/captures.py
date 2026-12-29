@@ -3,7 +3,9 @@
     uv run python -m tests.emu.captures [old|new] [instruction ...] [--all]
 
 A few cases of each instruction are in ``tests/data/emu/captures.zip``; ``--all`` takes the whole
-gfx1201 set from ``ISA_MODEL`` (567,564 cases, 1.6 million with its copies) beside them.
+gfx1201 set from ``ISA_MODEL`` beside them. That is 430 files, 567,564 cases; its other 775, to 1.6
+million cases, are copies to the byte, results too, as each round carried the ones before it on.
+``--copies`` runs those as well.
 ``--pack`` writes the file anew.
 
 A capture is an ``ISAEV001`` file: a header of ``key=value`` lines, a line ``chunk tag how cases
@@ -135,12 +137,12 @@ def kept() -> list[Capture]:
     ]
 
 
-def model() -> dict[str, tuple[bytes, str]]:
-    """The whole gfx1201 set: a file and its probes' code object by name, a copy once."""
+def model(copies: bool = False) -> dict[str, tuple[bytes, str]]:
+    """The whole gfx1201 set: a file and its probes' code object by name, a copy once if at all."""
     out, seen = {}, set()
     for path in sorted(MODEL.glob("evidence*/*.isaev")):
         raw = path.read_bytes()
-        if raw not in seen:
+        if copies or raw not in seen:
             seen.add(raw)
             part = path.parent.name.removeprefix("evidence").replace("-", "_")
             own = MODEL / f"build/probes{part}_gfx1201.co"
@@ -313,17 +315,18 @@ def main() -> int:
     parser.add_argument("emulator", nargs="?", default="new", choices=["old", "new"])
     parser.add_argument("instructions", nargs="*")
     parser.add_argument("--all", action="store_true")
+    parser.add_argument("--copies", action="store_true")
     parser.add_argument("--pack", action="store_true")
     given = parser.parse_args()
     if given.pack:
         pack()
         return 0
     captures = kept()
-    if given.all:
+    if given.all or given.copies:
         captures = [c for c in captures if not c.name.startswith("probes")]
         captures += [
             capture(name.removesuffix(".isaev"), raw, image.read_bytes())
-            for name, (raw, image) in model().items()
+            for name, (raw, image) in model(given.copies).items()
         ]
     wanted = [x.lower() for x in given.instructions]
     captures = [c for c in captures if not wanted or Path(c.name).name.lower() in wanted]

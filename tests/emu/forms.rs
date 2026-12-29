@@ -170,6 +170,9 @@ fn usage(op: &Op, k: usize) -> Use {
 /// The forms there are.
 type Seen = BTreeSet<(Vec<u8>, u32, Reach)>;
 
+/// Where a case starts, where its instruction is and how long that is.
+type Part = (usize, usize, usize);
+
 /// Deterministic, and good enough.
 struct Random(u64);
 
@@ -219,6 +222,24 @@ fn bank(slot: &Slot, k: usize, n: u32, file: char) -> u32 {
 /// The first operand that is read.
 fn sources(op: &Op) -> usize {
     op.slots.iter().take_while(|s| s.role == Role::W).count()
+}
+
+/// Its operands for who reads the forms: what is done with each, its bits, and the register that has
+/// what is in it before if it is written.
+fn about(form: &Form) -> String {
+    let slots = form.op.slots.iter().enumerate();
+    let slot = slots.map(|(k, slot)| {
+        let n = dwords(slot.bits);
+        let role = match (slot.role, usage(form.op, k)) {
+            (Role::R, Use::Data) => "r",
+            (Role::R, _) => "at",
+            (Role::W, _) => "w",
+            (Role::RW, _) => "rw",
+        };
+        let old = bank(slot, 3, n, 'v') + if n > 4 { 5 } else { 0 };
+        format!("{role}:{}:{old}", slot.bits)
+    });
+    slot.collect::<Vec<_>>().join(" ")
 }
 
 /// The bytes of `form`, if it can be.
@@ -981,7 +1002,7 @@ impl Kernel<'_> {
     }
 
     /// Its code object, where the code is there, and for each case its instruction's place and size.
-    fn finish(mut self) -> (Vec<u8>, [usize; 2], Vec<(usize, usize, usize)>) {
+    fn finish(mut self) -> (Vec<u8>, [usize; 2], Vec<Part>) {
         self.line("s_endpgm");
         let last = self.text.len();
         let wave = self.t.wave;
@@ -1114,9 +1135,10 @@ fn main() {
             if form.reach != Reach::Apart {
                 let _ = write!(text, " ; {:?}", form.reach);
             }
+            let slots = about(form);
             let _ = writeln!(
                 out,
-                "case\t{first}\t{at}\t{size}\t{row}\t{v}\t{s}\t{mode}\t{op}\t{text}"
+                "case\t{first}\t{at}\t{size}\t{row}\t{v}\t{s}\t{mode}\t{op}\t{text}\t{slots}"
             );
         }
     }

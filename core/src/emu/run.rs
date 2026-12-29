@@ -13,7 +13,7 @@ use super::program::{Do, Program};
 use super::wave::{Exec, Mode, Run, Size, Wave, Work, POISON};
 use super::{Awaited, Fault, Waiting};
 use crate::ir::{Cell, EXEC};
-use crate::table::{Reach, COUNTERS};
+use crate::table::Reach;
 
 /// A launch, ready to run.
 pub struct Queued<'a> {
@@ -263,6 +263,12 @@ where
     if apart {
         all.stopped.sort_by_key(|s| s.group);
     }
+    // Whether a store changed a place that workgroups race for depends on which ran first, and so
+    // does what waves of one do to each other there.
+    all.stopped.retain(|s| match &s.why {
+        Fault::Race(race) => !crowd::clash(&job.crowds, race.place),
+        _ => true,
+    });
     let clashes = (0..).zip(&job.crowds);
     all.clashes = clashes.flat_map(|(k, crowd)| crowd.clashes(k)).collect();
     all
@@ -635,7 +641,7 @@ where
                 }
                 Do::Nothing => {}
                 Do::End => {
-                    order.land(me, &[0; COUNTERS]);
+                    order.end(me);
                     (w.state, next) = (State::Done, at);
                 }
                 Do::Unknown(why) => return Err(Fault::Unknown(why.clone())),

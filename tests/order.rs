@@ -504,6 +504,27 @@ fn workgroups_race_or_not_whichever_is_first() {
     }
 }
 
+#[test]
+fn a_race_of_workgroups_is_none_of_their_waves() {
+    // Both waves of a workgroup store its number, again and again.
+    let t = target("gfx1201").expect("a target");
+    let text = format!(
+        "{HEAD}
+        v_mov_b32 v4, ttmp9
+        s_mov_b32 s9, 100
+        .Lagain:
+        global_store_b32 v1, v4, s[4:5]
+        s_wait_storecnt 0
+        s_add_co_u32 s9, s9, -1
+        s_cmp_lg_u32 s9, 0
+        s_cbranch_scc1 .Lagain"
+    );
+    let x = [AtomicU32::new(0)];
+    let outcome = common::emulate_on(t, &text, &[&x], [64, 64], None, 4);
+    assert!(outcome.stopped.is_empty(), "{:?}", outcome.stopped);
+    assert_eq!(outcome.clashes.len(), 1);
+}
+
 /// Workgroup 0's second wave stores x, a barrier, its first wave raises the flag; workgroup 1
 /// polls it and reads x.
 fn relay(wait: &str) -> (u32, Option<Fault>) {
