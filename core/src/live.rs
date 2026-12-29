@@ -3,25 +3,30 @@
 //! Lanes are off in a lane region, so a vector register has one life per depth
 //! of regions: a set is kept for the lanes on at depth `d` and off deeper.
 
-use std::ops::Range;
-
 use crate::flow::{Bits, Flow, Way};
-use crate::ir::{Arg, Cell, Claim, File, Func, Inst, Touch, What, VIRTUAL};
+use crate::ir::{Cell, Cells, Claim, File, Func, What, VIRTUAL};
 use crate::table::Flag;
+
+/// The cells that have a dword for each lane.
+pub fn vectors(f: &Func) -> Bits {
+    let mut all = Bits::new(f.ncells());
+    all.add(File::V.base()..VIRTUAL);
+    let vectors = f.values.iter().filter(|v| v.file != File::S);
+    vectors.for_each(|v| all.add(v.cell..v.cell + v.n));
+    all
+}
 
 /// What an item does to the registers.
 #[derive(Clone, Default)]
 pub struct Effect {
     /// What it reads.
-    pub reads: Vec<Range<Cell>>,
+    pub reads: Vec<Cells>,
     /// What it writes, in a lane or in all.
-    pub writes: Vec<Range<Cell>>,
-    /// Those of its writes that have a dword per lane.
-    vector: Vec<Range<Cell>>,
-    /// What it leaves nothing of in the lanes that are on.
-    ends: Vec<Range<Cell>>,
-    /// The same in every lane: scalars.
-    ends_all: Vec<Range<Cell>>,
+    pub writes: Vec<Cells>,
+    /// What it says holds nothing of use.
+    clears: Vec<Cells>,
+    /// It leaves nothing of what it writes over, in the lanes that are on.
+    whole: bool,
     /// It reads lanes that are off, too.
     crosses: bool,
     /// Without it if nothing reads what it writes.
@@ -30,54 +35,39 @@ pub struct Effect {
 
 /// The effect of each item.
 pub fn effects(f: &Func) -> Vec<Effect> {
-    let of = |k: usize| match &f.items[k].what {
-        What::Inst(i) => effect(f, i),
+    let none = Effect::default;
+    let of = |what: &What| match what {
+        What::Inst(i) => Effect {
+            reads: f.uses(i).map(|t| t.cells).collect(),
+            writes: f.defs(i).map(|t| t.cells).collect(),
+            clears: Vec::new(),
+            whole: !i.raw && !i.op.is(Flag::Partial),
+            crosses: i.op.is(Flag::CrossLane),
+            droppable: i.droppable,
+        },
         What::Claim(claim, regs) => {
             let regs = regs.iter().map(|&r| f.cells(r)).collect();
             match claim {
                 Claim::Undefined => Effect {
-                    ends_all: regs,
-                    ..Effect::default()
+                    clears: regs,
+                    ..none()
                 },
                 _ => Effect {
                     reads: regs,
-                    ..Effect::default()
+                    ..none()
                 },
             }
         }
-        _ => Effect::default(),
+        _ => none(),
     };
-    (0..f.items.len()).map(of).collect()
-}
-
-fn effect(f: &Func, i: &Inst) -> Effect {
-    let cells = |t: Touch| t.cells;
-    let (scalar, vector): (Vec<Touch>, Vec<Touch>) = f.defs(i).partition(|t| !per_lane(f, i, t));
-    let vector: Vec<Range<Cell>> = vector.into_iter().map(cells).collect();
-    let whole = !i.raw && !i.op.is(Flag::Partial);
-    Effect {
-        reads: f.uses(i).map(cells).collect(),
-        writes: f.defs(i).map(cells).collect(),
-        ends: if whole { vector.clone() } else { Vec::new() },
-        vector,
-        ends_all: scalar.into_iter().map(cells).collect(),
-        crosses: i.op.is(Flag::CrossLane),
-        droppable: i.droppable,
-    }
-}
-
-/// Whether a register `i` touches has a dword per lane.
-pub fn per_lane(f: &Func, i: &Inst, t: &Touch) -> bool {
-    match t.arg.map(|a| &i.args[a].arg) {
-        Some(Arg::Reg(r)) => f.values[r.val as usize].file != File::S,
-        _ => t.cells.start >= File::V.base(),
-    }
+    f.items.iter().map(|i| of(&i.what)).collect()
 }
 
 /// Liveness. A state has one set for each depth of regions.
 pub struct Live<'a> {
     f: &'a Func,
     effects: &'a [Effect],
+    vectors: Bits,
     depths: Vec<u32>,
     /// What is live where the kernel ends.
     end: Bits,
@@ -87,35 +77,31 @@ impl<'a> Live<'a> {
     /// Liveness with nothing read past the end, or `all` of it.
     pub fn new(f: &'a Func, effects: &'a [Effect], all: bool) -> Live<'a> {
         let mut end = Bits::new(f.ncells());
-        if all {
-            end.add(0..f.ncells() as u32);
-        }
+        end.add(0..if all { f.ncells() as u32 } else { 0 });
+        let (vectors, depths) = (vectors(f), f.depths());
         Live {
             f,
             effects,
-            depths: f.depths(),
+            vectors,
+            depths,
             end,
         }
-    }
-
-    /// Whether any lane reads one of `cells` later.
-    pub fn any(&self, state: &[Bits], cells: &[Range<Cell>]) -> bool {
-        cells
-            .iter()
-            .any(|c| state.iter().any(|ring| ring.any(c.clone())))
     }
 
     /// Whether item `k` is the Builder's own and does nothing.
     pub fn drops(&self, k: usize, state: &[Bits]) -> bool {
         let e = &self.effects[k];
-        e.droppable && !self.any(state, &e.writes)
+        let read = |c: &Cells| state.iter().any(|ring| ring.any(c.clone()));
+        e.droppable && !e.writes.iter().any(read)
     }
 
     /// The vector registers item `k` writes that no lane it writes reads later.
     pub fn dead(&self, k: usize, state: &[Bits]) -> Vec<Cell> {
         let ring = &state[self.depths[k] as usize];
-        let written = self.effects[k].vector.iter().flat_map(|c| c.clone());
-        written.filter(|&c| !ring.has(c)).collect()
+        let written = self.effects[k].writes.iter().cloned().flatten();
+        written
+            .filter(|&c| self.vectors.has(c) && !ring.has(c))
+            .collect()
     }
 }
 
@@ -139,19 +125,28 @@ impl Flow for Live<'_> {
             // Before the restore, the lanes that end up on are on or off here.
             What::Leave => state[d] = state[d - 1].clone(),
             What::Enter => {
-                let inner = std::mem::take(&mut state[d + 1]);
+                let inner = std::mem::replace(&mut state[d + 1], Bits::new(self.f.ncells()));
                 state[d].or(&inner);
-                state[d + 1] = Bits::new(self.f.ncells());
             }
             _ if self.drops(k, state) => {}
             _ => {
                 let e = &self.effects[k];
+                let (vectors, scalars): (Vec<_>, _) = e
+                    .writes
+                    .iter()
+                    .partition(|c| self.vectors.any((*c).clone()));
                 for ring in state.iter_mut() {
-                    e.ends_all.iter().for_each(|c| ring.cut(c.clone()));
+                    scalars
+                        .iter()
+                        .copied()
+                        .chain(&e.clears)
+                        .for_each(|c| ring.cut(c.clone()));
                 }
-                e.ends.iter().for_each(|c| state[d].cut(c.clone()));
-                let first = if e.crosses { 0 } else { d };
-                for ring in &mut state[first..=d] {
+                vectors
+                    .iter()
+                    .filter(|_| e.whole)
+                    .for_each(|c| state[d].cut((*c).clone()));
+                for ring in &mut state[if e.crosses { 0 } else { d }..=d] {
                     e.reads.iter().for_each(|c| ring.add(c.clone()));
                 }
             }

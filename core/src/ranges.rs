@@ -9,8 +9,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::diag::{Diag, Kind};
-use crate::flow::{visit, Cfg, Flow, Way};
-use crate::ir::{Arg, Cell, Claim, File, Func, Inst, Touch, What, EXEC, M0};
+use crate::flow::{visit, Bits, Cfg, Flow, Way};
+use crate::ir::{Arg, Cell, Claim, File, Func, Inst, What, EXEC, M0};
+use crate::live::vectors;
 use crate::table::{By, Calc, Flag, Role, Source, Unit, TOP};
 
 /// The least and the greatest of a set of integers.
@@ -255,7 +256,7 @@ struct Ranges<'a> {
     /// Per cell, one past the last item that may still read it.
     last: Vec<usize>,
     /// Per cell, whether each lane has its own.
-    vector: Vec<bool>,
+    vectors: Bits,
 }
 
 impl<'a> Ranges<'a> {
@@ -279,17 +280,14 @@ impl<'a> Ranges<'a> {
                 .any(|(_, i)| f.defs(i).any(|t| t.cells.contains(&c)))
         };
         let block = block.filter(|&c| !written(c) && !written(c + 1));
-        let mut vector = vec![false; f.ncells()];
-        for v in f.values.iter().filter(|v| v.file != File::S) {
-            vector[v.cell as usize..(v.cell + v.n) as usize].fill(true);
-        }
+        let vectors = vectors(f);
         let lanes = f.launch.wgsize as usize;
         Ranges {
             f,
             lanes,
             block,
             last,
-            vector,
+            vectors,
         }
     }
 
@@ -305,12 +303,10 @@ impl<'a> Ranges<'a> {
         span.map(Value::from)
     }
 
+    /// The cell operand `n` of `i` is, if it is one.
     fn cell(&self, i: &Inst, n: usize) -> Option<Cell> {
-        match i.args.get(n)?.arg {
-            Arg::Reg(r) if r.n == 1 => Some(self.f.cells(r).start),
-            Arg::Named(c, 1) => Some(c),
-            _ => None,
-        }
+        let cells = self.f.cells_of(&i.args.get(n)?.arg)?;
+        (cells.len() == 1).then_some(cells.start)
     }
 
     /// What operand `n` of `i` holds.
@@ -500,11 +496,7 @@ impl Flow for Ranges<'_> {
             What::Leave => {
                 let outside = known.outside.pop().unwrap_or_default();
                 let before = |c| outside.binary_search_by_key(&c, |v| v.0).ok();
-                for (c, v) in known
-                    .values
-                    .iter_mut()
-                    .filter(|v| self.vector[v.0 as usize])
-                {
+                for (c, v) in known.values.iter_mut().filter(|v| self.vectors.has(v.0)) {
                     *v = before(*c).map_or(v.clone(), |at| v.or(&outside[at].1));
                 }
             }
@@ -696,8 +688,9 @@ impl Ranges<'_> {
     }
 
     fn name(&self, k: usize, n: usize) -> String {
-        let (cells, arg) = (0..0, Some(n));
-        self.f.name_of(k, &Touch { cells, arg })
+        let arg = self.f.inst(k).and_then(|i| i.args.get(n));
+        let cells = arg.and_then(|o| self.f.cells_of(&o.arg));
+        cells.map_or("...".into(), |c| self.f.name(k, &c))
     }
 }
 

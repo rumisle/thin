@@ -15,8 +15,8 @@
 
 use _core::diag::Diag;
 use _core::ir::{
-    Access, Arg, Claim, Field, File, Func, Inst, Item, Launch, Operand, Reg, Region, Value, Wait,
-    What, VIRTUAL,
+    Access, Arg, Claim, Field, File, Func, Inst, Item, Landing, Launch, Operand, Reg, Region,
+    Value, What, VIRTUAL,
 };
 use _core::table::Target;
 
@@ -176,20 +176,20 @@ fn item(f: &mut Func, line: &str, loc: u32) -> (What, String) {
         "enter" => What::Enter,
         "leave" => What::Leave,
         "wait" => {
-            let mut wait = Wait::default();
+            let mut all = Vec::new();
             for word in rest.split_whitespace() {
                 let region = f.launch.regions.iter().position(|r| r.name == word);
                 let counter = f.target.counters.iter().position(|c| c.name == word);
-                match (region, counter) {
-                    (Some(region), _) => wait.regions.push(region),
-                    (_, Some(counter)) => wait.counters.push(counter),
-                    _ => wait.regs.extend(match operand(f, word).arg {
-                        Arg::Reg(r) => Some(r),
+                all.push(match (region, counter) {
+                    (Some(region), _) => Landing::Region(region),
+                    (_, Some(counter)) => Landing::Counter(counter),
+                    _ => match operand(f, word).arg {
+                        Arg::Reg(r) => Landing::Reg(r),
                         _ => panic!("{word}: no register"),
-                    }),
-                }
+                    },
+                });
             }
-            What::Wait(wait)
+            What::Wait(all, None)
         }
         "undefined" => What::Claim(Claim::Undefined, regs(f)),
         "uniform" => What::Claim(Claim::Uniform, regs(f)),
@@ -327,7 +327,7 @@ pub fn show(f: &Func, item: &Item) -> String {
         What::Align => return "align".into(),
         What::Enter => return "enter".into(),
         What::Leave => return "leave".into(),
-        What::Wait(_) => return "wait".into(),
+        What::Wait(..) => return "wait".into(),
         What::Claim(..) => return "claim".into(),
     };
     let args = i.args.iter().map(|o| {

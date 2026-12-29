@@ -5,12 +5,13 @@
 //! while it is in flight. An item has two rows, for what it reads and for what
 //! it writes, so an ALU op may write over a source it is the last to read.
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::diag::{Diag, Kind};
 use crate::flow::{solve, visit, walk, Bits, Cfg, Flow};
-use crate::ir::{Cell, File, Func, VIRTUAL};
+use crate::ir::{Cell, Cells, File, Func, Inst, VIRTUAL};
 use crate::live::{effects, Effect, Live, Written};
 use crate::table::{Flag, Unit};
 use crate::waits::Flight;
@@ -19,35 +20,32 @@ use crate::waits::Flight;
 /// moves nothing reads.
 pub fn place(f: &mut Func, graphs: &[Cfg]) -> Result<(), Vec<Diag>> {
     let rows = Rows::new(f, graphs);
-    let mut order: Vec<Storage> = storages(f, &rows);
+    let mut order = storages(f, &rows);
     order.sort_by_key(|s| (s.pin.is_none(), s.first));
-    let mut taken = vec![Bits::new(rows.len as usize); 768];
+    let mut taken = vec![Bits::new(rows.len as usize); VIRTUAL as usize];
     let mut placed = HashMap::new();
     for s in &order {
         let limit = f.limit(s.file);
-        let mut bases = match s.pin {
-            Some(p) => p..p + 1,
-            None => 0..limit,
+        let cells = |at: u32| (s.cell..s.cell + s.n).zip(s.file.base() + at..);
+        let free = |(c, at): (Cell, Cell)| {
+            rows.of(c)
+                .iter()
+                .all(|r| !taken[at as usize].any(r.clone()))
         };
-        let base = s.file.base();
-        let fits = |&at: &u32| {
-            at + s.n <= limit
-                && (0..s.n).all(|j| {
-                    let taken = &taken[(base + at + j) as usize];
-                    !rows.of(s.cell + j).iter().any(|r| taken.any(r.clone()))
-                })
+        let fits = |&at: &u32| at + s.n <= limit && cells(at).all(free);
+        let at = match s.pin {
+            Some(pin) => Some(pin).filter(fits),
+            None => (0..limit).step_by(s.align as usize).find(fits),
         };
-        let step = if s.pin.is_some() { 1 } else { s.align as usize };
-        let Some(at) = bases.by_ref().step_by(step).find(fits) else {
+        let Some(at) = at else {
             return Err(vec![no_room(f, &rows, &order, s)]);
         };
-        for j in 0..s.n {
-            let taken = &mut taken[(base + at + j) as usize];
-            rows.of(s.cell + j)
+        for (c, at) in cells(at) {
+            rows.of(c)
                 .iter()
-                .for_each(|r| taken.add(r.clone()));
+                .for_each(|r| taken[at as usize].add(r.clone()));
         }
-        placed.insert(s.cell, base + at);
+        placed.insert(s.cell, s.file.base() + at);
     }
     f.values.iter_mut().for_each(|v| v.cell = placed[&v.cell]);
     f.remove(&rows.dropped);
@@ -81,15 +79,17 @@ fn storages(f: &Func, rows: &Rows) -> Vec<Storage> {
             (s.align, s.pin) = (s.align.max(align), s.pin.or(v.pin));
             continue;
         }
-        let runs = (v.cell..v.cell + v.n).flat_map(|c| rows.of(c));
+        let (cell, file, n, pin) = (v.cell, v.file, v.n, v.pin);
+        let runs = (cell..cell + n).flat_map(|c| rows.of(c));
+        let first = runs.map(|r| r.start).min().unwrap_or(rows.len);
         all.push(Storage {
-            cell: v.cell,
-            file: v.file,
-            n: v.n,
+            cell,
+            file,
+            n,
             align,
-            pin: v.pin,
+            pin,
             value,
-            first: runs.map(|r| r.start).min().unwrap_or(rows.len),
+            first,
         });
     }
     all
@@ -105,19 +105,16 @@ struct Rows {
 
 impl Rows {
     fn new(f: &Func, graphs: &[Cfg]) -> Rows {
-        let effects = effects(f);
-        let n = f.items.len();
+        let (effects, n) = (effects(f), f.items.len());
+        let droppable = |k| f.inst(k).is_some_and(|i| i.droppable);
         let mut rows = Rows {
             runs: vec![Vec::new(); f.ncells() - VIRTUAL as usize],
             len: (2 * n * graphs.len()) as u32,
-            dropped: (0..n)
-                .map(|k| f.inst(k).is_some_and(|i| i.droppable))
-                .collect(),
+            dropped: (0..n).map(droppable).collect(),
         };
         for (class, g) in graphs.iter().enumerate() {
-            let from = (2 * n * class) as u32;
-            rows.live(f, g, &effects, from);
-            rows.flying(f, g, &effects, from);
+            rows.live(f, g, &effects, (2 * n * class) as u32);
+            rows.flying(f, g, &effects, (2 * n * class) as u32);
         }
         rows
     }
@@ -126,7 +123,7 @@ impl Rows {
         &self.runs[(c - VIRTUAL) as usize]
     }
 
-    fn occupy(&mut self, cells: &Range<Cell>, rows: Range<u32>) {
+    fn occupy(&mut self, cells: &Cells, rows: Range<u32>) {
         for c in cells.clone().filter(|&c| c >= VIRTUAL) {
             self.runs[(c - VIRTUAL) as usize].push(rows.clone());
         }
@@ -148,28 +145,38 @@ impl Rows {
             let items = g.blocks[b].clone();
             // The cells each item is the first to write.
             let mut have = entry.clone();
-            let mut fresh = vec![Vec::new(); items.len()];
+            let mut fresh = Vec::new();
             for k in items.clone() {
-                let cells = effects[k].writes.iter().flat_map(|c| c.clone());
-                fresh[k - items.start] = cells.filter(|&c| !have.has(c)).collect();
+                let cells = effects[k].writes.iter().cloned().flatten();
+                fresh.push(cells.filter(|&c| !have.has(c)).collect::<Vec<Cell>>());
                 written.step(k, &mut have);
             }
             let mut open = Open::new(f.ncells(), from + 2 * items.end as u32);
             walk(g, &live, b, &mut state, |k, state| {
                 let row = from + 2 * k as u32 + 1;
                 open.close(self, row, state, &have);
-                fresh[k - items.start]
-                    .iter()
-                    .for_each(|&c| have.cut(c..c + 1));
+                fresh
+                    .pop()
+                    .into_iter()
+                    .flatten()
+                    .for_each(|c| have.cut(c..c + 1));
                 if live.drops(k, state) {
                     return;
                 }
                 self.dropped[k] = false;
-                let e = &effects[k];
-                e.writes.iter().for_each(|c| self.occupy(c, row..row + 1));
-                if !overwrites_sources(f, k) {
-                    e.reads.iter().for_each(|c| self.occupy(c, row..row + 1));
-                }
+                // Of what writes only when it has read its sources, not those.
+                let after = |i: &Inst| {
+                    matches!(i.op.unit, Unit::Salu | Unit::Valu) && !i.op.is(Flag::CrossLane)
+                };
+                let reads = effects[k]
+                    .reads
+                    .iter()
+                    .filter(|_| f.inst(k).is_some_and(|i| !after(i)));
+                effects[k]
+                    .writes
+                    .iter()
+                    .chain(reads)
+                    .for_each(|c| self.occupy(c, row..row + 1));
             });
             open.close(self, from + 2 * items.start as u32, &state, &have);
             open.close(self, 0, &[], &have);
@@ -195,12 +202,6 @@ impl Rows {
             }
         }
     }
-}
-
-/// Whether item `k` has read its sources before it writes.
-fn overwrites_sources(f: &Func, k: usize) -> bool {
-    f.inst(k)
-        .is_none_or(|i| matches!(i.op.unit, Unit::Salu | Unit::Valu) && !i.op.is(Flag::CrossLane))
 }
 
 /// The runs a walk back through a block has open.
@@ -245,31 +246,27 @@ impl Open {
 /// The finding that `s` has no room, with what is live where most is.
 fn no_room(f: &Func, rows: &Rows, order: &[Storage], s: &Storage) -> Diag {
     let mine = || order.iter().filter(|o| o.file == s.file);
-    let mut load = vec![0i64; rows.len as usize + 1];
+    // Per row, how many registers more are occupied than in the one before.
+    let mut more = vec![0i64; rows.len as usize + 1];
     for c in mine().flat_map(|o| o.cell..o.cell + o.n) {
         for r in merged(rows.of(c)) {
-            load[r.start as usize] += 1;
-            load[r.end as usize] -= 1;
+            more[r.start as usize] += 1;
+            more[r.end as usize] -= 1;
         }
     }
-    let mut now = 0;
-    let loads = load.iter().enumerate().map(|(row, d)| {
-        now += d;
-        (now, std::cmp::Reverse(row))
+    let sums = more.iter().scan(0, |now, d| {
+        *now += d;
+        Some(*now)
     });
-    let (peak, std::cmp::Reverse(row)) = loads.max().expect("a row");
+    let (peak, Reverse(row)) = sums.zip((0..).map(Reverse)).max().expect("a row");
     let there = |o: &&Storage| {
         let mut runs = (o.cell..o.cell + o.n).flat_map(|c| rows.of(c));
-        runs.any(|r| r.contains(&(row as u32)))
+        runs.any(|r| r.contains(&row))
     };
     let mut live: Vec<&Storage> = mine().filter(there).collect();
-    live.sort_by_key(|o| std::cmp::Reverse(o.n));
+    live.sort_by_key(|o| Reverse(o.n));
     let loc = |row: u32| f.items[(row as usize / 2) % f.items.len()].loc;
-    let kind = match s.file {
-        File::V => "VGPR",
-        File::S => "SGPR",
-        File::A => "AGPR",
-    };
+    let kind = format!("{}GPR", s.file.letter().to_ascii_uppercase());
     let (limit, name) = (f.limit(s.file), f.values[s.value].name());
     let message = match s.pin {
         Some(p) => format!("`{name}` is pinned to {kind} {p}, which another value holds"),
@@ -277,10 +274,7 @@ fn no_room(f: &Func, rows: &Rows, order: &[Storage], s: &Storage) -> Diag {
     };
     let mut diag = Diag::new(Kind::Assign, "no-room", loc(s.first), message)
         .here("it is first written here")
-        .label(
-            loc(row as u32),
-            format!("the most are live here: {peak} {kind}s"),
-        );
+        .label(loc(row), format!("the most are live here: {peak} {kind}s"));
     for o in live.iter().take(8) {
         let takes = format!("`{}` takes {}", f.values[o.value].name(), o.n);
         diag = match o.pin {

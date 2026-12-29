@@ -17,6 +17,13 @@ use crate::table::{Op, Role, Target};
 /// 253), 256.. the VGPRs and 512.. the AGPRs. From [`VIRTUAL`] on, the dwords
 /// of the values before placement.
 pub type Cell = u32;
+/// Cells one after another.
+pub type Cells = Range<Cell>;
+
+/// Whether two have a cell in common.
+pub fn meet(a: &Cells, b: &Cells) -> bool {
+    a.start < b.end && b.start < a.end
+}
 
 /// The first cell of a value.
 pub const VIRTUAL: Cell = 768;
@@ -178,19 +185,17 @@ pub struct Inst {
     pub waves: Option<u64>,
 }
 
-/// What a wait lands: every op that any of its lists names.
-#[derive(Clone, Debug, Default)]
-pub struct Wait {
-    /// The loads that write these.
-    pub regs: Vec<Reg>,
-    /// The ops on these LDS regions.
-    pub regions: Vec<usize>,
-    /// The ops with these tags.
-    pub tags: Vec<String>,
-    /// The ops on these counters, by index.
-    pub counters: Vec<usize>,
-    /// All but this many of the ops on `counters`.
-    pub left: Option<u32>,
+/// What a wait lands the ops of.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Landing {
+    /// The loads that write it.
+    Reg(Reg),
+    /// Those on an LDS region.
+    Region(usize),
+    /// Those with a tag.
+    Tag(String),
+    /// Those on a counter.
+    Counter(usize),
 }
 
 /// A fact the author states.
@@ -219,8 +224,9 @@ pub enum What {
         /// Whether a loop here may wait for its entry's sake.
         conservative: bool,
     },
-    /// A wait the author asked for.
-    Wait(Wait),
+    /// A wait the author asked for: it lands every op that any of these names,
+    /// all but this many of a counter's if a number is given.
+    Wait(Vec<Landing>, Option<u32>),
     /// The author's claim about registers.
     Claim(Claim, Vec<Reg>),
     /// A comment line.
@@ -346,29 +352,22 @@ pub struct Func {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Touch {
     /// Its cells.
-    pub cells: Range<Cell>,
+    pub cells: Cells,
     /// The operand it is, or none when the op implies it.
     pub arg: Option<usize>,
-}
-
-impl Touch {
-    /// Whether the two share a cell.
-    pub fn meets(&self, other: &Touch) -> bool {
-        self.cells.start < other.cells.end && other.cells.start < self.cells.end
-    }
 }
 
 impl Inst {
     /// An instruction with no fields.
     pub fn new(op: &'static Op, args: Vec<Arg>, loc: Loc, comment: &str) -> Inst {
-        let args = args.into_iter().map(|arg| Operand {
+        let plain = |arg| Operand {
             arg,
             neg: false,
             abs: false,
-        });
+        };
         Inst {
             op,
-            args: args.collect(),
+            args: args.into_iter().map(plain).collect(),
             fields: Vec::new(),
             loc,
             comment: comment.to_owned(),
@@ -386,17 +385,6 @@ impl Inst {
         match self.fields.iter().find(|x| x.0 == name) {
             Some((_, Field::Int(n))) => *n,
             _ => 0,
-        }
-    }
-
-    /// The operand a matrix op adds into: its destination where it reads that
-    /// too, else its third source.
-    pub fn accumulator(&self) -> usize {
-        let in_place = self.op.slots.first().is_some_and(|s| s.role == Role::RW);
-        if in_place {
-            0
-        } else {
-            3
         }
     }
 }
@@ -423,9 +411,18 @@ impl Func {
     }
 
     /// The cells of part of a value.
-    pub fn cells(&self, r: Reg) -> Range<Cell> {
+    pub fn cells(&self, r: Reg) -> Cells {
         let first = self.values[r.val as usize].cell + r.lo;
         first..first + r.n
+    }
+
+    /// The cells an operand is, if it is a register.
+    pub fn cells_of(&self, arg: &Arg) -> Option<Cells> {
+        match *arg {
+            Arg::Reg(r) => Some(self.cells(r)),
+            Arg::Named(first, n) => Some(first..first + n),
+            _ => None,
+        }
     }
 
     /// Whether two LDS regions, by number, are one, or part of the other.
@@ -445,17 +442,16 @@ impl Func {
 
     /// Per item, how many lane regions are open before it.
     pub fn depths(&self) -> Vec<u32> {
-        let mut depth = 0;
-        let mut before = |i: &Item| {
-            let here = depth;
-            match i.what {
-                What::Enter => depth += 1,
-                What::Leave => depth -= 1,
-                _ => {}
-            }
-            here
+        let after = |depth: &mut u32, i: &Item| {
+            let here = *depth;
+            *depth = match i.what {
+                What::Enter => here + 1,
+                What::Leave => here - 1,
+                _ => here,
+            };
+            Some(here)
         };
-        self.items.iter().map(&mut before).collect()
+        self.items.iter().scan(0, after).collect()
     }
 
     /// One past the last cell in use.
@@ -475,27 +471,16 @@ impl Func {
     }
 
     fn touches<'a>(&'a self, i: &'a Inst, role: Role) -> impl Iterator<Item = Touch> + 'a {
-        let explicit = i.args.iter().enumerate().filter_map(move |(k, o)| {
-            let cells = match o.arg {
-                Arg::Reg(r) => self.cells(r),
-                Arg::Named(c, n) => c..c + n,
-                _ => return None,
-            };
-            let slot = i.op.slots.get(k)?;
-            slot.role.has(role).then_some(Touch {
-                cells,
-                arg: Some(k),
-            })
-        });
-        let implied = match role {
-            Role::W => &i.op.writes,
-            _ => &i.op.reads,
+        let explicit = i.args.iter().zip(i.op.slots).enumerate();
+        let explicit = explicit.filter(move |(_, (_, slot))| slot.role.has(role));
+        let explicit = explicit.filter_map(|(k, (o, _))| Some((self.cells_of(&o.arg)?, Some(k))));
+        let implied = if role == Role::W {
+            i.op.writes
+        } else {
+            i.op.reads
         };
-        let implied = implied.iter().map(|r| Touch {
-            cells: r.clone(),
-            arg: None,
-        });
-        explicit.chain(implied)
+        let all = explicit.chain(implied.iter().map(|r| (r.clone(), None)));
+        all.map(|(cells, arg)| Touch { cells, arg })
     }
 
     /// Part of a value as the author writes it: `x`, `x[1]`, `x[0:2]`.
@@ -509,30 +494,40 @@ impl Func {
         }
     }
 
-    /// What the instruction at `k` touches at `t`, as the author writes it.
-    pub fn name_of(&self, k: usize, t: &Touch) -> String {
-        let arg = t.arg.and_then(|a| Some(&self.inst(k)?.args[a].arg));
-        match (arg, t.cells.start) {
-            (Some(&Arg::Reg(r)), _) => self.reg_name(r),
-            (_, VCC) => "vcc".into(),
-            (_, EXEC) => "exec".into(),
-            (_, SCC) => "scc".into(),
-            (_, M0) => "m0".into(),
-            (_, cell) => format!("ttmp{}", cell.saturating_sub(108)),
-        }
+    /// What item `k` calls the first registers of `cells` that it names.
+    pub fn name(&self, k: usize, cells: &Cells) -> String {
+        let args = self.inst(k).into_iter().flat_map(|i| &i.args);
+        let regs = args.filter_map(|o| match o.arg {
+            Arg::Reg(r) => Some((r, self.cells(r))),
+            _ => None,
+        });
+        let named = regs.filter(|(_, all)| meet(all, cells)).map(|(r, all)| {
+            let first = all.start.max(cells.start);
+            let n = all.end.min(cells.end) - first;
+            self.reg_name(Reg {
+                lo: r.lo + first - all.start,
+                n,
+                ..r
+            })
+        });
+        let special = || match cells.start {
+            VCC => "vcc".into(),
+            EXEC => "exec".into(),
+            SCC => "scc".into(),
+            M0 => "m0".into(),
+            cell => format!("ttmp{}", cell.saturating_sub(108)),
+        };
+        named.into_iter().next().unwrap_or_else(special)
     }
 
     /// Puts each new item before the item at its place; equal places keep
     /// their order.
     pub fn insert(&mut self, mut new: Vec<(usize, Item)>) {
         new.sort_by_key(|n| n.0);
-        let old = std::mem::take(&mut self.items);
-        self.items.reserve(old.len() + new.len());
         let mut new = new.into_iter().peekable();
-        for (k, item) in old.into_iter().enumerate() {
-            while let Some((_, item)) = new.next_if(|n| n.0 <= k) {
-                self.items.push(item);
-            }
+        for (k, item) in std::mem::take(&mut self.items).into_iter().enumerate() {
+            let before = std::iter::from_fn(|| new.next_if(|n| n.0 <= k));
+            self.items.extend(before.map(|n| n.1));
             self.items.push(item);
         }
         self.items.extend(new.map(|n| n.1));
@@ -549,13 +544,19 @@ impl Func {
 }
 
 impl Item {
-    /// An instruction a pass inserts for the author's line `loc`.
-    pub fn inst(op: &'static Op, args: Vec<Arg>, loc: Loc, comment: &str) -> Item {
-        let what = What::Inst(Box::new(Inst::new(op, args, loc, comment)));
+    /// An item with no text.
+    pub fn new(what: What, loc: Loc) -> Item {
         Item {
             what,
             loc,
             text: String::new(),
         }
+    }
+
+    /// An instruction a pass inserts for the author's line `loc`: one the target
+    /// has.
+    pub fn inst(t: &Target, name: &str, args: Vec<Arg>, loc: Loc, comment: &str) -> Item {
+        let op = t.op(name, args.len(), &[]).expect("an op of the target");
+        Item::new(What::Inst(Box::new(Inst::new(op, args, loc, comment))), loc)
     }
 }

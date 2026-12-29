@@ -220,7 +220,7 @@ fn a_lane_region_keeps_its_mask() {
     refuse(
         &text("s_mov_b32 m, n"),
         "
-        saved-mask: `s_mov_b32` writes `m` in the region that keeps its mask there
+        saved-mask: `s_mov_b32` writes `m`, where a region keeps its mask
         7: the lanes that were on before are lost
         5: kept here for the region's end
         help: write another register, or let the region keep its own: save=True",

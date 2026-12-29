@@ -7,11 +7,10 @@
 //! solved again until the counts stand.
 
 use std::collections::BTreeMap;
-use std::ops::Range;
 
 use crate::diag::{Diag, Kind};
 use crate::flow::{visit, Cfg, Flow, Loop, Way};
-use crate::ir::{Arg, Cell, Field, Func, Inst, Item, Reg, Touch, Wait, What};
+use crate::ir::{meet, Arg, Cells, Field, Func, Inst, Item, Landing, What};
 use crate::table::{Flag, Unit};
 
 /// No target has more counters.
@@ -21,7 +20,7 @@ const COUNTERS: usize = 4;
 /// forbids more. [`FREE`]: any number.
 type Counts = [(u32, usize); COUNTERS];
 
-const FREE: (u32, usize) = (u32::MAX, usize::MAX);
+const FREE: Counts = [(u32::MAX, usize::MAX); COUNTERS];
 
 fn tighten(a: &mut Counts, b: &Counts) {
     a.iter_mut().zip(b).for_each(|(a, b)| *a = (*a).min(*b));
@@ -42,7 +41,7 @@ struct Issue {
     /// It lands before those issued after it.
     ordered: bool,
     /// The registers it writes as it lands.
-    writes: Vec<Touch>,
+    writes: Vec<Cells>,
     /// A wait can name it, or a finding.
     named: bool,
 }
@@ -52,7 +51,7 @@ pub struct Flight<'a> {
     f: &'a Func,
     issues: Vec<Option<Issue>>,
     /// Per item, what it reads and writes.
-    touches: Vec<Vec<Touch>>,
+    touches: Vec<Vec<Cells>>,
     /// Per item, the operations the Builder needs landed before it.
     asks: Vec<Vec<usize>>,
     /// Per item, what is waited for before it.
@@ -66,7 +65,7 @@ pub fn place(f: &mut Func, graphs: &[Cfg]) -> Vec<Diag> {
     let mut flight = Flight::new(f);
     flight.hoist(graphs);
     flight.settle(graphs);
-    let mut found = BTreeMap::new();
+    let mut found = Found::new();
     for g in graphs {
         visit(g, &flight, |k, state| {
             if let Some(i) = flight.f.inst(k).filter(|_| !flight.f.launch.ablated) {
@@ -90,23 +89,26 @@ impl<'a> Flight<'a> {
     pub fn new(f: &'a Func) -> Flight<'a> {
         let issue = |k| {
             let i = f.inst(k)?;
-            let writes: Vec<Touch> = f.defs(i).collect();
+            let writes: Vec<Cells> = f.defs(i).map(|t| t.cells).collect();
+            let named = i.access.is_some() || i.tag.is_some() || i.op.is(Flag::FloatAtomic);
             Some(Issue {
                 counter: i.op.counter?,
                 ordered: !i.op.is(Flag::Unordered),
-                named: !writes.is_empty()
-                    || i.access.is_some()
-                    || i.tag.is_some()
-                    || i.op.is(Flag::FloatAtomic),
+                named: named || !writes.is_empty(),
                 writes,
             })
         };
-        let touches = |k| f.inst(k).map(|i| f.uses(i).chain(f.defs(i)).collect());
+        let touches = |k| {
+            let i = f.inst(k).into_iter();
+            i.flat_map(|i| f.uses(i).chain(f.defs(i)))
+                .map(|t| t.cells)
+                .collect()
+        };
         let n = f.items.len();
         Flight {
             f,
             issues: (0..n).map(issue).collect(),
-            touches: (0..n).map(|k| touches(k).unwrap_or_default()).collect(),
+            touches: (0..n).map(touches).collect(),
             asks: vec![Vec::new(); n],
             plan: (0..n).map(|k| written(f, k)).collect(),
         }
@@ -116,48 +118,45 @@ impl<'a> Flight<'a> {
         self.issues[op].as_ref().expect("an operation in flight")
     }
 
-    /// Whether item `k` touches a register that lands with `op`.
-    fn touches(&self, k: usize, op: usize) -> bool {
+    /// What of item `k`'s registers lands with `op`.
+    fn touched(&self, k: usize, op: usize) -> Option<&Cells> {
         let writes = &self.issue(op).writes;
-        (self.touches[k].iter()).any(|t| writes.iter().any(|w| w.meets(t)))
+        self.touches[k]
+            .iter()
+            .find(|t| writes.iter().any(|w| meet(w, t)))
     }
 
-    /// Whether a wait names `op`: by what it writes, its region or its tag. (By
-    /// its counter: [`Flight::need`].)
-    fn names(&self, w: &Wait, op: usize) -> bool {
-        let issue = self.issue(op);
-        let i = self.f.inst(op).expect("an instruction");
-        let lands = |&r: &Reg| {
-            let cells = self.f.cells(r);
-            (issue.writes.iter()).any(|t| meet(&t.cells, &cells))
-        };
-        let region = i.access.as_ref().map(|a| a.region);
-        let within = |&r: &usize| region.is_some_and(|a| self.f.within(a, r));
-        w.regs.iter().any(lands)
-            || w.regions.iter().any(within)
-            || i.tag.as_ref().is_some_and(|t| w.tags.contains(t))
+    /// Whether `op` is one that `landing` names.
+    fn is(&self, op: usize, landing: &Landing) -> bool {
+        let (issue, i) = (self.issue(op), self.f.inst(op).expect("an instruction"));
+        match landing {
+            Landing::Reg(r) => issue.writes.iter().any(|w| meet(w, &self.f.cells(*r))),
+            Landing::Region(r) => i
+                .access
+                .as_ref()
+                .is_some_and(|a| self.f.within(a.region, *r)),
+            Landing::Tag(t) => i.tag.as_ref() == Some(t),
+            Landing::Counter(c) => issue.counter == *c,
+        }
     }
 
     /// What must be waited for before item `k`: what its wait names, or the
     /// Builder's own loads it touches.
     fn need(&self, k: usize, state: &[Flying]) -> Counts {
-        let mut counts = [FREE; COUNTERS];
+        let mut counts = FREE;
         for o in state {
             let issue = self.issue(o.op);
-            let lands = if issue.ordered { o.age } else { 0 };
-            let named = match &self.f.items[k].what {
-                What::Wait(w) => self.names(w, o.op),
-                What::Inst(_) => self.auto(o.op) && self.touches(k, o.op),
-                _ => false,
+            let (asked, left) = match &self.f.items[k].what {
+                What::Wait(all, left) => (all.iter().any(|w| self.is(o.op, w)), *left),
+                What::Inst(_) => (self.auto(o.op) && self.touched(k, o.op).is_some(), None),
+                _ => (false, None),
             };
-            let count = match &self.f.items[k].what {
-                _ if named || self.asks[k].contains(&o.op) => lands,
-                What::Wait(w) if w.counters.contains(&issue.counter) => w.left.unwrap_or(lands),
-                _ => continue,
-            };
-            let most = self.f.target.counters[issue.counter].max;
-            let count = (count.min(most), o.op);
-            counts[issue.counter] = count.min(counts[issue.counter]);
+            if asked || self.asks[k].contains(&o.op) {
+                let age = if issue.ordered { o.age } else { 0 };
+                let most = self.f.target.counters[issue.counter].max;
+                let count = (left.unwrap_or(age).min(most), o.op);
+                counts[issue.counter] = count.min(counts[issue.counter]);
+            }
         }
         counts
     }
@@ -177,18 +176,17 @@ impl<'a> Flight<'a> {
     /// Finds the counts that are each just enough under one another. Should
     /// they swing, from the fourth round on they only fall.
     fn settle(&mut self, graphs: &[Cfg]) {
-        let given: Vec<Counts> = (0..self.plan.len()).map(|k| written(self.f, k)).collect();
+        let given = self.plan.clone();
         for round in 0.. {
-            let mut plan = given.clone();
+            let mut plan = if round < 4 {
+                given.clone()
+            } else {
+                self.plan.clone()
+            };
             for g in graphs {
                 visit(g, self, |k, state| {
                     tighten(&mut plan[k], &self.need(k, state))
                 });
-            }
-            if round >= 4 {
-                plan.iter_mut()
-                    .zip(&self.plan)
-                    .for_each(|(a, b)| tighten(a, b));
             }
             if plan == self.plan {
                 return;
@@ -200,36 +198,35 @@ impl<'a> Flight<'a> {
     /// Has the Builder's loads that a loop touches land before it, not in it.
     fn hoist(&mut self, graphs: &[Cfg]) {
         for l in graphs.iter().flat_map(Cfg::loops) {
-            let before =
-                (0..l.items.start).filter(|&op| self.issues[op].is_some() && self.auto(op));
-            let touched = before.filter(|&op| l.items.clone().any(|k| self.touches(k, op)));
-            let touched: Vec<usize> = touched.collect();
+            let before = 0..l.items.start;
+            let before = before.filter(|&op| self.issues[op].is_some() && self.auto(op));
+            let touched = |op: &usize| l.items.clone().any(|k| self.touched(k, *op).is_some());
+            let touched: Vec<usize> = before.filter(touched).collect();
             self.asks[l.items.start].extend(touched);
         }
     }
 }
 
-fn meet(a: &Range<Cell>, b: &Range<Cell>) -> bool {
-    a.start < b.end && b.start < a.end
-}
-
 /// The counts an instruction itself waits to.
 fn written(f: &Func, k: usize) -> Counts {
-    let mut counts = [FREE; COUNTERS];
+    let mut counts = FREE;
     let Some(i) = f.inst(k).filter(|i| i.op.is(Flag::Wait)) else {
         return counts;
     };
-    for (c, counter) in f.target.counters.iter().enumerate() {
-        let packed = i
-            .fields
-            .iter()
-            .find(|x| Some(x.0.as_str()) == counter.field);
-        let count = match (packed, i.args.first().map(|a| &a.arg)) {
-            (Some((_, Field::Int(n))), _) | (None, Some(Arg::Int(n))) => *n as u32,
-            _ => continue,
+    for (count, counter) in counts.iter_mut().zip(f.target.counters) {
+        let given = match counter.field {
+            Some(field) => i
+                .fields
+                .iter()
+                .find(|x| x.0 == field)
+                .map(|_| i.field(field)),
+            None => i.args.first().and_then(|o| match o.arg {
+                Arg::Int(n) => Some(n),
+                _ => None,
+            }),
         };
-        if counter.wait == i.op.name {
-            counts[c].0 = count;
+        if let Some(n) = given.filter(|_| counter.wait == i.op.name) {
+            count.0 = n as u32;
         }
     }
     counts
@@ -259,21 +256,17 @@ impl Flow for Flight<'_> {
     fn step(&self, k: usize, state: &mut Vec<Flying>) {
         let mut counts = self.need(k, state);
         tighten(&mut counts, &self.plan[k]);
-        if counts != [FREE; COUNTERS] {
+        if counts != FREE {
             state.retain(|o| !self.lands(o, &counts));
         }
         let Some(new) = &self.issues[k] else { return };
         // Of those nothing names, the last one stands for all.
-        state.retain(|o| {
+        state.retain_mut(|o| {
             let old = self.issue(o.op);
-            o.op != k && (new.named || old.named || old.counter != new.counter)
+            let same = old.counter == new.counter;
+            o.age += u32::from(same && new.ordered);
+            o.op != k && (new.named || old.named || !same)
         });
-        if new.ordered {
-            let same = state
-                .iter_mut()
-                .filter(|o| self.issue(o.op).counter == new.counter);
-            same.for_each(|o| o.age += 1);
-        }
         let at = state.partition_point(|o| o.op < k);
         state.insert(at, Flying { op: k, age: 0 });
     }
@@ -283,41 +276,34 @@ impl Flow for Flight<'_> {
 type Found = BTreeMap<(usize, usize), Diag>;
 
 impl Flight<'_> {
-    /// The name of what `op` writes, at the cells of `at`.
-    fn name(&self, op: usize, at: &Touch) -> String {
-        let made = self.issue(op).writes.iter().find(|w| w.meets(at));
-        self.f.name_of(op, made.unwrap_or(at))
-    }
-
     /// The registers `i`, item `k`, touches while their load may be in flight.
     fn late(&self, k: usize, i: &Inst, state: &[Flying], found: &mut Found) {
         let f = self.f;
-        let flying = state.iter().filter(|o| !self.lands(o, &self.plan[k]));
-        for o in flying.filter(|o| !self.auto(o.op)) {
-            let writes = &self.issue(o.op).writes;
-            let touched = self.touches[k]
-                .iter()
-                .find(|t| writes.iter().any(|w| w.meets(t)));
-            let Some(touched) = touched else { continue };
-            let load = f.inst(o.op).expect("an operation");
-            let (name, loaded) = (f.name_of(k, touched), self.name(o.op, touched));
-            let reads = f.uses(i).any(|t| t == *touched);
-            let (verb, done) = if reads {
-                ("reads", "read")
-            } else {
-                ("writes", "written")
+        for o in state
+            .iter()
+            .filter(|o| !self.lands(o, &self.plan[k]) && !self.auto(o.op))
+        {
+            let Some(touched) = self.touched(k, o.op) else {
+                continue;
+            };
+            let (name, loaded) = (f.name(k, touched), f.name(o.op, touched));
+            let (verb, done) = match f.uses(i).any(|t| t.cells == *touched) {
+                true => ("reads", "read"),
+                false => ("writes", "written"),
             };
             let when = if o.op >= k { ", a trip earlier" } else { "" };
             let message = format!(
                 "`{}` {verb} `{name}` while its load is in flight",
                 i.op.name
             );
-            found.entry((o.op, 0)).or_insert_with(|| {
-                Diag::new(Kind::Schedule, "missing-wait", i.loc, message)
-                    .here(format!("{done} here"))
-                    .label(load.loc, format!("`{loaded}` is loaded here{when}"))
-                    .help(format!("wait before it: b.wait({loaded})"))
-            });
+            let diag = Diag::new(Kind::Schedule, "missing-wait", i.loc, message)
+                .here(format!("{done} here"))
+                .label(
+                    f.items[o.op].loc,
+                    format!("`{loaded}` is loaded here{when}"),
+                )
+                .help(format!("wait before it: b.wait({loaded})"));
+            found.entry((o.op, 0)).or_insert(diag);
         }
     }
 
@@ -345,93 +331,77 @@ impl Flight<'_> {
     /// later trip has in flight.
     fn uneven(&self, g: &Cfg, found: &mut Found) {
         let f = self.f;
-        let mut loops = g.loops();
-        loops.retain(|l| {
+        let kept = |l: &Loop| {
             let head = &f.items[l.items.start].what;
-            !matches!(head, What::Label { conservative, .. } if *conservative)
-        });
-        let mut lasting = vec![Vec::new(); loops.len()];
+            matches!(head, What::Label { conservative, .. } if *conservative)
+        };
+        // Each loop, and what its trips leave in flight.
+        let loops = g.loops().into_iter().filter(|l| !kept(l));
+        let mut loops: Vec<(Loop, Vec<usize>)> = loops.map(|l| (l, Vec::new())).collect();
         visit(g, self, |k, state| {
-            for (l, lasting) in loops.iter().zip(&mut lasting) {
-                if l.back.contains(&k) {
-                    lasting.extend(state.iter().map(|o| o.op));
-                }
+            for (_, lasting) in loops.iter_mut().filter(|l| l.0.back.contains(&k)) {
+                lasting.extend(state.iter().map(|o| o.op));
             }
         });
         visit(g, self, |k, state| {
-            let around = |l: &(&Loop, &Vec<usize>)| l.0.items.contains(&k);
-            let What::Wait(_) = f.items[k].what else {
+            let What::Wait(..) = f.items[k].what else {
                 return;
             };
-            for (l, lasting) in loops.iter().zip(&lasting).filter(around) {
+            for (l, lasting) in loops.iter().filter(|l| l.0.items.contains(&k)) {
                 let later = |o: &&Flying| l.items.contains(&o.op) || lasting.contains(&o.op);
                 let later: Vec<Flying> = state.iter().filter(later).copied().collect();
-                let (first, later) = (self.need(k, state), self.need(k, &later));
-                for (c, counter) in f.target.counters.iter().enumerate() {
-                    let ((count, op), (then, _)) = (first[c], later[c]);
-                    if count >= then {
-                        continue;
-                    }
-                    let name = &counter.name;
-                    let then = match then {
-                        u32::MAX => format!("none has a `{name}` operation to wait for here"),
-                        n => format!("they may leave {n} `{name}` operations in flight"),
-                    };
-                    let what = self.issue(op).writes.first();
-                    let what = what.map_or("...".into(), |t| self.name(op, t));
-                    let message = "every trip of a loop waits for what only its first one needs";
-                    let diag = Diag::new(Kind::Schedule, "uneven-wait", f.items[k].loc, message)
-                        .here(format!("leaves {count} `{name}` operations in flight"))
-                        .label(f.items[op].loc, "for this one, from before the loop")
-                        .label(f.items[l.items.start].loc, "the loop")
-                        .note(format!("on later trips: {then}"))
-                        .help(format!("wait before the loop: b.wait({what})"))
-                        .help("or give the first trip its own copy: b.loop(..., peel=1)")
-                        .help("or keep the longer wait: b.loop(..., conservative=True)");
-                    found.entry((k, 1)).or_insert(diag);
-                }
+                let counts = self.need(k, state).into_iter().zip(self.need(k, &later));
+                let mut counts = counts.zip(f.target.counters);
+                let Some((((count, op), (then, _)), counter)) =
+                    counts.find(|((first, later), _)| first.0 < later.0)
+                else {
+                    continue;
+                };
+                let name = counter.name;
+                let then = match then {
+                    u32::MAX => format!("none has a `{name}` operation to wait for here"),
+                    n => format!("they may leave {n} `{name}` operations in flight"),
+                };
+                let what = self.issue(op).writes.first().map(|w| f.name(op, w));
+                let what = what.unwrap_or("...".into());
+                let message = "every trip of a loop waits for what only its first one needs";
+                let diag = Diag::new(Kind::Schedule, "uneven-wait", f.items[k].loc, message)
+                    .here(format!("leaves {count} `{name}` operations in flight"))
+                    .label(f.items[op].loc, "for this one, from before the loop")
+                    .label(f.items[l.items.start].loc, "the loop")
+                    .note(format!("on later trips: {then}"))
+                    .help(format!("wait before the loop: b.wait({what})"))
+                    .help("or give the first trip its own copy: b.loop(..., peel=1)")
+                    .help("or keep the longer wait: b.loop(..., conservative=True)");
+                found.entry((k, 1)).or_insert(diag);
             }
         });
     }
 
-    /// The waits for something no operation of the kernel does.
+    /// What the waits name that no operation of the kernel is.
     fn idle(&self) -> Vec<Diag> {
         let f = self.f;
+        let is =
+            |w: &Landing| (0..f.items.len()).any(|k| self.issues[k].is_some() && self.is(k, w));
+        let idle = |w: &Landing| match w {
+            _ if f.launch.ablated || is(w) => None,
+            Landing::Reg(r) => Some(format!("`{}`, which no load writes", f.reg_name(*r))),
+            Landing::Region(r) => Some(format!(
+                "`{}`, which no LDS operation touches",
+                f.launch.regions[*r].name
+            )),
+            Landing::Tag(t) => Some(format!("the tag `{t}`, which no operation has")),
+            Landing::Counter(_) => None,
+        };
         let mut diags = Vec::new();
         for item in &f.items {
-            let What::Wait(w) = &item.what else { continue };
-            let done =
-                |w: Wait| (0..f.items.len()).any(|k| self.issues[k].is_some() && self.names(&w, k));
-            let regs = w.regs.iter().map(|&r| {
-                let one = Wait {
-                    regs: vec![r],
-                    ..Wait::default()
-                };
-                (one, format!("`{}`, which no load writes", f.reg_name(r)))
-            });
-            let tags = w.tags.iter().map(|t| {
-                let one = Wait {
-                    tags: vec![t.clone()],
-                    ..Wait::default()
-                };
-                (one, format!("the tag `{t}`, which no operation has"))
-            });
-            let regions = w.regions.iter().map(|&r| {
-                let one = Wait {
-                    regions: vec![r],
-                    ..Wait::default()
-                };
-                let name = &f.launch.regions[r].name;
-                (one, format!("`{name}`, which no LDS operation touches"))
-            });
-            for (_, what) in regs
-                .chain(tags)
-                .chain(regions)
-                .filter(|(one, _)| !f.launch.ablated && !done(one.clone()))
-            {
+            let What::Wait(all, _) = &item.what else {
+                continue;
+            };
+            diags.extend(all.iter().filter_map(idle).map(|what| {
                 let message = format!("a wait for {what}");
-                diags.push(Diag::new(Kind::Schedule, "idle-wait", item.loc, message));
-            }
+                Diag::new(Kind::Schedule, "idle-wait", item.loc, message)
+            }));
         }
         diags
     }
@@ -440,35 +410,29 @@ impl Flight<'_> {
 /// Puts the planned waits in place of the author's, neighbours merged.
 fn write(f: &mut Func, plan: &[Counts]) {
     let mut new = Vec::new();
-    let mut counts = [FREE; COUNTERS];
+    let mut counts = FREE;
     let mut texts: Vec<&str> = Vec::new();
     for (k, item) in f.items.iter().enumerate() {
-        let given = written(f, k) != [FREE; COUNTERS];
-        let text = match &item.what {
-            What::Wait(_) => Some(item.text.as_str()),
-            // The Builder's: what it loaded.
-            _ => plan[k]
-                .iter()
-                .filter_map(|c| f.inst(c.1))
-                .map(|i| i.comment.as_str())
-                .next(),
-        };
-        if plan[k] != [FREE; COUNTERS] && !given {
+        if plan[k] != FREE && written(f, k) == FREE {
             tighten(&mut counts, &plan[k]);
-            texts.extend(text.filter(|t| !t.is_empty() && !texts.contains(t)));
+            let text = match &item.what {
+                What::Wait(..) => item.text.as_str(),
+                // The Builder's: what it loaded.
+                _ => plan[k]
+                    .iter()
+                    .find_map(|c| f.inst(c.1))
+                    .map_or("", |i| &i.comment),
+            };
+            texts.extend(Some(text).filter(|t| !t.is_empty() && !texts.contains(t)));
         }
         if matches!(item.what, What::Inst(_) | What::Label { .. }) {
-            let text = std::mem::take(&mut texts).join(", ");
-            new.extend(
-                instructions(f, &counts, item.loc, &text)
-                    .into_iter()
-                    .map(|w| (k, w)),
-            );
-            counts = [FREE; COUNTERS];
+            let waits = instructions(f, &counts, item.loc, &texts.join(", "));
+            new.extend(waits.into_iter().map(|w| (k, w)));
+            (counts, texts) = (FREE, Vec::new());
         }
     }
     f.insert(new);
-    f.items.retain(|i| !matches!(i.what, What::Wait(_)));
+    f.items.retain(|i| !matches!(i.what, What::Wait(..)));
 }
 
 /// The instructions that wait to `counts`: one for each counter, or one for
@@ -476,30 +440,19 @@ fn write(f: &mut Func, plan: &[Counts]) {
 fn instructions(f: &Func, counts: &Counts, loc: u32, text: &str) -> Vec<Item> {
     let mut out: Vec<Item> = Vec::new();
     for (counter, &(count, _)) in f.target.counters.iter().zip(counts) {
-        if count == FREE.0 {
-            continue;
+        let (n, wait) = (i64::from(count), counter.wait);
+        match (counter.field, out.last_mut().map(|i| &mut i.what)) {
+            _ if count == FREE[0].0 => {}
+            (Some(field), Some(What::Inst(i))) => i.fields.push((field.into(), Field::Int(n))),
+            (Some(field), _) => {
+                let mut item = Item::inst(f.target, wait, Vec::new(), loc, text);
+                if let What::Inst(i) = &mut item.what {
+                    i.fields.push((field.into(), Field::Int(n)));
+                }
+                out.push(item);
+            }
+            (None, _) => out.push(Item::inst(f.target, wait, vec![Arg::Int(n)], loc, text)),
         }
-        let field = counter
-            .field
-            .map(|n| (n.to_owned(), Field::Int(count.into())));
-        if let (Some(field), Some(What::Inst(i))) = (&field, out.last_mut().map(|i| &mut i.what)) {
-            i.fields.push(field.clone());
-            continue;
-        }
-        let args = if field.is_some() {
-            vec![]
-        } else {
-            vec![Arg::Int(count.into())]
-        };
-        let op = f
-            .target
-            .op(counter.wait, args.len(), &[])
-            .expect("the target has it");
-        let mut item = Item::inst(op, args, loc, text);
-        if let What::Inst(i) = &mut item.what {
-            i.fields.extend(field);
-        }
-        out.push(item);
     }
     out
 }

@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use crate::diag::{Diag, Kind};
 use crate::flow::{self, Cfg};
-use crate::ir::{Arg, File, Func, Item, Reg, Value, Wait, What};
+use crate::ir::{Arg, File, Func, Item, Landing, Reg, Value, What};
 use crate::lds::Epoch;
 use crate::object::Usage;
 use crate::ranges::Proof;
@@ -71,12 +71,9 @@ fn end(f: &mut Func) {
     let last = f.items.iter().rfind(real);
     let ends = last.is_some_and(|i| matches!(&i.what, What::Inst(i) if i.op.is(Flag::Always)));
     if !ends {
-        let op = f
-            .target
-            .op("s_endpgm", 0, &[])
-            .expect("every target ends a program");
         let loc = last.map_or(0, |i| i.loc);
-        f.items.push(Item::inst(op, Vec::new(), loc, ""));
+        f.items
+            .push(Item::inst(f.target, "s_endpgm", Vec::new(), loc, ""));
     }
 }
 
@@ -93,10 +90,7 @@ fn preload(f: &mut Func) {
     let Some((base, ..)) = pinned(0..1).next().filter(|_| !held.is_empty()) else {
         return;
     };
-    let new = |name: &str, args: Vec<Arg>| {
-        let op = f.target.op(name, args.len(), &[]);
-        Item::inst(op.expect("the target has it"), args, 0, "")
-    };
+    let new = |name: &str, args: Vec<Arg>| Item::inst(f.target, name, args, 0, "");
     let (mut block, mut regs) = (Vec::new(), Vec::new());
     for (val, dwords, at) in held {
         let mut lo = 0;
@@ -117,31 +111,23 @@ fn preload(f: &mut Func) {
             let offset = Arg::Int(i64::from(at + lo - 2) * 4);
             let name = format!("s.load.b{}", 32 * n);
             block.push(new(&name, vec![Arg::Reg(to), Arg::Reg(from), offset]));
-            regs.push(to);
+            regs.push(Landing::Reg(to));
             lo += n;
         }
     }
     let name = ".Lpreloaded".to_owned();
-    let wait = What::Wait(Wait {
-        regs,
-        ..Wait::default()
-    });
+    let wait = What::Wait(regs, None);
     let text = "arguments the firmware may not have loaded".to_owned();
     block.push(Item {
-        what: wait,
-        loc: 0,
         text,
+        ..Item::new(wait, 0)
     });
     block.push(new("s.branch", vec![Arg::Label(name.clone())]));
     let label = What::Label {
         name,
         conservative: false,
     };
-    block.extend([What::Align, label].map(|what| Item {
-        what,
-        loc: 0,
-        text: String::new(),
-    }));
+    block.extend([What::Align, label].map(|what| Item::new(what, 0)));
     f.items.splice(0..0, block);
 }
 

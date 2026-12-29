@@ -3,11 +3,10 @@
 //! is written or written and never read.
 
 use std::collections::BTreeMap;
-use std::ops::Range;
 
 use crate::diag::{Diag, Kind};
 use crate::flow::{visit, Bits, Cfg, Flow, Way};
-use crate::ir::{Arg, Cell, Func, Inst, Reg, What, EXEC, SCC, VIRTUAL};
+use crate::ir::{meet, Arg, Cell, Cells, Func, Inst, What, EXEC, SCC, VIRTUAL};
 use crate::live::{effects, Effect, Live, Written};
 use crate::table::Flag;
 
@@ -25,7 +24,7 @@ pub fn check(f: &Func, graphs: &[Cfg]) -> Vec<Diag> {
             unwritten(f, g, &effects, &mut found);
         }
     }
-    saved(f, &mut found);
+    saved(f, &effects, &mut found);
     if !f.launch.ablated {
         // On one graph of every wave: what one class loses another may read.
         match Cfg::new(f, None) {
@@ -52,11 +51,8 @@ impl Flow for Writers<'_> {
 
     fn join(&self, into: &mut Self::State, from: &Self::State, _: bool) -> bool {
         let had = into.len();
-        for w in from {
-            if !into.contains(w) {
-                into.push(*w);
-            }
-        }
+        let new: Vec<_> = from.iter().filter(|w| !into.contains(w)).copied().collect();
+        into.extend(new);
         into.len() > had
     }
 
@@ -113,23 +109,15 @@ fn conditions(f: &Func, g: &Cfg, found: &mut Found) {
 /// replaces it needs every lane on before.
 fn masks(f: &Func, g: &Cfg, found: &mut Found) {
     let depths = f.depths();
-    let real = |k: &usize| !matches!(f.items[*k].what, What::Comment(_) | What::Claim(..));
-    let enters = |k: usize| {
-        let next = (k + 1..f.items.len()).find(real);
-        next.is_some_and(|n| matches!(f.items[n].what, What::Enter))
-    };
-    let leaves = |k: usize| {
-        let before = (0..k).rev().find(real);
-        before.is_some_and(|p| matches!(f.items[p].what, What::Leave))
-    };
+    let enters = |k: usize| matches!(f.items.get(k + 1), Some(i) if matches!(i.what, What::Enter));
+    let leaves = |k: usize| k > 0 && matches!(f.items[k - 1].what, What::Leave);
     let fills = |i: &Inst| i.args.last().is_some_and(|a| a.arg == Arg::Int(-1));
     visit(g, &Writers { f, cell: EXEC }, |k, last| {
         let Some(i) = f.inst(k).filter(|i| writes(f, i, EXEC)) else {
             return;
         };
-        let name = i.op.name;
         if !enters(k) && !leaves(k) && !i.raw && !(depths[k] == 0 && fills(i)) {
-            let message = format!("`{name}` writes EXEC outside `b.raw_exec`");
+            let message = format!("`{}` writes EXEC outside `b.raw_exec`", i.op.name);
             let diag = Diag::new(Kind::Schedule, "exec-write", i.loc, message)
                 .here("turns lanes on or off behind the lane regions")
                 .help("narrow the lanes with a region: with b.lanes(condition):")
@@ -139,11 +127,8 @@ fn masks(f: &Func, g: &Cfg, found: &mut Found) {
         if !enters(k) || reads(f, i, EXEC) {
             return;
         }
-        let partial = last
-            .iter()
-            .flatten()
-            .find(|&&w| f.inst(w).is_some_and(|w| w.raw && !fills(w)));
-        if let Some(&w) = partial {
+        let partial = |w: &&usize| f.inst(**w).is_some_and(|w| w.raw && !fills(w));
+        if let Some(&w) = last.iter().flatten().find(partial) {
             let message = "a lane region starts where some lanes may be off already";
             let diag = Diag::new(Kind::Schedule, "partial-exec", i.loc, message)
                 .here("turns them on again")
@@ -155,22 +140,20 @@ fn masks(f: &Func, g: &Cfg, found: &mut Found) {
 }
 
 /// A lane region keeps the mask from before it until it closes.
-fn saved(f: &Func, found: &mut Found) {
-    let mut open: Vec<Option<(usize, Range<Cell>)>> = Vec::new();
+fn saved(f: &Func, effects: &[Effect], found: &mut Found) {
+    let mut open: Vec<Option<(usize, &Cells)>> = Vec::new();
     let mut last = None;
     for (k, item) in f.items.iter().enumerate() {
+        let writes = &effects[k].writes;
         match &item.what {
-            What::Enter => open.push(last.take()),
+            What::Enter => open.push(last),
             What::Leave => _ = open.pop(),
             What::Inst(i) => {
-                let kept = open.iter().flatten().find(|(_, mask)| {
-                    f.defs(i)
-                        .any(|t| t.cells.start < mask.end && mask.start < t.cells.end)
-                });
-                if let Some((by, mask)) = kept {
-                    let name = part(f, *by, &[mask.start]);
+                let mut kept = open.iter().flatten();
+                if let Some((by, mask)) = kept.find(|x| writes.iter().any(|c| meet(c, x.1))) {
+                    let name = f.name(*by, mask);
                     let message = format!(
-                        "`{}` writes `{name}` in the region that keeps its mask there",
+                        "`{}` writes `{name}`, where a region keeps its mask",
                         i.op.name
                     );
                     let diag = Diag::new(Kind::Schedule, "saved-mask", i.loc, message)
@@ -179,8 +162,7 @@ fn saved(f: &Func, found: &mut Found) {
                         .help("write another register, or let the region keep its own: save=True");
                     found.entry((k, mask.start)).or_insert(diag);
                 }
-                let mask = f.defs(i).find(|t| t.cells.start >= VIRTUAL);
-                last = mask.map(|t| (k, t.cells));
+                last = writes.iter().find(|c| c.start >= VIRTUAL).map(|c| (k, c));
             }
             _ => {}
         }
@@ -190,90 +172,66 @@ fn saved(f: &Func, found: &mut Found) {
 /// The values read where some path has not written them.
 fn unwritten(f: &Func, g: &Cfg, effects: &[Effect], found: &mut Found) {
     let mut told = Bits::new(f.ncells());
-    visit(
-        g,
-        &Written {
-            f,
-            effects,
-            always: true,
-        },
-        |k, written| {
-            let Some(i) = f.inst(k) else { return };
-            for t in f.uses(i).filter(|t| t.cells.start >= VIRTUAL) {
-                let missing: Vec<Cell> = t.cells.clone().filter(|&c| !written.has(c)).collect();
-                if missing.is_empty() || missing.iter().any(|&c| told.has(c)) {
-                    continue;
-                }
-                told.add(t.cells.clone());
-                let name = part(f, k, &missing);
-                let writer = (0..f.items.len())
-                    .find(|&w| effects[w].writes.iter().any(|c| c.contains(&missing[0])));
-                let message = format!("`{}` reads `{name}`, which may hold nothing yet", i.op.name);
-                let diag = Diag::new(Kind::Assign, "unwritten", i.loc, message);
-                let diag = match writer {
-                    Some(w) => diag
-                        .here("a path from the entry comes here without the write")
-                        .label(f.items[w].loc, format!("`{name}` is first written here"))
-                        .help("write it on every path, a default before the branch"),
-                    None => diag
-                        .here("nothing writes it")
-                        .help("write it first, or give its register at the entry: at="),
-                };
-                found.entry((k, missing[0])).or_insert(diag);
+    let written = Written {
+        f,
+        effects,
+        always: true,
+    };
+    visit(g, &written, |k, written| {
+        let Some(i) = f.inst(k) else { return };
+        for cells in effects[k].reads.iter().filter(|c| c.start >= VIRTUAL) {
+            let missing: Vec<Cell> = cells.clone().filter(|&c| !written.has(c)).collect();
+            if missing.is_empty() || missing.iter().any(|&c| told.has(c)) {
+                continue;
             }
-        },
-    );
+            told.add(cells.clone());
+            let name = f.name(k, &run(&missing));
+            let writes = |e: &Effect| e.writes.iter().any(|c| c.contains(&missing[0]));
+            let message = format!("`{}` reads `{name}`, which may hold nothing yet", i.op.name);
+            let diag = Diag::new(Kind::Assign, "unwritten", i.loc, message);
+            let diag = match effects.iter().position(writes) {
+                Some(w) => diag
+                    .here("a path from the entry comes here without the write")
+                    .label(f.items[w].loc, format!("`{name}` is first written here"))
+                    .help("write it on every path, a default before the branch"),
+                None => diag
+                    .here("nothing writes it")
+                    .help("write it first, or give its register at the entry: at="),
+            };
+            found.entry((k, missing[0])).or_insert(diag);
+        }
+    });
 }
 
 /// The vector registers written again on every path before a read.
 fn unread(f: &Func, g: &Cfg, effects: &[Effect], found: &mut Found) {
     let live = Live::new(f, effects, true);
     visit(g, &live, |k, state| {
-        let Some(i) = f
-            .inst(k)
-            .filter(|i| !i.droppable && !i.raw && !i.op.is(Flag::Atomic))
-        else {
+        let asked = |i: &&Inst| !i.droppable && !i.raw && !i.op.is(Flag::Atomic);
+        let Some(i) = f.inst(k).filter(asked) else {
             return;
         };
         let dead = live.dead(k, state);
-        if dead.is_empty() {
-            return;
-        }
-        let name = part(f, k, &dead);
-        let again = |w: &usize| effects[*w].writes.iter().any(|c| c.contains(&dead[0]));
-        let again = (k + 1..f.items.len()).chain(0..k).find(again);
+        let Some(&first) = dead.first() else { return };
+        let name = f.name(k, &run(&dead));
+        let again = |w: &usize| effects[*w].writes.iter().any(|c| c.contains(&first));
+        let again = (k + 1..f.items.len()).chain(0..k).find(again).unwrap_or(k);
         let message = format!("`{name}` is written again before anything reads it");
         let diag = Diag::new(Kind::Schedule, "dead-write", i.loc, message)
             .here("this write is lost")
-            .label(
-                again.map_or(i.loc, |w| f.items[w].loc),
-                "written again here",
-            )
+            .label(f.items[again].loc, "written again here")
             .help("drop the write")
             .help(format!("or say why it stays: b.discard({name}, why)"));
-        found.entry((k, dead[0])).or_insert(diag);
+        found.entry((k, first)).or_insert(diag);
     });
 }
 
-/// The name of the first run of `cells` among what item `k` touches.
-fn part(f: &Func, k: usize, cells: &[Cell]) -> String {
-    let i = f.inst(k).expect("an instruction");
-    let first = cells[0];
-    let n = cells
+/// The first cells of `all` that follow one another.
+fn run(all: &[Cell]) -> Cells {
+    let n = all
         .iter()
-        .zip(first..)
+        .zip(all[0]..)
         .take_while(|(&c, at)| c == *at)
-        .count() as u32;
-    let touched = i.args.iter().find_map(|a| match a.arg {
-        Arg::Reg(r) if f.cells(r).contains(&first) => Some((r, f.cells(r))),
-        _ => None,
-    });
-    touched.map_or(String::new(), |(r, cells)| {
-        let lo = r.lo + first - cells.start;
-        f.reg_name(Reg {
-            val: r.val,
-            lo,
-            n: n.min(cells.end - first),
-        })
-    })
+        .count();
+    all[0]..all[0] + n as u32
 }

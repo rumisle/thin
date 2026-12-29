@@ -39,7 +39,7 @@ fn line(f: &Func, item: &Item, out: &mut String) {
                     .try_for_each(|r| writeln!(out, "; assume: {r} in [{lo}, {hi}] ({why})")),
             }
         }
-        What::Wait(_) | What::Enter | What::Leave => Ok(()),
+        What::Wait(..) | What::Enter | What::Leave => Ok(()),
     };
 }
 

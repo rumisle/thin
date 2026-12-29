@@ -11,7 +11,8 @@ use pyo3::IntoPyObject;
 
 use crate::diag::{Diag, Kind};
 use crate::flow::{paths, solve, visit, Bits, Cfg, Flow, Way};
-use crate::ir::{Access, Claim, File, Func, Inst, Region, What};
+use crate::ir::{Access, Claim, Func, Inst, Region, What};
+use crate::live::vectors;
 use crate::ranges::{Proof, Span};
 use crate::table::{Flag, Unit};
 use crate::waits::Flight;
@@ -138,19 +139,19 @@ impl Flow for Ahead<'_> {
 struct Varying<'a> {
     f: &'a Func,
     /// The vector cells, which always may.
-    vector: Bits,
+    vectors: Bits,
     /// The items that some waves run while others do not.
     apart: Bits,
 }
 
 impl<'a> Varying<'a> {
     fn new(f: &'a Func) -> Varying<'a> {
-        let mut vector = Bits::new(f.ncells());
-        for v in f.values.iter().filter(|v| v.file != File::S) {
-            vector.add(v.cell..v.cell + v.n);
-        }
         let apart = Bits::new(f.items.len());
-        Varying { f, vector, apart }
+        Varying {
+            f,
+            vectors: vectors(f),
+            apart,
+        }
     }
 
     fn reads(&self, i: &Inst, state: &Bits) -> bool {
@@ -163,7 +164,7 @@ impl Flow for Varying<'_> {
     const WAY: Way = Way::Forward;
 
     fn boundary(&self) -> Bits {
-        let mut state = self.vector.clone();
+        let mut state = self.vectors.clone();
         (self.f.launch.wave_reg).inspect(|&r| state.add(self.f.cells(r)));
         state
     }
@@ -178,7 +179,7 @@ impl Flow for Varying<'_> {
                 let own = i.op.is(Flag::PerWave) || self.apart.has(k as u32);
                 let varies = own || self.reads(i, state);
                 for t in self.f.defs(i) {
-                    match varies || self.vector.any(t.cells.clone()) {
+                    match varies || self.vectors.any(t.cells.clone()) {
                         true => state.add(t.cells),
                         false => state.cut(t.cells),
                     }

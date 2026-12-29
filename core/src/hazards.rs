@@ -6,8 +6,8 @@
 //! on how far back a VALU op's inputs were made ([`Delays`]).
 
 use crate::flow::{visit, Cfg, Flow, Way};
-use crate::ir::{Arg, Field, File, Func, Inst, Item, Touch, What, EXEC, M0, VCC};
-use crate::table::{Flag, Hazards, Op, Unit};
+use crate::ir::{meet, Arg, Field, File, Func, Inst, Item, Touch, What, EXEC, M0, VCC, VIRTUAL};
+use crate::table::{Flag, Hazards, Op, Role, Unit};
 
 /// The instructions to insert, each before the item at its place. `f` is
 /// placed: its cells are hardware registers.
@@ -19,24 +19,24 @@ pub fn place(f: &Func, g: &Cfg) -> Vec<(usize, Item)> {
 }
 
 /// A new instruction before the item at `k`.
-fn new(f: &Func, k: usize, name: &str, args: Vec<Arg>, comment: &str) -> Item {
-    let op = f
-        .target
-        .op(name, args.len(), &[])
-        .expect("the target has it");
-    Item::inst(op, args, f.items[k].loc, comment)
+fn new(f: &Func, k: usize, name: &str, args: Vec<Arg>, comment: &str) -> (usize, Item) {
+    (k, Item::inst(f.target, name, args, f.items[k].loc, comment))
 }
 
 fn cdna(f: &Func, g: &Cfg) -> Vec<(usize, Item)> {
     let rules = Rules::new(f, CDNA);
     let mut out = Vec::new();
     visit(g, &rules, |k, state| {
-        let mut left = rules.need(k, state);
-        while left > 0 {
-            let n = left.min(16);
-            let args = vec![Arg::Int(i64::from(n) - 1)];
-            out.push((k, new(f, k, "s_nop", args, "hazard")));
-            left -= n;
+        let left = rules.need(k, state);
+        for passed in (0..left).step_by(16) {
+            let n = (left - passed).min(16);
+            out.push(new(
+                f,
+                k,
+                "s_nop",
+                vec![Arg::Int(i64::from(n) - 1)],
+                "hazard",
+            ));
         }
     });
     out
@@ -49,24 +49,27 @@ fn rdna4(f: &Func, g: &Cfg) -> Vec<(usize, Item)> {
     let mut waits = vec![(0, 0); f.items.len()];
     visit(g, &sgprs, |k, state| waits[k] = sgprs.need(k, state));
     let mut out = Vec::new();
-    let mut delays = Delays::new();
+    let mut delays = Delays {
+        count: [4; 2],
+        made: vec![[0; 2]; VIRTUAL as usize],
+    };
     for b in &g.blocks {
         delays.forget();
         for k in b.clone() {
             let Some(i) = f.inst(k) else { continue };
-            if waits[k] != (0, 0) {
-                let (salu, valu) = waits[k];
+            let (salu, valu) = waits[k];
+            if (salu, valu) != (0, 0) {
                 let fields = [
                     ("depctr_va_sdst", valu & !VCC_BITS),
                     ("depctr_sa_sdst", salu),
                     ("depctr_va_vcc", valu & VCC_BITS),
                 ];
                 let mut wait = new(f, k, "s_wait_alu", Vec::new(), "hazard");
-                if let What::Inst(w) = &mut wait.what {
+                if let What::Inst(w) = &mut wait.1.what {
                     let waited = fields.iter().filter(|x| x.1 != 0);
                     w.fields = waited.map(|x| (x.0.to_owned(), Field::Int(0))).collect();
                 }
-                out.push((k, wait));
+                out.push(wait);
             }
             if spaced[k] {
                 // The sequencer drops a `v_nop` between `v_cmpx` and a
@@ -76,12 +79,12 @@ fn rdna4(f: &Func, g: &Cfg) -> Vec<(usize, Item)> {
                     false => ("v_nop", Vec::new()),
                 };
                 let filler = new(f, k, name, args, "hazard");
-                if let What::Inst(i) = &filler.what {
-                    delays.issue(f, k, i, &mut out);
+                if let What::Inst(i) = &filler.1.what {
+                    out.extend(delays.issue(f, k, i));
                 }
-                out.push((k, filler));
+                out.push(filler);
             }
-            delays.issue(f, k, i, &mut out);
+            out.extend(delays.issue(f, k, i));
         }
     }
     out
@@ -166,7 +169,8 @@ struct Site {
     half: bool,
     /// A matrix op's passes through its pipe.
     passes: u32,
-    /// The operand a matrix op adds into.
+    /// The operand a matrix op adds into: its destination where it reads that
+    /// too, else its third source.
     accumulator: usize,
     /// How far it moves those before it back.
     moves: u32,
@@ -177,12 +181,15 @@ struct Site {
 
 impl Site {
     fn new(f: &Func, i: &Inst, table: &[Rule]) -> Site {
-        let field = |name| i.fields.iter().find(|x| x.0 == name).map(|x| &x.1);
-        let coarse = |name| matches!(field(name), Some(Field::Int(2..)));
-        let halved = i.op.is(Flag::HalvesPasses) && coarse("cbsz") && coarse("blgp");
+        let coarse = i.field("cbsz") >= 2 && i.field("blgp") >= 2;
+        let halved = i.op.is(Flag::HalvesPasses) && coarse;
         // Past the sources' bits, `op_sel` has one for the half it writes.
-        let high = |b: &Vec<u8>| b.len() == i.args.len() && b.last() == Some(&1);
-        let high = matches!(field("op_sel"), Some(Field::Bits(b)) if high(b));
+        let high = i.fields.iter().any(|(name, value)| match value {
+            Field::Bits(b) => name == "op_sel" && b.len() == i.args.len() && b.ends_with(&[1]),
+            _ => false,
+        });
+        let in_place = i.op.slots.first().is_some_and(|s| s.role == Role::RW);
+        let accumulator = if in_place { 0 } else { 3 };
         let nop = i.op.is(Flag::Nop);
         let moves = match i.args.first().map(|a| &a.arg) {
             _ if f.target.hazards == Hazards::Rdna4 => u32::from(vector(i) && !nop),
@@ -201,7 +208,7 @@ impl Site {
             hazards: f.target.hazards,
             half: i.op.unit == Unit::Valu && (i.op.is(Flag::Half) || high),
             passes: if halved { i.op.passes / 2 } else { i.op.passes },
-            accumulator: i.accumulator(),
+            accumulator,
             moves,
             from: 0,
             to: 0,
@@ -287,22 +294,21 @@ impl Site {
     /// Whether it reads what `a` writes, as one of these.
     fn reads(&self, a: &Site, which: fn(&Site, &Touch) -> bool) -> bool {
         let mut reads = self.reads.iter().filter(|t| which(self, t));
-        reads.any(|t| a.writes.iter().any(|w| w.meets(t)))
+        reads.any(|t| a.writes.iter().any(|w| meet(&w.cells, &t.cells)))
     }
 
     fn touches(&self, a: &Site) -> bool {
-        let meets = |t: &Touch| a.writes.iter().any(|w| w.meets(t));
+        let meets = |t: &Touch| a.writes.iter().any(|w| meet(&w.cells, &t.cells));
         self.reads.iter().chain(&self.writes).any(meets)
     }
 
     /// Whether it writes over operand `arg` of `a`, if that has `n` dwords.
     fn spoils(&self, a: &Site, arg: usize, n: usize) -> bool {
-        let read = a
+        let mut read = a
             .reads
             .iter()
             .filter(|t| t.arg == Some(arg) && t.cells.len() >= n);
-        read.into_iter()
-            .any(|t| self.writes.iter().any(|w| w.meets(t)))
+        read.any(|t| self.writes.iter().any(|w| meet(&w.cells, &t.cells)))
     }
 
     fn writes_m0(&self) -> bool {
@@ -544,20 +550,14 @@ struct Delays {
 const REACH: [(u32, i64, &str); 2] = [(4, 1, "VALU_DEP"), (3, 5, "TRANS32_DEP")];
 
 impl Delays {
-    fn new() -> Delays {
-        Delays {
-            count: [4; 2],
-            made: vec![[0; 2]; 512],
-        }
-    }
-
     /// Everything made so far is ready.
     fn forget(&mut self) {
         self.count = self.count.map(|n| n + 4);
     }
 
-    /// Issues `i`, the hint it needs put before it.
-    fn issue(&mut self, f: &Func, k: usize, i: &Inst, out: &mut Vec<(usize, Item)>) {
+    /// Issues `i`; the hint it needs before it.
+    fn issue(&mut self, f: &Func, k: usize, i: &Inst) -> Option<(usize, Item)> {
+        let (trans, mut hint) = (i.op.is(Flag::Trans), None);
         if i.op.is(Flag::Wait) {
             self.forget();
         }
@@ -573,20 +573,19 @@ impl Delays {
                     text.push(format!("instid{}({name}_{back})", text.len()));
                 }
             }
-            if value != 0 {
-                let args = vec![Arg::Int(value)];
-                out.push((k, new(f, k, "s_delay_alu", args, &text.join(" | "))));
-            }
+            let args = vec![Arg::Int(value)];
+            hint = (value != 0).then(|| new(f, k, "s_delay_alu", args, &text.join(" | ")));
             self.count[0] += 1;
-            self.count[1] += u32::from(i.op.is(Flag::Trans));
+            self.count[1] += u32::from(trans);
         }
-        for c in f.defs(i).flat_map(|t| t.cells) {
-            let trans = i.op.is(Flag::Trans);
-            self.made[c as usize] = match i.op.unit {
-                Unit::Valu if trans => [0, self.count[1]],
-                Unit::Valu => [self.count[0], 0],
-                _ => [0; 2],
-            };
-        }
+        let made = match i.op.unit {
+            Unit::Valu if trans => [0, self.count[1]],
+            Unit::Valu => [self.count[0], 0],
+            _ => [0; 2],
+        };
+        f.defs(i)
+            .flat_map(|t| t.cells)
+            .for_each(|c| self.made[c as usize] = made);
+        hint
     }
 }

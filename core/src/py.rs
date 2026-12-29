@@ -10,7 +10,8 @@ use pyo3::types::{PyBytes, PyDict, PyString, PyTuple};
 use crate::diag::{Diag, Kind};
 use crate::facts::facts;
 use crate::ir::{
-    Arg, Cell, Claim, Field, File, Func, Inst, Item, Launch, Operand, Value, Wait, What, VIRTUAL,
+    Arg, Cell, Claim, Field, File, Func, Inst, Item, Landing, Launch, Operand, Reg, Value, What,
+    VIRTUAL,
 };
 use crate::table::{self, Target};
 use crate::{compile, verify};
@@ -119,34 +120,24 @@ fn read_item(f: &Func, t: &Bound<'_, PyTuple>, found: &mut Vec<Diag>) -> PyResul
             (loc, What::Label { name, conservative })
         }
         "wait" => {
-            let (_, regs, regions, tags, names, left, loc, comment): (
-                Any,
-                _,
-                _,
-                _,
-                Vec<String>,
-                _,
-                _,
-                Option<_>,
-            ) = t.extract()?;
+            type Row<'py> = (Any<'py>, Vec<Reg>, Vec<usize>, Vec<String>, Vec<String>);
+            let (row, tail) = (t.get_slice(0, 5).extract::<Row>()?, t.get_slice(5, 8));
+            let (_, regs, regions, tags, names) = row;
+            let (left, loc, comment): (_, _, Option<_>) = tail.extract()?;
             text = comment.unwrap_or_default();
-            let mut counters = Vec::new();
+            let regs = regs.into_iter().map(Landing::Reg);
+            let regions = regions.into_iter().map(Landing::Region);
+            let mut all: Vec<_> = regs
+                .chain(regions)
+                .chain(tags.into_iter().map(Landing::Tag))
+                .collect();
             for name in names {
                 match f.target.counters(&name) {
-                    Some(some) => counters.extend(some),
+                    Some(some) => all.extend(some.iter().map(|&c| Landing::Counter(c))),
                     None => found.push(verify::no_counter(f.target, &name, loc)),
                 }
             }
-            (
-                loc,
-                What::Wait(Wait {
-                    regs,
-                    regions,
-                    tags,
-                    counters,
-                    left,
-                }),
-            )
+            (loc, What::Wait(all, left))
         }
         "claim" => {
             let (_, kind, regs, lo, hi, loc, why): (Any, String, _, _, _, _, _) = t.extract()?;
