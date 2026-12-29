@@ -4,6 +4,7 @@ import numpy as np
 
 from tests.emu import kernels
 from tests.emu.emulators import Launch
+from tests.hw import wmma
 from thin import codegen
 from thin.dsl import Args, O, ptr, u32
 from thin.target import targeting
@@ -35,3 +36,11 @@ def test_kernels_of_others(chip):
     why = dict(zip([w.name for w in all_], chip.differ([w.launch for w in all_]), strict=True))
     wrong = {name: x for name, x in why.items() if x}
     assert not wrong, f"{len(wrong)} of {len(why)}: {wrong}"
+
+
+def test_what_the_chip_reads_wrong_around_wmmas(chip):
+    """`wmma.py`'s controls are right, and its case is still wrong: a rule rests on it."""
+    assert all(wmma.tries(chip, does, 5) == [0, 0, 0] for does in wmma.RIGHT.values())
+    # (Behind other kernels a launch in 40 comes out right.)
+    wrong, before, after = wmma.tries(chip, wmma.WRONG["the case"], 20)
+    assert wrong > 10 and before == after == 0

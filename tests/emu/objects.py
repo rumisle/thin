@@ -91,19 +91,21 @@ def _kept() -> dict[str, bytes]:
         return {name: z.read(name) for name in z.namelist()}
 
 
-def assemble(target: str, body: str, *args, **fields) -> bytes:
+def assemble(target: str, body: str, *args, strip: str = "-s", **fields) -> bytes:
     """The code object of ``assembly``'s file."""
     text = assembly(target, body, *args, **fields)
-    key = hashlib.sha256(text.encode()).hexdigest()[:24]
+    key = hashlib.sha256(text.encode()).hexdigest()[:24] + strip.replace("-s", "")
     if key not in _kept():
-        _kept()[key] = llvm(target, text)
+        _kept()[key] = llvm(target, text, strip)
         KEPT.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(KEPT, "a", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
             z.writestr(zipfile.ZipInfo(key), _kept()[key], zipfile.ZIP_DEFLATED)
     return _kept()[key]
 
 
-def llvm(target: str, text: str) -> bytes:
+def llvm(target: str, text: str, strip: str = "-s") -> bytes:
+    """Has LLVM assemble and link a file. (HIP does not load a stripped one: ``-x`` is without the
+    local labels.)"""
     with tempfile.TemporaryDirectory() as d:
         source, linked = Path(d) / "k.s", Path(d) / "k.co"
         source.write_text(text)
@@ -113,5 +115,5 @@ def llvm(target: str, text: str) -> bytes:
         )
         if done.returncode:
             raise ValueError(done.stderr)
-        subprocess.run(["ld.lld", "-shared", "-s", f"{linked}.o", "-o", linked], check=True)
+        subprocess.run(["ld.lld", "-shared", strip, f"{linked}.o", "-o", linked], check=True)
         return linked.read_bytes()

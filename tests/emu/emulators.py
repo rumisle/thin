@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import functools
 import os
 import pickle
 import re
@@ -52,7 +53,8 @@ class Launch:
     A kernel whose metadata has one argument is given them as a struct.
     """
 
-    image: bytes
+    image: bytes | Path
+    """A code object, or its file: that is read once for all that are launched one after another."""
     args: list
     """Arrays and numpy scalars."""
     grid: int | tuple = 1
@@ -89,6 +91,8 @@ class Run:
     findings: list[Finding] = dataclasses.field(default_factory=list)
     refused: Finding | None = None
     """What the emulator cannot do; the memory is then of no use."""
+    places: list[int] = dataclasses.field(default_factory=list)
+    """The arrays' addresses. (Not of the old one.)"""
     seconds: float = 0
     added: int = 0
     """Bytes by which the process grew to its most."""
@@ -139,7 +143,7 @@ class Emulator:
             pickle.dump((what, given), self.process.stdin)
             self.process.stdin.flush()
             answer = pickle.load(self.process.stdout)
-        except (EOFError, BrokenPipeError):
+        except (EOFError, BrokenPipeError, pickle.UnpicklingError):
             self.__exit__()
             raise RuntimeError(f"the {self.name} emulator died, or took {self.timeout} s") from None
         finally:
@@ -172,8 +176,9 @@ def block(args) -> bytes:
     return out
 
 
-def entry(image: bytes, kernel: str) -> int:
+def entry(image: bytes | Path, kernel: str) -> int:
     """Where a kernel's code is loaded, from the start of its ELF file's addresses."""
+    image = image if isinstance(image, bytes) else image.read_bytes()
     (at,), (n,) = struct.unpack_from("<Q", image, 40), struct.unpack_from("<H", image, 60)
     sections = [struct.unpack_from("<IIQQQQII", image, at + 64 * k) for k in range(n)]
     symbols = next(s for s in sections if s[1] == 11)  # SHT_DYNSYM
@@ -232,6 +237,14 @@ def old(launch: Launch) -> Run:
     return run
 
 
+@functools.lru_cache(2)
+def read(image: bytes | Path):
+    """The new emulator's code object."""
+    from thin import emu
+
+    return emu.CodeObject(image if isinstance(image, bytes) else image.read_bytes())
+
+
 def new(launch: Launch) -> Run:
     """The launch on the new emulator."""
     from thin import emu
@@ -249,7 +262,7 @@ def new(launch: Launch) -> Run:
     run, before = Run([a for a in launch.args if isinstance(a, np.ndarray)]), forget()
     start = time.perf_counter()
     try:
-        kernel = emu.CodeObject(launch.image).kernel(launch.kernel)
+        kernel = read(launch.image).kernel(launch.kernel)
         memory, slots = emu.Memory(), kernel._core.args
         group = three(launch.group)
         grid = [n * g for n, g in zip(three(launch.grid), group, strict=True)]
@@ -263,6 +276,7 @@ def new(launch: Launch) -> Run:
                 buffer = not packed and slots[k][1] == "buffer"
                 if a.ndim and not buffer:
                     a = np.uint64(memory.add(a, slots[not packed and k][0]))
+                    run.places.append(int(a))
                 args.append(int(a) if buffer and not a.ndim else a)
             if packed:
                 args = [block(args).ljust(slots[0][-1], b"\0")]

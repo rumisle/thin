@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from tests.emu.emulators import Emulator, Finding, Launch, Run, block
+from tests.emu.emulators import Emulator, Finding, Launch, Run, block, read
 
 LOCK = "/tmp/thin-gpu.lock"
 """Whoever launches on this machine's GPU holds it (flock) as long as the launch runs."""
@@ -70,7 +70,7 @@ def _look(samples: int) -> None:
     for _ in range(samples):
         busy.append(int((_chip()[1] / "gpu_busy_percent").read_text()))
         time.sleep(0.1)
-    if np.mean(busy) > BUSY:
+    if min(busy) > BUSY:
         raise NoChipError(f"the GPU is busy: {busy} percent")
 
 
@@ -89,7 +89,8 @@ class Chip:
         with alone():
             _look(10)
         self._resets, self._looked = _resets(), time.time()
-        self._first = Emulator("new")
+        self.first = Emulator("new")
+        """The emulator that runs all first."""
         self._chip = Emulator("chip", timeout=seconds)
         self._chip.env["ROCR_VISIBLE_DEVICES"] = str(_chip()[0])
 
@@ -98,7 +99,7 @@ class Chip:
 
     def __exit__(self, *_) -> None:
         self._chip.__exit__()
-        self._first.__exit__()
+        self.first.__exit__()
         if not self._over and _resets() > self._resets:
             raise self._end("the GPU was reset")
 
@@ -108,23 +109,47 @@ class Chip:
         return self._over
 
     def both(self, launch: Launch) -> tuple[Run, Run | None]:
-        """What the emulator makes of it, and the chip, if it is clean."""
-        run = self._first.launch(launch)
+        """What the emulator makes of it, and the chip, if it is clean. A `RuntimeError`: the chip
+        stopped it."""
+        run = self.first.launch(launch)
+        clean = not run.refused and not run.findings
+        return run, self._launch(launch) if clean else None
+
+    def races(self, launch: Launch) -> Run:
+        """What the chip makes of a kernel in which workgroups race, and nothing else is wrong."""
+        run = self.first.launch(launch)
+        others = [f.text for f in [run.refused, *run.findings] if f and f.code != "global-race"]
+        if others:
+            raise ValueError(others[0])
+        return self._launch(launch)
+
+    def unknown(self, launch: Launch, known: Launch) -> Run:
+        """What the chip makes of a kernel that has an instruction the emulator does not know.
+        ``known`` is the same one with another in its place, which must run clean."""
+        run = self.first.launch(known)
         if run.refused or run.findings:
-            return run, None
+            raise ValueError((run.refused or run.findings[0]).text)
+        return self._launch(launch)
+
+    def _launch(self, launch: Launch) -> Run:
         if self._over:
             raise self._over
         try:
             with alone():
                 if time.time() - self._looked > 2:
-                    _look(2)
+                    _look(3)
                     self._looked = time.time()
-                return run, self._chip.launch(launch)
+                start = time.time()
+                return self._chip.launch(launch)
         except NoChipError as e:
             raise self._end(str(e)) from None
         except RuntimeError as e:
-            resets = _resets() - self._resets
-            raise self._end(f"`{launch.kernel}`: {e}; {resets} resets of the GPU") from None
+            # A queue that the chip ends for what a kernel did takes its process along, no more.
+            late, resets = time.time() - start > self._chip.timeout, _resets() - self._resets
+            if late or resets:
+                why = f"`{launch.kernel}`: {e}; {resets} resets of the GPU"
+                raise self._end(why) from None
+            raise
 
     def differ(self, launches: list[Launch]) -> list[str]:
         """What each gives on the chip that it does not on the emulator. (An array whose bytes other
@@ -136,7 +161,7 @@ class Chip:
         why = _differ(run, chip)
         if not why.startswith("array"):
             return why
-        others = [self._first.launch(dataclasses.replace(launch, seed=n)) for n in range(1, 5)]
+        others = [self.first.launch(dataclasses.replace(launch, seed=n)) for n in range(1, 5)]
         for k, a in enumerate(run.memory):
             if any(a.tobytes() != other.memory[k].tobytes() for other in others):
                 a[...] = chip.memory[k]
@@ -182,13 +207,14 @@ class Hip:
 
         return call
 
-    def function(self, image: bytes, kernel: str) -> ctypes.c_void_p:
+    def function(self, image: bytes | Path, kernel: str) -> ctypes.c_void_p:
         """A kernel, of the last code object or a new one."""
         if image != self._image:
             if self._image:
                 self.hipModuleUnload(self._module)
             self._image, self._module = None, ctypes.c_void_p()
-            self.hipModuleLoadData(ctypes.byref(self._module), image)
+            code = image if isinstance(image, bytes) else image.read_bytes()
+            self.hipModuleLoadData(ctypes.byref(self._module), code)
             self._image = image
         out = ctypes.c_void_p()
         self.hipModuleGetFunction(ctypes.byref(out), self._module, kernel.encode())
@@ -211,9 +237,7 @@ def _hip() -> Hip:
 
 def run(launch: Launch) -> Run:
     """The launch on the chip."""
-    from thin import emu
-
-    co, hip = emu.CodeObject(launch.image), _hip()
+    co, hip = read(launch.image), _hip()
     kernel = co.kernel(launch.kernel)
     out = Run([a for a in launch.args if isinstance(a, np.ndarray)])
     if co.target != "gfx1201" or launch.ranks > 1:
@@ -228,7 +252,8 @@ def run(launch: Launch) -> Run:
     for a, at in zip(out.memory, places, strict=True):
         here[at : at + a.nbytes] = a.reshape(-1).view(np.uint8)
     base = hip.room(end)
-    there = iter(base + at for at in places)
+    out.places = [base + at for at in places]
+    there = iter(out.places)
     given = [np.uint64(next(there)) if isinstance(a, np.ndarray) else a for a in launch.args]
     args = _arguments(kernel, given)
     size, held = ctypes.c_size_t(len(args)), ctypes.create_string_buffer(args, len(args) or 1)

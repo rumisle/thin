@@ -22,12 +22,14 @@ import subprocess
 import sys
 import tempfile
 import threading
+import zlib
 from pathlib import Path
 
 import numpy as np
 
 from tests.emu import values
-from tests.emu.emulators import ROOT, Emulator, Launch, Run
+from tests.emu.emulators import ROOT, Emulator, Launch
+from tests.emu.known import compare as compare_known
 
 TARGETS = "gfx1201", "gfx942", "gfx950"
 STATE = "scc", "exec_lo", "vcc_lo", "m0", "exec_hi", "vcc_hi"
@@ -146,6 +148,8 @@ class Answer:
 
     results: np.ndarray
     refused: dict[int, str]
+    launch: Launch | None = None
+    """That of the cases it runs, for another to run."""
 
 
 def memory(forms: Forms, file: File) -> np.ndarray:
@@ -154,23 +158,24 @@ def memory(forms: Forms, file: File) -> np.ndarray:
     return np.resize(some, (file.grid, file.rows, forms.wave))
 
 
-def run(emulator: Emulator, forms: Forms, file: File, given: np.ndarray) -> Answer:
-    """Runs a file's cases. One the emulator stops at makes way for ``s_nop``, and it runs again."""
-    refused = {}
+def run(emulator: Emulator, forms: Forms, file: File, given: np.ndarray, no=()) -> Answer:
+    """Runs a file's cases but those ``no``. One the emulator stops at makes way for
+    ``s_nop``, and it runs again."""
+    refused = {k: "left out" for k in no}
     before = memory(forms, file)
     ends = [*(c.first for c in file.cases[1:]), file.end]
 
-    def launch(grid: int, without) -> Run:
+    def launch(grid: int, without) -> Launch:
         image = bytearray(file.image)
         for k in without:
             first, end = file.start + file.cases[k].first, file.start + ends[k]
             image[first:end] = bytes.fromhex("000080bf") * ((end - first) // 4)
         args = [given[:grid], before[:grid].copy()]
-        return emulator.launch(Launch(bytes(image), args, grid, forms.wave, trusted=True))
+        return Launch(bytes(image), args, grid, forms.wave, trusted=True)
 
     def dies(grid: int, last: int) -> bool:
         try:
-            launch(grid, {*refused, *range(last + 1, len(file.cases))})
+            emulator.launch(launch(grid, {*refused, *range(last + 1, len(file.cases))}))
         except RuntimeError:
             return True
         return False
@@ -178,7 +183,7 @@ def run(emulator: Emulator, forms: Forms, file: File, given: np.ndarray) -> Answ
     grid = 1  # until it runs through: what is refused is so whatever the numbers, but for a few
     while True:
         try:
-            run = launch(grid, refused)
+            run = emulator.launch(launch(grid, refused))
         except RuntimeError as e:
             k = bisect.bisect(range(len(file.cases)), 0, key=lambda last: dies(grid, last))
             if k == len(file.cases):
@@ -187,7 +192,7 @@ def run(emulator: Emulator, forms: Forms, file: File, given: np.ndarray) -> Answ
             continue
         stop = run.refused or next(iter(run.findings), None)
         if not stop and grid == file.grid:
-            return Answer(run.memory[1], refused)
+            return Answer(run.memory[1], refused, launch(grid, refused))
         if not stop:
             grid = file.grid
             continue
@@ -327,6 +332,69 @@ def compare(targets, jobs: int, only: str = "", tell=lambda text: None) -> list[
                 e.__exit__()
 
 
+CHIP = Path(__file__).resolve().parents[1] / "data/emu/ops.npz"
+"""A CRC of what a gfx1201 gave for each form, by op; 0: not asked (`tests/hw/ops.py`)."""
+CAUSES = {
+    "an output modifier": r".*(mul|div):",
+    "DPP beside EXEC as a number": r".*_dpp.*\bexec",
+    "DPP on v_subrev of integers": r"v_subrev_(nc|co)_.*(row_|quad_perm|dpp8)",
+    "SCC as a mask of lanes": r"v_((add|sub|subrev)_co_ci|cndmask).*, scc\b",
+    "a scalar load whose offset is no whole dword": r"s_(buffer_)?load_.* offset:",
+    "global_load_tr_b64": r"global_load_tr_b64",
+    "a constant in v_dot2": r".*v_(dual_)?dot2",
+    "f64 rcp, rsq, sqrt": r"v_(rcp|rsq|sqrt)_f64",
+    "a NaN in v_div_fixup_f16": r"v_div_fixup_f16",
+    "v_fmac_f16 of high halves": r"v_fmac_f16",
+    "a subnormal f16 made norm or packed": r"v_(cvt_(pk_)?norm_[iu]16_f16|pack_b32_f16)",
+    "v_cvt_pk_u8_f32 rounds by MODE": r"v_cvt_pk_u8_f32",
+    "clamp of v_cvt_pk_rtz_f16_f32": r"v_cvt_pk_rtz_f16_f32",
+    "v_fract rounding down": r"v_fract",
+    "v_div_fmas, fixup and scale in other MODEs": r"v_div_(fmas|fixup|scale)",
+    "a constant in s_cvt_hi_f32_f16": r"s_cvt_hi",
+    "a literal in v_lshlrev_b64": r"v_lshlrev_b64",
+    "1/(2 pi) in v_wmma_bf16": r"v_wmma_bf16",
+    "the range of a buffer by index and offset": r"buffer_.* idxen:1",
+    "ds_storexchg_2addr that writes what it reads": r"ds_storexchg_2addr",
+}
+"""Why the emulator is not as the chip, by what the forms look like."""
+
+
+def beside_chip(only: str = "", jobs: int = 4) -> dict[str, list[str]]:
+    """The forms in which the emulator is not as the gfx1201 was, by cause."""
+    kept = np.load(CHIP)
+    names, ends = str(kept["names"]).split("\n"), np.cumsum(kept["counts"])
+    chip = dict(zip(names, np.split(kept["digests"], ends[:-1]), strict=True))
+    here, wrong, place = threading.local(), collections.defaultdict(list), collections.Counter()
+
+    def one(work):
+        file, ours = work[0], getattr(here, "ours", None)
+        here.ours = ours = ours or Emulator("new", threads=1)
+        no = {k for k, x in enumerate(work[1]) if not x}
+        return run(ours, all_, file, inputs(all_, file.grid), no)
+
+    with (
+        tempfile.TemporaryDirectory() as directory,
+        concurrent.futures.ThreadPoolExecutor(jobs) as pool,
+    ):
+        # (All of them: what the registers hold depends on which there are.)
+        all_ = forms("gfx1201", Path(directory))
+        work = []
+        for file in all_.files:
+            asked = []
+            for c in file.cases:
+                asked.append(int(chip[c.op][place[c.op]]) if re.search(only, c.op) else 0)
+                place[c.op] += 1
+            if any(asked):
+                work.append((file, asked))
+        for (file, asked), ours in zip(work, pool.map(one, work), strict=True):
+            for k, (c, want) in enumerate(zip(file.cases, asked, strict=True)):
+                got = zlib.crc32(case_results(ours.results, c).tobytes()) or 1
+                if want and (k in ours.refused or got != want):
+                    cause = next((n for n, r in CAUSES.items() if re.match(r, c.text)), c.op)
+                    wrong[cause].append(f"{c.text} MODE {c.mode:#x}")
+    return wrong
+
+
 def reason(text: str) -> str:
     """Why a form is refused, without what is of that form only."""
     parts = text.split(": ")
@@ -382,7 +450,15 @@ def main() -> None:
     parser.add_argument("--only", default="", help="ops whose name has this in it")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--keep", type=Path, help="a file for every verdict, one a line")
+    parser.add_argument("--chip", action="store_true", help="beside what a gfx1201 gave")
     given = parser.parse_args()
+    if given.chip:
+        wrong = beside_chip(given.only, given.jobs)
+        for cause, some in sorted(wrong.items()):
+            print(f"{len(some):>5} {cause}: {some[0]}")
+        if not given.only:
+            compare_known("ops", {cause: some[0] for cause, some in wrong.items()})
+        return
     tell = lambda text: print(text, file=sys.stderr, flush=True)  # noqa: E731
     verdicts = compare(given.targets or TARGETS, given.jobs, given.only, tell)
     if given.keep:
