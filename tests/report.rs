@@ -162,3 +162,32 @@ fn an_address_is_told_of_an_instruction_of_several_steps() {
     let note = "note: lane 0 of wave 0, workgroup (0, 0, 0): `s[4:5]` is `x`, `v1` is 64";
     assert!(said.contains(note), "{said}");
 }
+
+/// What is said of one wave that runs `text`.
+fn one_wave(name: &str, text: &str) -> String {
+    let x: Vec<AtomicU32> = (0..64).map(|_| AtomicU32::new(0)).collect();
+    let t = target(name).expect("a target");
+    common::said(&common::ran(t, text, &[&x], [1, t.wave], None, 1))
+}
+
+#[test]
+fn the_bytes_that_are_no_instruction_are_shown() {
+    let text = "s_getpc_b64 s[8:9]
+        s_add_co_u32 s8, s8, 0x7c
+        s_setpc_b64 s[8:9]";
+    let said = one_wave("gfx1201", text);
+    let what = "not-modelled: the code goes on at 0x1580, where no instruction is that we know";
+    assert!(said.contains(what), "{said}");
+    assert!(said.contains("there: 0xbf9f0000 0xbf9f0000"), "{said}");
+}
+
+#[test]
+fn an_atomic_at_an_odd_address_is_told() {
+    let text = "s_load_b64 s[4:5], s[0:1], 0
+        s_wait_kmcnt 0
+        v_mov_b32 v1, 6
+        global_atomic_add_u32 v1, v1, s[4:5]";
+    let said = one_wave("gfx1201", text);
+    let what = "misaligned: `global_atomic_add_u32` is atomic, and its address no multiple of 4";
+    assert!(said.contains(what), "{said}");
+}

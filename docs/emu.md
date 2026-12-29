@@ -83,12 +83,13 @@ not compiled here the place is an address, with the disassembly around it.
 | Code | Says |
 |---|---|
 | `out-of-bounds`, `read-only` | an address in no array, or past the LDS or the scratch; a write to an array that numpy lets nobody write |
+| `misaligned` | an atomic's address is no multiple of its bytes |
 | `missing-wait` | a register is used while a load into it is in flight |
 | `global-race`, `lds-race` | nothing orders two accesses to a byte, one of which changes it |
 | `stale-read` | they are ordered, but a cache of the reader's may still hold what was before |
 | `deadlock` | waves wait for what never comes |
 | `false-claim` | a `b.assume` or `b.uniform` does not hold |
-| `not-modelled` | the emulator does not know the instruction, or a field of it |
+| `not-modelled` | the emulator does not know the instruction, a field of it, or the bytes the code goes on at; it is of registers the kernel did not ask for; or no assembler writes it so |
 
 ## Limits and assumptions
 
@@ -102,15 +103,16 @@ not compiled here the place is an address, with the disassembly around it.
 - **16-byte pieces.** On gfx1201 an aligned access of up to 16 bytes, whose scope reaches the other wave, is taken to be
   seen whole, so that a flag may be the last dword of its data. AMD promises 4 bytes. On CDNA it is 8, assumed too.
 - **Past the end of the LDS** a load gives 0, as the chip does, and is no finding. A store there is one.
-- **Never written** registers, LDS and scratch hold `0x7FC17FC1`, which spoils results. Reading it is no finding.
+- **Never written** registers, LDS, scratch and what is between the arguments hold `0x7FC17FC1`, which spoils results.
+  Reading it is no finding. SCC starts as 0.
 - **Wait states** are not watched as code runs. The compiler puts them in; `kernel.check()` finds what other code lacks.
 - **f64 `rcp`, `rsq`, `sqrt`** are approximations whose bits nobody knows. Here they are the exact result with 26 bits,
   about as far off as the chip's. On gfx950 a rare sum of `f8f6f4` products differs in its last bit.
 - **SDWA with a carry**, as `v_add_co_u32_sdwa`, is read as LLVM writes it: the carry is VCC, and `dst_sel` counts.
   AMD's XML has a register for the carry in its place.
 - **Time.** Clocks go on, at a rate that means nothing. How fast a kernel is, the emulator does not say.
-- **Not modelled:** images, formatted and swizzled buffers, `ds_append` and `ds_consume`, GWS, traps, `v_sin` and
-  `v_cos`, and some others. A wave that reaches one stops with its name.
+- **Not modelled:** images, formatted and swizzled buffers, those that add the lane or scale their stride, `ds_append`
+  and `ds_consume`, GWS, traps, `v_sin` and `v_cos`, and some others. A wave that reaches one stops with its name.
 
 ## From bytes to findings
 
@@ -187,7 +189,6 @@ reason; what is right again must be taken out. Each of these is a command too, a
 | `manual` | the programs AMD's guides give for the instructions, run beside ours |
 | `silent`, `encodings` | what is not modelled and must be refused; every bit of every instruction, for one that does nothing |
 | `ops` | every form of every instruction, beside the emulator of the thin this replaces |
-| `silent`, `encodings` | what is not modelled and must be refused, not ignored; every bit of every instruction, turned over |
 | `programs`, `real`, `scan` | the fuzzer's kernels and other libraries', beside the same one; `bench` for time and memory |
 
 Where two differ a capture decides, else the guide. Where a guide contradicts itself the row says `assumed`, and why.

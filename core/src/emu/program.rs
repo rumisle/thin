@@ -122,8 +122,8 @@ where
     }
 
     /// Adds a kernel's code, which is at `base` in memory, after all there is. `files` are the
-    /// registers it was allotted, by [`File`], `ecc` whether registers have that, and `listing` what its
-    /// author claims.
+    /// registers it was allotted, by [`File`], `ecc` whether registers have that, and `listing`
+    /// what its author claims.
     pub fn add(
         &mut self,
         code: &BTreeMap<usize, Decoded>,
@@ -208,8 +208,8 @@ where
         }
     }
 
-    /// What the registers that the instruction of step `k` uses hold in lane `lane` of
-    /// `wave`.
+    /// What the registers that the instruction of step `k` uses hold in lane `lane`
+    /// of `wave`.
     pub fn holds(&self, k: usize, wave: &Wave<W>, lane: u32) -> Vec<(Cell, u32)> {
         let value = |cell| match wave::place(cell, wave.files[0] as usize) {
             Place::Scalar(cell) => wave.scalars[cell as usize],
@@ -352,18 +352,14 @@ where
             };
             let name = || self.target.register_name(cell, n);
             let file = File::of(cell);
-            let at = cell - file.base();
+            let (at, room) = (cell - file.base(), of.files[file as usize]);
             if at < self.target.files[file as usize] {
-                match of.files[file as usize] {
-                    room if at + n <= room => continue,
-                    room => {
-                        let which = verify::files(file, room);
-                        return Err(format!(
-                            "the kernel asked for {which}, and `{}` is past",
-                            name()
-                        ));
-                    }
+                if at + n <= room {
+                    continue;
                 }
+                let which = verify::files(file, room);
+                let past = format!("`{}` is past them", name());
+                return Err(format!("the kernel asked for {which}, and {past}"));
             }
             let named = |c: Cell| {
                 let mut all = self.target.registers.iter();
@@ -389,19 +385,18 @@ where
         // (A field that it was decoded with is one it has.)
         let faults = encode::word(&of.none, i).err().unwrap_or_default();
         let mut faults = faults.into_iter();
-        Err(
-            match faults.find(|f| !matches!(f, encode::Fault::Field(_))) {
-                None => return Ok(()),
-                Some(encode::Fault::At(k, Why::Align(n))) => {
-                    format!("its operand {k} starts at no multiple of {n}")
-                }
-                Some(encode::Fault::At(k, _)) => format!("its operand {k} is none that it takes"),
-                Some(encode::Fault::Bus(most, _)) => {
-                    format!("it reads more than {most} scalars and literals")
-                }
-                Some(_) => "its fields do not go together".into(),
-            },
-        )
+        let why = match faults.find(|f| !matches!(f, encode::Fault::Field(_))) {
+            None => return Ok(()),
+            Some(encode::Fault::At(k, Why::Align(n))) => {
+                format!("its operand {k} starts at no multiple of {n}")
+            }
+            Some(encode::Fault::At(k, _)) => format!("its operand {k} is none that it takes"),
+            Some(encode::Fault::Bus(n, _)) => {
+                format!("it reads more than {n} scalars and literals")
+            }
+            Some(_) => "its fields do not go together".into(),
+        };
+        Err(why)
     }
 
     fn steps(&self, of: &Code, d: &Decoded, at: usize) -> Steps<W> {
