@@ -77,8 +77,35 @@ error[global-race]: nothing orders two waves of a workgroup at `x` + 252
    = help: order them: the first waits for its access to land, then both pass a barrier
 ```
 
+<<<<<<< HEAD
 The error is a `thin.errors.RunError`: `error.findings` are the findings and `error.run` is what ran. In code that was
 not compiled here the place is an address, with the disassembly around it.
+||||||| 5b1fedd
+1. `captures`: single instructions as the chips ran them, 567,564 cases that differ; `--all` for every one there is.
+   `tests/captures.py` has the matrix units.
+2. `kernels`: whole kernels as an RX 9070 XT ran them: clang's, Triton's, what a wave finds at its start, which
+   workgroups the chip has room for; `--all` adds the 256 MODEs.
+3. `ops`: every form of every instruction, made from `tables/`, against the old emulator.
+4. `manual`: the programs AMD's guides give for the instructions, run, for what the old one does not know.
+5. `bugs`: small kernels that are wrong, each beside the right one it comes from (`bugs.txt`).
+6. `programs`: the fuzzer's, on both. The old suite runs through `tests/old.py`.
+7. `real`: other libraries' kernels as the old scan launched them, on both; `scan` runs that scan itself.
+8. `bench`: the table of goals.
+=======
+1. `captures`: single instructions as the chips ran them, 567,564 cases that differ; `--all` for every one there is.
+   `tests/captures.py` has the matrix units.
+2. `kernels`: whole kernels as an RX 9070 XT ran them: clang's, Triton's, what a wave finds at its start, which
+   workgroups the chip has room for; `--all` adds the 256 MODEs.
+3. `ops`: every form of every instruction, made from `tables/`, against the old emulator.
+4. `manual`: the programs AMD's guides give for the instructions, run, for what the old one does not know.
+5. `bugs`: small kernels that are wrong, each beside the right one it comes from (`bugs.txt`).
+6. `programs`: the fuzzer's, on both. The old suite runs through `tests/old.py`.
+7. `real`: other libraries' kernels as the old scan launched them, on both; `scan` runs that scan itself.
+8. `bench`: the table of goals.
+9. `silent`: what is not modelled, which must be refused and not ignored: registers, bits of the descriptor, of MODE
+   and of a buffer's. `encodings` turns over every bit of every instruction, and prints those that change nothing and
+   those that LLVM says are no instruction.
+>>>>>>> oracle
 
 | Code | Says |
 |---|---|

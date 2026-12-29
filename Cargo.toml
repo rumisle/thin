@@ -68,3 +68,7 @@ codegen-units = 16
 [[example]]
 name = "forms"
 path = "tests/emu/forms.rs"
+
+[[example]]
+name = "ignored"
+path = "tests/emu/ignored.rs"
