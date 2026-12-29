@@ -288,6 +288,8 @@ struct Book<'a> {
     replaced: Quick<(Place, Id), Id>,
     /// By workgroup, what those that signalled know, and what the last barrier gave.
     barriers: Vec<[View; 2]>,
+    /// By rank, what waves that enter know: its launches that ended.
+    ranks: Vec<Known>,
 }
 
 impl Book<'_> {
@@ -706,6 +708,7 @@ impl<'a> Order<'a> {
                 numbers: Quick::default(),
                 replaced: Quick::default(),
                 barriers: Vec::new(),
+                ranks: Vec::new(),
             },
             pages: Pages {
                 tables: vec![Vec::new(); arrays],
@@ -753,6 +756,10 @@ impl<'a> Order<'a> {
         let group = self.book.barriers.len() as u32;
         self.book.barriers.push(Default::default());
         let book = &mut self.book;
+        if book.ranks.len() <= rank as usize {
+            book.ranks.resize_with(rank as usize + 1, Known::default);
+        }
+        let known = book.ranks[rank as usize].clone();
         let first = book.entered;
         book.entered += waves;
         if book.waves.len() < book.entered {
@@ -768,8 +775,11 @@ impl<'a> Order<'a> {
                 at,
                 rank,
                 clock: Clock::default(),
-                view: View::default(),
-                own: Known::default(),
+                view: View {
+                    knows: known.clone(),
+                    clean: [known.clone(), known.clone()],
+                },
+                own: known.clone(),
                 lds,
                 flights: std::mem::take(&mut w.flights),
                 flying: Registers::default(),
@@ -780,6 +790,24 @@ impl<'a> Order<'a> {
             };
         }
         first as u32
+    }
+
+    /// A launch of `rank` ended: its next one starts after all that was done, with empty caches.
+    pub fn ended(&mut self, rank: u32) {
+        let book = &mut self.book;
+        let mut known = Known::default();
+        for (n, w) in (0..).zip(&book.waves[..book.entered]) {
+            if w.rank == rank {
+                let clock = Clock {
+                    landed: [w.next; COUNTERS],
+                    written: [w.next; 2],
+                    ..w.clock
+                };
+                join(&mut known, &w.view.knows, |_| true);
+                join(&mut known, &Rc::new(vec![(n, clock)]), |_| true);
+            }
+        }
+        book.ranks[rank as usize] = known;
     }
 
     /// `wave` issues the memory instruction of `step`.
