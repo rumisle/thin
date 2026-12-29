@@ -20,7 +20,7 @@ pub struct Blocks<T> {
 /// A block, and what it remembers. (Most were touched as a whole.)
 #[derive(Clone, Copy, Debug, Default)]
 struct Block<T> {
-    /// What all its bytes do; else its places do, of 4 bytes or of 1.
+    /// What all its bytes do; else its places do, of 16 bytes, 4 or 1.
     alike: Option<T>,
     /// Where those are, and how many; they stay its own when it has no use for them.
     from: usize,
@@ -76,7 +76,9 @@ impl<T: Copy + Default + PartialEq> Blocks<T> {
             true => at.clone(),
             false => self.used.start.min(at.start)..self.used.end.max(at.end),
         };
-        let whole = (at.start | at.end) % 4 == 0;
+        let ends = at.start | at.end;
+        let bytes = [16, 4, 1].into_iter().find(|bytes| ends % bytes == 0);
+        let count = BLOCK / bytes.unwrap_or(1);
         for n in touched {
             let (block, first) = (&mut self.blocks[n], n * BLOCK);
             let part = at.start.max(first)..at.end.min(first + BLOCK);
@@ -84,7 +86,7 @@ impl<T: Copy + Default + PartialEq> Blocks<T> {
                 *one = f(part, *one)?;
                 continue;
             }
-            block.split(if whole { BLOCK / 4 } else { BLOCK }, &mut self.places);
+            block.split(count, &mut self.places);
             let places = &mut self.places[block.from..][..block.count];
             let bytes = BLOCK / places.len();
             let mut from = part.start;
