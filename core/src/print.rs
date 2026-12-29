@@ -2,6 +2,7 @@
 
 use std::fmt::Write;
 
+use crate::encode::{constant, round};
 use crate::ir::{Arg, Claim, Field, Func, Inst, Item, Operand, Reg, What};
 use crate::table::{BitField, Holds, Slot};
 
@@ -24,6 +25,7 @@ fn line(f: &Func, item: &Item, out: &mut String) {
         What::Inst(i) if i.comment.is_empty() => writeln!(out, "\t{}", inst(f, i)),
         What::Inst(i) => writeln!(out, "\t{:<COMMENT$} // {}", inst(f, i), i.comment),
         What::Label { name, .. } => writeln!(out, "{name}:"),
+        What::Align => writeln!(out, "\t.p2align 8"),
         What::Comment(c) => c.lines().try_for_each(|c| writeln!(out, "; {c}")),
         // The emulator reads the claims.
         What::Claim(claim, regs) => {
@@ -75,9 +77,13 @@ fn operand(f: &Func, o: &Operand, slot: &Slot) -> String {
             let id = named.map_or_else(|| id.to_string(), |r| r.0.to_owned());
             format!("hwreg({id}, {from}, {size})")
         }
+        Arg::Int(0) if slot.takes.zero => "null".into(),
         Arg::Int(v) => v.to_string(),
-        Arg::Float(x) if x.is_finite() => float(*x),
-        Arg::Float(x) => format!("{:#x}", (*x as f32).to_bits()),
+        // What is encoded: its bits, where no decimal of the slot's type was written.
+        Arg::Float(x) => match round(*x, slot) {
+            Some((_, held)) if held == *x && x.is_finite() => float(*x),
+            _ => format!("{:#x}", constant(&o.arg, slot).1.unwrap_or_default()),
+        },
         Arg::Label(name) => name.clone(),
     };
     match (o.neg, o.abs) {
@@ -114,6 +120,10 @@ fn modifier(field: &BitField, value: &Field) -> String {
         (Holds::Hex, Field::Int(v)) => format!(" {name}:{v:#x}"),
         (Holds::Count, Field::Int(v)) => format!(" {name}({v})"),
         (Holds::Control(_), Field::Name(text)) => format!(" {text}"),
+        (Holds::Control(all), Field::Int(v)) => {
+            let named = all.iter().find(|c| c.3 == 0 && c.1 as i64 == *v);
+            named.map_or_else(String::new, |c| format!(" {}", c.0))
+        }
         (_, Field::Int(v)) => format!(" {name}:{v}"),
         (_, Field::Name(text)) => format!(" {name}:{text}"),
         (_, Field::Bits(bits)) => {

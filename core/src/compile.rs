@@ -2,10 +2,11 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
+use std::ops::Range;
 
 use crate::diag::{Diag, Kind};
 use crate::flow::{self, Cfg};
-use crate::ir::{Func, Item, What};
+use crate::ir::{Arg, File, Func, Item, Reg, Value, Wait, What};
 use crate::object::Usage;
 use crate::ranges::Proof;
 use crate::table::{Flag, Unit};
@@ -30,6 +31,7 @@ pub struct Output {
 pub fn compile(f: &mut Func) -> Result<Output, Vec<Diag>> {
     let step = |found: Vec<Diag>| if found.is_empty() { Ok(()) } else { Err(found) };
     end(f);
+    preload(f);
     step(verify::check(f))?;
     let graphs = flow::graphs(f)?;
     step(waits::place(f, &graphs))?;
@@ -71,6 +73,71 @@ fn end(f: &mut Func) {
         let loc = last.map_or(0, |i| i.loc);
         f.items.push(Item::inst(op, Vec::new(), loc, ""));
     }
+}
+
+/// Loads the arguments the hardware was asked to have in SGPRs. Firmware that knows of it enters 256
+/// bytes on, past these loads; older firmware enters at the first instruction.
+fn preload(f: &mut Func) {
+    let pinned = |r: Range<u32>| {
+        let all = f.values.iter().enumerate();
+        let in_it = move |v: &Value| v.file == File::S && v.pin.is_some_and(|p| r.contains(&p));
+        all.filter(move |v| in_it(v.1))
+            .map(|(val, v)| (val as u32, v.n, v.pin.unwrap_or(0)))
+    };
+    let held: Vec<(u32, u32, u32)> = pinned(2..2 + f.launch.preload).collect();
+    let Some((base, ..)) = pinned(0..1).next().filter(|_| !held.is_empty()) else {
+        return;
+    };
+    let new = |name: &str, args: Vec<Arg>| {
+        let op = f.target.op(name, args.len(), &[]);
+        Item::inst(op.expect("the target has it"), args, 0, "")
+    };
+    let (mut block, mut regs) = (Vec::new(), Vec::new());
+    for (val, dwords, at) in held {
+        let mut lo = 0;
+        while lo < dwords {
+            let n = if dwords - lo > 1 && (at + lo) % 2 == 0 {
+                2
+            } else {
+                1
+            };
+            let (to, from) = (
+                Reg { val, lo, n },
+                Reg {
+                    val: base,
+                    lo: 0,
+                    n: 2,
+                },
+            );
+            let offset = Arg::Int(i64::from(at + lo - 2) * 4);
+            let name = format!("s.load.b{}", 32 * n);
+            block.push(new(&name, vec![Arg::Reg(to), Arg::Reg(from), offset]));
+            regs.push(to);
+            lo += n;
+        }
+    }
+    let name = ".Lpreloaded".to_owned();
+    let wait = What::Wait(Wait {
+        regs,
+        ..Wait::default()
+    });
+    let text = "arguments the firmware may not have loaded".to_owned();
+    block.push(Item {
+        what: wait,
+        loc: 0,
+        text,
+    });
+    block.push(new("s.branch", vec![Arg::Label(name.clone())]));
+    let label = What::Label {
+        name,
+        conservative: false,
+    };
+    block.extend([What::Align, label].map(|what| Item {
+        what,
+        loc: 0,
+        text: String::new(),
+    }));
+    f.items.splice(0..0, block);
 }
 
 /// How many workgroups a workgroup processor holds, by each thing it shares.

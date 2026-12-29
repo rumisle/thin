@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import re
+import struct
 
+import numpy as np
 import pytest
 
 from thin import codegen
-from thin.dsl import Args, Builder, O, ptr
+from thin.dsl import Args, Builder, O, ptr, u32
 from thin.errors import Diag
 from thin.target import target, target_names, targeting
 
@@ -63,3 +65,38 @@ def test_a_wait_names_the_targets_counters(name):
         b.items.append(("wait", [], [], [], ["loads"], None, 0, None))
         with pytest.raises(Diag, match=f"{name} has no counter `loads`"):
             codegen.compile_kernel(b, "k")
+
+
+@pytest.mark.parametrize("name", ["gfx942", "gfx950"])
+def test_arguments_in_registers_come_with_firmware_and_without(name):
+    def add(b, k):
+        n, x, z = k.load("n", "x", "z")
+        off, a = b.v.u32(k.tid * 4, name="off"), b.v.u32(name="a")
+        b.emit(O.global_load(a, off, x))
+        b.wait(a)
+        a += n
+        b.emit(O.global_store(off, a, z))
+
+    with targeting(name):
+        art = codegen.build("k", Args(n=u32, m=u32, x=ptr, z=ptr), add, 64, preload=5)
+    from thin.emu.codeobject import CodeObject
+
+    co = CodeObject.read(art.co)
+    data = np.arange(64, dtype=np.uint32)
+    for firmware in (True, False):
+        x, z = (co.memory.alloc(f"{v} {firmware}", 256) for v in "xz")
+        x.write(0, data)
+        args = struct.pack("<IIQQ", 7, 0, x.base, z.base)
+        co.kernel("k").launch(grid=1, block=64, args=[args], preload_firmware=firmware)
+        assert np.array_equal(np.frombuffer(z.read(0, 256), np.uint32), data + 7)
+
+
+def test_the_listing_says_what_is_encoded():
+    b = Builder()
+    f = b.v.f32(name="f", at=1)
+    for x in (0.5, 0.1, 3.0, 0.15915494, float("inf")):
+        b.emit(O.op("v_mul_f32", f, x, f))
+    b.emit(O.op("v_add_f16", f, 0.1, f))
+    asm = codegen.compile_kernel(b, "k").asm
+    read = re.findall(r"v_(?:mul_f32|add_f16) v1, (\S+), v1", asm)
+    assert read == ["0.5", "0x3dcccccd", "3.0", "0x3e22f983", "0x7f800000", "0x2e66"]
