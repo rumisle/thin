@@ -5,6 +5,8 @@
 //! needs `s_wait_alu` before some reads of an SGPR ([`Sgprs`]) and takes hints
 //! on how far back a VALU op's inputs were made ([`Delays`]).
 
+use std::collections::BTreeMap;
+
 use crate::flow::{sooner, visit, Cfg, Flow, Since, Way};
 use crate::ir::{meet, Arg, Field, File, Func, Inst, Item, Touch, What, EXEC, M0, VCC, VIRTUAL};
 use crate::table::{Flag, Hazards, Op, Role, Unit};
@@ -54,6 +56,16 @@ pub fn missing(f: &Func, g: &Cfg) -> Vec<Early> {
         }
     });
     if !cdna {
+        let masks = Masks(f);
+        visit(g, &masks, |k, state| {
+            if masks.need(k, state) {
+                found.push(Early {
+                    item: k,
+                    after: None,
+                    needs: "a VALU op after the write of EXEC, a `v_nop` will do,".into(),
+                });
+            }
+        });
         let sgprs = Sgprs { f, as_llvm: true };
         visit(g, &sgprs, |k, state| {
             let waits = depctr(sgprs.need(k, state)).map(|field| format!("{field}(0)"));
@@ -105,6 +117,8 @@ fn rdna4(f: &Func, g: &Cfg) -> Vec<(usize, Item)> {
     let (rules, sgprs) = (Rules::new(f, &[RDNA4]), Sgprs { f, as_llvm: false });
     let mut spaced = vec![false; f.items.len()];
     visit(g, &rules, |k, state| spaced[k] = rules.need(k, state).0 > 0);
+    let masks = Masks(f);
+    visit(g, &masks, |k, state| spaced[k] |= masks.need(k, state));
     let mut waits = vec![(0, 0); f.items.len()];
     visit(g, &sgprs, |k, state| waits[k] = sgprs.need(k, state));
     let mut out = Vec::new();
@@ -458,6 +472,53 @@ impl Flow for Rules {
         });
         if site.from != 0 {
             state.insert(k, 0);
+        }
+    }
+}
+
+/// RDNA 4: where a scalar op writes EXEC between two matrix ops with the same A, B and C and no
+/// VALU op stands between them, not even a `v_nop`, the second spoils registers in lanes that were
+/// off (seen on a chip, `tests/hw/wmma.py`; no guide and not LLVM says so).
+struct Masks<'a>(&'a Func);
+
+impl Masks<'_> {
+    /// The operands A, B and C of item `k`, if it is a matrix op.
+    fn operands(&self, k: usize) -> Option<[&Arg; 3]> {
+        let i = self.0.inst(k).filter(|i| i.op.unit == Unit::Matrix)?;
+        let c = if i.op.slots[0].role == Role::RW { 0 } else { 3 };
+        Some([1, 2, c].map(|n| &i.args[n].arg))
+    }
+
+    fn need(&self, k: usize, state: &BTreeMap<usize, bool>) -> bool {
+        let same = |a| self.operands(k).is_some() && self.operands(k) == self.operands(a);
+        state.iter().any(|(&a, &written)| written && same(a))
+    }
+}
+
+impl Flow for Masks<'_> {
+    /// The matrix op that is the last VALU op, on each path, and whether EXEC was written since.
+    type State = BTreeMap<usize, bool>;
+    const WAY: Way = Way::Forward;
+
+    fn boundary(&self) -> Self::State {
+        BTreeMap::new()
+    }
+
+    fn join(&self, into: &mut Self::State, from: &Self::State, _: bool) -> bool {
+        let old = into.clone();
+        for (&a, &written) in from {
+            *into.entry(a).or_default() |= written;
+        }
+        *into != old
+    }
+
+    fn step(&self, k: usize, state: &mut Self::State) {
+        let Some(i) = self.0.inst(k) else { return };
+        if VECTOR.contains(&i.op.unit) {
+            state.clear();
+            state.extend((i.op.unit == Unit::Matrix).then_some((k, false)));
+        } else if self.0.defs(i).any(|t| t.cells.start == EXEC) {
+            state.values_mut().for_each(|written| *written = true);
         }
     }
 }
