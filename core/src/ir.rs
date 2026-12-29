@@ -253,6 +253,9 @@ pub struct Param {
     pub lo: Option<i64>,
     /// The greatest value bind takes.
     pub hi: Option<i64>,
+    /// Whether it is a divisor: the number, 4 bytes on its inverse and that
+    /// one's shift.
+    pub divisor: bool,
 }
 
 /// A recorded kernel.

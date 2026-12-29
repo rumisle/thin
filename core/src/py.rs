@@ -135,6 +135,7 @@ fn kernel(
             bytes: get(a, "bytes")?,
             lo: a.get_item("lo")?.map_or(Ok(None), |v| v.extract())?,
             hi: a.get_item("hi")?.map_or(Ok(None), |v| v.extract())?,
+            divisor: get(a, "divisor")?,
         })
     });
     let regions: Vec<(String, u32, u32, Vec<String>)> = get(launch, "regions")?;
