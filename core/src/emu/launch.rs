@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use super::entry::{Addresses, Given, Launch};
 use super::memory::Memory;
 use super::program::Program;
-use super::report::{Found, Seen, Shown};
+use super::report::{Found, Seen};
 use super::run::{self, Outcome};
 use super::semantics::{known, Known};
 use super::wave::{Mode, Run, Size, Wave};
@@ -25,7 +25,7 @@ pub struct Call<'a> {
     /// What stands where in its code.
     pub listing: &'a Listing,
     /// Its arguments, but for the hidden ones.
-    pub args: &'a [Given<'a>],
+    pub args: &'a [Given],
     /// Workgroups, x first.
     pub groups: [u32; 3],
     /// Lanes of a workgroup, x first.
@@ -85,7 +85,7 @@ where
     let mut launches = Vec::new();
     for (n, call) in calls.iter().enumerate() {
         let added = call.args.iter().map(|given| match given {
-            Given::Lds(n) => *n,
+            Given::Lds { bytes } => *bytes,
             _ => 0,
         });
         let mut launch = Launch {
@@ -117,56 +117,26 @@ where
         memory.write(launch.at.image, &call.image.at(launch.at.image));
         memory.write(launch.at.kernarg, &block);
         memory.write(launch.at.packet, &launch.packet());
-        let rows = [launch.split(), launch.vectors() - launch.split()].map(|n| n as usize);
-        let first = program.steps.len();
-        program.add(
-            &call.image.program(call.kernel),
-            launch.at.image,
-            rows,
-            Some(call.listing),
-        );
-        launches.push((launch, block, rows, first));
+        let code = call.image.program(call.kernel);
+        program.add(&code, launch.at.image, launch.rows(), Some(call.listing));
+        launches.push((launch, block));
     }
-    let entries: Vec<_> = launches
-        .iter()
-        .map(|(l, block, ..)| l.entry(block))
-        .collect();
-    let mut runs = Vec::new();
-    let mut shown = Vec::new();
-    for ((call, entry), (launch, _, rows, first)) in calls.iter().zip(&entries).zip(&launches) {
-        let (chip, says) = (&target.chip, |name| call.kernel.says(name));
-        let lds = says("group_segment_fixed_size") + launch.lds;
-        runs.push(run::Launch {
-            rank: call.rank,
-            start: program.step_at(launch.at.image + launch.start() as u64),
-            entry,
-            groups: call.groups,
-            waves: launch.waves(),
-            rows: *rows,
-            lds,
-            scratch: says("private_segment_fixed_size"),
-            one_unit: W == 32 && says("workgroup_processor_mode") == 0,
-            resident: (chip.cus * chip.holds(launch.waves(), launch.vectors(), lds).0.max(1))
-                as usize,
-            only: call.only,
-        });
-        shown.push(Shown {
-            listing: call.listing,
-            base: launch.at.image,
-            first: *first as u32,
-            number: launch.number,
-        });
-    }
-    let outcome = run::run(&program, &runs, &memory, threads, seed);
-    let ends = launches
-        .iter()
-        .skip(1)
-        .map(|l| l.3)
-        .chain([program.steps.len()]);
-    let did = calls.iter().zip(&launches).zip(ends);
-    let did = did.map(|((call, (launch, _, _, first)), end)| {
+    let queued = calls.iter().zip(&launches);
+    let queued = queued.map(|(call, (launch, block))| run::Queued {
+        rank: call.rank,
+        entry: launch.entry(block),
+        only: call.only,
+    });
+    let queued: Vec<_> = queued.collect();
+    let outcome = run::run(&program, &queued, &memory, threads, seed);
+    let first = |k: usize| match launches.get(k) {
+        Some((launch, _)) => program.at.partition_point(|at| *at < launch.at.image),
+        None => program.at.len(),
+    };
+    let did = calls.iter().zip(&launches).enumerate();
+    let did = did.map(|(k, (call, (launch, _)))| {
         let mut counts: Vec<(u32, u64)> = Vec::new();
-        let steps = (*first..end).filter(|k| outcome.counts[*k] > 0);
+        let steps = (first(k)..first(k + 1)).filter(|k| outcome.counts[*k] > 0);
         for (at, n) in steps.map(|k| (program.at[k], outcome.counts[k])) {
             let at = (at - launch.at.image) as u32;
             match counts.last_mut() {
@@ -193,8 +163,8 @@ where
     });
     let did = did.collect();
     let seen = Seen {
-        launches: &runs,
-        shown,
+        launches: &queued,
+        listings: calls.iter().map(|call| call.listing).collect(),
         program: &program,
         memory: &memory,
     };
