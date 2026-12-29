@@ -246,7 +246,9 @@ fn inst(f: &mut Func, name: &str, rest: &str, loc: u32) -> Inst {
     });
     let fields: Vec<(String, Field)> = fields.collect();
     let args: Vec<Operand> = args.into_iter().map(|t| operand(f, t)).collect();
+    let foreign = |o: &&_core::table::Op| o.name == name && o.slots.len() == args.len();
     let op = f.target.op(name, args.len(), &fields);
+    let op = op.or_else(|| f.target.ops.iter().find(foreign));
     let op = op.unwrap_or_else(|| panic!("no {name} of {} operands", args.len()));
     Inst {
         args,
@@ -294,7 +296,7 @@ fn register(f: &mut Func, token: &str) -> Reg {
     let part = part.trim_end_matches(']');
     let (lo, hi) = part.split_once(':').unwrap_or((part, part));
     let range = lo.parse().ok().zip(hi.parse::<u32>().ok());
-    if let Some(val) = f.values.iter().position(|v| v.name() == name) {
+    if let Some(val) = f.values.iter().position(|v| v.names[0] == name) {
         let (lo, hi) = range.unwrap_or((0, f.values[val].n - 1));
         return Reg {
             val: val as u32,
@@ -302,7 +304,7 @@ fn register(f: &mut Func, token: &str) -> Reg {
             n: hi + 1 - lo,
         };
     }
-    if let Some(val) = f.values.iter().position(|v| v.name() == token) {
+    if let Some(val) = f.values.iter().position(|v| v.names[0] == token) {
         return Reg {
             val: val as u32,
             lo: 0,

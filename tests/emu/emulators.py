@@ -12,7 +12,9 @@ import contextlib
 import dataclasses
 import os
 import pickle
+import re
 import resource
+import struct
 import subprocess
 import sys
 import threading
@@ -58,6 +60,8 @@ class Launch:
     group: int | tuple = 64
     """Work-items of one."""
     kernel: str | None = None
+    trusted: bool = False
+    """Only what it computes is asked for: the old one leaves out the checks it can."""
 
 
 @dataclasses.dataclass
@@ -67,7 +71,7 @@ class Finding:
     code: str
     text: str
     offset: int | None = None
-    """Of the instruction, from the start of the code."""
+    """Of the instruction, from the start of the kernel's code."""
 
 
 @dataclasses.dataclass
@@ -77,7 +81,7 @@ class Run:
     memory: list
     """The launch's arrays, in order, after it."""
     findings: list[Finding] = dataclasses.field(default_factory=list)
-    refused: str = ""
+    refused: Finding | None = None
     """What the emulator cannot do; the memory is then of no use."""
     seconds: float = 0
     added: int = 0
@@ -149,12 +153,30 @@ def block(args) -> bytes:
     return out
 
 
+def entry(image: bytes, kernel: str) -> int:
+    """Where a kernel's code is loaded, from the start of its ELF file's addresses."""
+    (at,), (n,) = struct.unpack_from("<Q", image, 40), struct.unpack_from("<H", image, 60)
+    sections = [struct.unpack_from("<IIQQQQII", image, at + 64 * k) for k in range(n)]
+    symbols = next(s for s in sections if s[1] == 11)  # SHT_DYNSYM
+    names = sections[symbols[6]][4]
+    for place in range(symbols[4], symbols[4] + symbols[5], 24):
+        name, _, value = struct.unpack_from("<IIQ", image, place)
+        if image[names + name : names + name + 256].startswith(kernel.encode() + b"\0"):
+            return value
+    raise ValueError(f"no symbol {kernel}")
+
+
 def old(launch: Launch) -> Run:
     """The launch on the old emulator, every check on."""
     from thin.emu import EmuError, codeobject, hunting
 
+    def refusal(text: str) -> Finding:
+        place = re.search(r"\+0x([0-9a-f]+)", text)
+        return Finding("refused", text, place and int(place[1], 16))
+
     def finding(f) -> Finding:
-        return Finding(CODES.get(f.kind, f.kind), f.message, f.site and f.site.offset)
+        at = f.site and f.site.offset and f.site.offset - entry(launch.image, kernel.symbol)
+        return Finding(CODES.get(f.kind, f.kind), f.message, at)
 
     run, before = Run([a for a in launch.args if isinstance(a, np.ndarray)]), peak()
     start = time.perf_counter()
@@ -167,7 +189,8 @@ def old(launch: Launch) -> Run:
                 buffers[k].write(0, a)
             bases = iter(b.base for b in buffers)
             args = [block(next(bases) if isinstance(a, np.ndarray) else a for a in args)]
-        done = kernel.launch(launch.grid, launch.group, args, checks=hunting.CHECKS)
+        checks = {"hazards": "off"} if launch.trusted else hunting.CHECKS
+        done = kernel.launch(launch.grid, launch.group, args, checks=checks)
         for a, b in zip(run.memory, buffers, strict=False):  # none, or one each
             a.reshape(-1).view(np.uint8)[:] = np.frombuffer(b.read(0, a.nbytes), np.uint8)
         run.findings = [finding(f) for f in done.findings if f.kind not in QUIET]
@@ -175,9 +198,11 @@ def old(launch: Launch) -> Run:
         if e.finding and e.finding.kind in CODES:
             run.findings = [finding(e.finding)]
         else:
-            run.refused = str(e)
+            run.refused = refusal(str(e))
+            if e.finding and e.finding.site:
+                run.refused.offset = finding(e.finding).offset
     except ValueError as e:
-        run.refused = str(e)
+        run.refused = refusal(str(e))
     run.seconds, run.added = time.perf_counter() - start, peak() - before
     return run
 

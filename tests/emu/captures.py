@@ -53,7 +53,8 @@ class Capture:
         """All of them at once."""
         args = [self.inputs.copy(), np.zeros_like(self.outputs)]
         wave = 32 if self.target == "gfx1201" else 64
-        return Launch(self.image, args, len(self.inputs) // self.lanes, wave, self.kernel)
+        grid = len(self.inputs) // self.lanes
+        return Launch(self.image, args, grid, wave, self.kernel, trusted=True)
 
 
 def splitmix(seed: int, n: int) -> np.ndarray:
@@ -298,9 +299,8 @@ def replay(emulator: Emulator, captures: list[Capture]) -> list[Result]:
     out = []
     runs = emulator.launches([c.launch() for c in captures])
     for c, run in zip(captures, runs, strict=True):
-        # (Some probes lack a wait for an SGPR hazard, and the hardware did not mind.)
-        found = [f"{f.code}: {f.text}" for f in run.findings if f.code != "hazard"]
-        why = run.refused or "; ".join(found)
+        found = [f"{f.code}: {f.text}" for f in run.findings]
+        why = run.refused.text if run.refused else "; ".join(found)
         differs = run.memory[1] != c.outputs
         wrong = np.flatnonzero(differs.any(1))
         out.append(Result(c, why, wrong, int(differs.sum()), run.memory[1]))
