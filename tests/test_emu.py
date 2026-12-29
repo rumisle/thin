@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from tests.emu.objects import assemble
+from tests.kernels import noise
 from thin import codegen, emu
 from thin.dsl import Args, O, f32, first_lane, ptr, u32
 from thin.errors import LaunchError, RunError
@@ -35,9 +36,10 @@ def build(target="gfx1201"):
 @pytest.mark.parametrize("target", target_names())
 @pytest.mark.parametrize("how", [{}, {"seed": 3}, {"threads": 1}])
 def test_a_run_uses_the_arrays_in_place(target, how):
-    x, z = np.arange(1001, dtype=np.float32), np.zeros(1001, np.float32)
+    x, z = np.arange(1001, dtype=np.float32), noise(1001, np.float32)
+    first, last = z[[0, -1]]
     run = emu.CodeObject(build(target)).kernel().launch(x[1:], z[1:], 999, 0.5, grid=1024, **how)
-    assert np.array_equal(z, np.r_[0, x[1:1000] / 2, 0])
+    assert np.array_equal(z, np.r_[first, x[1:1000] / 2, last])
     waves = 1024 // (32 if target == "gfx1201" else 64)
     assert set(run.counts.values()) == {waves}
     assert run.unverified == {}
@@ -123,7 +125,7 @@ def test_an_argument_that_does_not_fit_is_refused(args, why):
 
 
 def test_an_array_that_numpy_says_is_read_only():
-    x, z = np.ones(64, np.float32), np.zeros(64, np.float32)
+    x, z = np.ones(64, np.float32), noise(64, np.float32)
     fixed = np.frombuffer(x.tobytes(), np.float32)
     kernel = emu.CodeObject(build()).kernel()
     kernel.launch(fixed, z, 64, 2.0, grid=64)
@@ -133,10 +135,11 @@ def test_an_array_that_numpy_says_is_read_only():
 
 
 def test_some_workgroups_alone_and_lds_beside_the_kernels():
-    x, z = np.ones(256, np.float32), np.zeros(256, np.float32)
+    x, z = np.ones(256, np.float32), noise(256, np.float32)
     kernel = emu.CodeObject(build()).kernel()
+    before = z.copy()
     kernel.launch(x, z, 256, 2.0, grid=256, only=[(2, 0, 0)], lds=64)
-    assert np.flatnonzero(z).tolist() == list(range(128, 192))
+    assert np.flatnonzero(z != before).tolist() == list(range(128, 192))
 
 
 def test_arrays_that_share_part_of_their_memory():

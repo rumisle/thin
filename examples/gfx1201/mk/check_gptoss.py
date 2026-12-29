@@ -121,7 +121,7 @@ def main(argv=None):
         refs.append(ref)
         css.append(cs)
     sizes = dict(x=g.H, xn=g.H, q=4096, k=512, v=512, attn=4096, h1=g.H, hn=g.H)
-    buf = {n: np.zeros(nb * sz, np.float16) for n, sz in sizes.items()}
+    buf = {n: np.full(nb * sz, np.nan, np.float16) for n, sz in sizes.items()}
     buf |= {n: np.zeros(g.NE * nb * g.FF, np.float16) for n in ("act", "actdummy")}
     acc = np.full(nb * g.H, 9.0, np.float32)  # (the layer zeroes it before its atomics)
     err = np.zeros(4, np.uint32)

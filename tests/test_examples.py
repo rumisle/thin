@@ -20,6 +20,7 @@ from examples.gfx1201.gemm.formats import layout
 from examples.gfx1201.gemm.formats.records import TYPES
 from examples.gfx1201.mk import check_llama, gguf, llama
 from examples.vadd import build_vadd
+from tests.kernels import noise
 from thin.target import target_names, targeting
 
 
@@ -28,14 +29,21 @@ def near(got, want, tol):
     assert np.abs(got - want).max() <= tol * np.sqrt(np.square(want, dtype=np.float64).mean())
 
 
+@pytest.fixture(autouse=True)
+def outputs(monkeypatch):
+    """What `api.linear` makes holds noise."""
+    monkeypatch.setattr(api, "_empty", lambda _, shape, kind: noise(shape, api._NP[kind]))
+
+
 @pytest.mark.parametrize("target", target_names())
 @pytest.mark.parametrize(("n", "laps"), [(1, False), (1000, False), (1000, True)])
 def test_vadd(target, n, laps):
     x, y = np.random.default_rng(0).standard_normal((2, n), np.float32)
-    z = np.zeros(n + 1, np.float32)
+    z = noise(n + 1, np.float32)
+    last = z[n]
     with targeting(target):
         thin.compile(build_vadd, laps=laps)(x=x, y=y, z=z, n=n).emulate()
-    assert np.array_equal(z, [*(x + y), 0])
+    assert np.array_equal(z, [*(x + y), last])
 
 
 @pytest.mark.parametrize(
@@ -51,7 +59,7 @@ def test_gemm_bf16(example, target, m, n, k, tile):
     rng = np.random.default_rng(m)
     a = (rng.standard_normal((m, k)) / 4).astype(ml_dtypes.bfloat16)
     b = (rng.standard_normal((k, n)) / 4).astype(ml_dtypes.bfloat16)
-    c = np.zeros((m, n), np.uint16)
+    c = noise((m, n), np.uint16)
     sizes = dict(zip(("BM", "BN", "GROUP_M"), tile, strict=True))
     with targeting(target):
         kernel = thin.compile(example.build_gemm_bf16, M=m, N=n, K=k, **sizes)
@@ -65,7 +73,7 @@ def test_routing(tokens, experts, topk):
     logits = np.random.default_rng(1).standard_normal((tokens, experts), np.float32) * 4
     logits[0] = -500  # (ties: the first come first)
     logits[1, [0, -1]] = 25
-    ids, weights = np.zeros((tokens, topk), np.int32), np.zeros((tokens, topk), np.float32)
+    ids, weights = noise((tokens, topk), np.int32), noise((tokens, topk), np.float32)
     kernel = thin.compile(decode_transforms.build_routing, experts=experts, topk=topk)
     kernel(logits=logits, ids=ids, weights=weights).emulate()
     want = np.argsort(-logits, axis=1, kind="stable")[:, :topk]
@@ -78,7 +86,7 @@ def test_routing(tokens, experts, topk):
 @pytest.mark.parametrize(("tokens", "width"), [(1, 4), (5, 264)])
 def test_token_fp8(tokens, width):
     x = np.random.default_rng(2).standard_normal((tokens, width)).astype(np.float16)
-    codes, scale = np.zeros(x.shape, np.uint8), np.zeros(tokens, np.float32)
+    codes, scale = noise(x.shape, np.uint8), noise(tokens, np.float32)
     kernel = thin.compile(decode_transforms.build_token_fp8, width=width)
     kernel(x=x, codes=codes, scale=scale).emulate()
     most = np.abs(x).max(axis=1).astype(np.float32)
@@ -90,9 +98,10 @@ def test_token_fp8(tokens, width):
     assert (np.abs(got - exact) < np.abs(best - exact) + 6e-5).all()
 
 
-# The GEMM family. M 3 takes the skinny kernel, 40 the tiled one.
+# The GEMM family. M 13 takes the skinny kernel, 75 the tiled one: neither fills its last tile, nor
+# does N, and K is of two groups.
 
-N, K = 64, 512
+N, K = 96, 1024
 
 
 def multiply(rng, m, packed, weights, tol=1e-2, half="f16", **more):
@@ -102,7 +111,7 @@ def multiply(rng, m, packed, weights, tol=1e-2, half="f16", **more):
     near(layout.values(api.linear(x, packed, half=half, **more), half), want, tol)
 
 
-@pytest.mark.parametrize("m", [3, 40])
+@pytest.mark.parametrize("m", [13, 75])
 @pytest.mark.parametrize("half", ["f16", "bf16"])
 def test_linear(half, m):
     rng = np.random.default_rng(3)
@@ -111,7 +120,7 @@ def test_linear(half, m):
     multiply(rng, m, packed, layout.values(w, half), 1e-2 if half == "f16" else 3e-2, half)
 
 
-@pytest.mark.parametrize("m", [3, 40])
+@pytest.mark.parametrize("m", [13, 75])
 @pytest.mark.parametrize("dtype", ["i8", "fp8"])
 def test_linear_8bit(dtype, m):
     """With an epilogue. x becomes 8 bits a value too, by each token's largest."""
@@ -131,7 +140,7 @@ def test_linear_8bit(dtype, m):
     near(layout.values(got, "f16"), y / (1 + np.exp(-y)), 3e-2)
 
 
-@pytest.mark.parametrize("m", [3, 40])
+@pytest.mark.parametrize("m", [13, 75])
 @pytest.mark.parametrize(
     ("form", "pack", "decode"),
     [
@@ -154,7 +163,7 @@ def test_linear_gguf(form, pack, decode, m):
     multiply(rng, m, pack(form, raw), exact)
 
 
-@pytest.mark.parametrize("m", [3, 40])
+@pytest.mark.parametrize("m", [13, 75])
 def test_linear_gptq(m):
     """Four bits a weight, its columns in the order of their groups: x is gathered first."""
     rng = np.random.default_rng(6)

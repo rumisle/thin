@@ -1,8 +1,21 @@
 """Small kernels that the tests of launches share, on the emulator and on a GPU."""
 
+import numpy as np
+
 from thin import KernelDef, cdiv
 from thin.dsl import Args, O, any, carried, gens, ptr, scratch, u32
 from thin.lib import xwg
+
+
+def noise(shape, dtype=np.uint32) -> np.ndarray:
+    """An output before the run: what a kernel leaves out shows, which zeros would hide."""
+    out = np.empty(shape, dtype)
+    out[...] = (
+        np.random.default_rng(9)
+        .integers(1, 256, (*out.shape, out.itemsize), np.uint8)
+        .view(dtype)[..., 0]
+    )
+    return out
 
 
 def vadd(block: int = 256):

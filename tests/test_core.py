@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 import thin
+from tests.kernels import noise
 from thin import codegen, emu
 from thin.dsl import Args, Builder, O, ptr, u32
 from thin.errors import Diag
@@ -80,7 +81,7 @@ def test_arguments_come_in_registers(name):
 
     with targeting(name):
         art = codegen.build("k", Args(n=u32, m=u32, x=ptr, z=ptr), add, 64, preload=5)
-    x, z = np.arange(64, dtype=np.uint32), np.zeros(64, np.uint32)
+    x, z = np.arange(64, dtype=np.uint32), noise(64)
     emu.CodeObject(art).kernel().launch(7, 0, x, z, grid=64)
     assert np.array_equal(z, x + 7)
 

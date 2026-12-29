@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 import thin
-from tests.kernels import count, vadd
+from tests.kernels import count, noise, vadd
 from thin import emu
 from thin.dsl import Args, O, gens, kept, mapped, peers, ptr, scratch, u32
 from thin.errors import LaunchError, RunError
@@ -18,10 +18,10 @@ def ones(n=1000):
 
 
 def test_a_call_runs_on_its_arrays_in_place():
-    kernel, x, z = thin.compile(vadd, block=64), ones(), np.zeros(1000, np.float32)
-    call = kernel(x=x, y=x, z=z, n=999)
+    kernel, x, z = thin.compile(vadd, block=64), ones(), noise(1000, np.float32)
+    call, last = kernel(x=x, y=x, z=z, n=999), z[999]
     assert call.grid == (16, 1, 1) and call.emulate()["z"] is z
-    assert z[:999].tolist() == [2] * 999 and z[999] == 0
+    assert z[:999].tolist() == [2] * 999 and z[999] == last
     assert (kernel.name, kernel.manifest.build["block"]) == ("vadd", "64")
     assert kernel.definition.args.names() == ["x", "y", "z", "n"]
 
@@ -54,7 +54,7 @@ def test_a_loop_with_trips_written_out(name, peel):
     with thin.targeting(name):
         kernel = thin.compile(summed, peel=peel)
     for n in (1, 63, 64, 65, 255, 256, 1000):
-        x, y, z = np.arange(n, dtype=np.uint32), np.full(n, 7, np.uint32), np.zeros(n, np.uint32)
+        x, y, z = np.arange(n, dtype=np.uint32), np.full(n, 7, np.uint32), noise(n)
         kernel.bind(thin.cdiv(n, 256), {"x": x, "y": y, "z": z, "n": n}).emulate()
         assert np.array_equal(z, x + 28)
 
