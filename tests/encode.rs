@@ -27,20 +27,20 @@ fn bytes(target: &'static Target, line: &str) -> Result<String, String> {
     Ok(all.map(|b| format!("{b:02x}")).collect())
 }
 
-/// Why a line both others take is refused, by the start of the line or of the fault.
-const REFUSED: [&str; 12] = [
+/// Why a line both others take is refused: the start of the fault and the line.
+const REFUSED: [&str; 11] = [
     // tools/tables.py leaves the op out.
     "no such op",
-    // An integer in an f64's place: they take it as the high dword, which nobody means.
-    "[Float(1)] v_",
-    "[Float(2)] v_",
-    "[Float(1), Float(2)] v_",
-    "[Float(2), Literal(1)] v_",
-    "[Literal(1), Float(2)] v_",
-    // More than the 16 bits it reads.
-    "[Range(1, -32768, 65535)] v_cvt_pk_f32",
-    "[Range(1, -2147483648, 2147483647)] v_pk_mov_b32", // LLVM drops the high half
-    "[Range(2, -2147483648, 2147483647)] v_pk_mov_b32",
+    // An integer in an f64's place, which they take as its high dword and nobody means, or a float
+    // whose low dword is not 0, which LLVM drops.
+    "[Constant(1)] v_",
+    "[Constant(2)] v_",
+    "[Constant(1), Constant(2)] v_",
+    "[Constant(2), Literal(1)] v_",
+    "[Literal(1), Constant(2)] v_",
+    // LLVM drops the high half.
+    "[Constant(1)] v_pk_mov_b32",
+    "[Constant(2)] v_pk_mov_b32",
     // LLVM takes op_sel there and writes none.
     "[Field(\"op_sel\")] v_pk_fmac_f16",
     // Its short form reads an inline float as no other packed op does.
@@ -77,6 +77,8 @@ fn lines_encode_as_llvm_and_the_old_thin_do() {
             Ok(_) if llvm == "-" => "BAD: neither takes it",
             // Of a literal for 16 bits the rest is not read, and LLVM varies it.
             Ok(b) if b.len() == llvm.len() && half(b) == half(llvm) => "the same",
+            // LLVM writes an f32 where the scalar unit reads an f16.
+            Ok(_) if line.starts_with("s_") && line.contains("_f16") => "right, not LLVM's",
             // LLVM finds more inline constants, for fewer than 32 bits.
             Ok(b) if b.len() == llvm.len() + 8 => "longer than LLVM's",
             Ok(_) => "BAD: other bytes",

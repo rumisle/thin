@@ -195,7 +195,7 @@ fn inst(f: &mut Func, name: &str, rest: &str, loc: u32) -> Inst {
     let fields: Vec<(String, Field)> = fields.collect();
     let args: Vec<Operand> = args.into_iter().map(|t| operand(f, t)).collect();
     let op = f.target.op(name, args.len(), &fields);
-    let op = op.unwrap_or_else(|why| panic!("{name} of {} operands: {why:?}", args.len()));
+    let op = op.unwrap_or_else(|| panic!("no {name} of {} operands", args.len()));
     Inst {
         args,
         fields,

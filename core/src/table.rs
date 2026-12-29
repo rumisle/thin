@@ -514,7 +514,7 @@ pub struct Target {
     /// Its hazard rules.
     pub hazards: Hazards,
     /// Its named registers: name, first cell and dwords.
-    pub named: &'static [(&'static str, Cell, u32)],
+    pub registers: &'static [(&'static str, Cell, u32)],
     /// Its hardware registers and their numbers.
     pub hwregs: &'static [(&'static str, u32)],
     /// Its code objects.
@@ -534,70 +534,33 @@ pub fn target(name: &str) -> Option<&'static Target> {
     TARGETS.into_iter().find(|t| t.name == name)
 }
 
-/// Why a target has no such op.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum NoOp {
-    /// No op has this name; the nearest one that exists.
-    Name(&'static str),
-    /// It takes other numbers of operands, these.
-    Count(Vec<usize>),
-}
-
 impl Target {
-    /// The op `name` (a mnemonic, or a dotted name; `mask` there is the
-    /// wave's `b32` or `b64`) with `arity` operands. Where the fields tell
-    /// two ops apart (a returning atomic), the one they fit.
-    pub fn op(
-        &self,
-        name: &str,
-        arity: usize,
-        fields: &[(String, Field)],
-    ) -> Result<&'static Op, NoOp> {
+    /// The ops of `name`: a mnemonic, or a dotted name, where `mask` is the wave's `b32` or `b64`.
+    pub fn named(&self, name: &str) -> impl Iterator<Item = &'static Op> {
         let name = name.replace(".mask", if self.wave == 32 { ".b32" } else { ".b64" });
         let known = self.dotted.binary_search_by_key(&name.as_str(), |d| d.0);
         let mnemonic = known.map_or_else(|_| name.replace('.', "_"), |k| self.dotted[k].1.into());
         let from = self.ops.partition_point(|o| o.name < mnemonic.as_str());
-        let named = || self.ops[from..].iter().take_while(|o| o.name == mnemonic);
-        if named().next().is_none() {
-            return Err(NoOp::Name(self.nearest(&mnemonic)));
-        }
+        self.ops[from..]
+            .iter()
+            .take_while(move |o| o.name == mnemonic)
+    }
+
+    /// The op `name` with `arity` operands. Where the fields tell two apart (an atomic that gives
+    /// the old value back), the one they fit.
+    pub fn op(&self, name: &str, arity: usize, fields: &[(String, Field)]) -> Option<&'static Op> {
         // How many of the fields it must have are given; none if one is not.
         let fits = |o: &&Op| {
             let given = |f: &BitField| {
-                fields
-                    .iter()
-                    .any(|(n, v)| n == f.name && f.code(v).is_some())
+                let holds = |(n, v): &(String, Field)| n == f.name && f.code(v).is_some();
+                fields.iter().any(holds)
             };
-            let must = o
-                .encodings
-                .last()?
-                .0
-                .modifiers
-                .iter()
-                .filter(|f| f.required);
+            let all = o.encodings.last()?.0.modifiers.iter();
+            let must = all.filter(|f| f.required);
             must.map(|f| given(f).then_some(1)).sum::<Option<u32>>()
         };
-        let best = named().filter(|o| o.slots.len() == arity).max_by_key(fits);
-        best.ok_or_else(|| NoOp::Count(named().map(|o| o.slots.len()).collect()))
-    }
-
-    /// The name of `ops` that is the fewest edits from `name`.
-    fn nearest(&self, name: &str) -> &'static str {
-        let far = |other: &str| {
-            let mut row: Vec<usize> = (0..=other.len()).collect();
-            for (i, a) in name.bytes().enumerate() {
-                let mut diagonal = std::mem::replace(&mut row[0], i + 1);
-                for (j, b) in other.bytes().enumerate() {
-                    let new = (diagonal + usize::from(a != b))
-                        .min(row[j] + 1)
-                        .min(row[j + 1] + 1);
-                    diagonal = std::mem::replace(&mut row[j + 1], new);
-                }
-            }
-            row[other.len()]
-        };
-        let nearest = self.ops.iter().min_by_key(|o| far(o.name));
-        nearest.expect("a target has ops").name
+        let ops = self.named(name).filter(|o| o.slots.len() == arity);
+        ops.max_by_key(fits)
     }
 
     /// The counters a wait calls `name`, by index.
@@ -607,7 +570,7 @@ impl Target {
 
     /// The named register `name`.
     pub fn register(&self, name: &str) -> Option<(Cell, u32)> {
-        let r = self.named.iter().find(|r| r.0 == name)?;
+        let r = self.registers.iter().find(|r| r.0 == name)?;
         Some((r.1, r.2))
     }
 }
@@ -623,6 +586,19 @@ impl Role {
     /// Whether it includes `other`.
     pub fn has(self, other: Role) -> bool {
         self == Role::RW || self == other
+    }
+}
+
+impl Slot {
+    /// The least and greatest integer a literal can give it.
+    pub fn literals(&self) -> (i64, i64) {
+        match (self.bits, self.num) {
+            (64, Num::Float) => (0, -1),
+            (64, Num::Int) => (0, u32::MAX.into()),
+            (64, Num::SignExtended) => (i32::MIN.into(), i32::MAX.into()),
+            (16, _) => (i16::MIN.into(), u16::MAX.into()),
+            _ => (i32::MIN.into(), u32::MAX.into()),
+        }
     }
 }
 
