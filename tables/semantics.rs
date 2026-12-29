@@ -151,12 +151,19 @@ macro_rules! sixes {
     };
 }
 
+/// A function across lanes with the arguments it needs besides.
 macro_rules! wide {
     ($what:ident::<$t:ty>, $($with:expr),+) => {{
         fn run<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
             across::$what::<$t, W>(wave, step, $($with),+);
         }
         wave!(run).only(Mode::SATURATE)
+    }};
+    ($what:ident, $($with:expr),+) => {{
+        fn run<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
+            across::$what(wave, step, $($with),+);
+        }
+        wave!(run)
     }};
 }
 
@@ -341,6 +348,32 @@ pub static ROWS: &[&[Row]] = &[
     ints!(s_cmpk "lg" "u32" u32), ints!(s_cmpk "lg" "i32" i32),
     floats!(s_cmp "f32" f32), floats!(s_cmp "f16" F16),
 
+    // ------------------------------------------------------------ registers by number, MODE and clocks
+    &[
+        row("s_movrels_b32", ALL, wide!(move_scalar_from, 1), Manual),
+        row("s_movrels_b64", ALL, wide!(move_scalar_from, 2), Manual),
+        row("s_movreld_b32", ALL, wide!(move_scalar_to, 1), Manual),
+        row("s_movreld_b64", ALL, wide!(move_scalar_to, 2), Manual),
+        row("s_movrelsd_2_b32", GFX1201, wide!(move_scalar_apart, 1), Manual),
+        row("s_set_gpr_idx_on", CDNA, wave!(across::index_on), Manual),
+        row("s_set_gpr_idx_off", CDNA, wave!(across::index_off), Manual),
+        row("s_set_gpr_idx_idx", CDNA, wave!(across::index_by), Manual),
+        row("s_set_gpr_idx_mode", CDNA, wave!(across::index_which), Manual),
+        row("s_setreg_b32 s_setreg_imm32_b32", ALL, wave!(across::write_mode).about(across::may_write), Manual),
+        row("s_round_mode", GFX1201, wave!(across::write_rounding), Manual),
+        row("s_denorm_mode", GFX1201, wave!(across::write_subnormals), Manual),
+        // MODE and the two halves of the cycle counter.
+        row("s_getreg_b32", GFX1201, wave!(across::read_register).about(|x| matches!(x & 63, 1 | 29 | 30)), Manual),
+        row("s_getreg_b32", CDNA, wave!(across::read_register).about(|x| x & 63 == 1), Manual),
+        row("s_memtime", CDNA, wave!(across::read_cycles), Manual),
+        row("s_memrealtime", CDNA, wide!(read_time, 2), Manual),
+        // The message GET_REALTIME.
+        row("s_sendmsg_rtn_b32", GFX1201, wide!(read_time, 1).about(|x| x == 0x83), Manual),
+        row("s_sendmsg_rtn_b64", GFX1201, wide!(read_time, 2).about(|x| x == 0x83), Manual),
+        // DEALLOC_VGPRS.
+        row("s_sendmsg", ALL, wave!(across::nothing).about(|x| x & 0xFF == 3), Manual),
+    ],
+
     // ------------------------------------------------------------ moves and bits
     &[
         row("v_mov_b32 v_accvgpr_read_b32 v_accvgpr_write_b32 v_accvgpr_mov_b32", ALL, lanes!(|a: u32| a), Manual),
@@ -404,6 +437,9 @@ pub static ROWS: &[&[Row]] = &[
         row("v_permlanex16_b32", GFX1201, wave!(across::permute_across).fields(&["op_sel"]), Manual),
         row("v_permlane16_swap_b32", GFX950, wave!(across::swap_16).fields(&["fi", "bound_ctrl"]), Manual),
         row("v_permlane32_swap_b32", GFX950, wave!(across::swap_32).fields(&["fi", "bound_ctrl"]), Manual),
+        row("ds_bpermute_b32", ALL, wave!(across::fetch_lane).fields(&["offset"]), Manual),
+        row("ds_permute_b32", ALL, wave!(across::send_lane).fields(&["offset"]), Manual),
+        row("ds_swizzle_b32", ALL, wave!(across::swizzle).fields(&["offset"]), Manual),
         row("v_movrels_b32", GFX1201, wave!(across::move_from), Manual),
         row("v_movreld_b32", GFX1201, wave!(across::move_to), Manual),
         row("v_movrelsd_b32", GFX1201, wave!(across::move_both), Manual),

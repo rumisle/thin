@@ -13,6 +13,7 @@
 //! Of the thousand functions only their loops are made each on its own. What is around them, the
 //! fetching and the writing, is made once for a number of operands.
 
+use super::across;
 use crate::encode;
 use crate::ir::{Arg, Cell, Field, File, Inst, EXEC, NULL};
 pub use crate::sem::float::Mode;
@@ -35,6 +36,8 @@ pub struct Wave<const W: usize> {
     pub vectors: Vec<[u32; W]>,
     /// The MODE register.
     pub mode: Mode,
+    /// Its clock.
+    pub clock: u64,
 }
 
 /// The rows of a value, its low dword's first.
@@ -94,6 +97,7 @@ impl<const W: usize> Wave<W> {
             scalars: [0; 256],
             vectors: vec![[0; W]; rows + 1],
             mode: Mode::DEFAULT,
+            clock: 0,
         };
         wave.set_mask(EXEC as usize, Wave::<W>::ALL);
         wave
@@ -193,6 +197,8 @@ pub struct Step<const W: usize> {
     pub compute: Compute,
     /// What it reads: its operands in order, then what it implies.
     pub from: [From; SOURCES],
+    /// How many of these, the first, are what the results held.
+    pub held: usize,
     /// What it writes, in the same order.
     pub to: [To; RESULTS],
 }
@@ -216,6 +222,8 @@ pub struct Compute {
     pub clamped: Option<&'static Compute>,
     /// The fields it takes as numbers, after its other operands.
     pub fields: &'static [&'static str],
+    /// Whether it knows what the instruction's immediate stands for, if that is not a number.
+    pub about: Option<fn(u64) -> bool>,
 }
 
 /// Applies output modifiers to a value.
@@ -239,6 +247,14 @@ impl Compute {
     pub const fn clamped(self, other: &'static Compute) -> Compute {
         Compute {
             clamped: Some(other),
+            ..self
+        }
+    }
+
+    /// This, for one that knows only some of what an immediate can stand for.
+    pub const fn about(self, known: fn(u64) -> bool) -> Compute {
+        Compute {
+            about: Some(known),
             ..self
         }
     }
@@ -298,6 +314,19 @@ impl Size for Wave<64> {
             Kernel::Lanes(_) => run_lanes(sources),
             Kernel::Scalar(_) => run_scalar,
             Kernel::Wave(_, run) => run,
+        }
+    }
+}
+
+impl<const W: usize> Step<W>
+where
+    Wave<W>: Size<Run = Run<W>>,
+{
+    /// This, in a program that may add to the numbers of vector registers.
+    pub fn indexed(self) -> Step<W> {
+        Step {
+            run: across::run_indexed,
+            ..self
         }
     }
 }
@@ -718,6 +747,7 @@ where
         output: F::OUTPUT,
         clamped: None,
         fields: &[],
+        about: None,
     }
 }
 
@@ -778,6 +808,7 @@ macro_rules! wave {
             output: None,
             clamped: None,
             fields: &[],
+            about: None,
         }
     };
 }
@@ -804,6 +835,15 @@ where
         .iter()
         .map(|name| take(name).unwrap_or(0))
         .collect();
+    let immediate = i.args.iter().find_map(|o| match o.arg {
+        Arg::Int(x) => Some(x as u64),
+        _ => None,
+    });
+    if let (Some(known), Some(x)) = (sem.about, immediate) {
+        if !known(x) {
+            return Err(format!("what {x:#x} stands for in it"));
+        }
+    }
     let sem = match sem.clamped {
         Some(clamped) if take("clamp").is_some() => clamped,
         _ => sem,
@@ -866,7 +906,10 @@ where
             let clears = t.half_clears && at == 0 && slot.num != Num::Packed && !sem.keeps;
             let written = u32::MAX >> (32 - slot.bits.min(32)) << at;
             to.push(To {
-                place: if cell == NULL { Place::Nowhere } else { place },
+                place: match o.arg {
+                    Arg::Named(..) if cell == NULL => Place::Nowhere,
+                    _ => place,
+                },
                 at,
                 keep: if clears { 0 } else { !written },
                 output: output.filter(|_| k == 0),
@@ -933,6 +976,7 @@ where
     let mut step = Step {
         run: Wave::<W>::of(sem.kernel, from.len()),
         compute: *sem,
+        held: i.op.slots.iter().filter(|s| s.role == Role::RW).count(),
         from: [nowhere; SOURCES],
         to: [To {
             place: Place::Nowhere,
