@@ -62,11 +62,16 @@ pub fn multiply<U: Unit, const W: usize>(form: &Form, wave: &mut Wave<W>, step: 
     };
 
     let [m, n, _] = form.shape;
-    let bits = U::SUM.target().bits() as usize;
+    let target = U::SUM.target();
+    let bits = target.bits() as usize;
     let mut d = [[0; W]; 32];
     let d = &mut d[..m * n * form.blocks * bits / (W * 32)];
     if let Place::Constant(x) = from(c) {
-        let x = if bits == 16 { x * 0x1_0001 } else { x };
+        // An inline constant: an integer from -16 to 64, or a float, which comes as binary32.
+        let whole = (-16..=64).contains(&(x as i64));
+        let single = f32::from_bits(x as u32);
+        let x = if whole { x } else { target.encode(single.into()) };
+        let x = if bits == 16 { (x & 0xFFFF) * 0x1_0001 } else { x };
         for (n, to) in d.iter_mut().enumerate() {
             *to = [(x >> (n * 32 % bits)) as u32; W];
         }
