@@ -53,6 +53,7 @@ codegen-units = 256
 # The tests read tens of thousands of lines.
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only" # a full build takes a third of the time without the rest
 
 [profile.bench]
 strip = false

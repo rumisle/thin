@@ -28,6 +28,9 @@ where
         .iter()
         .map(|name| take(name).unwrap_or(0))
         .collect();
+    if let Some((_, why)) = sem.refuses.filter(|(when, _)| when(&given)) {
+        return Err(why.into());
+    }
     let immediate = i.args.iter().find_map(|o| match o.arg {
         Arg::Int(x) => Some(x as u64),
         _ => None,
@@ -103,6 +106,12 @@ where
         }
         if slot.role.has(Role::R) {
             let half = mixed && bit(high, source) == 1;
+            let halves = mixed || slot.bits == 16 || slot.num == Num::Packed;
+            if !halves && bit(neg_lo | neg_hi, source) == 1 {
+                let what =
+                    format!("`neg_lo` or `neg_hi` of its source {source}, which has no halves,");
+                return Err(format!("{what} is not modelled"));
+            }
             const SIGN: u32 = 1 << 31;
             let (at, signs) = match (slot.num, slot.bits) {
                 (_, 8) => ([8 * byte, 16], [0; 2]),

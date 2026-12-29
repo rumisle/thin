@@ -26,6 +26,8 @@ pub const SOURCES: usize = 9;
 /// Results an instruction has at most.
 pub const RESULTS: usize = 3;
 
+/// Rows a wave has beside its registers.
+pub const SPARE: usize = 5;
 /// Where M0 is among the scalars.
 pub const M0: u32 = 125;
 /// Where EXEC begins.
@@ -35,8 +37,8 @@ pub const EXEC: u32 = 126;
 pub struct Wave<const W: usize> {
     /// The SGPRs and the named scalars, by cell.
     pub scalars: [u32; 256],
-    /// The VGPRs, then the AGPRs, a row each, then one that data smaller than a dword passes
-    /// through on its way from or to memory.
+    /// The VGPRs, then the AGPRs, a row each, then some that operands pass through on their way
+    /// from or to them.
     pub vectors: Vec<[u32; W]>,
     /// The MODE register.
     pub mode: Mode,
@@ -99,7 +101,7 @@ impl<const W: usize> Wave<W> {
     pub fn new(rows: usize) -> Wave<W> {
         let mut wave = Wave {
             scalars: [0; 256],
-            vectors: vec![[0; W]; rows + 1],
+            vectors: vec![[0; W]; rows + SPARE],
             mode: Mode::DEFAULT,
             clock: 0,
         };
@@ -237,9 +239,14 @@ pub struct Compute {
     pub clamped: Option<&'static Compute>,
     /// The fields it takes as numbers, after its other operands.
     pub fields: &'static [&'static str],
+    /// Which values of those it does not know, and what to say of them.
+    pub refuses: Option<Refusal>,
     /// Whether it knows what the instruction's immediate stands for, if that is not a number.
     pub about: Option<fn(u64) -> bool>,
 }
+
+/// Whether an instruction with these fields is not known, and why.
+pub type Refusal = (fn(&[u64]) -> bool, &'static str);
 
 /// Applies output modifiers to a value.
 pub type Modify = fn([u32; DWORDS], Output) -> [u32; DWORDS];
@@ -310,6 +317,15 @@ impl Compute {
     /// list's first is the lowest bit.
     pub const fn fields(self, fields: &'static [&'static str]) -> Compute {
         Compute { fields, ..self }
+    }
+
+    /// This, for one that does not know the instruction where `when` holds of its fields' values:
+    /// it is refused with `why`.
+    pub const fn refuses(self, when: fn(&[u64]) -> bool, why: &'static str) -> Compute {
+        Compute {
+            refuses: Some((when, why)),
+            ..self
+        }
     }
 }
 
@@ -785,6 +801,7 @@ pub const fn compute<F: Function>(_body: fn(Mode) -> F, kernel: Kernel, modes: u
         output: F::OUTPUT,
         clamped: None,
         fields: &[],
+        refuses: None,
         about: None,
     }
 }
@@ -855,6 +872,7 @@ macro_rules! wave {
             output: None,
             clamped: None,
             fields: &[],
+            refuses: None,
             about: None,
         }
     };

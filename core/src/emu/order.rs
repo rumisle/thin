@@ -800,7 +800,7 @@ impl<'a> Order<'a> {
             } = self;
             let page = &mut pages.pages[n];
             page.split(shift);
-            let first = part.start % PAGE >> page.shift;
+            let first = (part.start % PAGE) >> page.shift;
             let last = first + (part.len() >> page.shift);
             page.used = [page.used[0].min(first), page.used[1].max(last)];
             let mut from = first;

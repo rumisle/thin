@@ -7,6 +7,7 @@ use super::memory::{self, Memory, Words};
 use super::order::{Id, Order, Span, PAGE};
 use super::wave::{pack, Compute, Wave};
 use super::Fault;
+use crate::table::{PRIVATE_BASE, SHARED_BASE};
 
 /// Which memory an instruction is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +18,8 @@ pub enum Space {
     Lds,
     /// The lane's own.
     Scratch,
+    /// Whichever of them an address is in.
+    Flat,
 }
 
 /// A lane's address: the sum of what is given.
@@ -58,6 +61,48 @@ impl Address {
     }
 }
 
+/// A buffer's descriptor: four scalars that say where it is and how large.
+#[derive(Clone, Copy, Debug)]
+pub struct Descriptor {
+    /// The first.
+    pub cell: u8,
+    /// The row of each lane's index, if it counts in records.
+    pub index: Option<u16>,
+}
+
+impl Descriptor {
+    /// Makes addresses of offsets into the buffer. The lanes that stay in it.
+    fn lanes<const W: usize>(
+        &self,
+        wave: &Wave<W>,
+        bytes: u32,
+        to: &mut [u64; W],
+    ) -> Result<u64, Fault> {
+        let [a, b, records, d] = std::array::from_fn(|n| wave.scalars[self.cell as usize + n]);
+        let base = u64::from(b & 0xFFFF) << 32 | u64::from(a);
+        let stride = u64::from(b >> 16 & 0x3FFF);
+        let (swizzled, by_lane) = (b >> 30 != 0, d >> 23 & 1 == 1);
+        if self.index.is_some() && (swizzled || by_lane || stride == 0) {
+            let why = "a swizzled buffer, or one of records of 0 bytes, is not modelled";
+            return Err(Fault::Unknown(why.into()));
+        }
+        let mut on = 0;
+        for (l, to) in to.iter_mut().enumerate() {
+            let inside = match self.index {
+                Some(row) => {
+                    let index = wave.vectors[usize::from(row)][l];
+                    *to += stride * u64::from(index);
+                    index < records
+                }
+                None => *to + u64::from(bytes) <= records.into(),
+            };
+            on |= u64::from(inside) << l;
+            *to = to.wrapping_add(base);
+        }
+        Ok(on)
+    }
+}
+
 /// What a memory instruction does with a place.
 #[derive(Clone, Copy, Debug)]
 pub enum Does {
@@ -75,8 +120,10 @@ pub enum Does {
 pub struct Access {
     /// Where.
     pub space: Space,
-    /// Each lane's address.
+    /// Each lane's address, or its offset in a buffer.
     pub address: Address,
+    /// The buffer.
+    pub descriptor: Option<Descriptor>,
     /// What it does there.
     pub does: Does,
     /// The second place of an instruction with two: how far on, and what it does there.
@@ -120,12 +167,26 @@ impl Access {
         order: &mut Order,
         by: (Id, u32),
     ) -> Result<(), Fault> {
-        let to = self.address.lanes(wave);
-        self.reach(self.does, &to, wave, reached, order, by)?;
+        let mut to = self.address.lanes(wave);
+        let mut on = wave.exec();
+        if let Some(descriptor) = self.descriptor {
+            // Past a buffer's end a load gives 0, and a store does nothing.
+            let inside = descriptor.lanes(wave, self.bytes, &mut to)?;
+            if let Does::Load(row) | Does::Atomic(_, _, Some(row)) = self.does {
+                let past = on & !inside;
+                for row in &mut wave.vectors[usize::from(row)..][..self.bytes.div_ceil(4) as usize]
+                {
+                    let past = (0..W).filter(|l| past >> l & 1 == 1);
+                    past.for_each(|l| row[l] = 0);
+                }
+            }
+            on &= inside;
+        }
+        self.reach(self.does, (&to, on), wave, reached, order, by)?;
         match self.twin {
             Some((further, does)) => {
                 let to = to.map(|x| x.wrapping_add(further as u64));
-                self.reach(does, &to, wave, reached, order, by)
+                self.reach(does, (&to, on), wave, reached, order, by)
             }
             None => Ok(()),
         }
@@ -134,13 +195,12 @@ impl Access {
     fn reach<const W: usize>(
         &self,
         does: Does,
-        to: &[u64; W],
+        (to, mut left): (&[u64; W], u64),
         wave: &mut Wave<W>,
         reached: &Reached,
         order: &mut Order,
         (id, step): (Id, u32),
     ) -> Result<(), Fault> {
-        let mut left = wave.exec();
         while left != 0 {
             let piece = self.piece(reached, to, left)?;
             left &= !piece.on;
@@ -221,17 +281,30 @@ impl Access {
             lane,
             address: to[lane as usize],
         };
-        let (words, ground, base, len, skew, apart) = match self.space {
-            Space::Global => {
+        // (A flat address says by its high dword which memory it is in.)
+        let [shared, private] = [SHARED_BASE, PRIVATE_BASE].map(|base| {
+            let flat = self.space == Space::Flat && to[lane as usize] >> 32 == base >> 32;
+            flat.then_some(base)
+        });
+        let (space, base) = match (shared, private, self.space) {
+            (Some(base), ..) => (Space::Lds, base),
+            (_, Some(base), _) => (Space::Scratch, base),
+            (_, _, space) => (space, 0),
+        };
+        let (words, ground, base, len, skew, apart) = match space {
+            Space::Global | Space::Flat => {
                 let found = reached.arrays.below(to[lane as usize]);
                 let k = found.ok_or_else(nowhere)?;
                 let b = &reached.arrays.buffers[k];
                 (b.words(), Some(k as u32 + 1), b.base, b.len, b.skew, 0)
             }
-            Space::Lds => (reached.lds, Some(0), 0, 4 * reached.lds.len() as u64, 0, 0),
+            Space::Lds => {
+                let len = 4 * reached.lds.len() as u64;
+                (reached.lds, Some(0), base, len, 0, 0)
+            }
             Space::Scratch => {
                 let each = 4 * reached.scratch.len() / W;
-                (reached.scratch, None, 0, each as u64, 0, each)
+                (reached.scratch, None, base, each as u64, 0, each)
             }
         };
         // One more than the last offset there is room at.

@@ -131,6 +131,7 @@ impl Call<'_> {
             groups: self.groups,
             waves: launch.waves(),
             lds,
+            scratch: kernel.says("private_segment_fixed_size"),
             one_unit: W == 32 && kernel.says("workgroup_processor_mode") == 0,
             resident: chip.cus * chip.holds(launch.waves(), launch.vectors(), lds).0.max(1),
             threads: self.threads,
