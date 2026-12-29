@@ -12,6 +12,7 @@ from thin.dsl import Args, ptr, u32
 from thin.errors import LaunchError
 from thin.kernel import Kernel
 from thin.profile import Profile
+from thin.profile.hsa import Queue
 from thin.target import targeting
 
 
@@ -170,3 +171,22 @@ def test_what_cannot_be_counted_is_refused_first(kernel):
     other = bind(chase("gfx950"))
     with pytest.raises(LaunchError, match="no run on gfx950 can be measured"):
         other.profile()
+
+
+def test_a_queue_ends_before_what_it_runs_is_given_back():
+    done = []
+
+    class Library:
+        def __getattr__(self, name):
+            def call(*args):
+                done.append(name)
+                return 0
+
+            setattr(self, name, call)
+            return call
+
+    queue = Queue(Library(), "0000:03:00.0", "x")
+    names = ["hsa_shut_down", "hsa_queue_destroy", "hsa_signal_destroy", "hsa_amd_memory_pool_free"]
+    queue._undo = [(name,) for name in names]
+    queue.__exit__()
+    assert done == ["hsa_queue_destroy", *reversed([n for n in names if "queue" not in n])]

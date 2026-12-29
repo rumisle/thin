@@ -86,6 +86,8 @@ class Queue:
         return self
 
     def __exit__(self, *_) -> None:
+        # (The queue ends first: what it runs still needs the rest.)
+        self._undo.sort(key=lambda x: x[0] == "hsa_queue_destroy")
         while self._undo:
             name, *args = self._undo.pop()
             getattr(self._lib, name)(*args)
