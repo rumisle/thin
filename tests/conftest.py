@@ -1,6 +1,6 @@
-"""Every test may import the old thin's runtime and kernels, where they are: they run on this core."""
+"""Every test may use the old thin's library, where that is."""
 
 from tests import old
 
 if old.OLD.exists():
-    old.install()
+    old.library()

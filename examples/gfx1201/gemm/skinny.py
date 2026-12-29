@@ -40,6 +40,7 @@ Measured rates: 16-bit, 8-bit and w8 W at 550 - 620 GB/s, M 1 - 16.
 
 from types import SimpleNamespace
 
+from examples.gfx1201.gemm import host_of
 from examples.gfx1201.gemm.epilogue import (
     QMAX,
     Epilogue,
@@ -55,7 +56,6 @@ from examples.gfx1201.gemm.epilogue import (
 from examples.gfx1201.gemm.formats import BITS, EIGHT, WeightFormat
 from examples.gfx1201.gemm.formats.grid import IQ1
 from examples.gfx1201.gemm.formats.layout import STRIPED
-from examples.gfx1201.gemm.launch import WGP_LDS, host_of
 from thin import KernelDef
 from thin.dsl import Args, Counter, O, first_lane, mul_wide, ptr, u32
 from thin.dsl import min as vmin
@@ -201,7 +201,7 @@ def grid_x(name: str, mt: int, wr: int, sl: int, tables: bool) -> int:
         _, row, _, gname = grid.FORMS[name]
         sign = 8 if mt == 1 else 16  # (GridDecode's sign entries: sign8 at mt 1)
         lds += (128 if name in grid.SIGN7 else 256) * sign + grid.GRID_ROWS[gname] * row
-    return model.WGPS * max(1, min(WGS // model.WGPS, WGP_LDS // lds))
+    return model.WGPS * max(1, min(WGS // model.WGPS, model.WGP_LDS // lds))
 
 
 def _layout(wf, k, g, mt, wr, sl, lb, ldb, tables=False) -> SimpleNamespace:
@@ -244,7 +244,7 @@ def _layout(wf, k, g, mt, wr, sl, lb, ldb, tables=False) -> SimpleNamespace:
         pairs_per_block=max(1, block_k // 2 // g) if wf.grouped else 1,  # (s, z) pairs a lane block
         high_row=k * wf.hib // 8,  # a 6-bit form's high plane: bytes a row
         wgs=(wgs := grid_x(wf.name, mt, wr, sl, tables)),  # the grid's x at most
-        contract=(("n", 16 * wr, 1, wgs), ("m", 16 * mt, 1, 0)),  # launch.grid_of
+        contract=(("n", 16 * wr, 1, wgs), ("m", 16 * mt, 1, 0)),  # gemm.grid_of
     )
 
 

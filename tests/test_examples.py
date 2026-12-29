@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import re
 import struct
@@ -204,7 +205,6 @@ def errors(capsys):
     return {name: float(x) for name, x in re.findall(r"^(\w+) +rel err (\S+)$", out, re.M)}
 
 
-@pytest.mark.skip(reason="not seen to finish yet: more than a minute")
 def test_llama_layer(tmp_path, capsys):
     rng = np.random.default_rng(7)
     h, ffn = llama.H, llama.FFN
@@ -215,8 +215,8 @@ def test_llama_layer(tmp_path, capsys):
     for name, (n, k) in shapes.items():
         form = "q6_k" if name in ("attn_v", "ffn_down") else "q4_k"
         tensors[f"blk.0.{name}.weight"] = form, (n, k), {0: convert.random_gguf(rng, form, n, k)}
-    for name in ("attn_norm", "ffn_norm"):
-        tensors[f"blk.0.{name}.weight"] = "F32", (h,), {0: np.ones((1, h), np.float32)}
+    for name, x in ("attn_norm", 1), ("ffn_norm", 0.03):  # (so that no f16 overflows)
+        tensors[f"blk.0.{name}.weight"] = "F32", (h,), {0: np.full((1, h), x, np.float32)}
     tensors["rope_freqs.weight"] = "F32", (32,), {0: np.ones((1, 32), np.float32)}
     tensors["token_embd.weight"] = (
         "q6_k",
@@ -226,4 +226,24 @@ def test_llama_layer(tmp_path, capsys):
     write_gguf(tmp_path / "llama.gguf", {"llama.rope.freq_base": 5e5}, tensors)
     check_llama.main([str(tmp_path / "llama.gguf"), "--emulate"])
     got = errors(capsys)
-    assert len(got) == 9 and max(got.values()) < 2e-2, got
+    assert len(got) == 9 and all(e < 2e-2 for e in got.values()), got
+
+
+@pytest.mark.parametrize(("window", "batch"), [(0, 1), (128, 1), (0, 4)])
+def test_gptoss_layer_compiles(window, batch):
+    """(Its weights are too many to run it here: `check_gptoss` does, on the model's file.)"""
+    from examples.gfx1201 import mk
+    from examples.gfx1201.gemm import plan
+    from examples.gfx1201.mk import gptoss
+
+    rng, params = np.random.default_rng(8), []
+    widths = {"q": gptoss.H, "k": gptoss.H, "v": gptoss.H, "o": gptoss.HEADS * gptoss.HD}
+    for name, k in (widths | {"gu": gptoss.H, "down": gptoss.FF}).items():
+        form = "mxfp4" if name in ("gu", "down") else "q8_0"
+        packed = convert.to_records(form, convert.random_gguf(rng, form, 16, k))
+        rows, m = gptoss.VIRT[name]
+        whole = dataclasses.replace(packed, n=rows)
+        made = gptoss.planned(whole, m, plan.Options(gptoss.ROLE[name]))
+        params.append((name, tuple(sorted(made.items()))))
+    kernel = mk.compile(gptoss.gen_layer, bps=tuple(params), window=window, batch=batch)
+    assert kernel.manifest.resident * 32 >= mk.WGS

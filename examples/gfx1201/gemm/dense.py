@@ -31,7 +31,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from types import SimpleNamespace
 
-from examples.gfx1201.gemm import model
+from examples.gfx1201.gemm import grid_of, host_of, model
 from examples.gfx1201.gemm.epilogue import (
     QMAX,
     Epilogue,
@@ -46,7 +46,6 @@ from examples.gfx1201.gemm.epilogue import (
 )
 from examples.gfx1201.gemm.formats import BITS, WeightFormat
 from examples.gfx1201.gemm.formats.layout import STRIPED
-from examples.gfx1201.gemm.launch import grid_of, host_of
 from thin import KernelDef
 from thin.dsl import (
     Args,
@@ -214,7 +213,7 @@ def build_gemm(
         max_grid=_max_grid(lay),
         wg=1 if lay.stream else 2,
         host=host,
-        meta={"grid": contract},  # (launch.check_grid: a launch path's check)
+        meta={"grid": contract},
     )
 
 
@@ -322,7 +321,7 @@ def _layout(wf, m, n, k, tile, half, epilogue, output, scales, oquant, ldb, stre
         dtype=dtype, mnemonic=mnemonic, size=size, mods=mods, tl=tl, kb=kb, m=m, n=n, k=k,
         odd=odd, tail=tail, b128=b128, pair=pair, stream=stream, slots=slots,
         unit_bytes=unit_bytes,
-        contract=(("n", tl.bn, tl.g, 0), ("m", tl.bm * tl.g, 1, 0)),  # launch.grid_of
+        contract=(("n", tl.bn, tl.g, 0), ("m", tl.bm * tl.g, 1, 0)),  # gemm.grid_of
     )  # fmt: skip
 
 

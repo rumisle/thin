@@ -50,20 +50,18 @@ def _load(name: str, file: str):
     return module
 
 
-def install() -> None:
-    """Puts the old thin under ours, once a process."""
+def library() -> None:
+    """Has ``thin.lib`` from the old thin, as long as ours has none."""
     import thin
 
     if str(OLD) in thin.__path__:
         return
     thin.__path__.append(str(OLD))
-    sys.path.append(str(ROOT))
     import thin.codegen
     import thin.dsl
     import thin.errors
     import thin.target
 
-    thin.__getattr__ = _load("thin.old_init", "__init__.py").__getattr__
     sys.modules["thin.ir"] = thin.errors
     thin.errors.LdsAccess = lambda region, text: (region.number, text, "")
     thin.dsl.ops.Ins.put = lambda ins, access: setattr(ins, "extra", {"access": access})
@@ -73,6 +71,17 @@ def install() -> None:
     for method in (write_acc, mfma, mfma_scale, smfmac):
         setattr(thin.dsl.Builder, method.__name__, method)
     _targets()
+
+
+def install() -> None:
+    """Puts the old thin under ours, once a process."""
+    if "thin.old_init" in sys.modules:
+        return
+    library()
+    import thin
+
+    sys.path.append(str(ROOT))
+    thin.__getattr__ = _load("thin.old_init", "__init__.py").__getattr__
     _emulator(_compiler())
     thin.use_store(None)  # its addresses do not tell one build of our core from another
 

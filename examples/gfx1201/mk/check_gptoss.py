@@ -19,7 +19,6 @@ import numpy as np
 from examples.gfx1201 import mk
 from examples.gfx1201.gemm import convert
 from examples.gfx1201.mk import gptoss as g
-from examples.gfx1201.mk.rt import run_numpy
 
 
 def f32(a):
@@ -146,10 +145,11 @@ def main(argv=None):
     kern = mk.compile(g.gen_layer, bps=bps, window=window, batch=nb)
     names = set(kern.definition.args.names())
     args = {k: v for k, v in args.items() if k in names}
-    if a.emulate:  # (the checks: races, bounds, waits, hazards; minutes)
-        kern.bind(grid=mk.WGS, args=args).emulate()
+    call = kern.bind(mk.WGS, args)
+    if a.emulate:  # (its checks too: races, bounds, waits)
+        call.emulate()
     else:
-        run_numpy(kern, mk.WGS, args)
+        call.run()
     how = "emulated" if a.emulate else "ran on the GPU"
     print(f"{how} in {time.time() - t0:.0f} s; waits left {err[:2]}")
     worst = {}

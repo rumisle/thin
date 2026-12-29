@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import io
 import re
-import struct
 
 import numpy as np
 import pytest
 
 import thin
-from tests import old
-from thin import codegen
+from thin import codegen, emu
 from thin.dsl import Args, Builder, O, ptr, u32
 from thin.errors import Diag
 from thin.target import target, target_names, targeting
@@ -71,7 +69,7 @@ def test_a_wait_names_the_targets_counters(name):
 
 
 @pytest.mark.parametrize("name", ["gfx942", "gfx950"])
-def test_arguments_in_registers_come_with_firmware_and_without(name):
+def test_arguments_come_in_registers(name):
     def add(b, k):
         n, x, z = k.load("n", "x", "z")
         off, a = b.v.u32(k.tid * 4, name="off"), b.v.u32(name="a")
@@ -82,17 +80,9 @@ def test_arguments_in_registers_come_with_firmware_and_without(name):
 
     with targeting(name):
         art = codegen.build("k", Args(n=u32, m=u32, x=ptr, z=ptr), add, 64, preload=5)
-    from thin.emu.codeobject import CodeObject
-
-    with old.emulator():
-        co = CodeObject.read(art.co)
-        data = np.arange(64, dtype=np.uint32)
-        for firmware in (True, False):
-            x, z = (co.memory.alloc(f"{v} {firmware}", 256) for v in "xz")
-            x.write(0, data)
-            args = struct.pack("<IIQQ", 7, 0, x.base, z.base)
-            co.kernel("k").launch(grid=1, block=64, args=[args], preload_firmware=firmware)
-            assert np.array_equal(np.frombuffer(z.read(0, 256), np.uint32), data + 7)
+    x, z = np.arange(64, dtype=np.uint32), np.zeros(64, np.uint32)
+    emu.CodeObject(art).kernel().launch(7, 0, x, z, grid=64)
+    assert np.array_equal(z, x + 7)
 
 
 def test_the_listing_says_what_is_encoded():

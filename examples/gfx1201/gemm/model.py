@@ -11,6 +11,7 @@ from __future__ import annotations
 import functools
 
 # ---- measured constants
+WGP_LDS = 128 * 1024
 WGPS = 32  # the WGPs (a WGP's throughput is the unit of balance: stream-K A/B, 2026-12-05)
 SIMDS = 4  # a WGP's SIMDs
 BW = 576e9  # DRAM bytes a second (skinny f16 M 1, 4096 x 4096: 33.5 MB in 58.2 us)

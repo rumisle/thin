@@ -214,6 +214,9 @@ class Kernel:
         if not grid:
             fail(LaunchError, "bad-launch", f"`{self.name}` has no grid of its own: say which")
         grid = three(grid)
+        if min(grid) < 1:
+            what = f"a grid is of 1 or more workgroups, not {grid}"
+            fail(LaunchError, "bad-launch", what)
         most = three(m.max_grid) if m and m.max_grid else [1 << 32] * (2 + m.wgy if m else 3)
         most += [1] * (3 - len(most))
         if any(n > top for n, top in zip(grid, most, strict=True)):
@@ -308,7 +311,8 @@ class Call:
     def run(self, *, seconds: float = 10) -> dict:
         """Runs it on the GPU, and gives its arrays by name.
 
-        numpy arrays go there and back; a run that takes more than ``seconds`` is an error. torch
+        numpy arrays go there and back: it waits for all that the process has on the GPU, and more
+        than ``seconds`` is an error. torch
         tensors are used in place, on torch's current stream, and nothing waits.
         """
         from thin import gpu
@@ -337,7 +341,7 @@ FIRST = {"kept": 0, "carried": 0, "gens": (1 << 32) - 3, "mapped": 0}
 
 
 def is_tensor(v) -> bool:
-    """Whether it is a torch tensor. (That does not import torch.)"""
+    """Whether it is a torch tensor, without importing torch."""
     torch = sys.modules.get("torch")
     return torch is not None and isinstance(v, torch.Tensor)
 

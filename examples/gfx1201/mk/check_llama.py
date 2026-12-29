@@ -14,7 +14,6 @@ import numpy as np
 from examples.gfx1201 import mk
 from examples.gfx1201.gemm import convert
 from examples.gfx1201.mk import llama
-from examples.gfx1201.mk.rt import run_numpy
 
 
 def f32(a):
@@ -95,10 +94,11 @@ def main(argv=None):
         args |= {f"{pl}_{n}": v for pl, v in p.planes.items()} | {f"n_{n}": p.n}
     t0 = time.time()
     kern = mk.compile(llama.gen_layer, bps=bps)
-    if a.emulate:  # (the checks: races, bounds, waits, hazards; a minute)
-        kern.bind(grid=mk.WGS, args=args).emulate()
+    call = kern.bind(mk.WGS, args)
+    if a.emulate:  # (its checks too: races, bounds, waits)
+        call.emulate()
     else:
-        run_numpy(kern, mk.WGS, args)
+        call.run()
     how = "emulated" if a.emulate else "ran on the GPU"
     print(f"{how} in {time.time() - t0:.0f} s; waits left {err[0]}")
     print("k cache row", np.abs(f32(kc[a.pos]) - f32(kcr[a.pos])).max())

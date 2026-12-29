@@ -33,7 +33,7 @@ CALLS = {
     "hipMemcpyHtoD": [c_void_p, c_void_p, c_size_t],
     "hipMemcpyDtoH": [c_void_p, c_void_p, c_size_t],
     "hipDeviceSynchronize": [],
-    "hipStreamQuery": [c_void_p],
+    "hipEventQuery": [c_void_p],
     "hipEventCreate": [c_void_p],
     "hipEventRecord": [c_void_p, c_void_p],
     "hipEventElapsedTime": [c_void_p, c_void_p, c_void_p],
@@ -127,12 +127,18 @@ class Gpu:
         self.library.hipDeviceSynchronize()
         self.library.hipModuleUnload(module)
 
-    def wait(self, seconds: float, of: str) -> None:
-        """Waits for all that runs, and gives up on it."""
+    def mark(self, stream: int | None, of: str) -> int:
+        """An event after all that is on a stream."""
+        event = self.made("hipEventCreate", of=of)
+        self.call("hipEventRecord", event, stream, of=of)
+        return event
+
+    def wait(self, event: int, seconds: float, of: str) -> None:
+        """Waits for an event, and gives up on it."""
         late = clock.perf_counter() + seconds
-        while code := self.library.hipStreamQuery(None):
+        while code := self.library.hipEventQuery(event):
             if code != NOT_READY:
-                self.refuse("hipStreamQuery", code, of)
+                self.refuse("hipEventQuery", code, of)
             if clock.perf_counter() > late:
                 self.lose(f"`{of}` still ran on it after {seconds} s")
             clock.sleep(20e-6)
@@ -151,7 +157,7 @@ class Gpu:
 
 
 def _at_end(owner, does, *args) -> None:
-    """Has something done when nobody has ``owner`` any more. (HIP ends itself at exit.)"""
+    """Has something done when nobody has ``owner`` any more, but not at exit: HIP is gone then."""
     weakref.finalize(owner, does, *args).atexit = False
 
 
@@ -186,7 +192,6 @@ class Placed:
         self.on, self.kernel, self.device = on, call.kernel, on.device()
         self.function = on.function(call.kernel)
         self.own = call.own(("gpu", self.device), self._make)
-        on.call("hipDeviceSynchronize", of=call.kernel.name)
         self._memory, self._rooms = Memory(), []
         self.block = call.block(self._address)
         """The bytes of its arguments."""
@@ -197,8 +202,8 @@ class Placed:
         self._one = (c_void_p * 1)(ctypes.addressof(held))
         self._held = held, size
         self._shape = self.function, *call.grid, *call.group, call.lds
-        self.together = bool(call.kernel.manifest and call.kernel.manifest.needs.get("co_resident"))
-        """Whether its workgroups wait for each other, so that no other kernel may be between."""
+        needs = call.kernel.manifest and call.kernel.manifest.needs
+        self._together = bool(needs and "co_resident" in needs)
 
     def _make(self, size: int, first: int | None, uncached: bool) -> Room:
         room = Room(self.on, size, self.kernel.name, uncached)
@@ -206,6 +211,7 @@ class Placed:
             first = first - (1 << 32) if first >> 31 else first
             of = self.kernel.name
             self.on.call("hipMemsetD32", room.address, first, size // 4, of=of)
+            self.on.call("hipDeviceSynchronize", of=of)
         return room
 
     def _address(self, a, v) -> int:
@@ -232,6 +238,12 @@ class Placed:
         for _, array, room in self._rooms:
             room.write(array, self.kernel.name)
 
+    def done(self, stream: int | None, seconds: float) -> None:
+        """Waits until it has run, and all that was on the stream before it."""
+        event = self.on.mark(stream, self.kernel.name)
+        self.on.wait(event, seconds, self.kernel.name)
+        self.on.call("hipEventDestroy", event, of=self.kernel.name)
+
     def back(self) -> None:
         """Copies them back."""
         for _, array, room in self._rooms:
@@ -243,7 +255,7 @@ class Placed:
         on = self.on
         if on.lost:
             on.usable()
-        if self.together:
+        if self._together:  # (HIP lets no other such kernel run beside it)
             name = "hipModuleLaunchCooperativeKernel"
             return on.call(name, *self._shape, stream, self._one, of=self.kernel.name)
         code = on.launch(*self._shape, stream, None, self._extra)
@@ -300,12 +312,8 @@ def _stream(call: Call) -> int:
     placed = call.placed
     cuda = placed.on.torch.cuda
     if cuda.is_current_stream_capturing():
-        if placed.together:
-            what = f"`{call.kernel.name}` cannot be in a graph"
-            notes = ["its workgroups wait for each other, and nobody knows that a graph lets them"]
-            fail(LaunchError, "bad-launch", what, notes=notes)
         placed.on.captured.append(call)
-    return cuda.current_stream().cuda_stream
+    return cuda.current_stream(placed.device).cuda_stream
 
 
 def run(call: Call, seconds: float) -> None:
@@ -315,7 +323,7 @@ def run(call: Call, seconds: float) -> None:
         return placed.launch(_stream(call))
     placed.there()
     placed.launch()
-    placed.on.wait(seconds, call.kernel.name)
+    placed.done(None, seconds)
     return placed.back()
 
 
@@ -328,15 +336,13 @@ def time(call: Call, iters: int, seconds: float) -> float:
     stream = _stream(call) if tensors else None
     placed.there()
     placed.launch(stream)
-    events = [on.made("hipEventCreate", of=of) for _ in range(2)]
-    on.call("hipEventRecord", events[0], stream, of=of)
+    first = on.mark(stream, of)
     for _ in range(iters):
         placed.launch(stream)
-    on.call("hipEventRecord", events[1], stream, of=of)
-    on.wait(seconds, of)
-    took = c_float()
-    on.call("hipEventElapsedTime", byref(took), *events, of=of)
-    for event in events:
+    last, took = on.mark(stream, of), c_float()
+    on.wait(last, seconds, of)
+    on.call("hipEventElapsedTime", byref(took), first, last, of=of)
+    for event in (first, last):
         on.call("hipEventDestroy", event, of=of)
     placed.back()
     return took.value * 1000 / iters
