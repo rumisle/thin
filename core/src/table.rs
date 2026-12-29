@@ -14,7 +14,9 @@ use crate::object::{Directive, Meta};
 #[path = "../../tables/targets.rs"]
 #[rustfmt::skip]
 mod targets;
-pub use targets::{HIDDEN, LANE_IDS, MODE, PACKET, PRIVATE_BASE, SHARED_BASE, USER};
+pub use targets::{
+    lds_load_apart, HIDDEN, LANE_IDS, LDS_LOAD_FROM, MODE, PACKET, PRIVATE_BASE, SHARED_BASE, USER,
+};
 
 /// The unit that runs an op.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

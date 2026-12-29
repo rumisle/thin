@@ -284,7 +284,7 @@ def calc(name: str) -> str:
 def moved(name: str) -> int:
     """The bytes a memory op moves per lane, or a scalar load in all."""
     sizes = re.findall(r"[.][bui](\d+)", canon(name)) or re.findall(r"f(\d+)", name) or ["32"]
-    return int(sizes[0]) // 8
+    return int(sizes[0]) // 8 * (2 if "_pk_" in name else 1)
 
 
 def passes(name: str) -> int:
