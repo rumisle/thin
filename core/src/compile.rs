@@ -34,9 +34,9 @@ pub fn compile(f: &mut Func) -> Result<Output, Vec<Diag>> {
     preload(f);
     step(verify::check(f))?;
     let graphs = flow::graphs(f)?;
+    step(check::check(f, &graphs))?;
     step(waits::place(f, &graphs))?;
     let graphs = flow::graphs(f)?;
-    step(check::check(f, &graphs))?;
     let mut proof = ranges::check(f, &Cfg::new(f, None)?);
     step(std::mem::take(&mut proof.found))?;
     step(lds::check(f, &graphs, &proof)?)?;
