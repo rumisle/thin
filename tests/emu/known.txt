@@ -42,5 +42,5 @@ v_div_fmas, fixup and scale in other MODEs # 28 forms, as v_div_fixup_f32 v8, v7
 a constant in s_cvt_hi_f32_f16 # 4 forms, as s_cvt_hi_f32_f16 s64, 0.5
 a literal in v_lshlrev_b64 # 1 forms, as v_lshlrev_b64_e64 v[8:9], 0x40490fdb, 0x40490fdb
 1/(2 pi) in v_wmma_bf16 # 1 forms, as v_wmma_bf16_16x16x16_bf16 v[8:11], v[40:43], v[44:47], 0.15915494309189535
-a buffer by index and offset, part of it past the end # 9 forms, as buffer_atomic_sub_u32 v40, v6, s[12:15], s11 idxen:1 offen:0 offset:16 th:TH_ATOMIC_NT
+the range of a buffer by index and offset # 9 forms, as buffer_atomic_sub_u32 v40, v6, s[12:15], s11 idxen:1 offen:0 offset:16 th:TH_ATOMIC_NT
 ds_storexchg_2addr that writes what it reads # 4 forms, as ds_storexchg_2addr_rtn_b32 v[8:9], v6, v44, v8

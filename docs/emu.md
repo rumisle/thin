@@ -186,7 +186,10 @@ reason; what is right again must be taken out. Each of these is a command too, a
 | `bugs` | small kernels, right as they stand and wrong in each way `bugs.txt` marks |
 | `manual` | the programs AMD's guides give for the instructions, run beside ours |
 | `silent`, `encodings` | what is not modelled and must be refused; every bit of every instruction, for one that does nothing |
-| `ops` | every form of every instruction, beside the emulator of the thin this replaces |
+| `ops` | every form of every instruction, beside the emulator of the thin this replaces; `--chip`: as a gfx1201 ran them |
 | `programs`, `real`, `scan` | the fuzzer's kernels and other libraries', beside the same one; `bench` for time and memory |
+
+`tests/hw/` runs on a chip: `THIN_GPU=.. tools/gpu.sh`, or `tools/gpu.sh -- python -m tests.hw.ops`, and `programs`,
+`assumed`, `waits`, `wmma` likewise. What a gfx1201 does otherwise is in `docs/notes/gfx1201.md`.
 
 Where two differ a capture decides, else the guide. Where a guide contradicts itself the row says `assumed`, and why.

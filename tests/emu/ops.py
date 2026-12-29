@@ -353,7 +353,7 @@ CAUSES = {
     "a constant in s_cvt_hi_f32_f16": r"s_cvt_hi",
     "a literal in v_lshlrev_b64": r"v_lshlrev_b64",
     "1/(2 pi) in v_wmma_bf16": r"v_wmma_bf16",
-    "a buffer by index and offset, part of it past the end": r"buffer_.* idxen:1",
+    "the range of a buffer by index and offset": r"buffer_.* idxen:1",
     "ds_storexchg_2addr that writes what it reads": r"ds_storexchg_2addr",
 }
 """Why the emulator is not as the chip, by what the forms look like."""

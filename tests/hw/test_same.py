@@ -39,6 +39,8 @@ def test_kernels_of_others(chip):
 
 
 def test_what_the_chip_reads_wrong_around_wmmas(chip):
-    """`wmma.py`'s controls are right, and its case is as wrong as it was: a rule rests on it."""
+    """`wmma.py`'s controls are right, and its case is still wrong: a rule rests on it."""
     assert all(wmma.tries(chip, does, 5) == [0, 0, 0] for does in wmma.RIGHT.values())
-    assert wmma.tries(chip, wmma.WRONG["the case"], 5) == [5, 0, 0]
+    # (Behind other kernels a launch in 40 comes out right.)
+    wrong, before, after = wmma.tries(chip, wmma.WRONG["the case"], 20)
+    assert wrong > 10 and before == after == 0
