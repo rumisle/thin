@@ -214,7 +214,14 @@ impl Page {
     }
 }
 
+/// What the flags tell that atomics stored, by their table and byte: also what those before them
+/// told.
 type Flags = HashMap<(usize, usize), (Id, View)>;
+/// What is asked of an [`Access`]: whether it changed the place, whether a cache may hold what was
+/// there before, and what the place remembers.
+type Question = (Id, bool, bool, Past);
+/// What the place remembers then, and the step that loaded it first if a store ends that.
+type Answer = (Past, Option<u32>);
 
 /// The model of a workgroup's waves, or of all that may talk to each other.
 #[derive(Debug)]
@@ -226,13 +233,11 @@ pub struct Order<'a> {
     pages: Pages,
     /// How many of the pages' tables are of arrays.
     arrays: usize,
-    /// What the flags tell that atomics stored, by their table and byte: also what those before them
-    /// told.
     flags: Flags,
     /// Bytes loaded before a store of the same workgroup changed them, by table and page.
     early: Vec<([usize; 2], Run)>,
-    /// What was asked of an [`Access`] last, and its answer.
-    last: ((Id, bool, bool, Past), (Past, Option<u32>)),
+    /// The last question and its answer: a row of places often asks the same.
+    last: (Question, Answer),
 }
 
 impl<'a> Order<'a> {
@@ -313,7 +318,7 @@ impl<'a> Order<'a> {
                 let this = (id, changed, old, was);
                 if tells || self.last.0 != this {
                     let at = n * PAGE + run.start..n * PAGE + run.end;
-                    self.last = (this, access.run(at, was, changed, old)?);
+                    self.last = (this, access.run(at, this)?);
                 }
                 let (now, first) = self.last.1;
                 self.early
@@ -358,15 +363,8 @@ struct Access<'b, 'a> {
 }
 
 impl Access<'_, '_> {
-    /// Checks it against places that remember `was`, the bytes `at`. What they remember after it,
-    /// and the step that loaded them first if a store ends that.
-    fn run(
-        &mut self,
-        at: Range<usize>,
-        was: Past,
-        changed: bool,
-        old: bool,
-    ) -> Result<(Past, Option<u32>), Race> {
+    /// Checks it against places that remember the same, the bytes `at`.
+    fn run(&mut self, at: Range<usize>, (_, changed, old, was): Question) -> Result<Answer, Race> {
         if self.kind.load && was.store != 0 {
             self.load(&at, was, old)?;
         }

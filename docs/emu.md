@@ -51,7 +51,9 @@ Those of `DESIGN.md`, and:
 | `core/src/emu/wave.rs` | a wave's registers and a `Step`, an instruction with its operands resolved | prove |
 | `core/src/emu/memory.rs` | buffers, LDS, scratch | prove |
 | `core/src/emu/access.rs` | addresses, loads, stores, atomics, LDS, DMA | prove |
-| `core/src/emu/order.rs` | what is ordered before what: every race and missing wait | prove |
+| `core/src/emu/waves.rs`, `known.rs` | what each wave waited for, and what it knows of the others: barriers, flags, caches | prove |
+| `core/src/emu/order.rs`, `blocks.rs` | what places in memory remember: every race and stale read | prove |
+| `core/src/emu/crowd.rs` | races between workgroups that nothing can order, whichever ran first | prove |
 | `core/src/emu/run.rs` | workgroups, barriers, ranks, threads, deadlock | prove |
 | `core/src/emu/report.rs`, `python/thin/emu.py` | findings and the Python API | prove |
 | `ops/src/matrix.rs`, `ops/src/sem/{dot,matrix}.rs`, `tables/matrix.rs` | the matrix and dot units: what they multiply, how they add | matrix |
@@ -108,8 +110,10 @@ row("v_exp_f32",      CDNA,    lanes!(|a: f32| trans::exp(a)),              Copi
 One model finds the LDS race, the global race, the read before a write is visible and the read before a load has
 landed. It replaces the old LDS shadow, race shadow, flight model and scope model.
 
-- Every memory instruction a wave runs is an access. A dword remembers its last writer and its readers since; bytes
-  only where accesses are smaller. An access by the wave that made the last one costs a comparison.
+- Every memory instruction a wave runs is an access. A dword remembers its last writer and three readers since; bytes
+  only where accesses are smaller, and 128 bytes together where they are alike. A reader is forgotten once whoever
+  follows a later one follows it too. With more than three, one goes whose wave has told others that it landed, else
+  the second oldest: **a store that races with a forgotten reader and with none of the three is not found.**
 - An access is *complete* when its counter was waited for, and *visible* to others as far as the caches between them were
   written back and invalidated (by the target's scope table). Two accesses of different waves are ordered by a barrier, or
   by a flag one released and the other acquired, after the first is complete and visible.
