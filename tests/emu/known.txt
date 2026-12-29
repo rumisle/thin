@@ -16,21 +16,6 @@ gfx950/c3r3/c3r3 # the rounding of f8f6f4 sums
 == kernels
 
 == bugs
-gfx1201, Five workgroups read, a sixth writes when all have, with `when_group_loads 0` # a word remembers three loads
-gfx1201, Five workgroups read, a sixth writes when all have, with `when_group_loads 1` # a word remembers three loads
-gfx1201, Five workgroups read, a sixth writes when all have, with `when_group_loads 2` # a word remembers three loads
-gfx1201, Five workgroups read, a sixth writes when all have, with `when_group_loads 3` # a word remembers three loads
-gfx1201, Five workgroups read, a sixth writes when all have, with `when_group_loads 4` # a word remembers three loads
-gfx942, Five workgroups read, a sixth writes when all have, with `when_group_loads 0` # a word remembers three loads
-gfx942, Five workgroups read, a sixth writes when all have, with `when_group_loads 1` # a word remembers three loads
-gfx942, Five workgroups read, a sixth writes when all have, with `when_group_loads 2` # a word remembers three loads
-gfx942, Five workgroups read, a sixth writes when all have, with `when_group_loads 3` # a word remembers three loads
-gfx942, Five workgroups read, a sixth writes when all have, with `when_group_loads 4` # a word remembers three loads
-gfx950, Five workgroups read, a sixth writes when all have, with `when_group_loads 0` # a word remembers three loads
-gfx950, Five workgroups read, a sixth writes when all have, with `when_group_loads 1` # a word remembers three loads
-gfx950, Five workgroups read, a sixth writes when all have, with `when_group_loads 2` # a word remembers three loads
-gfx950, Five workgroups read, a sixth writes when all have, with `when_group_loads 3` # a word remembers three loads
-gfx950, Five workgroups read, a sixth writes when all have, with `when_group_loads 4` # a word remembers three loads
 
 == time
 

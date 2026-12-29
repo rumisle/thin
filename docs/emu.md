@@ -93,9 +93,9 @@ not compiled here the place is an address, with the disassembly around it.
 ## Limits and assumptions
 
 - **One finding ends its workgroup.** What is wrong later there shows once the first is fixed. Other workgroups go on.
-- **Three reads.** A place remembers its last write and three of the reads since: the first and the last two. If more
-  waves read a word before another writes it, and the write is unordered only with one of those between, that race is
-  missed. (Between workgroups that have no way to tell each other anything none is missed.)
+- **Three reads.** A place remembers its last write and three of the reads since. Of more, one is forgotten whose wave
+  has told others since that it is done, or else the second oldest. A write that is unordered only with a forgotten read
+  is not found. (Between workgroups that have no way to tell each other anything none is missed.)
 - **Stale lines.** `stale-read` needs that a cache the reader goes through loaded the line, 128 bytes, earlier in this
   run. What another workgroup on the same unit loaded is not seen.
 - **Equal values.** A write of the value that is there already is no race: nobody can tell.
