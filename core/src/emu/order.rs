@@ -13,9 +13,9 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
-use std::rc::Rc;
 
 use super::blocks::{Blocks, BLOCK, PAGE};
+use super::known::{Clock, Known};
 use crate::ir::Cell;
 use crate::table::{Counter, Reach, Scopes, COUNTERS};
 
@@ -53,47 +53,6 @@ impl Kind {
     }
 }
 
-/// How far a wave has got.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Clock {
-    /// By counter: its accesses below this one have landed.
-    landed: [Id; COUNTERS],
-    /// Its stores below this one are written back, as far as the agent and as far as the system.
-    written: [Id; 2],
-    /// The store of its that another wave learned this by.
-    flag: Id,
-}
-
-impl Clock {
-    fn join(&mut self, other: &Clock) {
-        let most = |a: &mut Id, b: Id| *a = (*a).max(b);
-        (0..COUNTERS).for_each(|c| most(&mut self.landed[c], other.landed[c]));
-        (0..2).for_each(|n| most(&mut self.written[n], other.written[n]));
-        most(&mut self.flag, other.flag);
-    }
-}
-
-/// Clocks of waves, in the order of the waves.
-type Known = Rc<Vec<(u32, Clock)>>;
-
-/// Adds to `into` what `from` has of the waves that `which` holds for.
-fn join(into: &mut Known, from: &Known, which: impl Fn(u32) -> bool) {
-    if Rc::ptr_eq(into, from) {
-        return;
-    }
-    let mut new = Vec::with_capacity(into.len() + from.len());
-    let mut mine = into.iter().copied().peekable();
-    for &(wave, mut clock) in from.iter().filter(|x| which(x.0)) {
-        new.extend(std::iter::from_fn(|| mine.next_if(|x| x.0 < wave)));
-        if let Some(x) = mine.next_if(|x| x.0 == wave) {
-            clock.join(&x.1);
-        }
-        new.push((wave, clock));
-    }
-    new.extend(mine);
-    *into = Rc::new(new);
-}
-
 /// What a wave knows of others, and what of it the caches it shares with its workgroup were cleared
 /// of since: the vector caches past its own, and the scalar cache.
 #[derive(Clone, Debug, Default)]
@@ -103,17 +62,16 @@ struct View {
 }
 
 impl View {
-    /// Learns what `other` has but of the wave itself; of the caches, if they are the same ones.
-    fn join(&mut self, other: &View, wave: u32, shares: bool) {
-        join(&mut self.knows, &other.knows, |w| w != wave);
+    /// Learns what `other` has; of the caches, if they are the same ones.
+    fn join(&mut self, other: &View, shares: bool) {
+        self.knows.join(&other.knows);
         for (mine, clean) in self.clean.iter_mut().zip(&other.clean).filter(|_| shares) {
-            join(mine, clean, |_| true);
+            mine.join(clean);
         }
     }
 
     fn is(&self, other: &View) -> bool {
-        let same = |a, b| Rc::ptr_eq(a, b);
-        same(&self.knows, &other.knows) && (0..2).all(|n| same(&self.clean[n], &other.clean[n]))
+        self.knows.is(&other.knows) && (0..2).all(|n| self.clean[n].is(&other.clean[n]))
     }
 }
 
@@ -351,10 +309,10 @@ impl Book<'_> {
     /// Whether `known` has it that `a`, of a wave so far `apart`, landed and got that far.
     fn covers(&self, known: &Known, a: Id, apart: Reach) -> bool {
         let wave = self.owner(a);
-        let Ok(k) = known.binary_search_by_key(&wave, |x| x.0) else {
+        let Some(clock) = known.get(wave) else {
             return false;
         };
-        let (clock, kind) = (&known[k].1, self.kind(a));
+        let kind = self.kind(a);
         let landed = self.landed(clock, a);
         let level = usize::from(apart == Reach::System);
         let back = !kind.store || apart <= self.scopes.shared || a < clock.written[level];
@@ -503,11 +461,15 @@ impl Book<'_> {
             let from = &self.waves[owner as usize];
             let k = from.moments.partition_point(|m| m.0 <= store) - 1;
             let shares = self.apart(owner, wave) <= Reach::Group;
-            let (_, mut clock, knew) = from.moments[k].clone();
-            clock.flag = store;
-            let to = &mut self.waves[wave as usize].view;
-            to.join(&knew, wave, shares);
-            join(&mut to.knows, &Rc::new(vec![(owner, clock)]), |w| w != wave);
+            let known = self.waves[wave as usize].view.knows.get(owner);
+            // (Who learned a later flag of that wave learned what it knew at this one.)
+            if shares || known.is_none_or(|known| known.flag < store) {
+                let (_, mut clock, knew) = from.moments[k].clone();
+                clock.flag = store;
+                let to = &mut self.waves[wave as usize].view;
+                to.join(&knew, shares);
+                to.knows.join(&Known::of(owner, clock));
+            }
             match self.replaced.get(&(place, store)) {
                 Some(before) => store = *before,
                 None => break,
@@ -758,8 +720,8 @@ impl<'a> Order<'a> {
                     written: [w.next; 2],
                     ..w.clock
                 };
-                join(&mut known, &w.view.knows, |_| true);
-                join(&mut known, &Rc::new(vec![(n, clock)]), |_| true);
+                known.join(&w.view.knows);
+                known.join(&Known::of(n, clock));
             }
         }
         book.ranks[rank as usize] = known;
@@ -857,12 +819,12 @@ impl<'a> Order<'a> {
             // Of the others, those that share the cache which is written back.
             let levels = 0..=usize::from(reach == Reach::System);
             levels.clone().for_each(|n| w.clock.written[n] = id);
-            let mut all = (*knew).clone();
-            for (_, clock) in &mut all {
+            let back = |_, mut clock: Clock| {
                 let landed = clock.landed.into_iter().max().expect("a counter");
                 levels.clone().for_each(|n| clock.written[n] = landed);
-            }
-            join(&mut w.view.knows, &Rc::new(all), |_| true);
+                clock
+            };
+            w.view.knows.join(&knew.map(back));
         }
         if w.flags.is_empty() {
             return;
@@ -882,16 +844,22 @@ impl<'a> Order<'a> {
         let book = &self.book;
         let w = &book.waves[wave as usize];
         let (mut clean, mut own) = (w.view.clean[usize::from(scalar)].clone(), w.own.clone());
-        let mine = Rc::new(vec![(wave, w.clock)]);
-        join(&mut clean, &w.view.knows, |other| {
-            book.apart(other, wave) <= reach
-        });
-        join(&mut clean, &mine, |_| true);
+        let near = |reach| {
+            let within = |other| book.apart(other, wave) <= reach;
+            let clear = |other, clock| {
+                if within(other) {
+                    clock
+                } else {
+                    Clock::default()
+                }
+            };
+            w.view.knows.map(clear)
+        };
+        clean.join(&near(reach));
+        clean.join(&Known::of(wave, w.clock));
         if !scalar {
-            join(&mut own, &w.view.knows, |other| {
-                book.apart(other, wave) <= Reach::Group
-            });
-            join(&mut own, &clean, |_| true);
+            own.join(&near(Reach::Group));
+            own.join(&clean);
         }
         let w = &mut self.book.waves[wave as usize];
         (w.view.clean[usize::from(scalar)], w.own) = (clean, own);
@@ -910,10 +878,8 @@ impl<'a> Order<'a> {
     pub fn signal(&mut self, wave: u32) {
         let w = &self.book.waves[wave as usize];
         let [gathered, _] = &mut self.book.barriers[w.group as usize];
-        gathered.join(&w.view, u32::MAX, true);
-        join(&mut gathered.knows, &Rc::new(vec![(wave, w.clock)]), |_| {
-            true
-        });
+        gathered.join(&w.view, true);
+        gathered.knows.join(&Known::of(wave, w.clock));
     }
 
     /// The waves of the workgroup of `wave` have all signalled.
@@ -926,8 +892,7 @@ impl<'a> Order<'a> {
     /// `wave` passes the barrier that was completed last.
     pub fn pass(&mut self, wave: u32) {
         let w = &mut self.book.waves[wave as usize];
-        w.view
-            .join(&self.book.barriers[w.group as usize][1], wave, true);
+        w.view.join(&self.book.barriers[w.group as usize][1], true);
     }
 
     /// Checks and remembers what access `id` does to the bytes `at` of `span`; `changed`: whether it
