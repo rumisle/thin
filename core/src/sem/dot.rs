@@ -152,6 +152,15 @@ impl<const N: usize> Lanes<N> {
         all
     }
 
+    /// With the other signs.
+    #[inline(always)]
+    pub fn negated(self) -> Lanes<N> {
+        Lanes {
+            value: self.value.map(|x| -x),
+            ..self
+        }
+    }
+
     /// Times powers of two, or NaNs.
     #[inline(always)]
     pub fn times(mut self, by: &[f64; N]) -> Lanes<N> {
@@ -353,7 +362,7 @@ impl Adder {
             let one = inverse(grid[l]);
             let sum = (sum[l] * (joint[l] * one) * (unit / fine)).floor();
             let own = (c[l] * one * pow2(24)).floor();
-            let own = if grid[l] > near[l] { 0.0 } else { own };
+            let own = if own == -1.0 && grid[l] > near[l] { 0.0 } else { own };
             total[l] = self.target.round((sum + own * guard) * (grid[l] / unit));
         }
         for l in 0..N {
