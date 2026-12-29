@@ -18,6 +18,9 @@ pub struct Listing {
     pub at: Vec<u32>,
 }
 
+/// A claim: its item, and the registers it is about.
+pub type Claimed<'a> = (usize, &'a Claim, Vec<Cells>);
+
 impl Listing {
     /// That of code we did not compile.
     pub fn of(target: &'static Target, program: &BTreeMap<usize, Decoded>) -> Listing {
@@ -33,16 +36,25 @@ impl Listing {
         here.filter(|k| self.f.inst(*k).is_some())
     }
 
-    /// The author's claims: where each holds, about which registers, and why.
-    pub fn claims(&self) -> impl Iterator<Item = (u32, &Claim, Vec<Cells>, &str)> {
-        let all = self.at.iter().zip(&self.f.items);
-        all.filter_map(|(at, item)| match &item.what {
-            What::Claim(claim, regs) => {
-                let cells = regs.iter().map(|r| self.f.cells(*r)).collect();
-                Some((*at, claim, cells, item.text.as_str()))
+    /// The author's claims about what registers hold, by address: the item and its registers. The
+    /// first of the two lists is of those that a branch to the address goes past.
+    pub fn claims(&self) -> BTreeMap<u32, [Vec<Claimed<'_>>; 2]> {
+        let mut all: BTreeMap<u32, [Vec<Claimed>; 2]> = BTreeMap::new();
+        for (k, (at, item)) in self.at.iter().zip(&self.f.items).enumerate() {
+            match &item.what {
+                What::Claim(claim @ (Claim::Uniform | Claim::Assume(..)), regs) => {
+                    let cells = regs.iter().map(|r| self.f.cells(*r)).collect();
+                    all.entry(*at).or_default()[1].push((k, claim, cells));
+                }
+                What::Label { .. } => {
+                    if let Some([past, here]) = all.get_mut(at) {
+                        past.append(here);
+                    }
+                }
+                _ => {}
             }
-            _ => None,
-        })
+        }
+        all
     }
 
     /// The instruction at `address` and those around it, as text by address.

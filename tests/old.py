@@ -252,30 +252,32 @@ def _emulator(compiled: dict) -> None:
             return 0
 
         def run(self, launches, stall_rounds, interleaving, staged=None):
-            """Runs the queue of a group of one."""
-            if any(x[0] for x in launches):
-                raise NotEmulated("several ranks at once")
+            """Runs a group's queue: a rank's launches after one another."""
             for k, data in self.staged:
                 self.write(k, 0, data)
             self.staged.clear()
             # Any other schedule is as good as the one asked for.
             seed = zlib.crc32(repr(sorted(interleaving.items())).encode()) if interleaving else None
-            for _, _, (kernel, _, block), grid, kernarg, what, *_ in launches:
-                self._name(kernel, kernarg)
-                group = [*block, 1]
-                lanes = [n * g for n, g in zip(grid, group, strict=True)]
-                try:
-                    kernel.launch(kernarg, grid=lanes, group=group, memory=self.memory, seed=seed)
-                except LaunchError as e:
-                    raise OldLaunchError(f"{what}: {e}") from None
-                except RunError as e:
-                    code = e.findings[0].code
-                    if code == "not-modelled":
-                        raise NotEmulated(f"{what}: {e}") from None
-                    fault = DeviceFault(f"{what}: {e}", CAUSES.get(code, "fault"))
-                    kind = KINDS.get(code, code.replace("-", "_"))
-                    fault.finding = SimpleNamespace(kind=kind, message=str(e))
-                    raise fault from None
+            ranks: list = [[] for _ in range(1 + max(x[0] or 0 for x in launches))]
+            what = "; ".join(x[5] for x in launches)
+            try:
+                for rank, _, (kernel, _, block), grid, kernarg, *_ in launches:
+                    self._name(kernel, kernarg)
+                    group = [*block, 1]
+                    lanes = [n * g for n, g in zip(grid, group, strict=True)]
+                    one = emu.Launch(kernel, kernarg, grid=lanes, group=group, memory=self.memory)
+                    ranks[rank or 0].append(one)
+                emu.run(*ranks, seed=seed)
+            except LaunchError as e:
+                raise OldLaunchError(f"{what}: {e}") from None
+            except RunError as e:
+                code = e.findings[0].code
+                if code == "not-modelled":
+                    raise NotEmulated(f"{what}: {e}") from None
+                fault = DeviceFault(f"{what}: {e}", CAUSES.get(code, "fault"))
+                kind = KINDS.get(code, code.replace("-", "_"))
+                fault.finding = SimpleNamespace(kind=kind, message=str(e))
+                raise fault from None
 
         def _name(self, kernel, kernarg):
             """Calls the arrays as the arguments that have their addresses."""
