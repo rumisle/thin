@@ -776,7 +776,9 @@ class Entry:
         """Registers for arguments next to one another, each argument a view of them."""
         b, start = self._b, args[0]["offset"]
         n = (args[-1]["offset"] + args[-1]["bytes"] - start) // 4
-        held = b.s.make(u32, n, args[0]["name"] if len(args) == 1 else "args", at)
+        held = b.s.make(u32, n, args[0]["name"], at)
+        names = tuple(a["name"] for a in args for _ in range(a["bytes"] // 4))
+        b.values[-1] = (*b.values[-1][:-1], names)
         for a in args:
             self._made[a["name"]] = self._view(held, a, start), list(b._path)
         return held

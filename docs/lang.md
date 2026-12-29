@@ -832,10 +832,10 @@ hi = V.f32(bf16_hi(u), name="hi")
 ```
 
 ```asm
-	v_lshrrev_b32 v0, 16, v3                                     // h1 = v.cvt.f32.f16(u >> 16)
+	v_lshrrev_b32 v0, 16, v3                                     // h1 = unpack_f16(u >> 16)
 	s_delay_alu 1                                                // instid0(VALU_DEP_1)
 	v_cvt_f32_f16 v0, v0
-	v_cvt_pk_f32_fp8 v[0:1], v4                                  // pq = v.cvt.pk.f32.fp8(w)
+	v_cvt_pk_f32_fp8 v[0:1], v4                                  // pq = unpack2_e4m3fn(w)
 	v_mov_b32 v2, 7                                              // out = 7
 	s_delay_alu 2                                                // instid0(VALU_DEP_2)
 	v_cvt_pk_bf8_f32 v2, v1, v0                                  // out = pack2(pq.hi, pq.lo, out, v.cvt.pk.bf8.f32, 0)
@@ -1474,7 +1474,7 @@ w = V.u32(k.lane + k.wave, name="w")
 ```
 
 ```asm
-	s_mov_b32 s2, ttmp9
+	s_mov_b32 s2, ttmp9                                          // wgid
 	s_load_b64 s[4:5], s[0:1], 0                                 // x
 	s_load_b32 s3, s[0:1], 8                                     // n
 	v_lshl_add_u32 v1, s2, 8, v0                                 // i = (wgid * 256) + tid
@@ -1755,7 +1755,7 @@ with b.lanes(i < n):
 ```
 
 ```asm
-	s_mov_b32 s2, ttmp9
+	s_mov_b32 s2, ttmp9                                          // wgid
 	s_load_b128 s[4:7], s[0:1], 0                                // x, y
 	s_load_b64 s[8:9], s[0:1], 16                                // z
 	s_load_b32 s3, s[0:1], 24                                    // n
