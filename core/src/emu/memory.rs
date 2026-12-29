@@ -47,23 +47,6 @@ pub fn store(words: &Words, at: usize, bytes: usize, x: u32) -> bool {
     changed
 }
 
-/// An array of the caller's.
-#[derive(Clone, Copy, Debug)]
-pub struct Array<'a> {
-    /// What messages call it, if it has a name.
-    pub name: &'a str,
-    /// Its made-up address: [`place`] after the one before it.
-    pub at: u64,
-    /// The dwords it lies in.
-    pub words: &'a Words,
-    /// How far into them it starts, less than a dword.
-    pub skew: usize,
-    /// Its bytes.
-    pub len: u64,
-    /// Whether nobody may write it.
-    pub fixed: bool,
-}
-
 /// An array of the launch.
 #[derive(Debug)]
 pub struct Buffer<'a> {
@@ -77,12 +60,13 @@ pub struct Buffer<'a> {
     pub skew: usize,
     /// Whether nobody may write it.
     pub fixed: bool,
-    words: Held<'a>,
+    /// The dwords it lies in.
+    pub words: Held<'a>,
 }
 
 /// The dwords a buffer lies in.
 #[derive(Debug)]
-enum Held<'a> {
+pub enum Held<'a> {
     /// The caller's.
     Theirs(&'a Words),
     /// The emulator's own.
@@ -118,21 +102,18 @@ pub fn place(end: u64, len: u64) -> u64 {
 }
 
 impl<'a> Memory<'a> {
-    /// Adds an array of the caller's, which is after those there are.
-    pub fn add(&mut self, a: &Array<'a>, name: String) {
-        self.buffers.push(Buffer {
-            name,
-            base: a.at,
-            len: a.len,
-            skew: a.skew,
-            fixed: a.fixed,
-            words: Held::Theirs(a.words),
-        });
+    /// Adds the caller's `words` as an array, after those there are, and returns its address.
+    pub fn lend(&mut self, name: &str, words: &'a Words) -> u64 {
+        self.add(name, 4 * words.len(), Held::Theirs(words))
     }
 
     /// Adds an array of `len` bytes of 0 and returns its address.
     pub fn own(&mut self, name: &str, len: usize) -> u64 {
         let words = (0..len.div_ceil(4)).map(|_| AtomicU32::new(0));
+        self.add(name, len, Held::Ours(words.collect()))
+    }
+
+    fn add(&mut self, name: &str, len: usize, words: Held<'a>) -> u64 {
         let end = self.buffers.last().map_or(0, |b| b.base + b.len);
         let base = place(end, len as u64);
         self.buffers.push(Buffer {
@@ -141,7 +122,7 @@ impl<'a> Memory<'a> {
             len: len as u64,
             skew: 0,
             fixed: false,
-            words: Held::Ours(words.collect()),
+            words,
         });
         base
     }

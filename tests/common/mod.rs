@@ -22,9 +22,9 @@ use _core::diag::Diag;
 use _core::emu::{
     entry::Given,
     launch::{self, Call, Ran},
-    memory::{place, Array},
+    memory::Memory,
     program::{Do, Program},
-    run::{Nth, Outcome},
+    run::Outcome,
     wave::{Run, Size, Wave, Work},
 };
 use _core::encode::encode;
@@ -138,9 +138,9 @@ pub fn emulate(
     text: &str,
     arrays: &[&[AtomicU32]],
     [groups, lanes]: [u32; 2],
-    nth: Nth,
+    only: Option<&[u64]>,
 ) -> Outcome {
-    emulate_on(target, text, arrays, [groups, lanes], nth, 1)
+    emulate_on(target, text, arrays, [groups, lanes], only, 1)
 }
 
 /// The same on so many threads.
@@ -149,10 +149,10 @@ pub fn emulate_on(
     text: &str,
     arrays: &[&[AtomicU32]],
     shape: [u32; 2],
-    nth: Nth,
+    only: Option<&[u64]>,
     threads: usize,
 ) -> Outcome {
-    ran(target, text, arrays, shape, nth, threads).outcome
+    ran(target, text, arrays, shape, only, threads).outcome
 }
 
 /// The same, and what is said of it.
@@ -161,10 +161,10 @@ pub fn ran(
     text: &str,
     arrays: &[&[AtomicU32]],
     shape: [u32; 2],
-    nth: Nth,
+    only: Option<&[u64]>,
     threads: usize,
 ) -> Ran {
-    ranks(target, &[&[text]], arrays, shape, nth, (threads, None))
+    ranks(target, &[&[text]], arrays, shape, only, (threads, None))
 }
 
 /// The same for several ranks, each with kernels that it runs one after another.
@@ -173,25 +173,12 @@ pub fn ranks(
     texts: &[&[&str]],
     arrays: &[&[AtomicU32]],
     [groups, lanes]: [u32; 2],
-    nth: Nth,
+    only: Option<&[u64]>,
     (threads, seed): (usize, Option<u64>),
 ) -> Ran {
-    let mut end = 0;
-    let mut laid: Vec<Array> = Vec::new();
-    for words in arrays {
-        let len = 4 * words.len() as u64;
-        let at = place(end, len);
-        end = at + len;
-        laid.push(Array {
-            name: "x",
-            at,
-            words,
-            skew: 0,
-            len,
-            fixed: false,
-        });
-    }
-    let block: Vec<u8> = laid.iter().flat_map(|a| a.at.to_le_bytes()).collect();
+    let mut memory = Memory::default();
+    let addresses = arrays.iter().map(|words| memory.lend("`x`", words));
+    let block: Vec<u8> = addresses.flat_map(u64::to_le_bytes).collect();
     let mut loaded = Vec::new();
     for (rank, text) in (0..)
         .zip(texts)
@@ -215,11 +202,10 @@ pub fn ranks(
             groups: [groups, 1, 1],
             lanes: [lanes, 1, 1],
             lds: 0,
-            count: groups.into(),
-            nth,
+            only,
         })
         .collect();
-    launch::run(&calls, &laid, threads, seed).unwrap_or_else(|found| panic!("{}", report(&found)))
+    launch::run(&calls, memory, threads, seed).unwrap_or_else(|found| panic!("{}", report(&found)))
 }
 
 /// Runs the steps of a kernel in assembly on `wave`, whatever they jump over: why one is unknown.

@@ -7,7 +7,7 @@ use pyo3::prelude::*;
 
 use super::entry::Given;
 use super::launch::{self, Call};
-use super::memory::{self, Array};
+use super::memory::{self, Buffer, Held, Memory};
 use crate::foreign;
 use crate::image::{Image, Kernel, Passed};
 use crate::listing::Listing;
@@ -122,7 +122,7 @@ impl PyKernel {
 type There = (String, u64, usize, u64, bool);
 
 /// A launch: its rank, its kernel, its arguments, its workgroups and the lanes of one, the bytes of
-/// LDS that no argument has, and the workgroups that run if not all do or in another order.
+/// LDS that no argument has, and the workgroups that run if not all do.
 type Asked<'py> = (
     u32,
     PyRef<'py, PyKernel>,
@@ -151,52 +151,41 @@ pub fn emulate(
     seed: Option<u64>,
     threads: usize,
 ) -> PyResult<Ran> {
-    let arrays: Vec<Array> = arrays
-        .iter()
-        .map(|(name, at, here, len, fixed)| Array {
-            name,
-            at: *at,
-            words: words(*here, *len),
+    let mut memory = Memory::default();
+    for (n, (name, base, here, len, fixed)) in arrays.into_iter().enumerate() {
+        memory.buffers.push(Buffer {
+            name: match &*name {
+                "" => format!("array {n}"),
+                name => format!("`{name}`"),
+            },
+            base,
+            len,
             skew: here % 4,
-            len: *len,
-            fixed: *fixed,
-        })
-        .collect();
+            fixed,
+            words: Held::Theirs(words(here, len)),
+        });
+    }
     let args: Vec<Vec<Given>> = launches
         .iter()
         .map(|l| l.2.iter().map(Value::given).collect())
         .collect();
-    let nths: Vec<_> = launches
-        .iter()
-        .map(|l| {
-            let order = l.5.as_ref();
-            move |n: u64| order.map_or(n, |order| order[n as usize])
-        })
-        .collect();
-    let calls: Vec<Call> = launches
-        .iter()
-        .zip(&args)
-        .zip(&nths)
-        .map(
-            |(((rank, kernel, _, [groups, lanes], lds, order), args), nth)| Call {
-                rank: *rank,
-                image: &kernel.image,
-                kernel: &kernel.kernel,
-                listing: &kernel.listing,
-                args,
-                groups: *groups,
-                lanes: *lanes,
-                lds: *lds,
-                count: match order {
-                    Some(order) => order.len() as u64,
-                    None => groups.iter().map(|n| u64::from(*n)).product(),
-                },
-                nth,
-            },
-        )
-        .collect();
+    let calls = launches.iter().zip(&args);
+    let calls = calls.map(
+        |((rank, kernel, _, [groups, lanes], lds, only), args)| Call {
+            rank: *rank,
+            image: &kernel.image,
+            kernel: &kernel.kernel,
+            listing: &kernel.listing,
+            args,
+            groups: *groups,
+            lanes: *lanes,
+            lds: *lds,
+            only: only.as_deref(),
+        },
+    );
+    let calls: Vec<Call> = calls.collect();
     let ran = py
-        .detach(|| launch::run(&calls, &arrays, threads, seed))
+        .detach(|| launch::run(&calls, memory, threads, seed))
         .map_err(refused)?;
     let found = ran.found.into_iter().map(|f| (row(f.diag), f.of)).collect();
     let did = ran

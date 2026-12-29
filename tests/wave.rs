@@ -82,7 +82,7 @@ fn a_float_is_scaled_and_clamped_last() {
 fn what_is_not_known_is_refused_where_it_is_reached() {
     let t = target("gfx1201").expect("a target");
     let why = |text| {
-        let outcome = common::emulate(t, text, &[], [1, 32], &|n| n);
+        let outcome = common::emulate(t, text, &[], [1, 32], None);
         outcome.stopped.into_iter().next().map(|s| s.why)
     };
     let unknown = |why: &str| Some(Fault::Unknown(why.into()));
