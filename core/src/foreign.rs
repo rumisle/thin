@@ -10,7 +10,7 @@ use crate::encode::constant;
 use crate::flow::Cfg;
 use crate::hazards;
 use crate::image::{Image, Kernel};
-use crate::ir::{meet, Arg, Cells, File, Func, Inst, Item, Launch, What};
+use crate::ir::{meet, Arg, Cells, File, Func, Inst, Item, Launch, Operand, What};
 use crate::table::{Flag, Op, Pairs, Role, Target, Unit};
 use crate::verify::offset;
 use crate::waits::Flight;
@@ -39,15 +39,16 @@ pub fn from(t: &'static Target, program: &BTreeMap<usize, Decoded>, start: usize
         _ => None,
     });
     found.extend(pairs.filter_map(|pair| unpaired(t.pairs.as_ref()?, pair)));
-    for (at, d) in program {
-        if f.items.iter().any(|i| i.loc == *at as u32) {
-            found.extend(d.insts.iter().filter_map(|i| offset(t, i)));
-            if let Err((loc, why)) = clause(program, *at) {
-                let diag = Diag::new(Kind::Schedule, "bad-clause", *at as u32, why);
-                found.push(diag.label(loc as u32, "here it ends"));
-            }
-        }
-    }
+    let stops = program.iter().flat_map(|(at, d)| {
+        let clause = clause(program, *at).err().map(|(end, why)| {
+            let diag = Diag::new(Kind::Schedule, "bad-clause", *at as u32, why);
+            diag.label(end as u32, "here it ends")
+        });
+        let offsets = d.insts.iter().filter_map(|i| offset(t, i));
+        offsets.chain(clause).map(|diag| (*at as u32, diag))
+    });
+    let reached = stops.filter(|(at, _)| f.items.iter().any(|i| i.loc == *at));
+    found.extend(reached.map(|(_, diag)| diag));
     found
 }
 
@@ -64,7 +65,7 @@ const PASSES: [&str; 5] = [
 /// vector memory whether it is flat and what it does.
 fn sort(op: &Op) -> Option<(Unit, bool, [bool; 2])> {
     let name = op.name;
-    let vector = matches!(op.unit, Unit::Vmem);
+    let vector = op.unit == Unit::Vmem;
     match op.unit {
         Unit::Salu => None,
         Unit::Smem if name.starts_with("s_dcache") => None,
@@ -80,13 +81,14 @@ fn sort(op: &Op) -> Option<(Unit, bool, [bool; 2])> {
 /// Whether the instructions after an `s_clause` at `at` are one: if not, the first that is none of
 /// it, and why. The chip stops there. (RDNA4 guide, 5.3 and `S_CLAUSE`.)
 pub fn clause(program: &BTreeMap<usize, Decoded>, at: usize) -> Result<(), (usize, String)> {
-    let first = program[&at].insts[0].clone();
-    let [Arg::Int(says)] = first.args.iter().map(|o| &o.arg).collect::<Vec<_>>()[..] else {
-        return Ok(());
+    let first = &program[&at].insts[0];
+    let says = match first.args[..] {
+        [Operand {
+            arg: Arg::Int(says),
+            ..
+        }] if first.op.name == "s_clause" => says,
+        _ => return Ok(()),
     };
-    if first.op.name != "s_clause" {
-        return Ok(());
-    }
     let count = (says & 0x3F) + 1;
     // (The guide wants two at least, and a gfx1201 ran one.)
     if count > 63 {
