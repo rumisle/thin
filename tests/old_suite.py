@@ -73,6 +73,7 @@ def pytest_collection_modifyitems(items) -> None:
 def main() -> int:
     """Runs pytest where the old tests are."""
     paths = [old.ROOT / "python/metron/src", Path(__file__).resolve().parent]
+    paths += [p for p in [os.environ.get("PYTHONPATH")] if p]
     env = {
         **os.environ,
         "PYTHONPATH": os.pathsep.join(map(str, paths)),
