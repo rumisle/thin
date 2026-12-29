@@ -23,6 +23,7 @@ pub mod prefetch;
 pub mod print;
 mod py;
 pub mod ranges;
+pub mod sem;
 pub mod span;
 pub mod table;
 pub mod verify;
