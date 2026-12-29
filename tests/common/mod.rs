@@ -21,7 +21,7 @@ use _core::decode::{self, Decoded};
 use _core::diag::Diag;
 use _core::emu::{
     entry::Given,
-    launch::{Call, Ran},
+    launch::{self, Call, Ran},
     memory::{place, Array},
     program::{Do, Program},
     run::{Nth, Outcome},
@@ -184,20 +184,18 @@ pub fn ran(
     let block: Vec<u8> = laid.iter().flat_map(|a| a.at.to_le_bytes()).collect();
     let kernel = image.kernel(None).expect("a kernel");
     let call = Call {
+        rank: 0,
         image: &image,
         kernel: &kernel,
         listing: &Listing::of(target, &image.program(&kernel)),
-        arrays: &laid,
         args: &[Given::Bytes(&block)],
         groups: [groups, 1, 1],
         lanes: [lanes, 1, 1],
-        threads,
         lds: 0,
         count: groups.into(),
         nth,
     };
-    call.run()
-        .unwrap_or_else(|found| panic!("{}", report(&found)))
+    launch::run(&[call], &laid, threads, None).unwrap_or_else(|found| panic!("{}", report(&found)))
 }
 
 /// Runs the steps of a kernel in assembly on `wave`, whatever they jump over: why one is unknown.
@@ -206,7 +204,9 @@ where
     Wave<W>: Size<Run = Run<W>>,
 {
     let t = table::target(name).expect("a target");
-    let program = Program::new(t, &program(t, text), [wave.vectors.len() - 1, 0]);
+    let code = program(t, text);
+    let mut program = Program::new(t);
+    program.add(&code, 0, [wave.vectors.len() - 1, 0]);
     let mut work = Work::default();
     for step in &program.steps {
         match step {
@@ -234,6 +234,12 @@ pub fn listing(text: &str) -> (Vec<&str>, String) {
     let lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
     let given: Vec<&str> = lines.clone().filter(|l| !l.starts_with('+')).collect();
     (lines.collect(), given.join("\n"))
+}
+
+/// What a run says.
+pub fn said(ran: &Ran) -> String {
+    let found: Vec<Diag> = ran.found.iter().map(|f| f.diag.clone()).collect();
+    report(&found)
 }
 
 /// Findings as text, a source line by its number.

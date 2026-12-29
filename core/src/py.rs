@@ -9,7 +9,7 @@ use pyo3::prelude::*;
 use pyo3::types::{IntoPyDict, PyBytes, PyDict, PyString, PyTuple};
 
 use crate::diag::{Diag, Kind, Loc};
-use crate::emu::py::{place, Object, PyKernel, PyListing};
+use crate::emu::py::{emulate, place, Object, PyKernel, PyListing};
 use crate::facts::facts;
 use crate::ir::{
     Arg, Cell, Claim, Field, File, Func, Inst, Item, Launch, Operand, Value, What, VIRTUAL,
@@ -91,20 +91,21 @@ pub type Row = (
 );
 
 pub fn rows(found: Vec<Diag>) -> Vec<Row> {
-    let row = |d: Diag| {
-        let kind = match d.kind {
-            Kind::Form => "form",
-            Kind::Schedule => "schedule",
-            Kind::Assign => "assign",
-            Kind::Range => "range",
-            Kind::Mem => "mem",
-            Kind::Launch => "launch",
-            Kind::Run => "run",
-        };
-        let labels = d.labels.into_iter().map(|l| (l.loc, l.text)).collect();
-        (kind, d.code, d.message, labels, d.notes, d.help)
-    };
     found.into_iter().map(row).collect()
+}
+
+pub fn row(d: Diag) -> Row {
+    let kind = match d.kind {
+        Kind::Form => "form",
+        Kind::Schedule => "schedule",
+        Kind::Assign => "assign",
+        Kind::Range => "range",
+        Kind::Mem => "mem",
+        Kind::Launch => "launch",
+        Kind::Run => "run",
+    };
+    let labels = d.labels.into_iter().map(|l| (l.loc, l.text)).collect();
+    (kind, d.code, d.message, labels, d.notes, d.help)
 }
 
 pub fn refused(found: Vec<Diag>) -> PyErr {
@@ -233,6 +234,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(compile_record, m)?)?;
     m.add_function(wrap_pyfunction!(facts, m)?)?;
     m.add_function(wrap_pyfunction!(place, m)?)?;
+    m.add_function(wrap_pyfunction!(emulate, m)?)?;
     m.add_class::<Object>()?;
     m.add_class::<PyKernel>()?;
     m.add_class::<PyListing>()?;

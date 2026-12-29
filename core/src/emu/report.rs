@@ -16,27 +16,50 @@ use crate::ir::{Cell, Func, Inst};
 use crate::listing::Listing;
 use crate::table::{By, Role, Unit};
 
-/// What a report needs beside what the machine says.
-pub struct Seen<'a, const W: usize> {
-    /// What stands where in the kernel's code.
+/// A launch, for its author.
+pub struct Shown<'a> {
+    /// What stands where in the kernel's code, and where that is in memory.
     pub listing: &'a Listing,
-    /// The kernel as it ran.
-    pub program: &'a Program<W>,
-    /// The launch's arrays.
-    pub memory: &'a Memory<'a>,
+    /// (See there.)
+    pub base: u64,
+    /// Its first step.
+    pub first: u32,
+    /// Its rank, and how many launches of it came before.
+    pub rank: u32,
+    /// (See there.)
+    pub number: u64,
     /// Its workgroups, x first.
     pub groups: [u32; 3],
     /// The bytes of LDS of each.
     pub lds: u32,
 }
 
-/// A wave: its workgroup, and its place there if it is known.
-type Who = (u32, Option<u32>);
+/// What a report needs beside what the machine says.
+pub struct Seen<'a, const W: usize> {
+    /// The launches.
+    pub launches: Vec<Shown<'a>>,
+    /// Their code as it ran.
+    pub program: &'a Program<W>,
+    /// The arrays.
+    pub memory: &'a Memory<'a>,
+}
+
+/// A finding, and of which launch each of its places is.
+#[derive(Debug)]
+pub struct Found {
+    /// The finding.
+    pub diag: Diag,
+    /// The launches, by label.
+    pub of: Vec<usize>,
+}
+
+/// A wave: a step of its launch, its workgroup, and its place there if it is known.
+type Who = (u32, u32, Option<u32>);
 
 impl<const W: usize> Seen<'_, W> {
     /// One finding for each cause, of the first workgroup it stopped.
-    pub fn report(&self, outcome: &Outcome) -> Vec<Diag> {
-        let mut found: Vec<(Diag, u32)> = Vec::new();
+    pub fn report(&self, outcome: &Outcome) -> Vec<Found> {
+        let mut found: Vec<(&Stopped, u32)> = Vec::new();
         let mut known = HashMap::new();
         for s in &outcome.stopped {
             let cause = match &s.why {
@@ -53,26 +76,49 @@ impl<const W: usize> Seen<'_, W> {
             match known.entry((s.step, cause)) {
                 Entry::Vacant(new) => {
                     new.insert(found.len());
-                    found.push((self.stopped(s), 0));
+                    found.push((s, 0));
                 }
                 Entry::Occupied(k) => found[*k.get()].1 += 1,
             }
         }
-        let mut found: Vec<Diag> = found
-            .into_iter()
-            .map(|(diag, more)| match more {
+        let stopped = found.into_iter().map(|(s, more)| {
+            let diag = self.stopped(s);
+            let diag = match more {
                 0 => diag,
                 1 => diag.note("the same in 1 more workgroup"),
                 _ => diag.note(format!("the same in {more} more workgroups")),
-            })
-            .collect();
-        found.extend(outcome.clashes.iter().map(|c| self.clash(c)));
+            };
+            let steps = match &s.why {
+                Fault::Race(race) => vec![s.step, race.other[0]],
+                Fault::Stuck(all) => all.iter().map(|w| w.step).collect(),
+                _ => vec![s.step; diag.labels.len()],
+            };
+            (diag, steps)
+        });
+        let clashes = outcome.clashes.iter();
+        let clashes = clashes.map(|c| (self.clash(c), vec![c.steps[1], c.steps[0]]));
+        let of = |steps: Vec<u32>| steps.iter().map(|k| self.launch(*k)).collect();
+        let found = stopped.chain(clashes);
         found
+            .map(|(diag, steps)| Found {
+                diag,
+                of: of(steps),
+            })
+            .collect()
+    }
+
+    /// The launch that a step is of.
+    fn launch(&self, step: u32) -> usize {
+        self.launches.partition_point(|l| l.first <= step) - 1
+    }
+
+    fn shown(&self, step: u32) -> &Shown<'_> {
+        &self.launches[self.launch(step)]
     }
 
     fn stopped(&self, s: &Stopped) -> Diag {
         let op = self.op(s.step);
-        let who = |lane| self.who(lane, (s.group, Some(s.wave)));
+        let who = |lane| self.who(lane, (s.step, s.group, Some(s.wave)));
         match &s.why {
             Fault::Unmapped { lane, address } => {
                 let (_, over, place, help) = self.near(s.step, *address);
@@ -102,14 +148,15 @@ impl<const W: usize> Seen<'_, W> {
                 let n = (1..).zip(both).take_while(|(n, c)| *c == first + n).count();
                 let [here, load] = [s.step, *load].map(|k| self.item(k));
                 let last = first + n as Cell + 1;
-                let diag = foreign::in_flight(&self.listing.f, here, load, &(first..last));
+                let diag =
+                    foreign::in_flight(&self.shown(s.step).listing.f, here, load, &(first..last));
                 diag.note(who(None))
             }
             Fault::Race(race) => {
                 let [step, group, wave] = race.other;
                 let what = Meeting {
                     steps: [step, s.step],
-                    who: [(group, Some(wave)), (s.group, Some(s.wave))],
+                    who: [(step, group, Some(wave)), (s.step, s.group, Some(s.wave))],
                     place: self.place(race.place.0, race.place.1),
                     lds: race.place.0 == 0,
                     stale: race.stale,
@@ -125,7 +172,7 @@ impl<const W: usize> Seen<'_, W> {
                 let what = "no wave gets any further";
                 let mut diag = Diag::new(Class::Run, "deadlock", self.loc(s.step), what);
                 for (n, w) in all.iter().enumerate() {
-                    let first = self.who(None, (w.first[0], Some(w.first[1])));
+                    let first = self.who(None, (w.step, w.first[0], Some(w.first[1])));
                     let waves = match w.waves {
                         1 => format!("{first} waits here"),
                         n => format!("{n} waves wait here, the first {first}"),
@@ -162,7 +209,7 @@ impl<const W: usize> Seen<'_, W> {
         let place = self.place(c.array as u32 + 1, c.offset);
         let meeting = Meeting {
             steps: c.steps,
-            who: c.groups.map(|g| (g, None)),
+            who: c.groups.map(|g| (c.steps[0], g, None)),
             place: place.clone(),
             lds: false,
             stale: false,
@@ -180,14 +227,15 @@ impl<const W: usize> Seen<'_, W> {
             Kind { store: true, .. } => "writes",
             _ => "reads",
         });
-        let [a, b] = m.who.map(|(group, wave)| {
-            let group = self.group(group);
+        let [a, b] = m.who.map(|(step, group, wave)| {
+            let group = self.group(step, group);
             match wave {
                 Some(wave) => format!("wave {wave} of workgroup {group}"),
                 None => format!("workgroup {group}"),
             }
         });
-        let group = m.who[0].0 == m.who[1].0;
+        let [one, other] = m.who.map(|(step, group, _)| (self.launch(step), group));
+        let group = one == other;
         let Meeting { place, .. } = m;
         let (code, what, help) = match (m.stale, m.lds, group) {
             (true, ..) => (
@@ -222,7 +270,7 @@ impl<const W: usize> Seen<'_, W> {
         };
         if space != Space::Global {
             let what = match space {
-                Space::Lds => format!("the LDS, which has {} bytes", self.lds),
+                Space::Lds => format!("the LDS, which has {} bytes", self.shown(step).lds),
                 _ => "its scratch".into(),
             };
             return (
@@ -263,10 +311,10 @@ impl<const W: usize> Seen<'_, W> {
     }
 
     /// Which wave it is, and which lane.
-    fn who(&self, lane: Option<u32>, (group, wave): Who) -> String {
+    fn who(&self, lane: Option<u32>, (step, group, wave): Who) -> String {
         let lane = lane.map_or(String::new(), |l| format!("lane {l} of "));
         let wave = wave.map_or(String::new(), |w| format!("wave {w}, "));
-        format!("{lane}{wave}workgroup {}", self.group(group))
+        format!("{lane}{wave}workgroup {}", self.group(step, group))
     }
 
     /// What the registers that made its address held.
@@ -275,7 +323,7 @@ impl<const W: usize> Seen<'_, W> {
             return String::new();
         };
         let mut out = String::new();
-        for (first, n) in addressed(&self.listing.f, i) {
+        for (first, n) in addressed(&self.shown(s.step).listing.f, i) {
             let at = s.holds.iter().position(|h| h.0 == first);
             let Some(held) = at.and_then(|k| s.holds.get(k..k + n as usize)) else {
                 continue;
@@ -288,7 +336,11 @@ impl<const W: usize> Seen<'_, W> {
             } else {
                 value
             };
-            let name = self.listing.f.name(self.item(s.step), &(first..first + n));
+            let name = self
+                .shown(s.step)
+                .listing
+                .f
+                .name(self.item(s.step), &(first..first + n));
             let value = match n {
                 1 => value.to_string(),
                 _ => self.address(value),
@@ -321,10 +373,19 @@ impl<const W: usize> Seen<'_, W> {
         }
     }
 
-    /// A workgroup's numbers.
-    fn group(&self, n: u32) -> String {
-        let [x, y, _] = self.groups;
-        format!("({}, {}, {})", n % x, n / x % y, n / x / y)
+    /// A workgroup's numbers, and whose it is if there are several launches.
+    fn group(&self, step: u32, n: u32) -> String {
+        let Shown {
+            groups: [x, y, _],
+            rank,
+            number,
+            ..
+        } = self.shown(step);
+        let place = format!("({}, {}, {})", n % x, n / x % y, n / x / y);
+        match self.launches.len() {
+            1 => place,
+            _ => format!("{place} of launch {number} of rank {rank}"),
+        }
     }
 
     fn does(&self, step: u32) -> &'static str {
@@ -336,12 +397,13 @@ impl<const W: usize> Seen<'_, W> {
 
     /// The item of the listing that a step is of.
     fn item(&self, step: u32) -> usize {
-        let at = self.program.at[step as usize];
-        self.listing.insts(at).next().unwrap_or(usize::MAX)
+        let shown = self.shown(step);
+        let at = (self.program.at[step as usize] - shown.base) as u32;
+        shown.listing.insts(at).next().unwrap_or(usize::MAX)
     }
 
     fn inst(&self, step: u32) -> Option<&Inst> {
-        self.listing.f.inst(self.item(step))
+        self.shown(step).listing.f.inst(self.item(step))
     }
 
     fn op(&self, step: u32) -> &'static str {
@@ -349,7 +411,7 @@ impl<const W: usize> Seen<'_, W> {
     }
 
     fn loc(&self, step: u32) -> u32 {
-        let item = self.listing.f.items.get(self.item(step));
+        let item = self.shown(step).listing.f.items.get(self.item(step));
         item.map_or(0, |i| i.loc)
     }
 }

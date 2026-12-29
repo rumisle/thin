@@ -19,7 +19,7 @@ fn said(groups: u32, text: &str) -> String {
     let x: Vec<AtomicU32> = (0..16).map(|_| AtomicU32::new(0)).collect();
     let text = format!("{head}\n{text}");
     let ran = common::ran(t, &text, &[&x], [groups, 64], &|n| n, 1);
-    common::report(&ran.found)
+    common::said(&ran)
 }
 
 #[track_caller]

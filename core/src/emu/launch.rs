@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use super::entry::{Addresses, Given, Launch};
 use super::memory::{Array, Memory};
 use super::program::Program;
-use super::report::Seen;
+use super::report::{Found, Seen, Shown};
 use super::run::{self, Nth, Outcome};
 use super::semantics::{known, Known};
 use super::wave::{Run, Size, Wave};
@@ -16,22 +16,20 @@ use crate::listing::Listing;
 /// A launch as its caller says it.
 #[derive(Clone)]
 pub struct Call<'a> {
+    /// Whose it is. The calls of a rank run one after another, and the ranks at once.
+    pub rank: u32,
     /// The code object.
     pub image: &'a Image,
     /// The kernel.
     pub kernel: &'a Kernel,
     /// What stands where in its code.
     pub listing: &'a Listing,
-    /// The arrays.
-    pub arrays: &'a [Array<'a>],
     /// Its arguments, but for the hidden ones.
     pub args: &'a [Given<'a>],
     /// Workgroups, x first.
     pub groups: [u32; 3],
     /// Lanes of a workgroup, x first.
     pub lanes: [u32; 3],
-    /// Threads to run on.
-    pub threads: usize,
     /// Bytes of LDS beside the kernel's own and its arguments'.
     pub lds: u32,
     /// How many workgroups run: all, but for a look at some.
@@ -45,8 +43,15 @@ pub struct Call<'a> {
 pub struct Ran {
     /// What the machine says.
     pub outcome: Outcome,
-    /// The same for who wrote the kernel, one of each cause.
-    pub found: Vec<Diag>,
+    /// The same for who wrote the kernels, one of each cause.
+    pub found: Vec<Found>,
+    /// What each launch did.
+    pub did: Vec<Did>,
+}
+
+/// What a launch did.
+#[derive(Debug)]
+pub struct Did {
     /// How often each instruction ran, by address.
     pub counts: Vec<(u32, u64)>,
     /// The instructions it ran that nobody compared with this chip and no manual gives, and what
@@ -54,39 +59,52 @@ pub struct Ran {
     pub unverified: Vec<(&'static str, String)>,
 }
 
-impl Call<'_> {
-    /// Runs it, or says why the chip would not.
-    pub fn run(&self) -> Result<Ran, Vec<Diag>> {
-        match self.image.target.wave {
-            32 => self.on::<32>(),
-            _ => self.on::<64>(),
-        }
+/// Runs `calls`, a rank's after one another in the list, on the same arrays, or says why the chip
+/// would not. See [`run::run`].
+pub fn run(
+    calls: &[Call],
+    arrays: &[Array],
+    threads: usize,
+    seed: Option<u64>,
+) -> Result<Ran, Vec<Diag>> {
+    match calls[0].image.target.wave {
+        32 => on::<32>(calls, arrays, threads, seed),
+        _ => on::<64>(calls, arrays, threads, seed),
     }
+}
 
-    fn on<const W: usize>(&self) -> Result<Ran, Vec<Diag>>
-    where
-        Wave<W>: Size<Run = Run<W>>,
-    {
-        let kernel = self.kernel;
-        let mut memory = Memory::default();
-        for (n, a) in self.arrays.iter().enumerate() {
-            let name = match a.name {
-                "" => format!("array {n}"),
-                name => format!("`{name}`"),
-            };
-            memory.add(a, name);
-        }
-        let added = self.args.iter().map(|given| match given {
+fn on<const W: usize>(
+    calls: &[Call],
+    arrays: &[Array],
+    threads: usize,
+    seed: Option<u64>,
+) -> Result<Ran, Vec<Diag>>
+where
+    Wave<W>: Size<Run = Run<W>>,
+{
+    let mut memory = Memory::default();
+    for (n, a) in arrays.iter().enumerate() {
+        let name = match a.name {
+            "" => format!("array {n}"),
+            name => format!("`{name}`"),
+        };
+        memory.add(a, name);
+    }
+    let target = calls[0].image.target;
+    let mut program = Program::<W>::new(target);
+    let mut launches = Vec::new();
+    for (n, call) in calls.iter().enumerate() {
+        let added = call.args.iter().map(|given| match given {
             Given::Lds(n) => *n,
             _ => 0,
         });
         let mut launch = Launch {
-            target: self.image.target,
-            kernel,
-            groups: self.groups,
-            lanes: self.lanes,
-            lds: self.lds + added.sum::<u32>(),
-            number: 0,
+            target,
+            kernel: call.kernel,
+            groups: call.groups,
+            lanes: call.lanes,
+            lds: call.lds + added.sum::<u32>(),
+            number: calls[..n].iter().filter(|x| x.rank == call.rank).count() as u64,
             at: Addresses::default(),
         };
         let found = launch.check();
@@ -94,10 +112,10 @@ impl Call<'_> {
             return Err(found);
         }
         // (The runtime allots the argument block in units of 16 bytes.)
-        let size = kernel.kernarg.next_multiple_of(16);
+        let size = call.kernel.kernarg.next_multiple_of(16);
         let guards: Vec<_> = launch.guards().collect();
         launch.at = Addresses {
-            image: memory.own("the code object", self.image.at(0).len()),
+            image: memory.own("the code object", call.image.at(0).len()),
             kernarg: memory.own("the argument block", size as usize),
             packet: memory.own("the dispatch packet", 64),
             guards: guards
@@ -105,62 +123,91 @@ impl Call<'_> {
                 .map(|name| (name, memory.own(name, 0)))
                 .collect(),
         };
-        let block = launch.arguments(self.args).map_err(|d| vec![d])?;
-        memory.write(launch.at.image, &self.image.at(launch.at.image));
+        let block = launch.arguments(call.args).map_err(|d| vec![d])?;
+        memory.write(launch.at.image, &call.image.at(launch.at.image));
         memory.write(launch.at.kernarg, &block);
         memory.write(launch.at.packet, &launch.packet());
-
-        let entry = launch.entry(&block);
-        let rows = [launch.split(), launch.vectors() - launch.split()];
-        let code = self.image.program(kernel);
-        let mut program = Program::<W>::new(launch.target, &code, rows.map(|n| n as usize));
-        program.base = launch.at.image;
-        let chip = &launch.target.chip;
-        let lds = kernel.says("group_segment_fixed_size") + launch.lds;
-        let run = run::Launch {
-            program: &program,
-            start: program.step_at(launch.start()),
-            entry: &entry,
-            groups: self.groups,
+        let rows = [launch.split(), launch.vectors() - launch.split()].map(|n| n as usize);
+        let first = program.steps.len();
+        program.add(&call.image.program(call.kernel), launch.at.image, rows);
+        launches.push((launch, block, rows, first));
+    }
+    let entries: Vec<_> = launches
+        .iter()
+        .map(|(l, block, ..)| l.entry(block))
+        .collect();
+    let mut runs = Vec::new();
+    let mut shown = Vec::new();
+    for ((call, entry), (launch, _, rows, first)) in calls.iter().zip(&entries).zip(&launches) {
+        let (chip, says) = (&target.chip, |name| call.kernel.says(name));
+        let lds = says("group_segment_fixed_size") + launch.lds;
+        runs.push(run::Launch {
+            rank: call.rank,
+            start: program.step_at(launch.at.image + launch.start() as u64),
+            entry,
+            groups: call.groups,
             waves: launch.waves(),
+            rows: *rows,
             lds,
-            scratch: kernel.says("private_segment_fixed_size"),
-            one_unit: W == 32 && kernel.says("workgroup_processor_mode") == 0,
+            scratch: says("private_segment_fixed_size"),
+            one_unit: W == 32 && says("workgroup_processor_mode") == 0,
             resident: chip.cus * chip.holds(launch.waves(), launch.vectors(), lds).0.max(1),
-            threads: self.threads,
-            count: self.count,
-            nth: self.nth,
-        };
-        let outcome = run.run(&memory);
+            count: call.count,
+            nth: call.nth,
+        });
+        shown.push(Shown {
+            listing: call.listing,
+            base: launch.at.image,
+            first: *first as u32,
+            rank: call.rank,
+            number: launch.number,
+            groups: call.groups,
+            lds,
+        });
+    }
+    let outcome = run::run(&program, &runs, &memory, threads, seed);
+    let ends = launches
+        .iter()
+        .skip(1)
+        .map(|l| l.3)
+        .chain([program.steps.len()]);
+    let did = calls.iter().zip(&entries).zip(&launches).zip(ends);
+    let did = did.map(|(((call, entry), (launch, _, _, first)), end)| {
         let mut counts: Vec<(u32, u64)> = Vec::new();
-        for (at, n) in program.at.iter().zip(&outcome.counts).filter(|c| *c.1 > 0) {
+        let steps = program.at[*first..end]
+            .iter()
+            .zip(&outcome.counts[*first..end]);
+        for (at, n) in steps.filter(|c| *c.1 > 0) {
+            let at = (at - launch.at.image) as u32;
             // (An instruction may take several steps.)
-            if counts.last().is_none_or(|last| last.0 != *at) {
-                counts.push((*at, *n));
+            if counts.last().is_none_or(|last| last.0 != at) {
+                counts.push((at, *n));
             }
         }
-        let ran = counts.iter().flat_map(|c| self.listing.insts(c.0));
+        let ran = counts.iter().flat_map(|c| call.listing.insts(c.0));
         let mut unverified = BTreeMap::new();
-        for op in ran.filter_map(|k| Some(self.listing.f.inst(k)?.op)) {
-            let why = match known(launch.target.name, op, entry.mode) {
+        for op in ran.filter_map(|k| Some(call.listing.f.inst(k)?.op)) {
+            let why = match known(target.name, op, entry.mode) {
                 Some(Known::Copied(chip)) => format!("as {chip} does it"),
                 Some(Known::Assumed(what)) => what.to_owned(),
                 _ => continue,
             };
             unverified.insert(op.base, why);
         }
-        let seen = Seen {
-            listing: self.listing,
-            program: &program,
-            memory: &memory,
-            groups: self.groups,
-            lds,
-        };
-        Ok(Ran {
-            found: seen.report(&outcome),
-            outcome,
+        Did {
             counts,
             unverified: unverified.into_iter().collect(),
-        })
-    }
+        }
+    });
+    let did = did.collect();
+    let seen = Seen {
+        launches: shown,
+        program: &program,
+        memory: &memory,
+    };
+    Ok(Ran {
+        found: seen.report(&outcome),
+        outcome,
+        did,
+    })
 }

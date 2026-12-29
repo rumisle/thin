@@ -39,7 +39,8 @@ where
     Wave<W>: Size<Run = Run<W>>,
 {
     let t = target(name).expect("a target");
-    let program = Program::new(t, code, [wave.vectors.len() - 1, 0]);
+    let mut program = Program::new(t);
+    program.add(code, 0, [wave.vectors.len() - 1, 0]);
     let mut work = Work::default();
     for step in &program.steps {
         match step {
