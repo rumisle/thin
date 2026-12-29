@@ -9,7 +9,7 @@
 //! rests on, `Manual` where AMD's guides say it.
 
 use super::across::{self, Into6};
-use super::wave::{Step, Wave, Work};
+use super::wave::{Compute, Step, Wave, Work};
 use super::{does, row, Cache, Known::*, Row, Sem};
 use crate::sem::convert::{self, down, down_with_noise, floor, next_noise, part, to, toward_zero, up, with_noise, ONE};
 use crate::sem::divide::{fixup, fixup_half, fmas, scale};
@@ -112,12 +112,20 @@ macro_rules! s_cmpk {
     };
 }
 
+/// One on fp8, bf8, fp6, bf6 or fp4 under any MODE.
+const fn small(sem: Compute) -> Compute {
+    sem.only(Mode::SATURATE).guessing(
+        Mode::SUBNORMALS,
+        "a flush does not reach the subnormals of formats under 16 bits",
+    )
+}
+
 /// fp8 and bf8 as the target has them, with other formats and a scale.
 macro_rules! bytes {
     ($targets:expr, $known:expr, $fp8:expr, $bf8:expr; $($sem:expr; $fp8_name:literal $bf8_name:literal),+ $(,)?) => {
         &[$(
-            row($fp8_name, $targets, { const F: format::Format = $fp8; $sem.only(Mode::SATURATE) }, $known),
-            row($bf8_name, $targets, { const F: format::Format = $bf8; $sem.only(Mode::SATURATE) }, $known),
+            row($fp8_name, $targets, { const F: format::Format = $fp8; small($sem) }, $known),
+            row($bf8_name, $targets, { const F: format::Format = $bf8; small($sem) }, $known),
         )+]
     };
 }
@@ -151,12 +159,19 @@ macro_rules! sixes {
     };
 }
 
+/// A function across lanes with the arguments it needs besides.
 macro_rules! wide {
     ($what:ident::<$t:ty>, $($with:expr),+) => {{
         fn run<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
             across::$what::<$t, W>(wave, step, $($with),+);
         }
-        wave!(run).only(Mode::SATURATE)
+        small(wave!(run))
+    }};
+    ($what:ident, $($with:expr),+) => {{
+        fn run<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
+            across::$what(wave, step, $($with),+);
+        }
+        wave!(run)
     }};
 }
 
@@ -209,6 +224,31 @@ pub static ROWS: &[&[Row]] = &[
     // ------------------------------------------------------------ memory, by its name without the space
     &[
         does("load.u8 load.u16 load.b32 load.b64 load.b96 load.b128 load.b256 load.b512", ALL, Sem::Copy, Manual),
+        does("load.2addr.b32 load.2addr.b64 load.2addr.stride64.b32 load.2addr.stride64.b64", ALL, Sem::Copy, Manual),
+        does("store.2addr.b32 store.2addr.b64 store.2addr.stride64.b32 store.2addr.stride64.b64", ALL, Sem::Copy, Manual),
+        does("load.i8", ALL, Sem::Load(lanes!(|x: i8| i32::from(x))), Manual),
+        does("load.i16", ALL, Sem::Load(lanes!(|x: i16| i32::from(x))), Manual),
+        does("load.d16.u8", GFX1201, Sem::Load(lanes!(|x: u8, old: [u16; 2]| [x.into(), old[1]])), Manual),
+        does("load.d16.i8", GFX1201, Sem::Load(lanes!(|x: i8, old: [u16; 2]| [i16::from(x) as u16, old[1]])), Manual),
+        does("load.d16.b16 load.d16.u16", GFX1201, Sem::Load(lanes!(|x: u16, old: [u16; 2]| [x, old[1]])), Manual),
+        does("load.d16.hi.u8", GFX1201, Sem::Load(lanes!(|x: u8, old: [u16; 2]| [old[0], x.into()])), Manual),
+        does("load.d16.hi.i8", GFX1201, Sem::Load(lanes!(|x: i8, old: [u16; 2]| [old[0], i16::from(x) as u16])), Manual),
+        does("load.d16.hi.b16 load.d16.hi.u16", GFX1201, Sem::Load(lanes!(|x: u16, old: [u16; 2]| [old[0], x])), Manual),
+        // CDNA's registers have ECC: with it, LLVM says, the other half is lost.
+        does("load.d16.u8", CDNA, Sem::Load(lanes!(|x: u8| [x.into(), 0u16])), Assumed("the other half is cleared")),
+        does("load.d16.i8", CDNA, Sem::Load(lanes!(|x: i8| [i16::from(x) as u16, 0])), Assumed("the other half is cleared")),
+        does("load.d16.b16 load.d16.u16", CDNA, Sem::Load(lanes!(|x: u16| [x, 0])), Assumed("the other half is cleared")),
+        does("load.d16.hi.u8", CDNA, Sem::Load(lanes!(|x: u8| [0u16, x.into()])), Assumed("the other half is cleared")),
+        does("load.d16.hi.i8", CDNA, Sem::Load(lanes!(|x: i8| [0, i16::from(x) as u16])), Assumed("the other half is cleared")),
+        does("load.d16.hi.b16 load.d16.hi.u16", CDNA, Sem::Load(lanes!(|x: u16| [0, x])), Assumed("the other half is cleared")),
+        does("store.d16.hi.b8 store.d16.hi.b16", ALL, Sem::Store(lanes!(|x: u32| x >> 16)), Manual),
+        // Eight or sixteen lanes hold a square of elements, or several: its rows become columns.
+        does("load.tr.b128", GFX1201, Sem::Load(wide!(transpose, 4, 16, 8)), Manual),
+        does("load.tr.b64", GFX1201, Sem::Load(wide!(transpose, 2, 8, 8)), Manual),
+        does("load.b64.tr.b4", GFX950, Sem::Load(wide!(transpose, 2, 4, 16)), Manual),
+        does("load.b64.tr.b8", GFX950, Sem::Load(wide!(transpose, 2, 8, 16)), Manual),
+        does("load.b64.tr.b16", GFX950, Sem::Load(wide!(transpose, 2, 16, 16)), Manual),
+        does("load.b96.tr.b6", GFX950, Sem::Load(wide!(transpose, 3, 6, 16)), Manual),
         does("store.b8 store.b16 store.b32 store.b64 store.b96 store.b128", ALL, Sem::Copy, Manual),
     ],
     atomic!(ALL, Manual, scalar!(|old: T, x: T| old.wrapping_add(x)); "add." "u32" u32, "u64" u64),
@@ -383,6 +423,32 @@ pub static ROWS: &[&[Row]] = &[
     ints!(s_cmpk "lg" "u32" u32), ints!(s_cmpk "lg" "i32" i32),
     floats!(s_cmp "f32" f32), floats!(s_cmp "f16" F16),
 
+    // ------------------------------------------------------------ registers by number, MODE and clocks
+    &[
+        row("s_movrels_b32", ALL, wide!(move_scalar_from, 1), Manual),
+        row("s_movrels_b64", ALL, wide!(move_scalar_from, 2), Manual),
+        row("s_movreld_b32", ALL, wide!(move_scalar_to, 1), Manual),
+        row("s_movreld_b64", ALL, wide!(move_scalar_to, 2), Manual),
+        row("s_movrelsd_2_b32", GFX1201, wide!(move_scalar_apart, 1), Manual),
+        row("s_set_gpr_idx_on", CDNA, wave!(across::index_on), Manual),
+        row("s_set_gpr_idx_off", CDNA, wave!(across::index_off), Manual),
+        row("s_set_gpr_idx_idx", CDNA, wave!(across::index_by), Manual),
+        row("s_set_gpr_idx_mode", CDNA, wave!(across::index_which), Manual),
+        row("s_setreg_b32 s_setreg_imm32_b32", ALL, wave!(across::write_mode).about(across::may_write), Manual),
+        row("s_round_mode", GFX1201, wave!(across::write_rounding), Manual),
+        row("s_denorm_mode", GFX1201, wave!(across::write_subnormals), Manual),
+        // MODE and the two halves of the cycle counter.
+        row("s_getreg_b32", GFX1201, wave!(across::read_register).about(|x| matches!(x & 63, 1 | 29 | 30)), Manual),
+        row("s_getreg_b32", CDNA, wave!(across::read_register).about(|x| x & 63 == 1), Manual),
+        row("s_memtime", CDNA, wave!(across::read_cycles), Manual),
+        row("s_memrealtime", CDNA, wide!(read_time, 2), Manual),
+        // The message GET_REALTIME.
+        row("s_sendmsg_rtn_b32", GFX1201, wide!(read_time, 1).about(|x| x == 0x83), Manual),
+        row("s_sendmsg_rtn_b64", GFX1201, wide!(read_time, 2).about(|x| x == 0x83), Manual),
+        // DEALLOC_VGPRS.
+        row("s_sendmsg", ALL, wave!(across::nothing).about(|x| x & 0xFF == 3), Manual),
+    ],
+
     // ------------------------------------------------------------ moves and bits
     &[
         row("v_mov_b32 v_accvgpr_read_b32 v_accvgpr_write_b32 v_accvgpr_mov_b32", ALL, lanes!(|a: u32| a), Manual),
@@ -446,6 +512,9 @@ pub static ROWS: &[&[Row]] = &[
         row("v_permlanex16_b32", GFX1201, wave!(across::permute_across).fields(&["op_sel"]), Manual),
         row("v_permlane16_swap_b32", GFX950, wave!(across::swap_16).fields(&["fi", "bound_ctrl"]), Manual),
         row("v_permlane32_swap_b32", GFX950, wave!(across::swap_32).fields(&["fi", "bound_ctrl"]), Manual),
+        row("ds_bpermute_b32", ALL, wave!(across::fetch_lane).fields(&["offset"]), Manual),
+        row("ds_permute_b32", ALL, wave!(across::send_lane).fields(&["offset"]), Manual),
+        row("ds_swizzle_b32", ALL, wave!(across::swizzle).fields(&["offset"]), Manual),
         row("v_movrels_b32", GFX1201, wave!(across::move_from), Manual),
         row("v_movreld_b32", GFX1201, wave!(across::move_to), Manual),
         row("v_movrelsd_b32", GFX1201, wave!(across::move_both), Manual),
@@ -690,8 +759,6 @@ pub static ROWS: &[&[Row]] = &[
         row("v_cvt_sr_bf16_f32", GFX950, lanes!(|a: f32, noise: u32| with_noise::<Bf16>(a, noise)).keeps(), Manual),
         row("v_pack_b32_f16", ALL, lanes!(|a: F16, b: F16| [settle(a, [a]), settle(b, [b])]), Copied("gfx1201")),
     ],
-    // MODE's bit that keeps an f16 finite is modelled here, its others are not: whether a flush of
-    // f32 reaches a subnormal fp8 nobody has measured.
     unscaled!(GFX1201, E4M3, E5M2), unscaled!(GFX942, E4M3_FNUZ, E5M2_FNUZ), unscaled!(GFX950, E4M3, E5M2),
     bytes![GFX950, Manual, E4M3, E5M2;
         lanes!(|m, a: u8, by: u32| up::<f32>(m, F, a.into(), by)); "v_cvt_scalef32_f32_fp8" "v_cvt_scalef32_f32_bf8",
@@ -707,17 +774,17 @@ pub static ROWS: &[&[Row]] = &[
         lanes!(|m, a: Bf16, noise: u32, by: u32| down_with_noise(m, F, a, noise, by)); "v_cvt_scalef32_sr_fp8_bf16" "v_cvt_scalef32_sr_bf8_bf16",
     ],
     &[
-        row("v_cvt_scalef32_pk_f32_fp4", GFX950, lanes!(|m, a: u8, by: u32| two(a.into(), 4).map(|a| up::<f32>(m, E2M1, a, by))).only(Mode::SATURATE), Manual),
-        row("v_cvt_scalef32_pk_f16_fp4", GFX950, lanes!(|m, a: u8, by: u32| two(a.into(), 4).map(|a| up::<F16>(m, E2M1, a, by))).only(Mode::SATURATE), Manual),
-        row("v_cvt_scalef32_pk_bf16_fp4", GFX950, lanes!(|m, a: u8, by: u32| two(a.into(), 4).map(|a| up::<Bf16>(m, E2M1, a, by))).only(Mode::SATURATE), Manual),
-        row("v_cvt_scalef32_pk_fp4_f32", GFX950, lanes!(|m, a: f32, b: f32, by: u32| pair(down(m, E2M1, a, by), down(m, E2M1, b, by), 4) as u32).only(Mode::SATURATE), Manual),
-        row("v_cvt_scalef32_pk_fp4_f16", GFX950, lanes!(|m, a: [F16; 2], by: u32| pair(down(m, E2M1, a[0], by), down(m, E2M1, a[1], by), 4) as u32).only(Mode::SATURATE), Manual),
-        row("v_cvt_scalef32_pk_fp4_bf16", GFX950, lanes!(|m, a: [Bf16; 2], by: u32| pair(down(m, E2M1, a[0], by), down(m, E2M1, a[1], by), 4) as u32).only(Mode::SATURATE), Manual),
+        row("v_cvt_scalef32_pk_f32_fp4", GFX950, small(lanes!(|m, a: u8, by: u32| two(a.into(), 4).map(|a| up::<f32>(m, E2M1, a, by)))), Manual),
+        row("v_cvt_scalef32_pk_f16_fp4", GFX950, small(lanes!(|m, a: u8, by: u32| two(a.into(), 4).map(|a| up::<F16>(m, E2M1, a, by)))), Manual),
+        row("v_cvt_scalef32_pk_bf16_fp4", GFX950, small(lanes!(|m, a: u8, by: u32| two(a.into(), 4).map(|a| up::<Bf16>(m, E2M1, a, by)))), Manual),
+        row("v_cvt_scalef32_pk_fp4_f32", GFX950, small(lanes!(|m, a: f32, b: f32, by: u32| pair(down(m, E2M1, a, by), down(m, E2M1, b, by), 4) as u32)), Manual),
+        row("v_cvt_scalef32_pk_fp4_f16", GFX950, small(lanes!(|m, a: [F16; 2], by: u32| pair(down(m, E2M1, a[0], by), down(m, E2M1, a[1], by), 4) as u32)), Manual),
+        row("v_cvt_scalef32_pk_fp4_bf16", GFX950, small(lanes!(|m, a: [Bf16; 2], by: u32| pair(down(m, E2M1, a[0], by), down(m, E2M1, a[1], by), 4) as u32)), Manual),
     ],
-    rows![GFX950, Manual, lanes!(|m, a: [T; 2], noise: u32, by: u32| {
+    rows![GFX950, Manual, small(lanes!(|m, a: [T; 2], noise: u32, by: u32| {
         let [lo, hi] = [(a[0], noise), (a[1], next_noise(noise))].map(|(a, noise)| down_with_noise(m, E2M1, a, noise, by));
         pair(lo, hi, 4) as u32
-    }).only(Mode::SATURATE); "v_cvt_scalef32_sr_pk_fp4_f32" f32, "v_cvt_scalef32_sr_pk_fp4_f16" F16, "v_cvt_scalef32_sr_pk_fp4_bf16" Bf16],
+    })); "v_cvt_scalef32_sr_pk_fp4_f32" f32, "v_cvt_scalef32_sr_pk_fp4_f16" F16, "v_cvt_scalef32_sr_pk_fp4_bf16" Bf16],
     sixes!["fp6" E2M3, "bf6" E3M2],
 ];
 

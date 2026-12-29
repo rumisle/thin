@@ -110,11 +110,12 @@ pub enum Does {
     Load(u16),
     /// Writes rows from this one on.
     Store(u16),
-    /// Both at once: the rows of its data, and of the old value if it is asked for.
-    Atomic(&'static Compute, u16, Option<u16>),
+    /// Both at once: the first rows of its data and of what it compares, if it has that, and of the
+    /// old value if it is asked for.
+    Atomic(&'static Compute, [u16; 2], Option<u16>),
 }
 
-/// A vector memory instruction, or one of the two places of an instruction with two.
+/// A vector memory instruction.
 #[derive(Clone, Copy, Debug)]
 pub struct Access {
     /// Where.
@@ -125,6 +126,8 @@ pub struct Access {
     pub descriptor: Option<Descriptor>,
     /// What it does there.
     pub does: Does,
+    /// The second place of an instruction with two: how far on, and what it does there.
+    pub twin: Option<(i64, Does)>,
     /// The bytes each lane moves.
     pub bytes: u32,
 }
@@ -162,31 +165,50 @@ impl Access {
         wave: &mut Wave<W>,
         reached: &Reached,
         order: &mut Order,
-        (id, step): (Id, u32),
+        by: (Id, u32),
     ) -> Result<(), Fault> {
         let mut to = self.address.lanes(wave);
-        let mut left = wave.exec();
+        let mut on = wave.exec();
         if let Some(descriptor) = self.descriptor {
             // Past a buffer's end a load gives 0, and a store does nothing.
             let inside = descriptor.lanes(wave, self.bytes, &mut to)?;
             if let Does::Load(row) | Does::Atomic(_, _, Some(row)) = self.does {
-                let past = left & !inside;
+                let past = on & !inside;
                 for row in &mut wave.vectors[usize::from(row)..][..self.bytes.div_ceil(4) as usize]
                 {
                     let past = (0..W).filter(|l| past >> l & 1 == 1);
                     past.for_each(|l| row[l] = 0);
                 }
             }
-            left &= inside;
+            on &= inside;
         }
+        self.reach(self.does, (&to, on), wave, reached, order, by)?;
+        match self.twin {
+            Some((further, does)) => {
+                let to = to.map(|x| x.wrapping_add(further as u64));
+                self.reach(does, (&to, on), wave, reached, order, by)
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn reach<const W: usize>(
+        &self,
+        does: Does,
+        (to, mut left): (&[u64; W], u64),
+        wave: &mut Wave<W>,
+        reached: &Reached,
+        order: &mut Order,
+        (id, step): (Id, u32),
+    ) -> Result<(), Fault> {
         while left != 0 {
-            let piece = self.piece(reached, &to, left)?;
+            let piece = self.piece(reached, to, left)?;
             left &= !piece.on;
             let mut lanes = piece.on;
             while lanes != 0 {
-                let span = self.span(&piece, &mut lanes);
+                let span = self.span(does, &piece, &mut lanes);
                 let mut runs = Vec::new();
-                match self.does {
+                match does {
                     Does::Load(row) => {
                         load(&mut wave.vectors[row as usize..], &piece, &span);
                         runs.push((span.at..span.at + span.bytes, false));
@@ -220,11 +242,11 @@ impl Access {
     }
 
     /// The first lanes of `left` whose bytes are one after another, which it takes out.
-    fn span<const W: usize>(&self, piece: &Piece<W>, left: &mut u64) -> Span {
+    fn span<const W: usize>(&self, does: Does, piece: &Piece<W>, left: &mut u64) -> Span {
         let (lane, each) = (left.trailing_zeros() as usize, self.bytes as usize);
         let first = piece.at[lane];
         let follows = |all: bool, (n, at): (usize, &usize)| all & (*at == first + n * each);
-        let lanes = match self.does {
+        let lanes = match does {
             // (Those may share a place, and one sees what the other did.)
             Does::Atomic(..) => 1,
             _ if *left == Wave::<W>::ALL && piece.at.iter().enumerate().fold(true, follows) => W,
@@ -359,17 +381,15 @@ fn atomic<const W: usize>(
     wave: &mut Wave<W>,
     piece: &Piece<W>,
     span: &Span,
-    (f, data, old): (&Compute, u16, Option<u16>),
+    (f, data, old): (&Compute, [u16; 2], Option<u16>),
 ) -> bool {
     let (l, at) = (span.lane, span.at + piece.skew);
-    let given = |n| {
-        wave.vectors
-            .get(data as usize + n)
-            .map_or(0, |r: &[u32; W]| r[l])
-    };
-    let given = std::array::from_fn(given);
-    let mut was = [0; 2];
     let dwords = span.each / 4;
+    let given = data.map(|row| {
+        let dword = |n| wave.vectors.get(row as usize + n);
+        std::array::from_fn(|n| dword(n).filter(|_| n < dwords).map_or(0, |r| r[l]))
+    });
+    let mut was = [0; 2];
     (0..dwords).for_each(|n| was[n] = memory::load(piece.words, at + 4 * n));
     let new = f.change(wave.mode, was, given);
     for n in 0..dwords {

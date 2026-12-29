@@ -30,7 +30,7 @@ pub enum Do<const W: usize> {
     /// Writes a result to a part of a register.
     Put(Put),
     /// Reaches memory with every lane.
-    Access(Access),
+    Access(Access, Option<Box<Step<W>>>),
     /// Loads scalars.
     Scalar(Scalar),
     /// Works on the caches.
@@ -69,6 +69,8 @@ pub struct Program<const W: usize> {
     pub rows: usize,
     /// The row of the first AGPR.
     pub agprs: usize,
+    /// Whether it may add to the numbers of vector registers.
+    pub indexes: bool,
 }
 
 impl<const W: usize> Program<W>
@@ -89,6 +91,9 @@ where
             at: Vec::new(),
             rows: rows[0] + rows[1],
             agprs: rows[0],
+            indexes: code
+                .values()
+                .any(|d| d.insts[0].op.base == "s_set_gpr_idx_on"),
         };
         let mut first = BTreeMap::new();
         for (&at, d) in code {
@@ -122,7 +127,7 @@ where
     pub fn talks(&self) -> bool {
         let far = |k: &Kind| k.scope >= Reach::Agent || k.load && k.store;
         let array = |step: &Do<W>| match step {
-            Do::Access(access) => matches!(access.space, Space::Global | Space::Flat),
+            Do::Access(access, _) => matches!(access.space, Space::Global | Space::Flat),
             _ => false,
         };
         self.steps
@@ -170,7 +175,7 @@ where
             shift += width;
         }
         let (load, store) = match step {
-            Do::Access(access) => match access.does {
+            Do::Access(access, _) => match access.does {
                 Does::Load(_) => (true, false),
                 Does::Store(_) => (false, true),
                 Does::Atomic(..) => (true, true),
@@ -230,7 +235,9 @@ where
                     self.steps.extend(waits.then_some(Do::Pass));
                 }
                 (Sem::Nothing, _) => self.steps.push(Do::Nothing),
-                (Sem::Copy | Sem::Atomic(_), _) => self.memory(i, &row.sem)?,
+                (Sem::Copy | Sem::Load(_) | Sem::Store(_) | Sem::Atomic(_), _) => {
+                    self.memory(i, &row.sem)?
+                }
                 _ => return Err("its row does not fit it".into()),
             }
         }
@@ -240,6 +247,9 @@ where
     /// Binds an instruction that computes, in whatever form.
     fn compute(&mut self, i: &Inst, f: &Compute) -> Result<(), String> {
         let mut step = wave::step(self.target, &forms::plain(i), f, self.agprs)?;
+        if self.indexes {
+            step = step.indexed();
+        }
         match forms::form(i, &mut step, self.rows)? {
             None => self.steps.push(Do::Compute(step)),
             Some(Form::Lanes(lanes)) => {
@@ -390,19 +400,57 @@ where
             }
             _ => return Err("the way its address is made is not modelled".into()),
         };
+        let mut twin = None;
+        if op.modifiers().iter().any(|f| f.name == "offset1") {
+            let each = i64::from(op.bytes) * if op.is(Flag::Stride64) { 64 } else { 1 };
+            let [first, second] = ["offset0", "offset1"].map(|name| i.field(name) * each);
+            address.offset += first;
+            let does = match (&data[..], result) {
+                ([], Some(to)) => Does::Load(row(to)? + op.bytes.div_ceil(4) as u16),
+                ([_, from], None) => Does::Store(row(*from)?),
+                _ => return Err("its operands are not modelled".into()),
+            };
+            twin = Some((second - first, does));
+        }
+        // What is smaller than a dword passes through a row of its own.
+        let through = self.rows as u16;
+        let mut makes = None;
         let does = match (sem, &data[..], result) {
             (Sem::Copy, [], Some(to)) => Does::Load(row(to)?),
-            (Sem::Copy, [from], None) => Does::Store(row(*from)?),
-            (Sem::Atomic(f), [from], to) => Does::Atomic(f, row(*from)?, to.map(row).transpose()?),
+            (Sem::Copy, [from, ..], None) => Does::Store(row(*from)?),
+            (Sem::Load(f), [], Some(to)) => {
+                let to = row(to)?;
+                let from = if op.bytes < 4 { through } else { to };
+                makes = Some(Box::new(wave::between(
+                    f,
+                    &[from, to][..f.takes.len().max(1)],
+                    to,
+                )));
+                Does::Load(from)
+            }
+            (Sem::Store(f), [from], None) => {
+                makes = Some(Box::new(wave::between(f, &[row(*from)?], through)));
+                Does::Store(through)
+            }
+            (Sem::Atomic(f), [from, ..], to) => {
+                let from = row(*from)?;
+                let other = match data.get(1) {
+                    Some(k) => row(*k)?,
+                    None => from + op.bytes.div_ceil(4) as u16,
+                };
+                Does::Atomic(f, [from, other], to.map(row).transpose()?)
+            }
             _ => return Err("its operands are not modelled".into()),
         };
-        self.steps.push(Do::Access(Access {
+        let access = Access {
             space,
             address,
             descriptor,
             does,
+            twin,
             bytes: op.bytes,
-        }));
+        };
+        self.steps.push(Do::Access(access, makes));
         Ok(())
     }
 }

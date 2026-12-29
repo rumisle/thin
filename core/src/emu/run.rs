@@ -3,7 +3,7 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
-use super::access::Reached;
+use super::access::{Does, Reached};
 use super::crowd::{self, Clash, Crowd};
 use super::entry::{Entry, Place};
 use super::memory::Memory;
@@ -411,11 +411,18 @@ where
                 Do::Restore => w.wave.set_mask(EXEC as usize, w.exec),
                 Do::Part(part) => part.run(&mut w.wave),
                 Do::Put(put) => put.run(&mut w.wave),
-                Do::Access(access) => {
+                Do::Access(access, makes) => {
+                    let stores = matches!(access.does, Does::Store(_));
+                    let mut make = |now: bool, wave: &mut Wave<W>| {
+                        let make = makes.iter().filter(|_| now);
+                        make.for_each(|step| (step.run)(wave, step, &mut self.work));
+                    };
+                    make(stores, &mut w.wave);
                     let id = order.issue(me, at);
                     let scratch = &w.scratch[..];
                     let reached = Reached { scratch, ..reached };
                     access.run(&mut w.wave, &reached, order, (id, at as u32))?;
+                    make(!stores, &mut w.wave);
                 }
                 Do::Scalar(load) => {
                     let id = order.issue(me, at);
