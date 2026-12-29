@@ -1,10 +1,12 @@
-//! The units that add products: dot instructions and one element of a matrix
-//! instruction are steps of these.
+//! The units that add products: a dot instruction, or a step of one element of a
+//! matrix instruction.
 //!
 //! Every input is exact in binary64, so is a product of two of them, and so is
 //! any sum of a step on one grid. A unit is then a few multiplications by powers of
 //! two and roundings to whole numbers, the same in every lane: which grids it
 //! aligns to and what it drops there is an [`Adder`].
+
+use std::ops::{Add, Mul};
 
 use super::format::{Format, Top, F32, F64};
 
@@ -18,22 +20,68 @@ pub const fn pow2(e: i32) -> f64 {
     f64::from_bits(((e + 1023) as u64) << 52)
 }
 
-/// `1 / x` of a power of two.
-#[inline(always)]
-fn inverse(x: f64) -> f64 {
-    f64::from_bits((0x7FE << 52) - x.to_bits())
-}
+/// Four lanes: one vector register, if every function on them is inlined.
+#[derive(Clone, Copy, Debug)]
+pub struct Four(pub [f64; 4]);
 
-#[inline(always)]
-fn larger(a: f64, b: f64) -> f64 {
-    if a > b {
-        a
-    } else {
-        b
+impl Mul for Four {
+    type Output = Four;
+    #[inline(always)]
+    fn mul(self, by: Four) -> Four {
+        self.with(by, |a, b| a * b)
     }
 }
 
-/// What an input's bits are.
+impl Mul<f64> for Four {
+    type Output = Four;
+    #[inline(always)]
+    fn mul(self, by: f64) -> Four {
+        self * Four([by; 4])
+    }
+}
+
+impl Add for Four {
+    type Output = Four;
+    #[inline(always)]
+    fn add(self, b: Four) -> Four {
+        self.with(b, |a, b| a + b)
+    }
+}
+
+impl Four {
+    /// `f` of every lane.
+    #[inline(always)]
+    pub fn map(self, f: impl Fn(f64) -> f64) -> Four {
+        let [a, b, c, d] = self.0;
+        Four([f(a), f(b), f(c), f(d)])
+    }
+
+    /// `f` of every lane of two.
+    #[inline(always)]
+    pub fn with(self, other: Four, f: impl Fn(f64, f64) -> f64) -> Four {
+        let ([a, b, c, d], [e, g, h, i]) = (self.0, other.0);
+        Four([f(a, e), f(b, g), f(c, h), f(d, i)])
+    }
+
+    /// The larger, `other` where this is a NaN.
+    #[inline(always)]
+    fn or_larger(self, other: Four) -> Four {
+        self.with(other, |a, b| if a > b { a } else { b })
+    }
+
+    /// One over a power of two.
+    #[inline(always)]
+    fn inverse(self) -> Four {
+        self.map(|x| f64::from_bits((0x7FE << 52) - x.to_bits()))
+    }
+
+    #[inline(always)]
+    fn floor(self) -> Four {
+        self.map(f64::floor)
+    }
+}
+
+/// What the bits of an input are.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Elem {
     /// A float.
@@ -46,6 +94,42 @@ pub enum Elem {
     Unsigned(u32),
 }
 
+/// Inputs of four lanes.
+#[derive(Clone, Copy, Debug)]
+pub struct Factor {
+    /// Their values.
+    pub value: Four,
+    /// What products are aligned by: 2 to the exponent a float's bits say, a
+    /// subnormal's that of the least normal one. A zero's is 0, a NaN's NaN.
+    pub scale: Four,
+}
+
+impl Factor {
+    /// Zeros.
+    pub const ZERO: Factor = Factor {
+        value: Four([0.0; 4]),
+        scale: Four([0.0; 4]),
+    };
+
+    /// The input of one lane, in all four.
+    #[inline(always)]
+    pub fn spread(self, lane: usize) -> Factor {
+        Factor {
+            value: Four([self.value.0[lane]; 4]),
+            scale: Four([self.scale.0[lane]; 4]),
+        }
+    }
+
+    /// Times powers of two, or NaNs.
+    #[inline(always)]
+    pub fn times(self, by: Four) -> Factor {
+        Factor {
+            value: self.value * by,
+            scale: self.scale * by,
+        }
+    }
+}
+
 impl Elem {
     /// How many bits it has.
     pub const fn bits(self) -> u32 {
@@ -55,120 +139,62 @@ impl Elem {
             Elem::Signed(bits) | Elem::Unsigned(bits) => bits,
         }
     }
-}
 
-impl Elem {
+    /// What `codes` stand for, whose bits above an input's are 0.
+    #[inline(always)]
+    pub fn decode(self, codes: [u64; 4]) -> Factor {
+        let integers = |f: fn(u64, u32) -> f64, bits| Factor {
+            value: Four(codes.map(|x| f(x, 32 - bits))),
+            ..Factor::ZERO
+        };
+        match self {
+            Elem::Float(f) => floats(f, !0, codes),
+            Elem::Xf32 => floats(F32, !0x1FFF, codes),
+            Elem::Unsigned(bits) => integers(|x, _| f64::from(x as u32), bits),
+            Elem::Signed(bits) => integers(|x, up| f64::from((x as i32) << up >> up), bits),
+        }
+    }
+
     /// The code of a value it has.
     #[inline(always)]
     pub fn encode(self, x: f64) -> u64 {
-        let f = match self {
-            Elem::Float(F64) => return x.to_bits(),
-            Elem::Float(f) => f,
-            _ => return u64::from(x as i32 as u32),
-        };
-        let (up, bias) = (52 - f.frac, (F64.bias - f.bias) as u64);
-        let (sign, size) = (x.to_bits() >> 63, x.abs().to_bits());
-        let least = pow2(f.least());
-        let code = if x.abs() < least {
-            // The last bits of a sum past 2^52 count whole numbers.
-            (x.abs() * (pow2(f.frac as i32) / least) + pow2(52)).to_bits() & 0xFF_FFFF
-        } else if size >= EXPONENT {
-            f.max() + 1 | (size & !EXPONENT) >> up
-        } else {
-            (size >> up) - (bias << f.frac)
-        };
-        code | sign << (f.bits() - 1)
+        match self {
+            Elem::Float(F64) => x.to_bits(),
+            Elem::Float(F32) | Elem::Xf32 => (x as f32).to_bits().into(),
+            Elem::Float(f) => f.narrowed(x),
+            Elem::Signed(_) | Elem::Unsigned(_) => (x as i32 as u32).into(),
+        }
     }
 }
 
-/// Inputs, one a lane.
-#[derive(Clone, Copy, Debug)]
-pub struct Lanes<const N: usize> {
-    /// Their values.
-    pub value: [f64; N],
-    /// 2 to the exponent a float's bits say (a subnormal's the least normal one):
-    /// what its products are aligned by. A zero's is 0, a NaN's NaN.
-    pub scale: [f64; N],
-}
-
-impl<const N: usize> Lanes<N> {
-    /// Zeros.
-    pub const ZERO: Lanes<N> = Lanes {
-        value: [0.0; N],
-        scale: [0.0; N],
+/// Floats, of whose fractions only `read` is looked at.
+#[inline(always)]
+fn floats(f: Format, read: u64, codes: [u64; 4]) -> Factor {
+    let sign = 1 << (f.bits() - 1);
+    let (fraction, up) = ((1 << f.frac) - 1, 52 - f.frac);
+    let bias = (F64.bias - f.bias) as u64;
+    let least = pow2(f.least());
+    let nan = if f.top == Top::MinusZeroIsNan { sign } else { !0 };
+    let size = |code: u64| {
+        let size = code & (sign - 1);
+        let special = size > f.max();
+        let read = if special { size } else { size & read };
+        let exp = (read >> f.frac).max(1) + bias << 52;
+        let size = f64::from_bits(if special { EXPONENT } else { exp } | (read & fraction) << up);
+        let size = if read <= fraction { size - least } else { size };
+        (if code == nan { f64::NAN } else { size }, exp)
     };
-
-    /// The inputs `codes` hold; bits above theirs must be 0.
-    #[inline(always)]
-    pub fn decode(elem: Elem, codes: &[u64; N]) -> Lanes<N> {
-        match elem {
-            Elem::Float(f) => Lanes::floats(f, !0, codes),
-            Elem::Xf32 => Lanes::floats(F32, !0x1FFF, codes),
-            Elem::Unsigned(_) => Lanes {
-                value: codes.map(|x| f64::from(x as u32)),
-                ..Lanes::ZERO
-            },
-            Elem::Signed(bits) => Lanes {
-                value: codes.map(|x| f64::from((x as i32) << (32 - bits) >> (32 - bits))),
-                ..Lanes::ZERO
-            },
-        }
-    }
-
-    /// Floats, of whose fractions only `read` is looked at.
-    #[inline(always)]
-    fn floats(f: Format, read: u64, codes: &[u64; N]) -> Lanes<N> {
-        let sign = 1 << (f.bits() - 1);
-        let (frac, up) = ((1 << f.frac) - 1, 52 - f.frac);
-        let bias = (F64.bias - f.bias) as u64;
-        let least = pow2(f.least());
-        let nan = if f.top == Top::MinusZeroIsNan { sign } else { !0 };
-        let mut all = Lanes::ZERO;
-        for l in 0..N {
-            let whole = codes[l] & (sign - 1);
-            let special = whole > f.max() || codes[l] == nan;
-            let size = if special { whole } else { whole & read };
-            let exp = size >> f.frac;
-            let scale = (exp.max(1) + bias) << 52;
-            let top = if special { EXPONENT } else { scale };
-            let normal = f64::from_bits(top | (size & frac) << up);
-            let size = if codes[l] == nan {
-                f64::NAN
-            } else if exp == 0 {
-                normal - least
-            } else {
-                normal
-            };
-            let signed = size.to_bits() | (codes[l] & sign) << (64 - f.bits());
-            all.value[l] = f64::from_bits(signed);
-            all.scale[l] = if size == 0.0 {
-                0.0
-            } else if size.is_nan() {
-                size
-            } else {
-                f64::from_bits(scale)
-            };
-        }
-        all
-    }
-
-    /// With the other signs.
-    #[inline(always)]
-    pub fn negated(self) -> Lanes<N> {
-        Lanes {
-            value: self.value.map(|x| -x),
-            ..self
-        }
-    }
-
-    /// Times powers of two, or NaNs.
-    #[inline(always)]
-    pub fn times(mut self, by: &[f64; N]) -> Lanes<N> {
-        for l in 0..N {
-            self.value[l] *= by[l];
-            self.scale[l] *= by[l];
-        }
-        self
+    let value = |code: u64| {
+        f64::from_bits(size(code).0.to_bits() | (code & sign) << (64 - f.bits()))
+    };
+    let scale = |code: u64| match size(code) {
+        (0.0, _) => 0.0,
+        (size, _) if size.is_nan() => size,
+        (_, exp) => f64::from_bits(exp),
+    };
+    Factor {
+        value: Four(codes.map(value)),
+        scale: Four(codes.map(scale)),
     }
 }
 
@@ -185,7 +211,7 @@ pub struct Target {
     pub of_nan: u64,
     /// The code of an infinity less another or times 0.
     pub invalid: u64,
-    /// Whether a NaN in the accumulator stays, quieted; if not it counts as an input.
+    /// Whether a NaN in the accumulator stays, quieted; if not it is as invalid.
     pub keeps_nan: bool,
 }
 
@@ -202,8 +228,8 @@ pub struct Adder {
     /// the greater of all products' scale and a quarter of its own. If not, they
     /// are added on the products' grid, and that sum keeps 5 bits more than the accumulator.
     pub at_once: bool,
-    /// A negative accumulator that far under the greatest scale adds nothing, not -1:
-    /// so many bits.
+    /// A negative accumulator more than so many bits under the greatest scale adds
+    /// nothing, not -1.
     pub reach: i32,
     /// Whether a product past binary32's range is an infinity.
     pub narrow: bool,
@@ -225,34 +251,30 @@ pub enum Sum {
 }
 
 impl Sum {
-    /// Adds one step's products to `c`; integers are clamped to their range if `clamp`.
+    /// `c` and the products of the first `n` pairs; integers are clamped to their range if
+    /// `clamp`.
     #[inline(always)]
-    pub fn add<const N: usize>(
+    pub fn add(
         &self,
-        a: &[Lanes<N>],
-        b: &[Lanes<N>],
-        c: &mut [f64; N],
+        n: usize,
+        pair: impl Fn(usize) -> (Factor, Factor),
+        c: Four,
         clamp: bool,
-    ) {
+    ) -> Four {
+        let single = |a, b, c| (a as f32).mul_add(b as f32, c as f32).into();
         match self {
-            Sum::Aligned(adder) => adder.add(a, b, c),
-            Sum::Fused32 => fused(a, b, c, |a, b, c| {
-                (a as f32).mul_add(b as f32, c as f32).into()
-            }),
-            Sum::Fused64 => fused(a, b, c, f64::mul_add),
+            Sum::Aligned(adder) if adder.toward_zero => adder.add(n, pair, c, f64::trunc),
+            Sum::Aligned(adder) => adder.add(n, pair, c, f64::floor),
+            Sum::Fused32 => fused(n, pair, c, single),
+            Sum::Fused64 => fused(n, pair, c, f64::mul_add),
             Sum::Integer => {
-                for (a, b) in a.iter().zip(b) {
-                    for l in 0..N {
-                        c[l] += a.value[l] * b.value[l];
-                    }
-                }
+                let products = (0..n).map(|k| pair(k).0.value * pair(k).1.value);
+                let sum = products.fold(c, Four::add);
                 let (half, whole) = (pow2(31), pow2(32));
-                for c in c {
-                    *c = if clamp {
-                        c.clamp(-half, half - 1.0)
-                    } else {
-                        *c - ((*c + half) * pow2(-32)).floor() * whole
-                    };
+                if clamp {
+                    sum.map(|x| x.clamp(-half, half - 1.0))
+                } else {
+                    sum.map(|x| x - ((x + half) * pow2(-32)).floor() * whole)
                 }
             }
         }
@@ -260,22 +282,25 @@ impl Sum {
 }
 
 #[inline(always)]
-fn fused<const N: usize>(
-    a: &[Lanes<N>],
-    b: &[Lanes<N>],
-    c: &mut [f64; N],
+fn fused(
+    n: usize,
+    pair: impl Fn(usize) -> (Factor, Factor),
+    c: Four,
     f: impl Fn(f64, f64, f64) -> f64,
-) {
-    for (a, b) in a.iter().zip(b) {
-        for l in 0..N {
-            let (a, b) = (a.value[l], b.value[l]);
-            let sum = f(a, b, c[l]);
-            c[l] = if sum.is_nan() { first_nan(a, b, c[l]) } else { sum };
+) -> Four {
+    (0..n).fold(c, |c, k| {
+        let (a, b) = pair(k);
+        let (a, b, mut c) = (a.value.0, b.value.0, c.0);
+        for l in 0..4 {
+            let sum = f(a[l], b[l], c[l]);
+            c[l] = if sum.is_nan() { first_nan(a[l], b[l], c[l]) } else { sum };
         }
-    }
+        Four(c)
+    })
 }
 
 /// Which NaN `a * b + c` is: the first there is, the product's before `c`.
+#[cold]
 fn first_nan(a: f64, b: f64, c: f64) -> f64 {
     let nan = if a.is_nan() {
         a
@@ -295,115 +320,112 @@ fn quiet(nan: f64) -> f64 {
 
 impl Adder {
     #[inline(always)]
-    fn add<const N: usize>(&self, a: &[Lanes<N>], b: &[Lanes<N>], c: &mut [f64; N]) {
-        if self.toward_zero {
-            self.cut(a, b, c, f64::trunc);
-        } else {
-            self.cut(a, b, c, f64::floor);
-        }
-    }
-
-    #[inline(always)]
-    fn cut<const N: usize>(
+    fn add(
         &self,
-        a: &[Lanes<N>],
-        b: &[Lanes<N>],
-        c: &mut [f64; N],
-        cut: impl Fn(f64) -> f64,
-    ) {
-        let pairs = |group: &'static [usize]| {
-            let places = group.iter().take_while(|&&k| k < a.len());
-            places.map(|&k| (&a[k], &b[k]))
-        };
+        n: usize,
+        pair: impl Fn(usize) -> (Factor, Factor),
+        c: Four,
+        cut: impl Fn(f64) -> f64 + Copy,
+    ) -> Four {
+        let zero = Four([-0.0; 4]);
+        let places = |group: &'static [usize]| group.iter().copied().take_while(|k| *k < n);
         // The greatest scale of each group, of all, and of all and the accumulator.
-        let mut tops = [[LEAST; N]; 2];
-        let mut products = [LEAST; N];
+        let mut tops = [Four([LEAST; 4]); 2];
         for (top, group) in tops.iter_mut().zip(self.groups) {
-            for (a, b) in pairs(group) {
-                for l in 0..N {
-                    top[l] = larger(a.scale[l] * b.scale[l], top[l]);
-                }
-            }
-            for l in 0..N {
-                products[l] = larger(top[l], products[l]);
-            }
+            *top = places(group).fold(*top, |top, k| {
+                let (a, b) = pair(k);
+                (a.scale * b.scale).or_larger(top)
+            });
         }
+        let products = tops[0].or_larger(tops[1]);
         let least = pow2(self.target.format.least());
-        let mut grid = [0.0; N];
-        let mut near = [0.0; N];
-        for l in 0..N {
-            let own = f64::from_bits(c[l].to_bits() & EXPONENT).clamp(least, pow2(128));
-            grid[l] = larger(products[l], own / 4.0);
-            near[l] = own * pow2(self.reach);
-        }
+        let own = c.map(|x| f64::from_bits(x.to_bits() & EXPONENT).clamp(least, pow2(128)));
+        let grid = products.or_larger(own * 0.25);
 
-        let joint = if self.at_once { &grid } else { &products };
-        let (fine, narrow) = (pow2(self.bits), f64::from(f32::MAX));
-        let mut sum = [-0.0; N];
+        let joint = if self.at_once { grid } else { products };
+        let fine = pow2(self.bits);
+        let mut sum = zero;
         for (top, group) in tops.iter().zip(self.groups) {
-            let mut part = [-0.0; N];
-            for (a, b) in pairs(group) {
-                for l in 0..N {
-                    let p = a.value[l] * b.value[l];
-                    let wide = self.narrow && p.abs() > narrow;
-                    let p = if wide { p * pow2(1000) * pow2(1000) } else { p };
-                    part[l] += cut(p * inverse(top[l]) * fine);
+            let one = top.inverse() * fine;
+            let part = places(group).fold(zero, |part, k| {
+                let (a, b) = pair(k);
+                let mut product = a.value * b.value;
+                if self.narrow {
+                    product = product.map(infinite_past_f32);
                 }
-            }
-            for l in 0..N {
-                sum[l] += (part[l] * (top[l] * inverse(joint[l]))).floor();
-            }
+                part + (product * one).map(cut)
+            });
+            sum = sum + (part * (*top * joint.inverse())).floor();
         }
 
         let guard = if self.at_once { 1.0 } else { 32.0 };
-        let unit = pow2(24) * guard;
-        let mut total = [0.0; N];
-        for l in 0..N {
-            let one = inverse(grid[l]);
-            let sum = (sum[l] * (joint[l] * one) * (unit / fine)).floor();
-            let own = (c[l] * one * pow2(24)).floor();
-            let own = if own == -1.0 && grid[l] > near[l] { 0.0 } else { own };
-            total[l] = self.target.round((sum + own * guard) * (grid[l] / unit));
+        let (one, unit) = (grid.inverse(), pow2(24) * guard);
+        let sum = (sum * (joint * one) * (unit / fine)).floor();
+        let far = grid.with(own, |grid, own| if grid > own * pow2(self.reach) { 0.0 } else { -1.0 });
+        let own = (c * one * pow2(24)).floor();
+        let own = own.with(far, |own, far| if own == -1.0 { far } else { own });
+        let total = (sum + own * guard) * (grid * (1.0 / unit));
+        let total = self.target.round(total);
+        if total.0.iter().any(|x| x.is_nan()) {
+            return self.nans(n, pair, c, total);
         }
-        for l in 0..N {
-            if total[l].is_nan() {
-                let inputs = a.iter().chain(b).any(|x| x.scale[l].is_nan());
-                let products = a.iter().zip(b).map(|(a, b)| a.value[l] * b.value[l]);
-                let invalid = products.sum::<f64>().is_nan();
-                total[l] = self.target.nan(inputs, invalid, c[l]);
-            }
+        total
+    }
+
+    /// `total` with the NaNs the unit gives.
+    #[cold]
+    #[inline(never)]
+    fn nans(
+        &self,
+        n: usize,
+        pair: impl Fn(usize) -> (Factor, Factor),
+        c: Four,
+        mut total: Four,
+    ) -> Four {
+        let given = |code| Elem::Float(self.target.format).decode([code; 4]).value.0[0];
+        for l in (0..4).filter(|l| total.0[*l].is_nan()) {
+            let pairs = || (0..n).map(&pair);
+            let input = pairs().any(|(a, b)| (a.scale.0[l] + b.scale.0[l]).is_nan());
+            let products: f64 = pairs().map(|(a, b)| a.value.0[l] * b.value.0[l]).sum();
+            total.0[l] = if input {
+                given(self.target.of_nan)
+            } else if self.target.keeps_nan && !products.is_nan() && c.0[l].is_nan() {
+                quiet(c.0[l])
+            } else {
+                given(self.target.invalid)
+            };
         }
-        *c = total;
+        total
+    }
+}
+
+#[inline(always)]
+fn infinite_past_f32(x: f64) -> f64 {
+    if x.abs() > f32::MAX.into() {
+        x * pow2(1000) * pow2(1000)
+    } else {
+        x
     }
 }
 
 impl Target {
+    /// The sums as the format has them.
     #[inline(always)]
-    fn round(&self, x: f64) -> f64 {
-        let frac = self.format.frac;
+    fn round(&self, x: Four) -> Four {
+        let Format { frac, bias, .. } = self.format;
+        // (x + -0 is x, and -0 + 0 is 0.)
         let zero = if self.minus_zero { -0.0 } else { 0.0 };
         if self.through_f32 {
-            let single = x as f32 + zero as f32;
-            return f32::from_bits(single.to_bits() & !0 << (F32.frac - frac)).into();
+            let kept = !0 << (F32.frac - frac);
+            return x.map(|x| {
+                let single = (x as f32 + zero as f32).to_bits();
+                f32::from_bits(single & kept).into()
+            });
         }
-        let size = f64::from_bits(x.to_bits() & EXPONENT);
-        let over = pow2(self.format.bias + 1);
-        let unit = size.clamp(pow2(self.format.least()), over) * pow2(-(frac as i32));
-        let near = (x * inverse(unit)).round_ties_even() * unit;
-        if near.abs() >= over {
-            near * f64::INFINITY
-        } else {
-            near + zero
-        }
-    }
-
-    #[cold]
-    fn nan(&self, inputs: bool, invalid: bool, c: f64) -> f64 {
-        let value = |code| Lanes::decode(Elem::Float(self.format), &[code]).value[0];
-        match (inputs, c.is_nan()) {
-            (true, _) => value(self.of_nan),
-            (_, true) if self.keeps_nan && !invalid => quiet(c),
-            _ => value(self.invalid),
-        }
+        let (least, over) = (pow2(self.format.least()), pow2(bias + 1));
+        let size = x.map(|x| f64::from_bits(x.to_bits() & EXPONENT).clamp(least, over));
+        let unit = size * pow2(-(frac as i32));
+        let near = (x * unit.inverse()).map(f64::round_ties_even) * unit;
+        near.map(|x| if x.abs() >= over { x * f64::INFINITY } else { x + zero })
     }
 }

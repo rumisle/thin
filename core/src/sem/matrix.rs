@@ -3,7 +3,7 @@
 //! A [`Form`] says what an instruction multiplies and where each element is. One
 //! evaluator runs them all, a few columns of D at once.
 
-use super::dot::{pow2, Elem, Lanes, Sum};
+use super::dot::{pow2, Elem, Lanes, Same, Sum};
 use super::format::e8m0;
 
 /// Products added at once, at most.
@@ -108,6 +108,37 @@ impl Line {
     }
 }
 
+/// A or B.
+struct Side<'a, const W: usize> {
+    rows: &'a [[u32; W]],
+    elem: Elem,
+    line: Line,
+    /// The signs to flip, in the even and the odd elements.
+    flip: [bool; 2],
+    /// Which sixteen lanes are read for each sixteen.
+    quarters: [usize; 4],
+    /// The codes its lines are scaled by.
+    scales: Option<&'a [[u32; W]]>,
+}
+
+impl<const W: usize> Side<'_, W> {
+    /// Element `n` of `N` lines from `line` on.
+    #[inline(always)]
+    fn lanes<const N: usize>(&self, block: usize, line: usize, n: usize) -> Lanes<N> {
+        let (lane, place) = self.line.at(block, n);
+        let lane = self.quarters[(lane + line) / 16] * 16 + (lane + line) % 16;
+        let mut all = Lanes::decode(self.elem, &read(self.rows, self.elem.bits(), (lane, place)));
+        if self.flip[n % 2] {
+            all.value = all.value.map(|x| -x);
+        }
+        if let Some(scales) = self.scales {
+            let codes = read(scales, 8, (n / 32 * self.line.width + line, 0));
+            all = all.times(&codes.map(|x| e8m0(x as u8).map_or(f64::NAN, pow2)));
+        }
+        all
+    }
+}
+
 /// The elements at one place in `N` lanes.
 #[inline(always)]
 fn read<const N: usize, const W: usize>(
@@ -165,12 +196,14 @@ impl Form {
         // With inputs of a byte or less no sign is flipped, C's neither.
         let flips = self.a[0].bits() >= 16;
         let both = |n| [neg_lo | neg, neg_hi | neg].map(|x| flips && bit(x, n));
+        // Which of B's a sparse form flips is up to the place in A it is picked for.
+        let picked = [0, 1].map(|n| both(0)[n] ^ both(1)[n]);
         let spread = |of: &[Elem], by| if of.len() == 1 { by } else { 0 };
         let share = 1 << spread(self.a, cbsz);
         Options {
             a: elem(self.a, cbsz, 0),
             b: elem(self.b, blgp, 1),
-            flip: [both(0), both(1)],
+            flip: if self.sparse { [picked, [false; 2]] } else { [both(0), both(1)] },
             abs_c: flips && bit(neg_hi, 2),
             neg_c: both(2)[0],
             clamp: clamp != 0,
@@ -212,15 +245,30 @@ impl Form {
         let per = if self.sparse { 2 } else { 1 };
         let run_d = turn_d * 32 / bits_d as usize;
         let beside = (W * run_d / (m * n)).clamp(1, blocks);
-        let line_a = Line::new(W, m, blocks, k, bits_a, turn_a);
-        let line_b = Line::new(W, n, blocks, k * per, bits_b, turn_b);
         let line_d = Line::new(W, n, beside, m, bits_d, turn_d);
         let sign = |bits: u32, flip: bool| u64::from(flip) << (bits - 1);
 
+        let sides = [
+            Side {
+                rows: a,
+                elem: o.a,
+                line: Line::new(W, m, blocks, k, bits_a, turn_a),
+                flip: o.flip[0],
+                quarters: QUARTERS[0],
+                scales: scales.map(|s| s[0]),
+            },
+            Side {
+                rows: b,
+                elem: o.b,
+                line: Line::new(W, n, blocks, k * per, bits_b, turn_b),
+                flip: o.flip[1],
+                quarters: o.quarters,
+                scales: scales.map(|s| s[1]),
+            },
+        ];
         let step = self.step.min(k);
-        let mut of_a = [Lanes::<N>::ZERO; STEP];
+        let mut of_a = [[Lanes::<N>::ZERO; ROWS / 16]; STEP];
         let mut of_b = [Lanes::<N>::ZERO; 2 * STEP];
-        let mut picked = [Lanes::<N>::ZERO; STEP];
         for part in 0..blocks * (n / N) {
             let (block, column) = (part / (n / N), part % (n / N) * N);
             let block_a = if self.sparse { block } else { block / o.share * o.share + o.pick };
@@ -237,42 +285,29 @@ impl Form {
                 *sum = Lanes::decode(self.d, &codes).value;
             }
             for first in (0..k).step_by(step) {
-                for (q, to) in of_b.iter_mut().enumerate().take(step * per) {
-                    let (lane, place) = line_b.at(block, first * per + q);
-                    let lane = o.quarters[(lane + column) / 16] * 16 + (lane + column) % 16;
-                    let codes = read(b, bits_b, (lane, place));
-                    *to = Lanes::decode(o.b, &codes);
-                    if !self.sparse && o.flip[1][q % 2] {
-                        *to = to.negated();
-                    }
-                    if let Some([_, scales]) = scales {
-                        let codes = read(scales, 8, (first / 32 * n + column, 0));
-                        *to = to.times(&codes.map(scale));
+                for (q, to) in of_a.iter_mut().enumerate().take(step) {
+                    for (part, to) in to.iter_mut().enumerate().take(m / N) {
+                        *to = sides[0].lanes(block_a, part * N, first + q);
                     }
                 }
+                for (q, to) in of_b.iter_mut().enumerate().take(step * per) {
+                    *to = sides[1].lanes(block, column, first * per + q);
+                }
                 for (row, sum) in sums.iter_mut().enumerate().take(m) {
-                    let mut codes = [0; STEP];
-                    for (q, code) in codes.iter_mut().enumerate().take(step) {
-                        let (lane, place) = line_a.at(block_a, first + q);
-                        let flip = o.flip[0][q % 2] ^ (self.sparse && o.flip[1][q % 2]);
-                        [*code] = read(a, bits_a, (lane + row, place));
-                        *code ^= sign(bits_a, flip);
+                    let mut one = [Same(0.0, 0.0); STEP];
+                    let mut other = [&of_b[0]; STEP];
+                    for q in 0..step {
+                        let from = &of_a[q][row / N];
+                        one[q] = Same(from.value[row % N], from.scale[row % N]);
+                        other[q] = &of_b[q];
                         if let Some(index) = index {
-                            let sets = index[lane + row] >> (2 * (o.pick * line_a.each + place));
-                            picked[q] = of_b[q / 2 * 4 + (sets & 3) as usize];
+                            let (lane, place) = sides[0].line.at(block, first + q);
+                            let each = sides[0].line.each;
+                            let sets = index[lane + row] >> (2 * (o.pick * each + place));
+                            other[q] = &of_b[q / 2 * 4 + (sets & 3) as usize];
                         }
                     }
-                    let decoded = Lanes::decode(o.a, &codes);
-                    let by = scales.map_or(1.0, |[scales, _]| {
-                        let [code] = read(scales, 8, (first / 32 * m + row, 0));
-                        scale(code)
-                    });
-                    for (q, to) in of_a.iter_mut().enumerate().take(step) {
-                        to.value = [decoded.value[q] * by; N];
-                        to.scale = [decoded.scale[q] * by; N];
-                    }
-                    let b = if index.is_some() { &picked } else { &of_b[..STEP] };
-                    self.sum.add(&of_a[..step], &b[..step], sum, o.clamp);
+                    self.sum.add(&one[..step], &other[..step], sum, o.clamp);
                 }
             }
             for (row, sum) in sums.iter().enumerate().take(m) {
@@ -280,11 +315,6 @@ impl Form {
             }
         }
     }
-}
-
-/// What an e8m0 code scales by.
-fn scale(code: u64) -> f64 {
-    e8m0(code as u8).map_or(f64::NAN, pow2)
 }
 
 #[cfg(test)]
@@ -346,5 +376,26 @@ mod tests {
             }
         }
         for (name, (bad, of)) in all { println!("{name}: {bad} of {of}"); }
+    }
+
+    fn time<const W: usize>(target: &str, name: &str) {
+        let row = ROWS.iter().find(|r| r.name == name && r.targets.contains(&target)).unwrap();
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; 0x3C00_3C00 ^ (x as u32 & 0x83FF_83FF) };
+        let regs: Vec<[u32; W]> = (0..64).map(|_| std::array::from_fn(|_| next())).collect();
+        let mut d = vec![[0u32; W]; 32];
+        let o = row.form.options([0; 8]);
+        let macs = row.form.shape.iter().product::<usize>() * row.form.blocks;
+        let n = 40_000_000 / macs;
+        let t = std::time::Instant::now();
+        for _ in 0..n { row.form.run(&o, (&regs[..16], &regs[16..32]), row.form.sparse.then_some(&regs[40]), None, &mut d); }
+        let s = t.elapsed().as_secs_f64();
+        println!("{target} {name}: {:.2} ns a MAC, {:.0} ns each, {:x}", s * 1e9 / (n * macs) as f64, s * 1e9 / n as f64, d[0][0]);
+    }
+
+    #[test]
+    fn speed() {
+        for name in ["v_wmma_f32_16x16x16_f16", "v_wmma_f16_16x16x16_f16", "v_wmma_f32_16x16x16_fp8_fp8", "v_wmma_i32_16x16x16_iu8", "v_wmma_i32_16x16x32_iu4", "v_swmmac_f32_16x16x32_f16"] { time::<32>("gfx1201", name) }
+        for name in ["v_mfma_f32_16x16x32_bf16", "v_mfma_f32_16x16x32_fp8_fp8", "v_mfma_f32_32x32x16_fp8_fp8", "v_mfma_i32_16x16x32_i8", "v_mfma_f32_16x16x4_f32", "v_mfma_f64_16x16x4_f64", "v_mfma_f32_4x4x4_16b_f16", "v_mfma_f32_16x16x128_f8f6f4"] { time::<64>("gfx950", name) }
     }
 }
