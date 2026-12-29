@@ -239,12 +239,17 @@ def new(launch: Launch) -> Run:
     run, before = Run([a for a in launch.args if isinstance(a, np.ndarray)]), forget()
     start = time.perf_counter()
     try:
-        kernel, args = emu.CodeObject(launch.image).kernel(launch.kernel), launch.args
-        memory = emu.Memory()
-        if len(args) > 1 and len(kernel._core.args) == 1:
-            named = enumerate(args)
-            args = [memory.add(a, f"argument {k}") if a.ndim else a for k, a in named]
-            args = [block(args).ljust(kernel._core.args[0][3], b"\0")]
+        kernel, args = emu.CodeObject(launch.image).kernel(launch.kernel), []
+        memory, slots = emu.Memory(), kernel._core.args
+        packed = len(launch.args) > 1 and len(slots) == 1
+        for k, a in enumerate(launch.args):
+            # (Some hand their pointers over as numbers, and none as 0.)
+            buffer = not packed and slots[k][1] == "buffer"
+            if a.ndim and not buffer:
+                a = np.uint64(memory.add(a, slots[not packed and k][0]))
+            args.append(int(a) if buffer and not a.ndim else a)
+        if packed:
+            args = [block(args).ljust(slots[0][3], b"\0")]
         group = three(launch.group)
         grid = [n * g for n, g in zip(three(launch.grid), group, strict=True)]
         threads = int(os.environ.get("RAYON_NUM_THREADS", 0)) or None
