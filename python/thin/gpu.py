@@ -32,7 +32,7 @@ CALLS = {
     "hipMemcpyHtoD": [c_void_p, c_void_p, c_size_t],
     "hipMemcpyDtoH": [c_void_p, c_void_p, c_size_t],
     "hipDeviceSynchronize": [],
-    "hipStreamQuery": [c_void_p],
+    "hipEventQuery": [c_void_p],
     "hipEventCreate": [c_void_p],
     "hipEventRecord": [c_void_p, c_void_p],
     "hipEventElapsedTime": [c_void_p, c_void_p, c_void_p],
@@ -119,12 +119,18 @@ class Gpu:
         self._lib.hipDeviceSynchronize()
         self._lib.hipModuleUnload(module)
 
-    def wait(self, seconds: float, of: str) -> None:
-        """Waits for all that runs, and gives up on it."""
+    def mark(self, stream: int | None, of: str) -> int:
+        """An event after all that is on a stream."""
+        event = self.made("hipEventCreate", of=of)
+        self.call("hipEventRecord", event, stream, of=of)
+        return event
+
+    def wait(self, event: int, seconds: float, of: str) -> None:
+        """Waits for an event, and gives up on it."""
         late = clock.perf_counter() + seconds
-        while code := self._lib.hipStreamQuery(None):
+        while code := self._lib.hipEventQuery(event):
             if code != NOT_READY:
-                self.refuse("hipStreamQuery", code, of)
+                self.refuse("hipEventQuery", code, of)
             if clock.perf_counter() > late:
                 self.lost = f"`{of}` still ran on it after {seconds} s"
                 self.usable()
@@ -174,7 +180,6 @@ class Placed:
         self.on, self.kernel, self.device = on, call.kernel, on.device()
         self.function = on.function(call.kernel)
         self.own = call.own(("gpu", self.device), self._make)
-        on.call("hipDeviceSynchronize", of=call.kernel.name)
         self._memory, self._rooms = Memory(), []
         self.block = call.block(self._address)
         """The bytes of its arguments."""
@@ -194,6 +199,7 @@ class Placed:
             first = first - (1 << 32) if first >> 31 else first
             of = self.kernel.name
             self.on.call("hipMemsetD32", room.address, first, size // 4, of=of)
+            self.on.call("hipDeviceSynchronize", of=of)
         return room
 
     def _address(self, a, v) -> int:
@@ -219,6 +225,12 @@ class Placed:
         """Copies its numpy arrays to the GPU."""
         for _, array, room in self._rooms:
             room.write(array, self.kernel.name)
+
+    def done(self, stream: int | None, seconds: float) -> None:
+        """Waits until it has run, and all that was on the stream before it."""
+        event = self.on.mark(stream, self.kernel.name)
+        self.on.wait(event, seconds, self.kernel.name)
+        self.on.call("hipEventDestroy", event, of=self.kernel.name)
 
     def back(self) -> None:
         """Copies them back."""
@@ -303,7 +315,7 @@ def run(call: Call, seconds: float) -> None:
         return placed.launch(_stream(call))
     placed.there()
     placed.launch()
-    placed.on.wait(seconds, call.kernel.name)
+    placed.done(None, seconds)
     return placed.back()
 
 
@@ -316,15 +328,13 @@ def time(call: Call, iters: int, seconds: float) -> float:
     stream = _stream(call) if tensors else None
     placed.there()
     placed.launch(stream)
-    events = [on.made("hipEventCreate", of=of) for _ in range(2)]
-    on.call("hipEventRecord", events[0], stream, of=of)
+    first = on.mark(stream, of)
     for _ in range(iters):
         placed.launch(stream)
-    on.call("hipEventRecord", events[1], stream, of=of)
-    on.wait(seconds, of)
-    took = c_float()
-    on.call("hipEventElapsedTime", byref(took), *events, of=of)
-    for event in events:
+    last, took = on.mark(stream, of), c_float()
+    on.wait(last, seconds, of)
+    on.call("hipEventElapsedTime", byref(took), first, last, of=of)
+    for event in (first, last):
         on.call("hipEventDestroy", event, of=of)
     placed.back()
     return took.value * 1000 / iters

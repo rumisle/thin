@@ -1,0 +1,158 @@
+"""`thin.compile`, a kernel's call, and how each wrong use of them ends."""
+
+import re
+
+import numpy as np
+import pytest
+
+import thin
+from tests.kernels import count, vadd
+from thin.dsl import Args, O, gens, kept, ptr, scratch, u32
+from thin.errors import LaunchError, RunError
+from thin.target import target_names
+
+
+def ones(n=1000):
+    return np.ones(n, np.float32)
+
+
+def test_a_call_runs_on_its_arrays_in_place():
+    kernel, x, z = thin.compile(vadd, block=64), ones(), np.zeros(1000, np.float32)
+    call = kernel(x=x, y=x, z=z, n=999)
+    assert call.grid == (16, 1, 1) and call.emulate()["z"] is z
+    assert z[:999].tolist() == [2] * 999 and z[999] == 0
+    assert (kernel.name, kernel.manifest.build["block"]) == ("vadd", "64")
+    assert kernel.definition.args.names() == ["x", "y", "z", "n"]
+
+
+def summed(peel: int = 0):
+    """z = x + 4 y for i < n: lanes of the last wave off, and a loop, some trips written out."""
+
+    def body(b, k):
+        x, y, z, n = k.load()
+        i = b.v.u32(k.wgid * 256 + k.tid, name="i")
+        with b.lanes(i < n):
+            off = b.v.u32(i * 4, name="off")
+            total, more = b.v.u32(name="total"), b.v.u32(name="more")
+            b.emit(O.global_load(total, off, x))
+            b.emit(O.global_load(more, off, y))
+            if not peel:
+                b.wait(total, more)
+            for _ in b.loop(4, peel=peel):
+                if peel:  # the first trip's own copy waits, the loop does not
+                    b.wait(total, more)
+                total += more
+            b.emit(O.global_store(off, total, z))
+
+    return thin.KernelDef("summed", Args(x=ptr, y=ptr, z=ptr, n=u32), body, 256, max_grid=(8,))
+
+
+@pytest.mark.parametrize("peel", [0, 1, 3])
+@pytest.mark.parametrize("name", target_names())
+def test_a_loop_with_trips_written_out(name, peel):
+    with thin.targeting(name):
+        kernel = thin.compile(summed, peel=peel)
+    for n in (1, 63, 64, 65, 255, 256, 1000):
+        x, y, z = np.arange(n, dtype=np.uint32), np.full(n, 7, np.uint32), np.zeros(n, np.uint32)
+        kernel.bind(thin.cdiv(n, 256), {"x": x, "y": y, "z": z, "n": n}).emulate()
+        assert np.array_equal(z, x + 28)
+
+
+def test_gaps_between_arguments_have_no_zeros():
+    def body(b, k):
+        k.load("a", "x")
+
+    args = Args(a=u32, x=ptr)
+    call = thin.KernelDef("gap", args, body, wgsize=32).compile().bind(1, {"a": 5, "x": None})
+    assert call.block(lambda a, v: 7).hex() == "05000000c17fc17f0700000000000000"
+
+
+def test_own_memory_stays_with_its_kernel_and_grid():
+    kernel = thin.compile(count)
+    calls = [kernel.bind(grid, {"c": 256, "g": 4, "s": 4}) for grid in (1, 1, 2)]
+    for call in calls:
+        call.emulate()
+    assert [int(c.owned["c"][0]) for c in calls] == [2, 2, 1]
+    assert [int(c.owned["g"][0]) for c in calls] == [(1 << 32) - k for k in (1, 1, 2)]
+    assert calls[0].owned["c"] is calls[1].owned["c"] is not calls[2].owned["c"]
+
+
+def test_kept_memory_is_left_as_it_was():
+    def body(b, k):
+        k0, clears = k.load("k0", "clears")
+        with b.lanes(k.tid == 0):
+            b.emit(O.global_store(b.v.u32(0), b.v.u32(1 - clears), k0))
+
+    kernel = thin.KernelDef("keeps", Args(k0=kept, clears=u32.within(0, 1)), body, 32).compile()
+    kernel.bind(1, {"k0": 64, "clears": 1}).emulate()
+    for _ in range(2):  # and an error leaves it so
+        with pytest.raises(RunError, match=r"`keeps` leaves its kept memory `k0` changed"):
+            kernel.bind(1, {"k0": 64, "clears": 0}).emulate()
+    kernel.bind(1, {"k0": 64, "clears": 1}).emulate()
+
+
+def given(**changes):
+    args = {"x": ones(), "y": ones(), "z": ones(), "n": 1000} | changes
+    return {name: v for name, v in args.items() if v is not ...}
+
+
+@pytest.mark.parametrize(
+    ("grid", "args", "why"),
+    [
+        (4, given(n=...), "is given other arguments than it takes: `n` is missing"),
+        (4, given(m=1), "it takes no `m`"),
+        (4, given(n=0), "argument `n` is a whole number from 1 to 16777216, not 0"),
+        (4, given(n=True), "argument `n` is a whole number from 1 to 16777216, not True"),
+        (4, given(n=1.0), "argument `n` is a whole number from 1 to 16777216, not 1.0"),
+        (4, given(x=[1.0]), "argument `x` is an array, not list"),
+        (4, given(x=np.ones((9, 9))[:, 0]), "argument `x` is not in one piece"),
+        (1 << 17, given(), "for a grid of [65536, 1, 1] workgroups at most, not [131072, 1, 1]"),
+        ((4, 2), given(), "at most, not [4, 2, 1]"),
+        (None, given(), "`vadd` has no grid of its own: say which"),
+        (0, given(), "`vadd` has no grid of its own: say which"),
+        (-1, given(), "a grid is of 1 or more workgroups, not [-1, 1, 1]"),
+    ],
+)
+def test_a_wrong_bind_is_refused_at_its_line(grid, args, why):
+    kernel = thin.compile(vadd)
+    with pytest.raises(LaunchError, match=re.escape(why)) as e:
+        kernel.bind(grid, args)
+    assert "kernel.bind(grid, args)" in str(e.value)
+
+
+@pytest.mark.parametrize("size", [0, 6, "8", 8.0])
+def test_own_memory_is_so_many_bytes(size):
+    kernel = thin.KernelDef("own", Args(s=scratch, g=gens), lambda b, k: None, 32).compile()
+    with pytest.raises(LaunchError, match="argument `s` is the kernel's own memory: a multiple"):
+        kernel.bind(1, {"s": size, "g": 4})
+
+
+def test_a_kernel_whose_workgroups_wait_for_each_other_has_to_fit():
+    def body(b, k):
+        b.need("co_resident", "they meet")
+
+    kernel = thin.KernelDef("meets", Args(), body, 32).compile()
+    most = kernel.manifest.resident * 32
+    assert kernel.bind(most).workgroups == most
+    with pytest.raises(LaunchError, match=f"runs on {most + 1} workgroups, and the GPU has {most}"):
+        kernel.bind(most + 1)
+
+
+def test_what_is_no_generator_and_what_has_no_host():
+    with pytest.raises(LaunchError, match="`ones` returned ndarray, no KernelDef"):
+        thin.compile(ones)
+    kernel = thin.KernelDef("bare", Args(), lambda b, k: None, 32).compile()
+    with pytest.raises(LaunchError, match="`bare` has no host that would bind its arguments"):
+        kernel()
+
+
+def test_without_hip_a_run_says_so(monkeypatch):
+    from thin import gpu
+
+    def none(name):
+        raise OSError(f"{name}: no such file")
+
+    monkeypatch.setattr(gpu.ctypes, "CDLL", none)
+    gpu.gpu.cache_clear()
+    with pytest.raises(LaunchError, match="there is no HIP library here"):
+        thin.compile(vadd).bind(4, given()).run()
