@@ -107,6 +107,7 @@ def raised(found: list, sites: Sites) -> Diag:
 _THIN = os.path.dirname(__file__)
 _OWN = {os.path.join(_THIN, "dsl", f) for f in os.listdir(os.path.join(_THIN, "dsl"))}
 _OWN.add(os.path.join(_THIN, "codegen.py"))
+_PYTHON = os.path.dirname(os.__file__)
 _WITH = contextlib.contextmanager.__code__.co_filename
 _SKIP = _OWN | {_WITH}
 
@@ -118,13 +119,19 @@ def _author(frame):
     return frame
 
 
+def _installed(frame) -> bool:
+    file = frame.f_code.co_filename
+    return "site-packages" in file or file.startswith((_PYTHON, "<frozen"))
+
+
 def _outer(frame):
-    """The frames that led to an author's one, up to the kernel body's caller or a script."""
+    """The frames that led to an author's one, up to what runs the author's code."""
+    mine = not _installed(frame)
     while frame.f_code.co_name != "<module>":
         frame = frame.f_back
         while frame is not None and frame.f_code.co_filename == _WITH:
             frame = frame.f_back
-        if frame is None or frame.f_code.co_filename in _OWN:
+        if frame is None or frame.f_code.co_filename in _OWN or (mine and _installed(frame)):
             return
         yield frame
 

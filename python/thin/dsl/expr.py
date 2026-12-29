@@ -513,13 +513,14 @@ def unpack(w, fmt, at: int = 0) -> Tree:
     fmt = _format("unpack", fmt, ("f16", *_FP8), at, 1 if fmt == "f16" else 0)
     (w,) = _taken("unpack", "int", w)
     name = f"v.cvt.f32.{_FP8.get(fmt, fmt)}"
-    return op(name, w >> 16 if at else w, ty=f32)
+    return Tree("op", f32, "v", (w >> 16 if at else w,), (f"unpack_{fmt}", name, {}))
 
 
 def unpack2(w, fmt, at: int = 0) -> Tree:
     """The two low fp8 elements of a dword as an f32x2."""
     fmt = _format("unpack2", fmt, tuple(_FP8), at, 0)
-    return op(f"v.cvt.pk.f32.{_FP8[fmt]}", *_taken("unpack2", "int", w), ty=f32x2)
+    name = f"v.cvt.pk.f32.{_FP8[fmt]}"
+    return Tree("op", f32x2, "v", _taken("unpack2", "int", w), (f"unpack2_{fmt}", name, {}))
 
 
 def pack2(a, b, fmt, into=None, at: int = 0) -> Tree:

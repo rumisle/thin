@@ -686,6 +686,7 @@ class Entry:
             in_ttmp = b.target.wgids
             v = b.s.make(u32, 1, name, at=None if in_ttmp else 2 + self.preload + k)
             if in_ttmp:
+                b._note = name
                 b.ins("s.mov.b32", (v.reg, (in_ttmp[k], 0)), None, {"droppable": True})
             ids.append(v)
         self.wgid, self.wgid_y = (*ids, None)[:2]
