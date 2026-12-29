@@ -67,6 +67,14 @@ def dwords(kind: str, shape: tuple, rng) -> np.ndarray:
     return of(kind, n, rng).astype(np.uint32).reshape(shape)
 
 
+def near(kind: str, x: np.ndarray, rng) -> np.ndarray:
+    """The numbers of ``dwords``, a third of them a few steps further."""
+    size = {"f16": 2, "f64": 8}.get(kind, 4)
+    out = x.reshape(-1).view(f"u{size}")
+    step = np.where(rng.random(out.size) < 1 / 3, rng.integers(-3, 4, out.size), 0)
+    return (out + step.astype(out.dtype)).view(np.uint32).reshape(x.shape)
+
+
 def vectors(shape: tuple, style: int, rng) -> np.ndarray:
     """Dwords of several small numbers each, which ones by ``style``."""
     n = int(np.prod(shape))

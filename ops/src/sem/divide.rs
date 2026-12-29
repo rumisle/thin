@@ -9,14 +9,23 @@ use super::format::{Kind, Value};
 pub trait Scaled: Real {
     /// The exponent of the factor that keeps the steps in range.
     const BY: i32;
+    /// The least exponent as stored that can be scaled down: one below it comes out too large. (That
+    /// is of a number that is neither operand of the division.)
+    const LEAST: i32;
+    /// What MODE is made to say then: an f32 is cut.
+    const CUT: u32;
 }
 
 impl Scaled for f32 {
     const BY: i32 = 64;
+    const LEAST: i32 = 64;
+    const CUT: u32 = 3;
 }
 
 impl Scaled for f64 {
     const BY: i32 = 128;
+    const LEAST: i32 = 117;
+    const CUT: u32 = 0;
 }
 
 /// The exponent as stored.
@@ -66,8 +75,10 @@ pub fn scale<T: Scaled>(m: Mode, x: T, den: T, num: T, quiets: bool) -> (T, bool
         } else {
             x
         }
-    } else if by < 0 && stored(x) <= -by && !is_zero(x) {
+    } else if by < 0 && stored(x) < T::LEAST && !is_zero(x) {
         past(m, x.code() & f.zero(true) != 0, true)
+    } else if by < 0 {
+        ldexp(Mode(m.0 | T::CUT), x, by)
     } else if by == 0 {
         write(m, x)
     } else {

@@ -121,7 +121,7 @@ def compiled(seed: int):
     return p, kernel.asm, kernel.co
 
 
-def together(seeds: range) -> str:
+def together(seeds) -> str:
     """Makes one code object of the programs of some seeds."""
     all_ = [x for x in map(compiled, seeds) if x]
     bodies, metadata = [], []
@@ -196,14 +196,15 @@ def _symbols(file: bytes) -> dict:
     return out
 
 
-def make(count: int, first: int = 0) -> None:
-    """Makes the programs of so many seeds."""
+def make(count: int, first: int = 0, *more: int) -> None:
+    """Makes the programs of so many seeds, and of ``more``."""
     KEPT.mkdir(parents=True, exist_ok=True)
     for path in KEPT.glob("*"):
         path.unlink()
     parts = [
         range(k, min(k + TOGETHER, first + count)) for k in range(first, first + count, TOGETHER)
     ]
+    parts += [more] if more else []
     with concurrent.futures.ProcessPoolExecutor(4) as pool:
         for said in pool.map(together, parts):
             print(said, flush=True)

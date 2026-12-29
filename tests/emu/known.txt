@@ -25,4 +25,3 @@ gfx950, SCC is read first # says nothing
 
 == ops
 f64 rcp, rsq, sqrt # 126 forms, as v_rcp_f64 v[8:9], v[88:89]
-a literal in v_lshlrev_b64 # 1 forms, as v_lshlrev_b64_e64 v[8:9], 0x40490fdb, 0x40490fdb

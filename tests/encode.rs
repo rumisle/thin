@@ -115,3 +115,16 @@ fn lines_encode_as_llvm_and_the_old_thin_do() {
         bad[..bad.len().min(60)].join("\n")
     );
 }
+
+/// The shifts of 64 bits read one scalar. Read as 32 and as 64 bits, a literal is two.
+#[test]
+fn a_literal_of_two_sizes_is_two_scalars() {
+    let t = table::target("gfx1201").expect("a target");
+    for op in ["v_lshlrev_b64_e64", "v_lshrrev_b64", "v_ashrrev_i64"] {
+        let why = |a: &str| bytes(t, &format!("{op} v[2:3], {a}, 0x40490fdb")).err();
+        assert_eq!(why("0x40490fdb").as_deref(), Some("[Bus(1, [1, 2])]"));
+        assert_eq!(why("5"), None);
+    }
+    let two = "v_mad_co_u64_u32 v[2:3], s8, 0x40490fdb, 1, 0x40490fdb";
+    assert!(bytes(t, two).is_ok());
+}

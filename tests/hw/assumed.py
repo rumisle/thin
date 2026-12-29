@@ -1,10 +1,11 @@
 """What `docs/emu.md` assumes and this chip can say.
 
-THIN_GPU=.. tools/gpu.sh -- python -m tests.hw.assumed [lds|whole|dot2|f64 ..]
+THIN_GPU=.. tools/gpu.sh -- python -m tests.hw.assumed [lds|whole|dot2|divides|atomics|f64 ..]
 """
 
 from __future__ import annotations
 
+import itertools
 import sys
 from pathlib import Path
 
@@ -175,6 +176,160 @@ def halves() -> np.ndarray:
     return out
 
 
+DIVIDES = ("v_div_scale_{t} {d}, s10, {b}, {b}, {c}", "v_div_scale_{t} {d}, s10, {c}, {b}, {c}",
+           "v_div_scale_{t} {d}, s10, {a}, {b}, {c}", "v_div_fmas_{t} {d}, {a}, {b}, {c}",
+           "v_div_fixup_{t} {d}, {a}, {b}, {c}")  # fmt: skip
+MODES = [k % 4 * 5 | k // 4 * 0x50 for k in range(16)]
+"""Each rounding with each flushing, for f32 and the others alike."""
+
+
+def divides(kind: str, x: np.ndarray) -> Launch:
+    """The steps of a division, of each eight dwords: three numbers, and one whose lowest bit is the
+    lane's in VCC. All of them under each MODE."""
+    n = 2 if kind == "f64" else 1
+    names = {k: f"v[{at}:{at + 1}]" if n > 1 else f"v{at}"
+             for k, at in zip("dabc", (12, 4, 6, 8), strict=True)}  # fmt: skip
+    ops = DIVIDES[4:] if kind == "f16" else DIVIDES
+    body = """
+v_lshl_add_u32 v1, ttmp9, 6, v0
+v_lshlrev_b32_e32 v2, 5, v1
+global_load_b128 v[4:7], v2, s[4:5]
+global_load_b128 v[8:11], v2, s[4:5] offset:16
+v_lshlrev_b32_e32 v1, 2, v1
+s_wait_loadcnt 0
+v_and_b32_e32 v10, 1, v10
+"""
+    each, out = 4 * len(x), 0
+    for mode in MODES:
+        for op in ops:
+            body += f"""
+v_mov_b32_e32 v12, 0
+v_mov_b32_e32 v13, 0
+v_mov_b32_e32 v14, 0
+s_mov_b32 s10, 0
+s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 0, 8), {mode:#x}
+v_cmp_ne_u32_e32 vcc_lo, 0, v10
+s_wait_alu depctr_va_sdst(0) depctr_va_vcc(0) depctr_sa_sdst(0)
+{op.format(t=kind, **names)}
+s_wait_alu depctr_va_sdst(0) depctr_va_vcc(0) depctr_sa_sdst(0)
+v_cndmask_b32_e64 v14, 0, 1, s10
+"""
+            for row in (12, 13, 14):
+                body += f"s_add_u32 s8, s6, {out}\ns_addc_u32 s9, s7, 0\n"
+                body += f"global_store_b32 v1, v{row}, s[8:9]\n"
+                out += each
+    image = assemble("gfx1201", HEAD + body + "s_endpgm", ("ptr", "ptr"), 0, 64, strip="-x")
+    return Launch(image, [x, np.zeros(out // 4, np.uint32)], len(x) // 64, 64)
+
+
+def triples(kind: str, seed: int) -> np.ndarray:
+    """Eight dwords of three numbers: any, or with exponents where the steps change what they do."""
+    rng, n = np.random.default_rng(seed), 1 << 14
+    exp, frac = {"f16": (5, 10), "f32": (8, 23),
+                       "f64": (11, 52)}[kind]  # fmt: skip
+    top, by = (1 << exp) - 1, {"f16": 8, "f32": 64, "f64": 128}[kind]
+    marks = np.array([0, 1, frac, by, top // 2, 3 << (exp - 3), top - by, top - frac, top - 2, top])
+    e = np.clip(rng.choice(marks, (n, 3)) + rng.integers(-3, 4, (n, 3)), 0, top)
+    any_ = rng.integers(0, top + 1, (n, 3))
+    e = np.where(rng.random((n, 3)) < 0.3, any_, e).astype(np.uint64)
+    f = rng.integers(0, 1 << frac, (n, 3), dtype=np.uint64)
+    f = np.where(rng.random((n, 3)) < 0.3, f & 1, f)
+    f = np.where(rng.random((n, 3)) < 0.2, (1 << frac) - 1 - f % 2, f).astype(np.uint64)
+    sign = rng.integers(0, 2, (n, 3), dtype=np.uint64) << np.uint64(exp + frac)
+    code = sign | e << np.uint64(frac) | f
+    out = np.zeros((n, 8), np.uint32)
+    out[:, :6] = code.astype(np.uint64).view(np.uint32).reshape(n, 6)
+    out[:, 6] = rng.integers(0, 2, n)
+    return out
+
+
+def division(chip) -> list[str]:
+    """Where the steps of a division are not as on the emulator: the first of each step and MODE."""
+    out = []
+    for kind, seed in itertools.product(("f16", "f32", "f64"), range(4)):
+        x, ops = triples(kind, seed), DIVIDES[4:] if kind == "f16" else DIVIDES
+        ours, ran = chip.both(divides(kind, x))
+        a, b = (r.memory[1].reshape(16, len(ops), 3, len(x)) for r in (ours, ran))
+        wrong = (a != b).any(2)
+        for m, op in np.argwhere(wrong.any(2)):
+            k = np.flatnonzero(wrong[m, op])[0]
+            given, one, two = ([hex(v) for v in y] for y in (x[k], a[m, op, :, k], b[m, op, :, k]))
+            out.append(f"{ops[op]} in {kind}, MODE {MODES[m]:#x}, {wrong[m, op].sum()} times: "
+                       f"{given}: ours {one}, chip {two}")  # fmt: skip
+    return out
+
+
+ATOMICS = {
+    "ds_add_f32": "f32", "ds_min_num_f32": "f32", "ds_max_num_f32": "f32", "ds_min_num_f64": "f64",
+    "ds_max_num_f64": "f64", "ds_pk_add_f16": "f16", "ds_pk_add_bf16": "bf16",
+    "global_atomic_add_f32": "f32", "global_atomic_min_num_f32": "f32",
+    "global_atomic_max_num_f32": "f32", "global_atomic_pk_add_f16": "f16",
+    "global_atomic_pk_add_bf16": "bf16",
+}  # fmt: skip
+
+
+def atomics(ops: list[str], mode: int, x: np.ndarray) -> Launch:
+    """Each on the first and the second of each lane's numbers, of two dwords each, in memory of the
+    lane's own: what is there then."""
+    body = f"""
+v_lshl_add_u32 v1, ttmp9, 6, v0
+v_lshlrev_b32_e32 v2, 4, v1
+global_load_b128 v[4:7], v2, s[4:5]
+v_lshlrev_b32_e32 v3, 3, v0
+v_lshlrev_b32_e32 v1, 3, v1
+s_wait_loadcnt 0
+s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 0, 8), {mode:#x}
+"""
+    for k, op in enumerate(ops):
+        more = "v[6:7]" if ATOMICS[op] == "f64" else "v6"
+        body += f"s_add_u32 s8, s6, {8 * len(x) * k}\ns_addc_u32 s9, s7, 0\n"
+        if op.startswith("ds"):
+            body += f"ds_store_b64 v3, v[4:5]\n{op} v3, {more}\nds_load_b64 v[8:9], v3\n"
+            body += "s_wait_dscnt 0\nglobal_store_b64 v1, v[8:9], s[8:9]\n"
+        else:
+            body += f"global_store_b64 v1, v[4:5], s[8:9]\n{op} v1, {more}, s[8:9]\n"
+    image = assemble("gfx1201", HEAD + body + "s_endpgm", ("ptr", "ptr"), 512, 64, strip="-x")
+    return Launch(image, [x, np.zeros(2 * len(ops) * len(x), np.uint32)], len(x) // 64, 64)
+
+
+def sums(kind: str, seed: int) -> np.ndarray:
+    """Four dwords of two numbers or two pairs: any, small ones and those near each other."""
+    rng, n = np.random.default_rng(seed), 1 << 13
+    exp, frac = {"f16": (5, 10), "bf16": (8, 7), "f32": (8, 23), "f64": (11, 52)}[kind]
+    count = 4 if frac < 11 else 1
+    e = rng.integers(0, 1 << exp, (n, 1, count)) + rng.integers(-2, 3, (n, 2, count))
+    e = np.where(rng.random((n, 1, count)) < 0.5, rng.integers(0, 3, (n, 2, count)), e)
+    top = rng.random((n, 1, count)) < 0.1
+    e = np.where(top, (1 << exp) - 1 - rng.integers(0, 2, (n, 2, count)), e)
+    f = rng.integers(0, 1 << frac, (n, 2, count), dtype=np.uint64)
+    f = np.where(rng.random(f.shape) < 0.2, f % 2, f)
+    sign = rng.integers(0, 2, f.shape, dtype=np.uint64) << np.uint64(exp + frac)
+    code = np.clip(e, 0, (1 << exp) - 1).astype(np.uint64) << np.uint64(frac) | f | sign
+    width = {4: np.uint16, 1: np.uint32}[count] if kind != "f64" else np.uint64
+    out = np.zeros((n, 2, 8 // width().nbytes), width)
+    out[:, :, :count] = code.astype(width)
+    return out.view(np.uint32).reshape(n, 4)
+
+
+def adds(chip) -> list[str]:
+    """Which float atomics are not as on the emulator under which MODE."""
+    out, rng = [], np.random.default_rng(6)
+    for kind in ("f16", "bf16", "f32", "f64"):
+        ops = [op for op, k in ATOMICS.items() if k == kind]
+        for denormals in range(16):
+            mode = denormals << 4 | int(rng.integers(16))
+            x = sums(kind, denormals)
+            ours, ran = chip.both(atomics(ops, mode, x))
+            a, b = (r.memory[1].reshape(len(ops), len(x), 2) for r in (ours, ran))
+            for op, k in zip(ops, range(len(ops)), strict=True):
+                wrong = np.flatnonzero((a[k] != b[k]).any(1))
+                if wrong.size:
+                    given, one, two = ([hex(v) for v in y[wrong[0]]] for y in (x, a[k], b[k]))
+                    out.append(f"{op}, MODE {mode:#x}, {wrong.size} times: "
+                               f"{given}: ours {one}, chip {two}")  # fmt: skip
+    return out
+
+
 def numbers() -> np.ndarray:
     """A million: random mantissas over a few exponents, runs of neighbours, and the ends."""
     rng = np.random.default_rng(3)
@@ -221,6 +376,10 @@ def main(which: list[str]) -> None:
                     ran = chip.unknown(dot2(x, op, mode), dot2(x, "v_dot2_f32_f16", mode))
                     out[f"{op} {mode:#x}"] = ran.memory[1]
             np.savez_compressed(KEPT / "dot2.npz", x=x, **out)
+        if "divides" in which:
+            print("divisions:", *division(chip), sep="\n")
+        if "atomics" in which:
+            print("atomics:", *adds(chip), sep="\n")
         if "f64" in which:
             x = numbers()
             ours, ran = chip.both(f64(x))
@@ -235,4 +394,4 @@ def main(which: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:] or ["lds", "whole", "dot2", "f64"])
+    main(sys.argv[1:] or ["lds", "whole", "dot2", "divides", "atomics", "f64"])

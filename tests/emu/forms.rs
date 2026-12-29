@@ -1107,6 +1107,10 @@ fn main() {
     if t.ops.iter().any(|o| o.encodings[0].0.dual.is_some()) && "v_dual".contains(only) {
         all.extend(pairs(t));
     }
+    if let Some(mode) = args.get(3) {
+        let mode = mode.parse().expect("MODE's low byte");
+        all.iter_mut().for_each(|form| form.mode = mode);
+    }
     // Scalar ops, which run in more waves, those of memory, and the others.
     let kind = |f: &Form| (f.op.unit != Unit::Salu, memory(f.op));
     all.sort_by_key(kind);

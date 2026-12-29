@@ -125,7 +125,7 @@ struct Fit<'a> {
     class: &'static Class,
     word: Word,
     faults: Vec<Fault>,
-    /// The scalars it reads, once each, a literal among them, and the operands that are they.
+    /// The scalars it reads, once each, a literal once in each size, and the operands that are they.
     scalars: Vec<(Cell, u32, Option<usize>)>,
     /// Per bit that says AGPR, the file and the operand that set it.
     banks: Vec<(u8, File, usize)>,
@@ -312,7 +312,8 @@ impl<'a> Fit<'a> {
             return Err(Why::Literals);
         }
         self.word.literal = Some(bits);
-        self.reads(LITERAL, 1, at);
+        // (As 32 and as 64 bits it is read twice.)
+        self.reads(LITERAL, self.dwords(slot).unwrap_or(1).max(1), at);
         Ok(LITERAL)
     }
 

@@ -4,7 +4,7 @@ import numpy as np
 
 from tests.emu import kernels
 from tests.emu.emulators import Launch
-from tests.hw import wmma
+from tests.hw import assumed, places, wmma
 from thin import codegen
 from thin.dsl import Args, O, ptr, u32
 from thin.target import targeting
@@ -44,3 +44,17 @@ def test_what_the_chip_reads_wrong_around_wmmas(chip):
     # (Behind other kernels a launch in 40 comes out right.)
     wrong, before, after = wmma.tries(chip, wmma.WRONG["the case"], 20)
     assert wrong > 10 and before == after == 0
+
+
+def test_offsets_and_ends_of_buffers(chip):
+    assert not places.differ(chip)
+
+
+def test_the_steps_of_a_division(chip):
+    """In every rounding and flushing, near the exponents where they change what they do."""
+    assert not assumed.division(chip)
+
+
+def test_float_atomics(chip):
+    """Near 0, where they flush as MODE says or do not, and near the largest."""
+    assert not assumed.adds(chip)

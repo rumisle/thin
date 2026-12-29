@@ -87,8 +87,8 @@ pub struct Descriptor {
 }
 
 impl Descriptor {
-    /// Makes addresses of offsets into the buffer. The lanes that stay in it; the scalar `beside`
-    /// the other offsets does not count inside a record.
+    /// Makes addresses of offsets into the buffer, of which the scalar `beside` is a part. The lanes
+    /// that stay in it.
     fn lanes<const W: usize>(
         &self,
         wave: &Wave<W>,
@@ -102,13 +102,11 @@ impl Descriptor {
         if let Some(what) = self.says.refuses(said).or(endless) {
             return Err(Fault::Unknown(format!("its buffer is {what}")));
         }
+        let beside = beside.map_or(0, |(cell, _)| wave.scalars[usize::from(cell)].into());
         let mut on = 0;
         for (l, to) in to.iter_mut().enumerate() {
             let index = self.index.map(|row| wave.vectors[usize::from(row)][l]);
-            let past = beside.filter(|_| index.is_some());
-            let past = past.map_or(0, |(cell, _)| wave.scalars[usize::from(cell)].into());
-            let end = to.wrapping_sub(past) + u64::from(bytes);
-            let inside = self.says.has(said, index, end);
+            let inside = self.says.has(said, index, *to + u64::from(bytes), beside);
             *to += u64::from(buffer.stride) * u64::from(index.unwrap_or(0));
             on |= u64::from(inside) << l;
             *to = to.wrapping_add(buffer.base);

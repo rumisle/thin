@@ -319,6 +319,15 @@ fn seen<T: Real>(a: T, b: T, c: T) -> T {
 #[inline(always)]
 pub fn fma_half(m: Mode, a: f32, b: f32, c: f32) -> F16 {
     let [a, b, c] = [a, b, c].map(|x| read(m, x));
+    let single = fma(Mode::DEFAULT, a, b, c);
+    if is_nan(single) {
+        return super::convert::to(Mode::DEFAULT, single);
+    }
+    if !m.is_default() {
+        let env = m.env(F16::FORMAT);
+        let [a, b, c] = [a, b, c].map(|x| f32::FORMAT.decode(x.code()));
+        return F16::of(F16::FORMAT.encode(a.times(b).plus(c, env.round), env));
+    }
     // Exact, as for an F16's own; the bit that says the sum goes on is binary64's last.
     let (product, more) = (a.wide() * b.wide(), c.wide());
     let sum = product + more;
@@ -327,19 +336,7 @@ pub fn fma_half(m: Mode, a: f32, b: f32, c: f32) -> F16 {
     let (above, below) = (lost > 0.0, lost < 0.0);
     let past = if sum > 0.0 { below } else { above };
     let toward_zero = sum.to_bits() - u64::from(past);
-    let odd = f64::from_bits(toward_zero | u64::from(above || below));
-    let half = if m.is_default() {
-        F16::nearest(odd)
-    } else {
-        let env = m.env(F16::FORMAT);
-        F16::of(F16::FORMAT.encode(format::F64.decode(odd.to_bits()), env))
-    };
-    let single = fma(Mode::DEFAULT, a, b, c);
-    if is_nan(single) {
-        super::convert::to(Mode::DEFAULT, single)
-    } else {
-        half
-    }
+    F16::nearest(f64::from_bits(toward_zero | u64::from(above || below)))
 }
 
 /// `(a * b + c) * 2^by`, rounded once; `by` acts on finite operands only.
@@ -482,24 +479,22 @@ pub fn med3<T: Real>(m: Mode, rule: NanRule, a: T, b: T, c: T) -> T {
     }
 }
 
-/// `x` times two to the `by`, as `omod` does it: a subnormal is a zero, before and after, and -0 is
-/// +0 if nothing was lost. A NaN stays.
+/// `x` times two to the `by`, as `omod` does it: a subnormal is +0 before, and a zero of its sign
+/// after, also one that rounding would make normal. -0 is +0. A NaN stays.
 pub fn scaled<T: Float>(m: Mode, x: T, by: i32) -> T {
     let f = T::FORMAT;
+    let x = T::of(f.flushed(x.code(), true));
     if is_nan(x) {
         return x;
     }
+    if abs(x).code() == 0 {
+        return T::of(0);
+    }
     let env = format::Env {
-        flush_out: false,
+        flush_out: true,
         ..m.env(f)
     };
-    let x = f.decode(f.flushed(x.code(), true));
-    let code = f.encode(x.scaled(by), env);
-    T::of(if code == f.zero(true) {
-        0
-    } else {
-        f.flushed(code, true)
-    })
+    T::of(f.encode(f.decode(x.code()).scaled(by), env))
 }
 
 /// Kept from 0 to 1; a NaN is 0.
@@ -596,6 +591,23 @@ pub(crate) mod tests {
             let by = c.code() as i32 % 300;
             same(ldexp(m, a, by), exact(m, [a], |[a], _| a.scaled(by)));
         }
+    }
+
+    /// What a gfx1201 gave.
+    #[test]
+    fn scaled_and_mixed() {
+        let half = |mode, x, by| scaled(Mode(mode), F16(x), by).0;
+        // Between two codes, of which the greater is normal: small nevertheless.
+        assert_eq!(half(0x48, 0x87FF, -1), 0x8000);
+        assert_eq!(half(0x48, 0x8801, -1), 0x8401);
+        assert_eq!([half(0xF0, 0x83FF, 1), half(0xF0, 0x8000, 1)], [0, 0]);
+        assert_eq!(
+            [half(0xF0, 0x7BFF, 1), half(0xFF, 0x7BFF, 1)],
+            [0x7C00, 0x7BFF]
+        );
+        // -0 + 0 by the rounding of F16s.
+        let zero = |mode| fma_half(Mode(mode), -1.0, 0.0, 0.0).0;
+        assert_eq!([zero(0xF0), zero(0xF2), zero(0xF8)], [0, 0, 0x8000]);
     }
 
     #[test]

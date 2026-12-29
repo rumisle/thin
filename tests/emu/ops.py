@@ -88,9 +88,10 @@ class Forms:
     left_out: dict[str, str]
 
 
-def forms(target: str, directory: Path, only: str = "") -> Forms:
-    """Writes a target's programs and reads them."""
+def forms(target: str, directory: Path, only: str = "", mode: int | None = None) -> Forms:
+    """Writes a target's programs and reads them; all of them under one ``mode``, if it is given."""
     command = ["cargo", "run", "--quiet", "--example", "forms", "--", target, directory, only]
+    command += [] if mode is None else [str(mode)]
     subprocess.run(command, cwd=ROOT, check=True)
     out = Forms(target, 32 if target == "gfx1201" else 64, {}, 0, 0, [], {})
     for line in (directory / "forms.tsv").read_text().splitlines():
@@ -113,15 +114,16 @@ def forms(target: str, directory: Path, only: str = "") -> Forms:
 
 
 @functools.cache
-def inputs(forms: Forms, grid: int) -> np.ndarray:
+def inputs(forms: Forms, grid: int, seed: int = 1) -> np.ndarray:
     """What the registers hold: by workgroup, row and lane."""
-    rng, wave = np.random.default_rng(1), forms.wave
+    rng, wave = np.random.default_rng(seed), forms.wave
     out = np.zeros((grid, forms.rows, wave), np.uint32)
     scalars = out.reshape(grid, -1)
 
     def fill(kind, shape):
         if kind != "packed":
-            return values.dwords(kind, (grid, *shape), rng)
+            out = values.dwords(kind, (grid, *shape), rng)
+            return out if seed == 1 else values.near(kind, out, rng)
         return np.stack([values.vectors(shape, style, rng) for style in range(grid)])
 
     for kind, (row, scalar) in forms.banks.items():
@@ -336,7 +338,6 @@ CHIP = Path(__file__).resolve().parents[1] / "data/emu/ops.npz"
 """A CRC of what a gfx1201 gave for each form, by op; 0: not asked (`tests/hw/ops.py`)."""
 CAUSES = {
     "f64 rcp, rsq, sqrt": r"v_(rcp|rsq|sqrt)_f64",
-    "a literal in v_lshlrev_b64": r"v_lshlrev_b64",
 }
 """Why the emulator is not as the chip, by what the forms look like."""
 

@@ -239,6 +239,8 @@ pub struct Output {
     pub scale: u8,
     /// Whether that is done whatever MODE says, as the target's row has it.
     pub always: bool,
+    /// Whether what is too large then is infinite whatever MODE says.
+    pub nearest: bool,
     /// Whether it is brought into 0 to 1, a NaN to 0.
     pub clamp: bool,
 }
@@ -572,6 +574,7 @@ macro_rules! floats {
             #[inline(always)]
             fn output(self, m: Mode, o: Output) -> $t {
                 let by = [0, 1, 2, -1][usize::from(o.scale)];
+                let m = if o.nearest { Mode(m.0 & !Mode::ROUNDS) } else { m };
                 let scales = o.scale != 0 && (o.always || m.scales(<$t as Float>::FORMAT));
                 let x = if scales { float::scaled(m, self, by) } else { self };
                 if o.clamp { float::unit(x) } else { x }

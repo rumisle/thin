@@ -62,6 +62,11 @@ impl Mode {
         Mode(self.0 & Mode::SUBNORMALS | Mode::NANS)
     }
 
+    /// This with the subnormals of f32s and bf16s as those of f16s: a sum of bf16s in LDS.
+    pub const fn as_halves(self) -> Mode {
+        Mode(self.0 & !0x30 | self.0 >> 2 & 0x30)
+    }
+
     /// Whether `omod` scales a result of `f` on CDNA: where subnormals are flushed and it is not IEEE
     /// mode. Compute kernels have it otherwise, so there it does nothing in nearly all code.
     pub fn scales(self, f: Format) -> bool {
@@ -152,8 +157,9 @@ impl Buffers {
         not.map(|row| row.2).or(formless)
     }
 
-    /// Whether the buffer of a descriptor has the byte before offset `end` of a record.
-    pub fn has(&self, d: [u32; 4], index: Option<u32>, end: u64) -> bool {
+    /// Whether the buffer of a descriptor has the byte before offset `end` of a record. What a
+    /// scalar adds to that, `beside`, counts only where all of the buffer is measured.
+    pub fn has(&self, d: [u32; 4], index: Option<u32>, end: u64, beside: u64) -> bool {
         let Buffer { stride, records, .. } = Buffer::new(d);
         let check = match index {
             _ if self.says_end => d[3] >> 28 & 3,
@@ -162,7 +168,7 @@ impl Buffers {
         };
         let index = index.unwrap_or(0);
         match check {
-            0 => index < records && end <= stride.into(),
+            0 => index < records && end - beside <= stride.into(),
             1 => index < records,
             2 => records > 0,
             _ => end <= records.into(),
