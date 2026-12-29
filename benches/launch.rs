@@ -206,7 +206,7 @@ impl Saved {
         let all: Result<Vec<Took>, String> = std::iter::from_fn(next).collect();
         let name = format!("{:36} {threads:2}", self.name);
         match all {
-            Err(why) => println!("{name}  {}", why.lines().next().unwrap_or_default()),
+            Err(why) => println!("{name}  {why}"),
             Ok(all) => {
                 let best = all.iter().map(|x| x.time).fold(f64::MAX, f64::min);
                 let (first, wrong) = (&all[0], all.iter().map(|x| x.wrong).max());
