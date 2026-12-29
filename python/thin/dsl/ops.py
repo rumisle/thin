@@ -146,8 +146,8 @@ class Maker:
     ) -> Ins:
         """Loads through a buffer descriptor, into VGPRs or the LDS."""
         name, where = _loaded(dst, bytes, signed), _buffer(voffset, desc, soffset)
-        offen = voffset is not None
-        return Ins(f"buffer.load.{name}", operand(dst), *where, offen=offen, **more)
+        more |= {"offen": voffset is not None, "lds": isinstance(dst, (Region, Address))}
+        return Ins(f"buffer.load.{name}", operand(dst), *where, **more)
 
     def buffer_store(self, data, voffset, desc, soffset=0, *, bytes=None, **more) -> Ins:
         """Stores through a buffer descriptor."""

@@ -84,13 +84,13 @@ def constant(c, ty):
     bits = 64 if ty is not None and ty.sort == "wide" else 32
     if not -(1 << bits - 1) <= c < 1 << bits:
         fail(ExprError, "bad-constant", f"{text(c)} does not fit in {bits} bits")
-    return c
+    return c - (1 << bits) if c >= (1 << bits) - 16 else c
 
 
 def half(r, k: int):
     """Dword ``k`` of a two-dword operand."""
     if type(r) is not tuple:
-        return r >> (32 * k) & M32
+        return constant(r >> (32 * k) & M32, None)
     return (r[0], r[1] + k, 1, r[3]) if len(r) == 4 else (f"{r[0]}_{'hi' if k else 'lo'}", r[1])
 
 
@@ -169,7 +169,7 @@ class Lowering:
         if x == d:
             return d
         to = self.in_file(d)
-        two = len(d) == 4 and d[2] == 2
+        two = d[2] == 2 if len(d) == 4 else d in (VCC, EXEC) and self.target.wave == 64
         if two and (to != "s" or (type(x) is int and not -16 <= x <= 64)):
             self.mov(half(d, 0), half(x, 0))
             self.mov(half(d, 1), half(x, 1))

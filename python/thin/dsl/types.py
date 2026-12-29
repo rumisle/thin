@@ -151,7 +151,7 @@ class Args:
             kind = kinds.get(name)
             kind = kind.kind if isinstance(kind, DslType) else kind
             if not isinstance(kind, Kind):
-                fail(FormError, "argument-kind", f"argument {name} is no kind: {kind!r}")
+                fail(FormError, "argument-kind", f"argument {name} has no kind: {kind!r}")
             size = kind.facts["bytes"]
             align = min(size, 8)
             offset = at.get(name, -(-end // align) * align)

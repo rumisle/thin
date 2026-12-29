@@ -1,73 +1,97 @@
-"""The language, by the examples of its reference (the old repository's docs/lang.md)."""
+"""The language, by its reference: every example of docs/lang.md does what the block under it says.
+
+``uv run python -m tests.test_lang`` writes the blocks anew.
+"""
 
 from __future__ import annotations
 
 import contextlib
 import io
+import linecache
 import re
+from pathlib import Path
 
-import numpy as np
 import pytest
 
-from tests import old
 from thin import codegen, dsl
 from thin.errors import Diag
 
-TEXT = (old.ROOT / "docs" / "lang.md").read_text()
-BLOCK = re.compile(r"^```(\w+)( \w+)?\n(.*?)^```$", re.M | re.S)
+DOC = Path(__file__).parent.parent / "docs" / "lang.md"
+EXAMPLE = re.compile(r"```python\n(.*?)```\n\n```(asm|error|text)\n(.*?)```\n", re.S)
+NOT_REFUSED = "(accepted: this check is not written yet)\n"
+FILES = {"V": "v", "S": "s"}
+
+
+def run(code: str, kind: str) -> str:
+    """What an example gives: its instructions, its refusal or what it prints."""
+    linecache.cache["kernel.py"] = len(code), None, code.splitlines(keepends=True), "kernel.py"
+    b = dsl.Builder()
+    scope = {n: getattr(dsl, n) for n in dsl.__all__}
+    scope.update(b=b, V=b.v, S=b.s)
+    printed = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(printed):
+            exec(compile(code, "kernel.py", "exec"), scope)
+        asm = instructions(scope["b"]) if kind != "text" else ""
+    except Diag as e:
+        if kind != "error":
+            raise
+        return f"{e}\n"
+    if kind == "error":
+        return NOT_REFUSED
+    return printed.getvalue() if kind == "text" else asm
+
+
+def instructions(b) -> str:
+    """A kernel's instructions, without what every kernel has around them."""
+    asm = codegen.compile_kernel(b, "example").asm
+    body = asm.partition("\nexample:\n")[2].partition("\t.section")[0]
+    return body.removesuffix("\ts_endpgm\n")
 
 
 def _examples():
-    """(line, code, kind of its output, output) of each example that needs no GPU and no prover."""
-    found = list(BLOCK.finditer(TEXT))
-    for m, after in zip(found, [*found[1:], None], strict=True):
-        if m[1] == "python" and not m[2]:
-            line = TEXT[: m.start()].count("\n") + 2
-            yield pytest.param(m[3], after[1], after[3], id=str(line))
+    text = DOC.read_text()
+    for m in EXAMPLE.finditer(text):
+        marks = pytest.mark.xfail(strict=True) if m[3] == NOT_REFUSED else ()
+        yield pytest.param(*m.groups(), marks=marks, id=str(text[: m.start()].count("\n") + 1))
 
 
-EXCHANGED = {"v_cmp_ge_u32": "v_cmp_le_u32", "v_cmp_lt_u32": "v_cmp_gt_u32"}
-BETTER = {
-    "d3 = select(u > 3, u, 100)": "v_mov_b32",  # the long form of v_cndmask takes the literal
-    "a = base + w": "v_mov_b32",  # that of v_add_co_ci takes the scalar
-}
-"""Where this core needs fewer instructions: a line of an example, and the one saved."""
-LAST_EXIT = re.compile(r"(\n\ts_mov_b32 exec_lo, (-1|s\d+))+\n\Z")
-"""Exits of lane regions with nothing after them, which this core drops."""
-WAITS = re.compile(r"s_wait|s_delay|s_nop|v_nop|s_endpgm|s_code_end")
+@pytest.mark.parametrize(("code", "kind", "output"), list(_examples()))
+def test_example(code, kind, output):
+    assert run(code, kind) == output != NOT_REFUSED
 
 
-def operations(asm: str) -> list[str]:
-    """The instructions of an assembler file, waits and hazards aside."""
-    lines = re.findall(r"^\t([a-z]\w+)", asm.split(".amdhsa_kernel")[0], re.M)
-    return [x.removesuffix("_e32").removesuffix("_e64") for x in lines if not WAITS.match(x)]
+def _operators():
+    """(expression, file, type, instructions) of each cell of the operators' table."""
+    rows = re.findall(r"^\| `(.+?)` \|((?: [^|]+\|){5})$", DOC.read_text(), re.M)
+    for x, cells in rows:
+        kinds = ("V", "u32"), ("V", "i32"), ("V", "f32"), ("S", "u32"), ("S", "i32")
+        for (file, ty), cell in zip(kinds, cells.split("|"), strict=False):
+            want = re.findall(r"`(\w+)`", cell)
+            yield pytest.param(x.replace("\\", ""), file, ty, want, id=f"{x} {file}.{ty}")
 
 
-@pytest.mark.parametrize(("code", "kind", "output"), _examples())
-def test_example(code, kind, output, tmp_path):
-    file = tmp_path / "kernel.py"
-    file.write_text(code)
+@pytest.mark.parametrize(("x", "file", "ty", "want"), list(_operators()))
+def test_operator(x, file, ty, want):
     b = dsl.Builder()
+    make = getattr(getattr(b, FILES[file]), ty)
     scope = {n: getattr(dsl, n) for n in dsl.__all__}
-    scope.update(b=b, V=b.v, S=b.s, np=np, __name__="kernel")
-    printed = io.StringIO()
-    refused = None
-    with contextlib.redirect_stdout(printed):
-        try:
-            exec(compile(code, str(file), "exec"), scope)
-            asm = codegen.compile_kernel(scope["b"], "example").asm
-        except (Diag, IndexError, ValueError) as e:
-            refused = e
-    if kind == "error":
-        assert refused is not None, f"not refused: {output}"
+    scope |= {"a": make(name="a", at=4), "c": make(name="c", at=5)}
+    if not want:
+        with pytest.raises(Diag, match=r"no-such-operator|bad-operand"):
+            eval(x, scope)
         return
-    if refused is not None:
-        raise refused
-    if kind == "text":
-        assert printed.getvalue() == output
-    else:
-        want = operations(LAST_EXIT.sub("", output))
-        for line, saved in BETTER.items():
-            if line in output:
-                want.remove(saved)
-        assert [EXCHANGED.get(x, x) for x in operations(asm)] == [EXCHANGED.get(x, x) for x in want]
+    value = eval(x, scope)
+    out = b.s.mask(value, name="m") if value.type.sort == "lanes" else make(value, name="r")
+    use = ("s_mov_b32", dsl.O.M0) if out.file == "s" else ("v_mov_b32", scope["a"])
+    b.emit(dsl.O.op(*use, out))
+    got = re.findall(r"^\t(\w+)", instructions(b), re.M)
+    assert [op for op in got if not op.startswith(("s_delay", "s_wait"))][:-1] == want
+
+
+if __name__ == "__main__":
+
+    def rewrite(m) -> str:
+        return f"```python\n{m[1]}```\n\n```{m[2]}\n{run(m[1], m[2])}```\n"
+
+    DOC.write_text(EXAMPLE.sub(rewrite, DOC.read_text()))
