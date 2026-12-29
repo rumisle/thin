@@ -497,7 +497,7 @@ impl Scalar {
             inside = u64::from(len & !3).saturating_sub(to).min(inside);
             to = to.wrapping_add(u64::from(b & 0xFFFF) << 32 | u64::from(a));
         }
-        to &= !(inside.min(4).max(1) - 1);
+        to &= !(inside.clamp(1, 4) - 1);
         let mut found = [0; 16];
         if inside > 0 {
             let nowhere = Fault::Unmapped {
