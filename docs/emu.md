@@ -56,7 +56,7 @@ Those of `DESIGN.md`, and:
 | `core/src/emu/report.rs`, `python/thin/emu.py` | findings and the Python API | prove |
 | `ops/src/matrix.rs`, `ops/src/sem/{dot,matrix}.rs`, `tables/matrix.rs` | the matrix and dot units: what they multiply, how they add | matrix |
 | `ops/src/sem/` | pure arithmetic: formats, rounding, integer and float ops, conversions, dot and matrix units | dsl |
-| `tables/semantics/`, `tables/measured/` | the rows, and measured numbers | dsl |
+| `tables/semantics/`, `tables/measured/` | the rows, what the bits of MODE and of some fields stand for (`codes.rs`), which instructions were compared with a chip (`measured.rs`), and measured numbers | dsl |
 
 File names are a proposal; the split by owner is not.
 

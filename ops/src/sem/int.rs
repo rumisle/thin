@@ -121,12 +121,6 @@ pub fn nonzero<T: PartialEq + Default + Copy>(x: T) -> (T, bool) {
     (x, x != T::default())
 }
 
-/// A result for each of two registers.
-#[inline(always)]
-pub fn twice<T: Copy>(x: T) -> (T, T) {
-    (x, x)
-}
-
 /// `x`, or the end of the range it is past.
 #[inline(always)]
 pub fn clipped(x: i32, least: i32, most: i32) -> u32 {
