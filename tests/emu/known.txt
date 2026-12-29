@@ -1,0 +1,80 @@
+What the emulator gets wrong: a test, then a name and why a line. `known.py` reads it.
+
+== captures
+probes_prod_gfx1201/V_FMA_MIX_F32_HI110 # an f32 source of a mixed fma is taken as an f16
+probes_prod_gfx1201/V_FMA_MIX_F32_SEL110 # an f32 source of a mixed fma is taken as an f16
+probes_prod_ext_gfx1201/V_FMA_MIX_F32_HI110_M2E # an f32 source of a mixed fma is taken as an f16
+probes_prod_ext_gfx1201/V_FMA_MIX_F32_HI110_MC3 # an f32 source of a mixed fma is taken as an f16
+probes_prod_ext_gfx1201/V_FMA_MIX_F32_HI110_MD1 # an f32 source of a mixed fma is taken as an f16
+probes_scale_r2_gfx1201/S_BUFFER_LOAD_B128 # `s_buffer_load_b128`: it has no row in `tables/semantics/`
+probes_scale_r2_gfx1201/S_BUFFER_LOAD_B256 # `s_buffer_load_b256`: it has no row in `tables/semantics/`
+probes_scale_r2_gfx1201/S_BUFFER_LOAD_B32 # `s_buffer_load_b32`: it has no row in `tables/semantics/`
+probes_scale_r2_gfx1201/S_BUFFER_LOAD_B64 # `s_buffer_load_b64`: it has no row in `tables/semantics/`
+probes_scale_r2_gfx1201/V_FMA_MIXHI_F16 # an f32 source of a mixed fma is taken as an f16
+probes_scale_r2_gfx1201/V_FMA_MIXHI_F16_SEL # an f32 source of a mixed fma is taken as an f16
+probes_scale_r2_gfx1201/V_FMA_MIXLO_F16 # an f32 source of a mixed fma is taken as an f16
+probes_scale_r2_gfx1201/V_FMA_MIXLO_F16_SEL # an f32 source of a mixed fma is taken as an f16
+probes_scale_r3_gfx1201/BUFFER_ATOMIC_PK_ADD_F16 # it stores its data
+probes_scale_r3_gfx1201/V_FMA_MIX_F32_NEG0 # an f32 source of a mixed fma is taken as an f16
+probes_scale_r3_gfx1201/V_RCP_F64 # `v_rcp_f64_e32`: it has no row in `tables/semantics/`
+probes_scale_r3_gfx1201/V_SQRT_F64 # `v_sqrt_f64_e32`: it has no row in `tables/semantics/`
+probes_scale_r4_gfx1201/GLOBAL_LOAD_TR_B128 # EXEC does not matter to it
+probes_scale_r4_gfx1201/S_GETPC_B64_VCC # `s_getpc_b64`: it has no row in `tables/semantics/`
+probes_scale_r5_gfx1201/GLOBAL_LOAD_TR_B128_EXEC0 # EXEC does not matter to it
+modes/fma_mix_f32/fma_mix_f32 # an f32 source of a mixed fma is taken as an f16
+gfx950/c0r2/c0r2 # the rounding of f8f6f4 sums
+gfx950/c1r0/c1r0 # the rounding of f8f6f4 sums
+gfx950/c2r0/c2r0 # the rounding of f8f6f4 sums
+gfx950/c2r1/c2r1 # the rounding of f8f6f4 sums
+gfx950/c2r2/c2r2 # the rounding of f8f6f4 sums
+gfx950/c2r3/c2r3 # the rounding of f8f6f4 sums
+gfx950/c3r0/c3r0 # the rounding of f8f6f4 sums
+gfx950/c3r1/c3r1 # the rounding of f8f6f4 sums
+gfx950/c3r3/c3r3 # the rounding of f8f6f4 sums
+
+== kernels
+scan # no way to launch with LDS that no argument has
+lookup # `s_getpc_b64`: it has no row in `tables/semantics/`
+scratch # src_private_base reads as 0
+half_math # a mixed fma
+tt_softmax # no way to launch with LDS that no argument has
+tt_layernorm # no way to launch with LDS that no argument has
+tt_matmul # `v_mov_b16_e32`: its field `op_sel` is not modelled
+
+== bugs
+gfx1201, All waves count in one word, without `barrier` # a plain access and an atomic one, in the LDS
+gfx1201, All waves count in one word, without `wait lds` # a plain access and an atomic one, in the LDS
+gfx1201, All waves count in one word, without `barrier` (2) # a plain access and an atomic one, in the LDS
+gfx942, All waves count in one word, without `barrier` # a plain access and an atomic one, in the LDS
+gfx942, All waves count in one word, without `wait lds` # a plain access and an atomic one, in the LDS
+gfx942, All waves count in one word, without `barrier` (2) # a plain access and an atomic one, in the LDS
+gfx950, All waves count in one word, without `barrier` # a plain access and an atomic one, in the LDS
+gfx950, All waves count in one word, without `wait lds` # a plain access and an atomic one, in the LDS
+gfx950, All waves count in one word, without `barrier` (2) # a plain access and an atomic one, in the LDS
+gfx1201, An atomic and a plain store, without `barrier` # a plain access and an atomic one, in the LDS
+gfx942, An atomic and a plain store, without `barrier` # a plain access and an atomic one, in the LDS
+gfx950, An atomic and a plain store, without `barrier` # a plain access and an atomic one, in the LDS
+gfx1201, A flag, then a barrier to the other wave # the other waves' caches are one with this one's, or invalidated by themselves
+gfx942, A flag, then a barrier to the other wave # the other waves' caches are one with this one's, or invalidated by themselves
+gfx950, A flag, then a barrier to the other wave # the other waves' caches are one with this one's, or invalidated by themselves
+gfx1201, A lane is written before it is read, with `store v1, v20` # registers start as zeros
+gfx942, A lane is written before it is read, with `store v1, v20` # registers start as zeros
+gfx950, A lane is written before it is read, with `store v1, v20` # registers start as zeros
+gfx942, A lane read into M0's place before an LDS copy # `global_load_lds_dword`: it has no row in `tables/semantics/`
+gfx942, A lane read into M0's place before an LDS copy, without `s_nop 0` # `global_load_lds_dword`: it has no row in `tables/semantics/`
+gfx942, A lane read into M0's place before an LDS copy, without `wait load` # `global_load_lds_dword`: it has no row in `tables/semantics/`
+gfx950, A lane read into M0's place before an LDS copy # `global_load_lds_dword`: it has no row in `tables/semantics/`
+gfx950, A lane read into M0's place before an LDS copy, without `s_nop 0` # `global_load_lds_dword`: it has no row in `tables/semantics/`
+gfx950, A lane read into M0's place before an LDS copy, without `wait load` # `global_load_lds_dword`: it has no row in `tables/semantics/`
+gfx942, An LDS copy lands before the barrier # `global_load_lds_dword`: it has no row in `tables/semantics/`
+gfx942, An LDS copy lands before the barrier, without `wait load` # `global_load_lds_dword`: it has no row in `tables/semantics/`
+gfx942, An LDS copy lands before the barrier, without `barrier` # `global_load_lds_dword`: it has no row in `tables/semantics/`
+gfx950, An LDS copy lands before the barrier # `global_load_lds_dword`: it has no row in `tables/semantics/`
+gfx950, An LDS copy lands before the barrier, without `wait load` # `global_load_lds_dword`: it has no row in `tables/semantics/`
+gfx950, An LDS copy lands before the barrier, without `barrier` # `global_load_lds_dword`: it has no row in `tables/semantics/`
+gfx942, An LDS copy over what another wave has read (library 9653) # `global_load_lds_dword`: it has no row in `tables/semantics/`
+gfx942, An LDS copy over what another wave has read (library 9653), without `wait lds` # `global_load_lds_dword`: it has no row in `tables/semantics/`
+gfx942, An LDS copy over what another wave has read (library 9653), without `barrier` # `global_load_lds_dword`: it has no row in `tables/semantics/`
+gfx950, An LDS copy over what another wave has read (library 9653) # `global_load_lds_dword`: it has no row in `tables/semantics/`
+gfx950, An LDS copy over what another wave has read (library 9653), without `wait lds` # `global_load_lds_dword`: it has no row in `tables/semantics/`
+gfx950, An LDS copy over what another wave has read (library 9653), without `barrier` # `global_load_lds_dword`: it has no row in `tables/semantics/`
