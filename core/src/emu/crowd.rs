@@ -6,10 +6,12 @@
 //! store changed the place and one of them read it, or where they stored different values.
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::ops::Range;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use super::order::{Order, PAGE};
+use super::blocks::{Blocks, PAGE};
+use super::order::Order;
 
 /// Nobody.
 const NONE: u32 = 0;
@@ -17,7 +19,7 @@ const NONE: u32 = 0;
 /// Who touched one array.
 #[derive(Debug)]
 pub struct Crowd {
-    pages: Vec<Mutex<Page>>,
+    pages: Vec<Mutex<Blocks<Place>>>,
     /// How many instructions a workgroup is told apart by: a visitor is its workgroup, from 1 up,
     /// times this, plus the instruction.
     each: u32,
@@ -37,73 +39,9 @@ struct Place {
     differs: bool,
 }
 
-/// The bytes of a block.
-const BLOCK: usize = 128;
-
-/// What the places of a block remember. (Most blocks are one workgroup's.)
-#[derive(Clone, Debug)]
-enum Block {
-    /// All the same.
-    Alike(Place),
-    /// These, of 4 bytes or of 1.
-    Places(Box<[Place]>),
-}
-
-impl Block {
-    fn places(&self) -> &[Place] {
-        match self {
-            Block::Alike(place) => std::slice::from_ref(place),
-            Block::Places(places) => places,
-        }
-    }
-
-    /// Changes the bytes `at` of it.
-    fn change(&mut self, at: Range<usize>, f: impl Fn(&mut Place)) {
-        if let (Block::Alike(place), BLOCK) = (&mut *self, at.len()) {
-            return f(place);
-        }
-        let old = self.places();
-        let whole = (at.start | at.end) % 4 == 0;
-        let count = old.len().max(if whole { BLOCK / 4 } else { BLOCK });
-        if old.len() < count {
-            let spread = |place: &Place| std::iter::repeat_n(*place, count / old.len());
-            *self = Block::Places(old.iter().flat_map(spread).collect());
-        }
-        if let Block::Places(places) = self {
-            let bytes = BLOCK / count;
-            places[at.start / bytes..at.end / bytes]
-                .iter_mut()
-                .for_each(f);
-            let first = places[0];
-            if places.iter().all(|place| *place == first) {
-                *self = Block::Alike(first);
-            }
-        }
-    }
-}
-
-/// The blocks of a page; none where nobody was.
-#[derive(Debug, Default)]
-struct Page(Vec<Block>);
-
-impl Page {
-    /// Changes the bytes `at`.
-    fn change(&mut self, at: Range<usize>, f: impl Fn(&mut Place)) {
-        if self.0.is_empty() {
-            self.0 = vec![Block::Alike(Place::default()); PAGE / BLOCK];
-        }
-        let blocks = at.start / BLOCK..at.end.div_ceil(BLOCK);
-        for (n, block) in blocks.clone().zip(&mut self.0[blocks]) {
-            let first = n * BLOCK;
-            let part = at.start.max(first) - first..at.end.min(first + BLOCK) - first;
-            block.change(part, &f);
-        }
-    }
-}
-
 /// A page open for the stores of one instruction.
 pub struct Open<'a> {
-    page: MutexGuard<'a, Page>,
+    page: MutexGuard<'a, Blocks<Place>>,
     id: u32,
     each: u32,
 }
@@ -112,10 +50,11 @@ impl Open<'_> {
     /// Notes a store to the bytes `at` of the array, which are in the page.
     pub fn store(&mut self, at: Range<usize>, changed: bool) {
         let first = at.start % PAGE;
-        self.page.change(first..first + at.len(), |place| {
+        let Ok(()) = self.page.change(first..first + at.len(), |_, mut place| {
             place.changed |= changed;
             place.differs |= changed && place.stores[0] != NONE;
             add(&mut place.stores, self.id, self.each);
+            Ok::<_, Infallible>(place)
         });
     }
 }
@@ -173,7 +112,7 @@ impl Crowd {
         (group + 1) * self.each + step.min(self.each - 1)
     }
 
-    fn lock(&self, page: usize) -> MutexGuard<'_, Page> {
+    fn lock(&self, page: usize) -> MutexGuard<'_, Blocks<Place>> {
         self.pages[page]
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -195,12 +134,7 @@ impl Crowd {
         let apart = |a: u32, b: u32| a / self.each != b / self.each;
         for n in 0..self.pages.len() {
             let page = self.lock(n);
-            let places = page.0.iter().enumerate().flat_map(|(n, block)| {
-                let bytes = BLOCK / block.places().len();
-                let at = (n * BLOCK..).step_by(bytes);
-                at.zip(block.places()).map(move |x| (x, bytes))
-            });
-            for ((from, place), bytes) in places.filter(|x| x.0 .1.changed) {
+            for (at, place) in page.runs().filter(|x| x.1.changed) {
                 let some = |all: Visitors| all.into_iter().filter(|id| *id != NONE);
                 let pairs = some(place.stores).flat_map(|store| {
                     let stores = some(place.stores).filter(|_| place.differs);
@@ -213,12 +147,12 @@ impl Crowd {
                 let steps = pair.map(|x| x % self.each);
                 let clash = found.entry(steps).or_insert(Clash {
                     array,
-                    offset: (n * PAGE + from) as u64,
+                    offset: (n * PAGE + at.start) as u64,
                     bytes: 0,
                     steps,
                     groups: pair.map(|x| x / self.each - 1),
                 });
-                clash.bytes += bytes as u64;
+                clash.bytes += at.len() as u64;
             }
         }
         found.into_values().collect()
