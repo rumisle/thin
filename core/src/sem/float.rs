@@ -17,7 +17,7 @@ impl Mode {
     /// To the nearest even, subnormals kept.
     pub const DEFAULT: Mode = Mode(0xF0);
     /// The fields arithmetic reads: rounding, subnormals, and the one that keeps an f16 finite.
-    const FIELDS: u32 = Mode::SATURATE | 0xFF;
+    pub const FIELDS: u32 = Mode::SATURATE | 0xFF;
     /// An f16 that would be infinite, but of an infinity, is the largest number.
     pub const SATURATE: u32 = 1 << 23;
 
@@ -479,14 +479,13 @@ pub fn med3<T: Real>(m: Mode, rule: NanRule, a: T, b: T, c: T) -> T {
 
 /// Kept from 0 to 1; a NaN is 0.
 #[inline(always)]
-pub fn unit<T: Real>(x: T) -> T {
-    let [zero, one] = [T::of(0), T::nearest(1.0)];
-    if x >= one {
-        one
-    } else if x > zero {
+pub fn unit<T: Float>(x: T) -> T {
+    if x.wide() >= 1.0 {
+        T::nearest(1.0)
+    } else if x.wide() > 0.0 {
         x
     } else {
-        zero
+        T::of(0)
     }
 }
 

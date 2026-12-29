@@ -114,7 +114,7 @@ fn another_mode_reaches_the_ones_that_take_it() {
     let i = &d.expect("an instruction").insts[0];
     let add: Step<32> = step(t, i, &sem, 256).expect("known");
     let (mut w, mut work) = (Wave::new(1), Work::default());
-    assert!(add.any_mode);
+    assert_eq!(add.modes, 0);
     (add.run)(&mut w, &add, &mut work);
     assert_eq!(w.vectors[0][5], 2f32.to_bits());
     w.mode = Mode(0);
@@ -122,7 +122,7 @@ fn another_mode_reaches_the_ones_that_take_it() {
     assert_eq!(w.vectors[0][5], 0);
     // Without it a float op is for the default alone, one on integers for any.
     let any = |name| match find("gfx1201", t.op(name, 3, &[]).expect("an op")) {
-        Some(row) => matches!(row.sem, Sem::Compute(f) if f.any_mode),
+        Some(row) => matches!(row.sem, Sem::Compute(f) if f.modes == 0),
         None => panic!("no row for {name}"),
     };
     assert_eq!(

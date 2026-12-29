@@ -3,7 +3,6 @@
 use super::float::{
     abs, fma, fma_scaled, invalid, is_nan, ldexp, neg, quiet, read, Float, Mode, Real,
 };
-use super::format;
 
 /// A type divided in steps.
 pub trait Scaled: Real {
