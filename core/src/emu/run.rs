@@ -531,8 +531,7 @@ where
                 }
                 Do::Clip(access) => {
                     w.exec = w.wave.exec();
-                    let on = access.in_lds(&w.wave, &group.lds);
-                    w.wave.set_mask(EXEC as usize, on);
+                    access.clip(&mut w.wave, &group.lds);
                 }
                 Do::Pc(cell, at) => keep(&mut w.wave.scalars, *cell, *at),
                 Do::Jump(from, back) => {
