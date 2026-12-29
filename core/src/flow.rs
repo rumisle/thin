@@ -350,8 +350,8 @@ impl Bits {
     /// Its numbers, ascending.
     pub fn iter(&self) -> impl Iterator<Item = u32> + '_ {
         self.0.iter().enumerate().flat_map(|(w, &bits)| {
-            std::iter::successors(Some(bits), |b| Some(b & (b - 1)))
-                .take_while(|&b| b != 0)
+            let some = |b: u64| Some(b).filter(|&b| b != 0);
+            std::iter::successors(some(bits), move |b| some(b & (b - 1)))
                 .map(move |b| w as u32 * 64 + b.trailing_zeros())
         })
     }

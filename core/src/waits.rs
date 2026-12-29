@@ -11,8 +11,8 @@ use std::ops::Range;
 
 use crate::diag::{Diag, Kind};
 use crate::flow::{visit, Cfg, Flow, Loop, Way};
-use crate::ir::{Arg, Cell, Field, Func, Item, Reg, Touch, Wait, What};
-use crate::table::Flag;
+use crate::ir::{Arg, Cell, Field, Func, Inst, Item, Reg, Touch, Wait, What};
+use crate::table::{Flag, Unit};
 
 /// No target has more counters.
 const COUNTERS: usize = 4;
@@ -43,7 +43,7 @@ struct Issue {
     ordered: bool,
     /// The registers it writes as it lands.
     writes: Vec<Touch>,
-    /// A wait can name it.
+    /// A wait can name it, or a finding.
     named: bool,
 }
 
@@ -69,6 +69,7 @@ pub fn place(f: &mut Func, graphs: &[Cfg]) -> Vec<Diag> {
     let mut found = BTreeMap::new();
     for g in graphs {
         flight.late(g, &mut found);
+        flight.tickets(g, &mut found);
         flight.uneven(g, &mut found);
     }
     let mut diags = flight.idle();
@@ -89,7 +90,10 @@ impl<'a> Flight<'a> {
             Some(Issue {
                 counter: i.op.counter?,
                 ordered: !i.op.is(Flag::Unordered),
-                named: !writes.is_empty() || i.access.is_some() || i.tag.is_some(),
+                named: !writes.is_empty()
+                    || i.access.is_some()
+                    || i.tag.is_some()
+                    || i.op.is(Flag::FloatAtomic),
                 writes,
             })
         };
@@ -253,7 +257,7 @@ impl Flow for Flight<'_> {
             state.retain(|o| !self.lands(o, &counts));
         }
         let Some(new) = &self.issues[k] else { return };
-        // Of those no wait can name, the last one stands for all.
+        // Of those nothing names, the last one stands for all.
         state.retain(|o| {
             let old = self.issue(o.op);
             o.op != k && (new.named || old.named || old.counter != new.counter)
@@ -313,6 +317,31 @@ impl Flight<'_> {
                         .help(format!("wait before it: b.wait({loaded})"))
                 });
             }
+        });
+    }
+
+    /// The integer atomics that may tell other workgroups of float ones that have
+    /// not landed: memory takes the two in any order.
+    fn tickets(&self, g: &Cfg, found: &mut Found) {
+        let f = self.f;
+        let sums = |i: &Inst| i.op.is(Flag::FloatAtomic);
+        visit(g, self, |k, state| {
+            let global = |i: &&Inst| i.op.unit == Unit::Vmem && i.op.is(Flag::Atomic);
+            let Some(ticket) = f.inst(k).filter(|i| global(i) && !sums(i)) else {
+                return;
+            };
+            let mut flying = state.iter().filter(|o| !self.lands(o, &self.plan[k]));
+            let sum = flying.find_map(|o| f.inst(o.op).filter(|i| sums(i)));
+            let Some(sum) = sum.filter(|_| !f.launch.ablated) else {
+                return;
+            };
+            let counter = f.target.counters[sum.op.counter.unwrap_or(0)].name;
+            let message = format!("`{}` may be seen before the sums it counts", ticket.op.name);
+            let diag = Diag::new(Kind::Schedule, "early-ticket", ticket.loc, message)
+                .here("another workgroup may read them from here on")
+                .label(sum.loc, format!("`{}` may be in flight", sum.op.name))
+                .help(format!("wait before it: b.wait(\"{counter}\")"));
+            found.entry((k, 2)).or_insert(diag);
         });
     }
 

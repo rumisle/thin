@@ -1,0 +1,142 @@
+//! What the ranges bound, and what they refuse.
+
+mod common;
+
+use _core::flow::Cfg;
+use _core::{ranges, table};
+
+fn prove(target: &str, text: &str) -> ranges::Proof {
+    let mut f = common::read(table::target(target).expect("a target"), text.trim_start());
+    common::unplaced(&mut f);
+    ranges::check(&f, &Cfg::new(&f, None).expect("labels"))
+}
+
+fn refuse(text: &str, want: &str) {
+    let want: Vec<&str> = want.trim().lines().map(str::trim).collect();
+    let found = common::report(&prove("gfx1201", text).found);
+    assert_eq!(found.replace(": \n", ":\n"), want.join("\n"));
+}
+
+/// The bytes of the LDS access on the last line, wave by wave.
+fn bytes(target: &str, text: &str) -> Vec<Vec<(i64, i64)>> {
+    let proof = prove(target, text);
+    assert_eq!(common::report(&proof.found), "");
+    let last = proof.bytes.keys().max().expect("known bytes");
+    proof.bytes[last].clone()
+}
+
+#[test]
+fn an_offset_may_wrap() {
+    let text = "
+        lanes 64
+        let i o: v
+        let g: s
+        s_mov_b32 g, ttmp9
+        v_lshl_add_u32 i, g, 6, v0
+        v_lshlrev_b32 o, 2, i
+        global_store_b32 o, i, s[4:5]";
+    refuse(
+        &format!("grid 67108864\n{}", text.trim_start()),
+        "
+        address-wrap: the address of `global_store_b32` may pass 32 bits
+        8: `o` is its offset
+        7: `o` may come to 17179869180 here
+        help: bound what it comes from: a smaller max_grid, or a range of an argument
+        help: say what is known of it: b.assume(i, hi=.., why=..)",
+    );
+    let small = format!("grid 1024\n{}", text.trim_start());
+    assert_eq!(prove("gfx1201", &small).addresses, [1, 0]);
+    // Nothing bounds it: counted, not refused.
+    assert_eq!(prove("gfx1201", text).addresses, [0, 1]);
+}
+
+#[test]
+fn a_factor_may_pass_24_bits() {
+    refuse(
+        "
+        let x y: v
+        v_lshlrev_b32 x, 20, v0
+        v_mul_u32_u24 y, x, 3",
+        "
+        past-24-bits: `x` may pass 24 bits, all that `v_mul_u32_u24` reads
+        3:
+        2: `x` may come to 32505856 here
+        help: bound what it comes from: a smaller max_grid, or a range of an argument
+        help: say what is known of it: b.assume(v0, hi=.., why=..)
+        help: or multiply in 32 bits: a * b",
+    );
+}
+
+#[test]
+fn the_bytes_of_each_wave() {
+    let text = "
+        lanes 64
+        region R 256 512
+        let a d: v
+        v_lshlrev_b32 a, 3, v0
+        ds_store_b32 a, d offset:256 @R";
+    // Stride 8, 4 bytes each.
+    let wave = |w: i64| (0..32).map(move |l| (256 + (w * 32 + l) * 8, 260 + (w * 32 + l) * 8));
+    let want: Vec<Vec<_>> = (0..2).map(|w| wave(w).collect()).collect();
+    assert_eq!(bytes("gfx1201", text), want);
+    refuse(
+        &text.replace("256 512", "256 500"),
+        "
+        outside-region: `R` may leave `R`
+        5: lane 63 may touch bytes 504 to 508 of its 500
+        4: `a` may come to 504 here
+        help: bound what it comes from: a smaller max_grid, or a range of an argument
+        help: say what is known of it: b.assume(v0, hi=.., why=..)",
+    );
+}
+
+#[test]
+fn a_lane_region_bounds_what_its_condition_does() {
+    let text = "
+        region R 0 32
+        let a d: v
+        v_lshlrev_b32 a, 2, v0
+        v_cmp_gt_u32 vcc_lo, 32, a
+        s_and_saveexec_b32 s4, vcc_lo
+        enter
+        ds_store_b32 a, d @R";
+    assert_eq!(bytes("gfx1201", text), [[(0, 32)]]);
+    let after = format!("{text}\n leave\n s_mov_b32 exec_lo, s4\n ds_store_b32 a, d @R");
+    assert_eq!(prove("gfx1201", &after).found.len(), 1);
+}
+
+#[test]
+fn a_loop_s_counter_is_not_known_but_its_phase_is() {
+    let text = "
+        region R 0 256
+        let a d: v
+        let phase i: s
+        s_mov_b32 phase, 0
+        s_mov_b32 i, 0
+        .L:
+        v_lshlrev_b32 a, 2, v0
+        v_add_nc_u32 a, a, phase
+        ds_store_b32 a, d @R
+        s_sub_co_u32 phase, 128, phase
+        s_add_co_u32 i, i, 4
+        s_cmp_lt_u32 i, d
+        s_cbranch_scc1 .L";
+    assert_eq!(bytes("gfx1201", text), [[(0, 256)]]);
+    let grows = text.replace("v0\n", "i\n");
+    assert!(prove("gfx1201", &grows).bytes.is_empty());
+}
+
+#[test]
+fn a_dma_lands_from_m0_on() {
+    let text = "
+        lanes 128
+        region R 0 512
+        let o: v
+        let m: s
+        v_lshlrev_b32 o, 2, v0
+        v_and_b32 v1, 64, v0
+        v_readfirstlane_b32 m, v1
+        s_lshl_b32 m0, m, 2
+        global_load_lds_dword o, s[4:5] @R";
+    assert_eq!(bytes("gfx942", text), [[(0, 256)], [(256, 512)]]);
+}

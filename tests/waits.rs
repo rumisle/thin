@@ -26,15 +26,18 @@ fn check(name: &str, listing: &str) {
     assert_eq!(got, want);
 }
 
-fn refuse(text: &str, want: &str) {
+fn report(text: &str) -> String {
     let mut f = common::read(
         _core::table::target("gfx1201").expect("a target"),
         text.trim_start(),
     );
     let graphs = graphs(&f).expect("labels");
+    common::report(&waits::place(&mut f, &graphs))
+}
+
+fn refuse(text: &str, want: &str) {
     let want: Vec<&str> = want.trim().lines().map(str::trim).collect();
-    let diags = waits::place(&mut f, &graphs);
-    assert_eq!(common::report(&diags), want.join("\n"));
+    assert_eq!(report(text), want.join("\n"));
 }
 
 #[test]
@@ -197,5 +200,51 @@ fn a_wait_names_something_a_load_writes() {
         "
         idle-wait: a wait for `t[1]`, which no load writes
         3:",
+    );
+}
+
+#[test]
+fn a_wait_names_a_region_something_touches() {
+    let text = |region: &str| {
+        format!(
+            "
+        region R 0 256
+        region S 256 256
+        let t: v
+        ds_load_b32 t, v0 @R
+        wait {region}
+        wait t
+        s_endpgm"
+        )
+    };
+    refuse(&text("R"), "");
+    refuse(
+        &text("S"),
+        "
+        idle-wait: a wait for `S`, which no LDS operation touches
+        5:",
+    );
+}
+
+#[test]
+fn a_ticket_waits_for_the_sums_it_counts() {
+    let text = |wait: &str| {
+        format!(
+            "
+        global_atomic_add_f32 v0, v1, s[2:3]
+        {wait}
+        global_atomic_add_u32 v0, v2, s[4:5]
+        s_endpgm"
+        )
+    };
+    refuse(&text("s_wait_storecnt 0"), "");
+    assert!(report(&text("global_store_b32 v0, v2, s[6:7]")).starts_with("early-ticket"));
+    refuse(
+        &text(""),
+        "
+        early-ticket: `global_atomic_add_u32` may be seen before the sums it counts
+        3: another workgroup may read them from here on
+        1: `global_atomic_add_f32` may be in flight
+        help: wait before it: b.wait(\"store\")",
     );
 }
