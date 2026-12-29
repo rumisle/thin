@@ -37,11 +37,11 @@ PERMUTE = "ds_(b?permute|swizzle)"
 NO_LDS = "b?permute|swizzle|nop|gws"  # ds_ ops that touch none
 FLAGS = {
     "Foreign": FOREIGN,
-    "Branch": "s_(c?branch|call)",
+    "Branch": "s_(c?branch|call|setpc)",
     "Always": "s_(branch|endpgm|setpc)",
     "End": "s_endpgm",
     "Barrier": "s_barrier(_wait)?$",
-    "Wait": r"s_wait(cnt|_\w+cnt)",
+    "Wait": r"s_wait(cnt|_\w+cnt|_idle)",
     "Nop": "[sv]_nop$",
     "Load": "(ds|global|flat|scratch|t?buffer|s|s_buffer)_(load|read(?!lane))",
     "Store": "(ds|global|flat|scratch|t?buffer|s|s_buffer)_(store(?!xchg)|write)",
@@ -52,7 +52,7 @@ FLAGS = {
     "Flat": "global_|flat_|scratch_",
     "Unordered": "s_(buffer_)?load|s_memtime|s_memrealtime|s_sendmsg_rtn",
     "CrossLane": f"v_(mfma|smfmac|wmma|swmmac|permlane|readlane)|.*_dpp$|{PERMUTE}",
-    "Partial": "v_writelane|v_permlanex?16_(?!swap)|.*(_d16|mixlo|mixhi)|.*(_dpp|_sdwa)$",
+    "Partial": "v_writelane|v_permlanex?16_(?!swap)|.*(_d16|mixlo|mixhi)|.*_dpp$|v_(?!cmp).*_sdwa$",
     "WritesExec": "v_cmpx|s_.*(saveexec|wrexec)",
     "Trans": r"v_(exp|log|rcp|rsq|sqrt|sin|cos|rcp_iflag|(exp|log)_legacy)_f\d+$",
     "SccCompare": "s_cmpk?_|s_bitcmp",
@@ -591,7 +591,7 @@ class Table:
         groups: dict[tuple, list] = {}
         for row in self.rows:
             m, _, rtn = row["mnemonic"].partition("+")
-            bare = re.match("s_wait(?!cnt$|_alu$)", m) and not row["count"]
+            bare = re.match("s_wait(?!cnt$|_alu$|_idle$)", m) and not row["count"]
             if bare:
                 continue
             key = re.sub("_e(32|64)$", "", m), row["count"], rtn, "lds" in row["encoding"]

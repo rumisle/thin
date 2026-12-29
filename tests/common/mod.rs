@@ -13,6 +13,8 @@
 //! A line's number is its location.
 #![allow(dead_code)]
 
+use std::path::{Path, PathBuf};
+
 use _core::diag::Diag;
 use _core::encode::encode;
 use _core::ir::{
@@ -20,6 +22,21 @@ use _core::ir::{
     What, VIRTUAL,
 };
 use _core::table::Target;
+
+/// The code objects below a directory.
+pub fn files(dir: &Path) -> Vec<PathBuf> {
+    let mut all = Vec::new();
+    for entry in std::fs::read_dir(dir).expect("a directory").flatten() {
+        match entry.path() {
+            path if path.is_dir() => all.extend(files(&path)),
+            path => all.push(path),
+        }
+    }
+    let ends = ["co", "hsaco", "o", "hipfb"];
+    all.retain(|p| p.extension().is_some_and(|e| ends.iter().any(|x| e == *x)));
+    all.sort();
+    all
+}
 
 /// The kernel `text` writes.
 pub fn read(target: &'static Target, text: &str) -> Func {
