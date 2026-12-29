@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use crate::diag::{Diag, Kind};
 use crate::flow::{sooner, visit, Cfg, Flow, Loop, Since, Way};
-use crate::ir::{meet, Arg, Cells, Field, Func, Inst, Item, Reg, What};
+use crate::ir::{meet, Arg, Cells, Field, Func, Inst, Item, Reg, Wait, What};
 use crate::table::{Flag, Unit};
 
 /// No target has more counters.
@@ -55,7 +55,7 @@ pub struct Flight<'a> {
 /// `f`'s, and no longer once this returns nothing.
 pub fn place(f: &mut Func, graphs: &[Cfg]) -> Vec<Diag> {
     let mut flight = Flight::new(f);
-    flight.hoist(graphs);
+    flight.ask(graphs);
     flight.settle(graphs);
     let mut found = Found::new();
     for g in graphs {
@@ -138,31 +138,30 @@ impl<'a> Flight<'a> {
             .is_some_and(|i| i.tag.as_deref() == Some(tag))
     }
 
-    /// What must be waited for before item `k`: what its wait names, or the
-    /// Builder's own loads it touches.
+    /// What must be waited for before item `k`: what its wait names, and what the
+    /// Builder needs.
     fn need(&self, k: usize, state: &Since) -> Counts {
         let mut counts = FREE;
+        let wait = match &self.f.items[k].what {
+            What::Wait(w) => Some(w),
+            _ if self.asks[k].is_empty() => return counts,
+            _ => None,
+        };
         for (&op, &age) in state {
             let issue = self.issue(op);
-            let (asked, left) = match &self.f.items[k].what {
-                What::Wait(w) => {
-                    let named = w.regs.iter().any(|&r| self.writes(op, r))
-                        || w.regions.iter().any(|&r| self.on(op, r))
-                        || w.tags.iter().any(|t| self.tagged(op, t));
-                    (
-                        named || w.counts(self.f.target, issue.counter),
-                        w.left.filter(|_| !named),
-                    )
-                }
-                What::Inst(_) => (self.auto(op) && self.touched(k, op).is_some(), None),
-                _ => (false, None),
+            let named = |w: &Wait| {
+                w.regs.iter().any(|&r| self.writes(op, r))
+                    || w.regions.iter().any(|&r| self.on(op, r))
+                    || w.tags.iter().any(|t| self.tagged(op, t))
             };
-            if asked || self.asks[k].contains(&op) {
-                let age = if issue.ordered { age } else { 0 };
-                let most = self.f.target.counters[issue.counter].max;
-                let count = (left.unwrap_or(age).min(most), op);
-                counts[issue.counter] = count.min(counts[issue.counter]);
-            }
+            let age = if issue.ordered { age } else { 0 };
+            let count = match wait {
+                _ if self.asks[k].contains(&op) || wait.is_some_and(named) => age,
+                Some(w) if w.counts(self.f.target, issue.counter) => w.left.unwrap_or(age),
+                _ => continue,
+            };
+            let most = self.f.target.counters[issue.counter].max;
+            counts[issue.counter] = counts[issue.counter].min((count.min(most), op));
         }
         counts
     }
@@ -209,14 +208,21 @@ impl<'a> Flight<'a> {
         }
     }
 
-    /// Has the Builder's loads that a loop touches land before it, not in it.
-    fn hoist(&mut self, graphs: &[Cfg]) {
+    /// Has the Builder's loads land where they are first touched, but before a
+    /// loop that touches them, not in it.
+    fn ask(&mut self, graphs: &[Cfg]) {
+        let n = self.f.items.len();
+        let autos: Vec<usize> = (0..n)
+            .filter(|&k| self.issues[k].is_some() && self.auto(k))
+            .collect();
+        for k in 0..n {
+            let touched = autos.iter().filter(|&&op| self.touched(k, op).is_some());
+            self.asks[k] = touched.copied().collect();
+        }
         for l in graphs.iter().flat_map(Cfg::loops) {
-            let before = 0..l.items.start;
-            let before = before.filter(|&op| self.issues[op].is_some() && self.auto(op));
-            let touched = |op: &usize| l.items.clone().any(|k| self.touched(k, *op).is_some());
-            let touched: Vec<usize> = before.filter(touched).collect();
-            self.asks[l.items.start].extend(touched);
+            let touched = self.asks[l.items.clone()].iter().flatten();
+            let before: Vec<usize> = touched.filter(|&&op| op < l.items.start).copied().collect();
+            self.asks[l.items.start].extend(before);
         }
     }
 }
