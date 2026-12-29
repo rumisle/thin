@@ -57,7 +57,7 @@ fn a_barrier_orders_the_lds_accesses_that_landed_before_it() {
     ))));
     // It stores what is there: who reads it cannot tell.
     assert!(!races(lds(&format!(
-        "{read}\n BARRIER\n ds_store_b32 v1, v6"
+        "{read}\n BARRIER\n v_mov_b32 v6, 0x7fc17fc1\n ds_store_b32 v1, v6"
     ))));
     // A write, then the other wave's read of it.
     let write = "ds_store_b32 v1, v3\n s_wait_dscnt 0";
@@ -162,7 +162,8 @@ fn a_barrier_orders_a_stored_value_and_an_invalidate_shows_it() {
 #[test]
 fn a_scalar_load_does_not_see_the_stores_of_its_own_wave() {
     let load = "s_load_b32 s7, s[4:5], 0\n s_wait_kmcnt 0\n";
-    assert!(races(two(true, &format!("{STORE}{load}"), "").1));
+    let x = two(true, &format!("{STORE}{load}"), "");
+    assert!(races(x.1.clone()), "{x:?}");
     assert!(!races(
         two(true, &format!("{STORE}s_dcache_inv\n{load}"), "").1
     ));
@@ -185,6 +186,152 @@ fn flag(wait: &str, release: &str, poll: &str, acquire: &str) -> (u32, Option<Fa
         {READ}"
     );
     two(true, &raise, &read)
+}
+
+/// Workgroup 0 stores x and raises a flag. In workgroup 1 wave 0 polls it and clears the caches,
+/// and after a barrier wave 1 does `own` and reads x.
+fn cleared(name: &str, clear: &str, own: &str) -> Option<Fault> {
+    let (raise, poll) = match name {
+        "gfx1201" => (
+            format!("{STORE}{ADD}"),
+            format!("{POLL}\n s_wait_loadcnt 0"),
+        ),
+        _ => (
+            "global_store_dword v1, v2, s[4:5]
+            buffer_wbl2 sc1:1
+            s_waitcnt vmcnt(0)
+            global_atomic_add v1, v4, s[4:5] offset:8 sc1:1"
+                .into(),
+            "global_atomic_add v3, v1, v5, s[4:5] offset:8 sc0:1 sc1:1\n s_waitcnt 0".into(),
+        ),
+    };
+    let (load, wait, barrier, read, group, exec) = match name {
+        "gfx1201" => (
+            "s_load_b64",
+            "s_wait_kmcnt 0",
+            BARRIER,
+            READ,
+            "ttmp9",
+            "exec_lo",
+        ),
+        _ => (
+            "s_load_dwordx2",
+            "s_waitcnt lgkmcnt(0)",
+            "s_barrier",
+            "global_load_dword v3, v1, s[4:5]\n s_waitcnt vmcnt(0)
+             global_store_dword v1, v3, s[4:5] offset:4",
+            "s2",
+            "exec",
+        ),
+    };
+    let wave = if name == "gfx1201" { 5 } else { 6 };
+    let mov = if name == "gfx1201" {
+        "s_mov_b32"
+    } else {
+        "s_mov_b64"
+    };
+    let text = format!(
+        "{load} s[4:5], s[0:1], 0
+        {wait}
+        s_mov_b32 s8, {group}
+        v_and_b32 v0, 0x3ff, v0
+        v_readfirstlane_b32 s6, v0
+        s_lshr_b32 s6, s6, {wave}
+        {mov} {exec}, 1
+        v_mov_b32 v1, 0
+        v_mov_b32 v2, 9
+        v_mov_b32 v4, 1
+        v_mov_b32 v5, 0
+        s_cmp_eq_u32 s8, 0
+        s_cbranch_scc0 .Lother
+        s_cmp_eq_u32 s6, 0
+        s_cbranch_scc0 .Lend
+        {raise}
+        s_branch .Lend
+        .Lother:
+        s_cmp_eq_u32 s6, 0
+        s_cbranch_scc0 .Lbarrier
+        .Lpoll:
+        {poll}
+        v_readfirstlane_b32 s7, v3
+        s_cmp_eq_u32 s7, 0
+        s_cbranch_scc1 .Lpoll
+        {clear}
+        .Lbarrier:
+        {barrier}
+        s_cmp_eq_u32 s6, 1
+        s_cbranch_scc0 .Lend
+        {own}
+        {read}
+        .Lend:"
+    );
+    let out: Vec<AtomicU32> = (0..4).map(|_| AtomicU32::new(0)).collect();
+    let t = target(name).expect("a target");
+    let found = first(common::emulate(t, &text, &[&out], [2, 2 * t.wave], &|n| n));
+    assert!(found.is_some() || out[1].load(Relaxed) == 9);
+    found
+}
+
+#[test]
+fn a_shared_cache_is_cleared_for_all_who_share_it() {
+    let own = "global_inv scope:SCOPE_SE";
+    assert_eq!(cleared("gfx1201", INV, own), None);
+    assert!(races(cleared("gfx1201", INV, "")));
+    assert!(races(cleared("gfx1201", own, own)));
+    for name in ["gfx942", "gfx950"] {
+        assert_eq!(cleared(name, "buffer_inv sc1:1", ""), None);
+        assert!(races(cleared(name, "", "")));
+        assert!(races(cleared(name, "buffer_inv sc0:1", "")));
+    }
+}
+
+#[test]
+fn workgroups_that_run_at_once_have_an_lds_each() {
+    // The atomic makes them run at once; each writes the same place of its LDS and reads it.
+    let text = format!(
+        "{HEAD}
+        {ADD}
+        s_wait_storecnt 0
+        ds_store_b32 v1, v6
+        {ADD}
+        s_wait_dscnt 0
+        ds_load_b32 v3, v1
+        s_wait_dscnt 0
+        v_lshlrev_b32 v7, 2, v6
+        global_store_b32 v7, v3, s[4:5] offset:16"
+    );
+    let out: Vec<AtomicU32> = (0..36).map(|_| AtomicU32::new(0)).collect();
+    let t = target("gfx1201").expect("a target");
+    let found = first(common::emulate(t, &text, &[&out], [32, 32], &|n| n));
+    assert_eq!(found, None);
+    assert!((0..32).all(|n| out[4 + n].load(Relaxed) == n as u32));
+}
+
+#[test]
+fn a_plain_access_to_the_lds_races_with_an_atomic() {
+    let count = |between: &str| {
+        lds(&format!(
+            "ds_add_u32 v6, v3\n s_wait_dscnt 0\n {between}\n ds_load_b32 v2, v6"
+        ))
+    };
+    assert!(races(count("")));
+    assert_eq!(count("BARRIER"), None);
+    assert_eq!(lds("ds_add_u32 v6, v3\n ds_add_u32 v6, v3"), None);
+}
+
+#[test]
+fn what_nobody_wrote_spoils_what_is_made_of_it() {
+    let t = target("gfx1201").expect("a target");
+    let store = |value: &str| {
+        let text = format!("{HEAD}\n {value}\n global_store_b32 v1, v3, s[4:5]");
+        let x = [AtomicU32::new(0)];
+        let found = first(common::emulate(t, &text, &[&x], [1, 1], &|n| n));
+        assert_eq!(found, None);
+        x[0].load(Relaxed)
+    };
+    assert!(f32::from_bits(store("v_add_f32 v3, 1.0, v9")).is_nan());
+    assert_eq!(store("ds_load_b32 v3, v1\n s_wait_dscnt 0"), 0x7FC1_7FC1);
+    assert_eq!(store("v_mov_b32 v3, s14"), 0x7FC1_7FC1);
 }
 
 const WAIT: &str = "s_wait_storecnt 0";

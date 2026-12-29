@@ -291,7 +291,7 @@ def moved(name: str) -> int:
     if "_pk_" in name:
         return 4
     sizes = re.findall(r"[.][bui](\d+)", canon(name)) or re.findall(r"f(\d+)", name) or ["32"]
-    return int(sizes[0]) // 8
+    return int(sizes[0]) // 8 * (2 if "_pk_" in name else 1)
 
 
 def passes(name: str) -> int:
