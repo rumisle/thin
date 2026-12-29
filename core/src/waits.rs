@@ -122,8 +122,12 @@ impl<'a> Flight<'a> {
             let cells = self.f.cells(r);
             (issue.writes.iter()).any(|t| meet(&t.cells, &cells))
         };
+        let on = |name: &String| {
+            let group = self.f.target.counters(name);
+            group.is_some_and(|g| g.contains(&issue.counter))
+        };
         let all = w.regs.is_empty() && w.regions.is_empty() && w.tags.is_empty();
-        (w.counters.is_empty() || w.counters.contains(&issue.counter))
+        (w.counters.is_empty() || w.counters.iter().any(on))
             && (all
                 || w.regs.iter().any(lands)
                 || (i.access.as_ref()).is_some_and(|a| w.regions.contains(&a.region))

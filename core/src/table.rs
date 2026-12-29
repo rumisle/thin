@@ -601,11 +601,9 @@ impl BitField {
     pub fn code(&self, value: &Field) -> Option<u64> {
         match (self.holds, value) {
             (Holds::List, Field::Bits(list)) => {
-                let takes = |k: usize| self.bits.get(k).is_some_and(|b| b.1 == 1 && b.0 != ZERO);
-                let ok = list
-                    .iter()
-                    .enumerate()
-                    .all(|(k, b)| *b == 0 || *b == 1 && takes(k));
+                let bits = list.iter().zip(&self.bits);
+                let mut fits = bits.map(|(b, at)| *b == 0 || *b == 1 && at.1 == 1 && at.0 != ZERO);
+                let ok = list.len() <= self.bits.len() && fits.all(|fits| fits);
                 ok.then(|| list.iter().rev().fold(0, |v, b| v << 1 | u64::from(*b)))
             }
             (Holds::Name(names), Field::Name(name)) => Some(names.iter().find(|n| n.0 == name)?.1),
@@ -627,9 +625,7 @@ impl BitField {
             (Holds::List | Holds::Name(_) | Holds::Control(_), _) => None,
             (_, Field::Int(v)) => {
                 let (lo, hi) = self.range();
-                (lo..=hi)
-                    .contains(v)
-                    .then_some(*v as u64 & ((1 << self.width()) - 1))
+                (lo..=hi).contains(v).then_some(*v as u64)
             }
             _ => None,
         }

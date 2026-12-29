@@ -179,17 +179,23 @@ pub struct Inst {
 }
 
 /// What a wait names; with empty lists, everything on `counters`.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, FromPyObject)]
 pub struct Wait {
     /// The loads that write these.
+    #[pyo3(item(1))]
     pub regs: Vec<Reg>,
     /// The ops on these LDS regions.
+    #[pyo3(item(2))]
     pub regions: Vec<usize>,
     /// The ops with these tags.
+    #[pyo3(item(3))]
     pub tags: Vec<String>,
-    /// The counters it is about, by index; empty: those of the ops it names.
-    pub counters: Vec<usize>,
+    /// The counters it is about, as [`Target::groups`] calls them; empty: those of the ops it
+    /// names.
+    #[pyo3(item(4))]
+    pub counters: Vec<String>,
     /// All but this many of its counters' ops.
+    #[pyo3(item(5))]
     pub left: Option<u32>,
 }
 

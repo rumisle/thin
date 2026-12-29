@@ -10,7 +10,7 @@ use pyo3::types::{IntoPyDict, PyBytes, PyDict, PyString, PyTuple};
 use crate::diag::{Diag, Kind};
 use crate::facts::facts;
 use crate::ir::{
-    Arg, Cell, Claim, Field, File, Func, Inst, Item, Launch, Operand, Value, Wait, What, VIRTUAL,
+    Arg, Cell, Claim, Field, File, Func, Inst, Item, Launch, Operand, Value, What, VIRTUAL,
 };
 use crate::table::{self, Target};
 use crate::{compile, verify};
@@ -118,34 +118,8 @@ fn read_item(f: &Func, t: &Bound<'_, PyTuple>, found: &mut Vec<Diag>) -> PyResul
             (loc, What::Label { name, conservative })
         }
         "wait" => {
-            let (_, regs, regions, tags, names, left, loc, comment): (
-                Any,
-                _,
-                _,
-                _,
-                Vec<String>,
-                _,
-                _,
-                Option<_>,
-            ) = t.extract()?;
-            text = comment.unwrap_or_default();
-            let mut counters = Vec::new();
-            for name in names {
-                match f.target.counters(&name) {
-                    Some(some) => counters.extend(some),
-                    None => found.push(verify::no_counter(f.target, &name, loc)),
-                }
-            }
-            (
-                loc,
-                What::Wait(Wait {
-                    regs,
-                    regions,
-                    tags,
-                    counters,
-                    left,
-                }),
-            )
+            text = t.get_item(7)?.extract::<Option<_>>()?.unwrap_or_default();
+            (t.get_item(6)?.extract()?, What::Wait(t.extract()?))
         }
         "claim" => {
             let (_, kind, regs, lo, hi, loc, why): (Any, String, _, _, _, _, _) = t.extract()?;
@@ -177,10 +151,8 @@ fn inst(f: &Func, t: &Bound<'_, PyTuple>, found: &mut Vec<Diag>) -> PyResult<Opt
         Option<Bound<'py, PyDict>>,
     );
     let (_, name, args, fields, loc, comment, extra): Row = t.extract()?;
-    let args = args
-        .iter()
-        .map(|a| operand(f, a))
-        .collect::<PyResult<Vec<_>>>()?;
+    let args = args.iter().map(|a| operand(f, a));
+    let args = args.collect::<PyResult<Vec<_>>>()?;
     let fields: Vec<_> = fields.unwrap_or_default().into_iter().collect();
     let Some(op) = f.target.op(&name, args.len(), &fields) else {
         found.push(verify::no_op(f.target, &name, args.len(), loc));
@@ -211,11 +183,11 @@ fn operand(f: &Func, v: &Any<'_>) -> PyResult<Operand> {
         Ok(t) if t.len() == 4 => (Arg::Reg(t.extract()?), t.get_item(3)?.extract()?),
         Ok(t) => {
             let (name, mods): (String, u8) = t.extract()?;
-            let named = f
-                .target
-                .register(&name)
-                .map(|(cell, n)| Arg::Named(cell, n));
-            (named.unwrap_or(Arg::Label(name)), mods)
+            let register = f.target.register(&name);
+            (
+                register.map_or(Arg::Label(name), |(cell, n)| Arg::Named(cell, n)),
+                mods,
+            )
         }
         Err(_) => match v.extract() {
             Ok(n) => (Arg::Int(n), 0),

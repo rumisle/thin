@@ -53,8 +53,8 @@ impl Word {
 pub enum Fault {
     /// It does not take this operand.
     At(usize, Why),
-    /// More scalars and literals than the op may read, this many.
-    Bus(usize),
+    /// It reads more scalars and literals than it may: how many it may, and these operands.
+    Bus(usize, Vec<usize>),
     /// There is no such field.
     Field(String),
     /// The field does not hold this value.
@@ -125,8 +125,8 @@ struct Fit<'a> {
     class: &'static Class,
     word: Word,
     faults: Vec<Fault>,
-    /// The scalars it reads, once each.
-    scalars: Vec<(Cell, u32)>,
+    /// The scalars it reads, once each, a literal among them, and the operands that are they.
+    scalars: Vec<(Cell, u32, Option<usize>)>,
     /// Per bit that says AGPR, the file and the operand that set it.
     banks: Vec<(u8, File, usize)>,
 }
@@ -145,7 +145,7 @@ impl<'a> Fit<'a> {
             class,
             word,
             faults: Vec::new(),
-            scalars: implied.map(|r| (r.start, r.end - r.start)).collect(),
+            scalars: implied.map(|r| (r.start, r.end - r.start, None)).collect(),
             banks: Vec::new(),
         }
     }
@@ -159,17 +159,18 @@ impl<'a> Fit<'a> {
                 Err(why) => self.faults.push(Fault::At(k, why)),
             }
         }
-        let read = self.scalars.len() + usize::from(self.word.literal.is_some());
-        if self.class.bus > 0 && read > self.class.bus {
-            self.faults.push(Fault::Bus(self.class.bus));
+        if self.class.bus > 0 && self.scalars.len() > self.class.bus {
+            let operands = self.scalars.iter().filter_map(|s| s.2).collect();
+            self.faults.push(Fault::Bus(self.class.bus, operands));
         }
     }
 
-    /// Counts a scalar the op reads.
-    fn reads(&mut self, scalar: (Cell, u32), slot: &Slot) {
-        let free = scalar.0 == NULL || scalar.0 == M0 && slot.takes(Take::M0);
-        if slot.role.has(Role::R) && !free && !self.scalars.contains(&scalar) {
-            self.scalars.push(scalar);
+    /// Counts a scalar or literal the op reads.
+    fn reads(&mut self, cell: Cell, n: u32, Place { k, slot, .. }: Place) {
+        let free = cell == NULL || cell == M0 && slot.takes(Take::M0);
+        let known = self.scalars.iter().any(|s| (s.0, s.1) == (cell, n));
+        if slot.role.has(Role::R) && !free && !known {
+            self.scalars.push((cell, n, Some(k)));
         }
     }
 
@@ -178,7 +179,7 @@ impl<'a> Fit<'a> {
         let Place { o, slot, field, .. } = at;
         let vcc = (VCC, self.f.target.wave / 32);
         if field.holds == Holds::Vcc {
-            self.reads(vcc, slot);
+            self.reads(vcc.0, vcc.1, at);
             let is_it = o.arg == Arg::Named(vcc.0, vcc.1) && !o.neg && !o.abs;
             return is_it.then_some(None).ok_or(Why::Vcc);
         }
@@ -230,8 +231,15 @@ impl<'a> Fit<'a> {
     }
 
     /// The code of registers: `n` from `cell` on, which are dwords `lo` on of their value.
-    fn register(&mut self, at: Place, file: File, cell: Cell, n: u32, lo: u32) -> Result<u64, Why> {
-        let Place { k, slot, field, .. } = at;
+    fn register(
+        &mut self,
+        place: Place,
+        file: File,
+        cell: Cell,
+        n: u32,
+        lo: u32,
+    ) -> Result<u64, Why> {
+        let Place { k, slot, field, .. } = place;
         let fits = match file {
             File::V => slot.takes(Take::V),
             File::A => slot.takes(Take::A),
@@ -278,7 +286,7 @@ impl<'a> Fit<'a> {
             self.word.bits |= 1 << bit;
         }
         if file == File::S {
-            self.reads((cell, n), slot);
+            self.reads(cell, n, place);
         }
         let code = match (file, field.holds) {
             (File::S, _) if cell == M0 => self.f.target.m0,
@@ -292,13 +300,14 @@ impl<'a> Fit<'a> {
     }
 
     /// The code of a constant, which may be that of the literal.
-    fn constant(&mut self, Place { o, slot, field, .. }: Place) -> Result<u32, Why> {
+    fn constant(&mut self, at: Place) -> Result<u32, Why> {
+        let Place { o, slot, field, .. } = at;
         let (inline, literal) = constant(&o.arg, slot);
         let literal = literal.ok_or(Why::Constant);
         match field.holds {
             // K of `v_fmaak`: a dword of its own in a longer word.
             Holds::Either if slot.takes(Take::Literal) => {
-                self.scalars.push((LITERAL, 1));
+                self.reads(LITERAL, 1, at);
                 return literal;
             }
             Holds::Scalar | Holds::Source if slot.takes(Take::Inline) => {}
@@ -315,6 +324,7 @@ impl<'a> Fit<'a> {
             return Err(Why::Literals);
         }
         self.word.literal = Some(bits);
+        self.reads(LITERAL, 1, at);
         Ok(LITERAL)
     }
 

@@ -4,13 +4,23 @@ use std::collections::BTreeSet;
 
 use crate::diag::{Diag, Kind};
 use crate::encode::{constant, round, word, Fault, Why};
-use crate::ir::{Arg, Field, File, Func, Inst, Reg, M0, VCC, VIRTUAL};
+use crate::ir::{Arg, Field, File, Func, Inst, Reg, What, VCC, VIRTUAL};
 use crate::table::{self, By, Holds, Num, Op, Role, Slot, Take, Target};
 
-/// The instructions no encoding takes.
+/// The instructions no encoding takes, and the waits on counters there are not.
 pub fn check(f: &Func) -> Vec<Diag> {
     let faults = |i| word(f, i).err().map(|faults| explain(f, i, &faults));
-    f.insts().filter_map(|(_, i)| faults(i)).flatten().collect()
+    let mut found: Vec<Diag> = f.insts().filter_map(|(_, i)| faults(i)).flatten().collect();
+    for item in &f.items {
+        if let What::Wait(w) = &item.what {
+            let unknown = w
+                .counters
+                .iter()
+                .filter(|name| f.target.counters(name).is_none());
+            found.extend(unknown.map(|name| no_counter(f.target, name, item.loc)));
+        }
+    }
+    found
 }
 
 /// A finding for each fault of `i`.
@@ -18,10 +28,7 @@ pub fn explain(f: &Func, i: &Inst, faults: &[Fault]) -> Vec<Diag> {
     let written = Written { f, i, op: i.op };
     let explain = |fault: &Fault| {
         let mut say = Say::default();
-        let what = match fault {
-            Fault::At(k, why) => written.operand(*k, *why, &mut say),
-            _ => written.whole(fault, &mut say),
-        };
+        let what = written.explain(fault, &mut say);
         say.diag(code(fault), i.loc, what)
     };
     faults.iter().map(explain).collect()
@@ -40,7 +47,7 @@ fn code(fault: &Fault) -> &'static str {
         Fault::At(_, Why::Literals) => "two-literals",
         Fault::At(_, Why::Constant) => "bad-constant",
         Fault::At(_, Why::Range(..)) => "out-of-range",
-        Fault::Bus(_) => "constant-bus",
+        Fault::Bus(..) => "constant-bus",
         Fault::Field(_) => "unknown-field",
         Fault::Value(_) => "field-value",
         Fault::Missing(_) => "missing-field",
@@ -83,7 +90,8 @@ impl Written<'_> {
     /// What is wrong with operand `k`.
     fn operand(&self, k: usize, why: Why, say: &mut Say) -> String {
         let (it, bare, place) = (self.text(k), self.bare(k), self.place(k));
-        let (o, slot, (file, r)) = (&self.i.args[k], &self.op.slots[k], self.registers(k));
+        let (o, slot) = (&self.i.args[k], &self.op.slots[k]);
+        let (file, r) = self.registers(k).unwrap_or((File::S, Reg::new(0, 0, 0)));
         let own = file.letter().to_ascii_uppercase();
         match why {
             Why::Width(want) => {
@@ -210,8 +218,8 @@ impl Written<'_> {
         }
     }
 
-    /// What is wrong with the fields, or with the operands together.
-    fn whole(&self, fault: &Fault, say: &mut Say) -> String {
+    /// What is wrong.
+    fn explain(&self, fault: &Fault, say: &mut Say) -> String {
         let (op, fields) = (self.op.name, self.op.modifiers());
         match fault {
             Fault::Field(name) => {
@@ -232,24 +240,20 @@ impl Written<'_> {
                 format!("`{op}` needs the field `{name}`")
             }
             Fault::Value(name) => self.value(name, say),
-            _ => {
-                let scalars = self.scalars();
-                if scalars.iter().any(|s| self.literal(s.1)) {
+            Fault::Bus(most, operands) => {
+                if operands.iter().any(|k| self.literal(*k)) {
                     say.note = "a literal counts as one".into();
                 }
-                let last = scalars.iter().rfind(|s| self.op.slots[s.1].takes(Take::V));
-                say.help = last.map_or_else(String::new, |s| self.copy(s.1));
-                let vcc = self
-                    .op
-                    .reads
-                    .iter()
-                    .any(|r| r.start == VCC)
-                    .then_some("vcc");
-                let all: Vec<&str> = scalars.iter().map(|s| s.0.as_str()).chain(vcc).collect();
-                let (all, target) = (quoted(&all), self.f.target.name);
-                let most = self.op.encodings.iter().map(|e| e.0.bus).max().unwrap_or(0);
-                format!("`{op}` reads the scalars {all}, and {target} lets it read {most}")
+                let vector = |k: &&usize| self.op.slots[**k].takes(Take::V);
+                let last = operands.iter().rfind(vector);
+                say.help = last.map_or_else(String::new, |k| self.copy(*k));
+                let vcc = self.op.reads.iter().any(|r| r.start == VCC);
+                let all = operands.iter().map(|k| self.bare(*k));
+                let all: Vec<String> = all.chain(vcc.then(|| "vcc".into())).collect();
+                let (all, target) = (all.join("`, `"), self.f.target.name);
+                format!("`{op}` reads the scalars `{all}`, and {target} lets it read {most}")
             }
+            Fault::At(k, why) => self.operand(*k, *why, say),
         }
     }
 
@@ -302,9 +306,10 @@ impl Written<'_> {
             _ => self.bare(k),
         };
         let constant = matches!(o.arg, Arg::Int(_) | Arg::Float(_));
-        let alone = !self.scalars().iter().any(|s| s.1 != k);
-        let scalar = slot.takes(Take::S) && (constant && alone || !slot.takes(Take::V));
-        let lanes = !constant && self.registers(k).0 != File::S;
+        let other = |j: usize| j != k && (self.scalar(j) || self.literal(j));
+        let alone = constant && !(0..self.i.args.len()).any(other);
+        let scalar = slot.takes(Take::S) && (alone || !slot.takes(Take::V));
+        let lanes = !constant && !self.scalar(k);
         match (ty(slot), scalar) {
             (Some(ty), true) if lanes => {
                 format!("write `S.{ty}(first_lane({bare}))` in place of `{it}`: a copy in an SGPR")
@@ -323,7 +328,7 @@ impl Written<'_> {
     fn copy_back(&self, k: usize) -> String {
         let (slot, to) = (&self.op.slots[k], self.bare(k));
         match (ty(slot), slot.takes(Take::V)) {
-            (Some(ty), true) if self.registers(k).0 == File::S => {
+            (Some(ty), true) if self.scalar(k) => {
                 format!("write `x = V.{ty}()`, and after it `{to}[...] = first_lane(x)`")
             }
             (Some(ty), true) => format!("write `x = V.{ty}()`, and after it `{to}[...] = x`"),
@@ -339,22 +344,6 @@ impl Written<'_> {
         number && constant(arg, &self.op.slots[k]).0.is_none()
     }
 
-    /// The scalars and literals it reads, once each, by text and operand.
-    fn scalars(&self) -> Vec<(String, usize)> {
-        let mut out: Vec<(String, usize)> = Vec::new();
-        for (k, (o, slot)) in self.i.args.iter().zip(self.op.slots).enumerate() {
-            let scalar = match o.arg {
-                Arg::Reg(_) => self.registers(k).0 == File::S,
-                Arg::Named(cell, n) => n > 0 && !(slot.takes(Take::M0) && cell == M0),
-                _ => self.literal(k),
-            };
-            if scalar && slot.role.has(Role::R) && !out.iter().any(|s| s.0 == self.bare(k)) {
-                out.push((self.bare(k), k));
-            }
-        }
-        out
-    }
-
     /// Which operand `k` is, to someone who counts them in the call.
     fn place(&self, k: usize) -> String {
         let (op, slots) = (self.op.name, self.op.slots);
@@ -366,12 +355,17 @@ impl Written<'_> {
     }
 
     /// The file of operand `k`, and its registers, or as many of no value.
-    fn registers(&self, k: usize) -> (File, Reg) {
+    fn registers(&self, k: usize) -> Option<(File, Reg)> {
         match self.i.args[k].arg {
-            Arg::Reg(r) => (self.f.values[r.val as usize].file, r),
-            Arg::Named(_, n) => (File::S, Reg::new(0, 0, n)),
-            _ => (File::S, Reg::new(0, 0, 0)),
+            Arg::Reg(r) => Some((self.f.values[r.val as usize].file, r)),
+            Arg::Named(_, n) => Some((File::S, Reg::new(0, 0, n))),
+            _ => None,
         }
+    }
+
+    /// Whether operand `k` is registers of the scalar file.
+    fn scalar(&self, k: usize) -> bool {
+        self.registers(k).is_some_and(|r| r.0 == File::S)
     }
 
     /// Operand `k` without its sign.
@@ -398,7 +392,10 @@ impl Written<'_> {
     fn what(&self, k: usize) -> String {
         let it = self.text(k);
         match &self.i.args[k].arg {
-            Arg::Reg(r) => format!("`{it}`, {}", files(self.registers(k).0, r.n)),
+            Arg::Reg(r) => {
+                let file = self.f.values[r.val as usize].file;
+                format!("`{it}`, {}", files(file, r.n))
+            }
             Arg::Int(_) | Arg::Float(_) => format!("the constant `{it}`"),
             Arg::Label(_) => format!("`{it}`, which is no register"),
             Arg::Named(..) => format!("`{it}`"),
@@ -531,7 +528,7 @@ pub fn no_op(t: &Target, name: &str, n: usize, loc: u32) -> Diag {
 }
 
 /// Why a wait has no counter `name`.
-pub fn no_counter(t: &Target, name: &str, loc: u32) -> Diag {
+fn no_counter(t: &Target, name: &str, loc: u32) -> Diag {
     let names: Vec<_> = t.groups.iter().map(|g| g.0).collect();
     let what = format!("{} has no counter `{name}`", t.name);
     let help = format!("it has {}", quoted(&names));
