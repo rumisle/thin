@@ -274,6 +274,9 @@ pub struct Param {
     pub lo: Option<i64>,
     /// The greatest value bind takes.
     pub hi: Option<i64>,
+    /// Whether it is a divisor: the number, 4 bytes on its inverse and that
+    /// one's shift.
+    pub divisor: bool,
 }
 
 /// What a kernel asks of its launch, and of the compiler.
@@ -364,6 +367,14 @@ impl Inst {
         }
     }
 
+    /// A field that is a number or a flag, 0 if it is not given.
+    pub fn field(&self, name: &str) -> i64 {
+        match self.fields.iter().find(|x| x.0 == name) {
+            Some((_, Field::Int(n))) => *n,
+            _ => 0,
+        }
+    }
+
     /// The operand a matrix op adds into: its destination where it reads that
     /// too, else its third source.
     pub fn accumulator(&self) -> usize {
@@ -434,17 +445,17 @@ impl Func {
     }
 
     /// What instruction `i` reads, explicit operands first.
-    pub fn uses(&self, i: &Inst) -> Vec<Touch> {
+    pub fn uses<'a>(&'a self, i: &'a Inst) -> impl Iterator<Item = Touch> + 'a {
         self.touches(i, Role::R)
     }
 
     /// What instruction `i` writes, explicit operands first.
-    pub fn defs(&self, i: &Inst) -> Vec<Touch> {
+    pub fn defs<'a>(&'a self, i: &'a Inst) -> impl Iterator<Item = Touch> + 'a {
         self.touches(i, Role::W)
     }
 
-    fn touches(&self, i: &Inst, role: Role) -> Vec<Touch> {
-        let explicit = i.args.iter().enumerate().filter_map(|(k, o)| {
+    fn touches<'a>(&'a self, i: &'a Inst, role: Role) -> impl Iterator<Item = Touch> + 'a {
+        let explicit = i.args.iter().enumerate().filter_map(move |(k, o)| {
             let cells = match o.arg {
                 Arg::Reg(r) => self.cells(r),
                 Arg::Named(c, n) => c..c + n,
@@ -464,7 +475,7 @@ impl Func {
             cells: r.clone(),
             arg: None,
         });
-        explicit.chain(implied).collect()
+        explicit.chain(implied)
     }
 
     /// Part of a value as the author writes it: `x`, `x[1]`, `x[0:2]`.

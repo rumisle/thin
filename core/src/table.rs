@@ -52,10 +52,14 @@ pub enum Flag {
     Store,
     /// Reads and writes memory at once.
     Atomic,
+    /// An atomic on floats, in global memory.
+    FloatAtomic,
     /// An atomic whose order among its like does not matter.
     Commutes,
     /// Reads or writes the workgroup's LDS (not the lane permutes).
     Lds,
+    /// Counts the offsets of its two places in 64 elements.
+    Stride64,
     /// A flat, global or scratch op.
     Flat,
     /// Lands in no order: only a count of 0 waits for it.
@@ -72,8 +76,6 @@ pub enum Flag {
     SccCompare,
     /// Sets SCC to a carry.
     SccCarry,
-    /// Selects by SCC: it wants a comparison there.
-    SccSelect,
     /// Reads SCC as a carry.
     SccCarryIn,
     /// Compares into EXEC.
@@ -82,7 +84,7 @@ pub enum Flag {
     Permlane,
     /// Moves one lane from or to a scalar.
     Lane,
-    /// A dot product accumulating in place.
+    /// A dot product.
     Dot,
     /// A double-precision MFMA or fused multiply-add.
     Double,
@@ -99,6 +101,67 @@ pub enum Flag {
     HwReg,
     /// A `v_div_fmas`.
     DivFmas,
+}
+
+/// The greatest a dword holds.
+pub const TOP: i64 = u32::MAX as i64;
+
+/// How an op makes its first destination's dword from `a`, `b` and `c`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Calc {
+    /// `a`.
+    Copy,
+    /// `a` of the wave's first lane that is on.
+    First,
+    /// `a` or `b`.
+    Pick,
+    /// `a + b + c`.
+    Add,
+    /// `a - b`.
+    Sub,
+    /// `(a << b) + c`.
+    ShlAdd,
+    /// `(a + b) << c`.
+    AddShl,
+    /// `a * b + c`.
+    Mul,
+    /// `a * b + c`, of the low 24 bits of `a` and `b`.
+    Mul24,
+    /// `a >> b`.
+    Shr,
+    /// `a & b | c`.
+    AndOr,
+    /// `(a << b) | c`.
+    ShlOr,
+    /// `a | b | c`.
+    Or,
+    /// `a ^ b`.
+    Xor,
+    /// The least of `a` and `b`.
+    Min,
+    /// The greatest of `a` and `b`.
+    Max,
+    /// `c` bits of `a` from bit `b`.
+    Bits,
+    /// The same, both numbers in `b`.
+    PackedBits,
+    /// A mask of lanes that are on in all the masks it reads.
+    Masks,
+    /// A mask of the lanes where `a < b`, both at most this, or either above it.
+    Less(i64),
+    /// The same for `a <= b`.
+    LessEqual(i64),
+    /// The same for `a == b`.
+    Equal(i64),
+}
+
+/// Where a calculation takes a number from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Source {
+    /// An operand, by its place.
+    At(usize),
+    /// Itself.
+    Just(i64),
 }
 
 /// An instruction the target has: one spelling with one operand count.
@@ -125,6 +188,8 @@ pub struct Op {
     pub bytes: u32,
     /// The matrix pipeline's passes, 0 where none are counted.
     pub passes: u32,
+    /// What it makes of its operands, if the ranges follow it.
+    pub calc: Option<(Calc, [Source; 3])>,
     /// The ways it is encoded, the shortest first: a class and an opcode.
     pub encodings: &'static [(&'static Class, u32)],
 }
@@ -640,6 +705,7 @@ const fn op(
         writes: &[],
         bytes: 0,
         passes: 0,
+        calc: None,
         encodings,
     }
 }
@@ -655,6 +721,13 @@ impl Op {
 
     const fn passes(self, passes: u32) -> Op {
         Op { passes, ..self }
+    }
+
+    const fn calc(self, calc: Calc, from: [Source; 3]) -> Op {
+        Op {
+            calc: Some((calc, from)),
+            ..self
+        }
     }
 
     const fn reads(self, reads: &'static [Range<Cell>]) -> Op {

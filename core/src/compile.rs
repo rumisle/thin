@@ -8,8 +8,9 @@ use crate::diag::{Diag, Kind};
 use crate::flow::{self, Cfg};
 use crate::ir::{Arg, File, Func, Item, Reg, Value, Wait, What};
 use crate::object::Usage;
+use crate::ranges::Proof;
 use crate::table::{Flag, Unit};
-use crate::{alloc, check, encode, hazards, object, prefetch, print, verify, waits};
+use crate::{alloc, check, encode, hazards, object, prefetch, print, ranges, verify, waits};
 
 /// A compiled kernel.
 #[derive(Clone, Debug)]
@@ -36,6 +37,8 @@ pub fn compile(f: &mut Func) -> Result<Output, Vec<Diag>> {
     step(waits::place(f, &graphs))?;
     let graphs = flow::graphs(f)?;
     step(check::check(f, &graphs))?;
+    let mut proof = ranges::check(f, &Cfg::new(f, None)?);
+    step(std::mem::take(&mut proof.found))?;
     alloc::place(f, &graphs)?;
     let used = Usage::of(f);
     let fit = Fit::of(f, &used);
@@ -51,7 +54,7 @@ pub fn compile(f: &mut Func) -> Result<Output, Vec<Diag>> {
         assembly: object::assembly(f, &used, &print::body(f, &f.launch.layout)),
         object: object::elf(f, &used, &code),
         facts: facts(f, &used, &fit),
-        summary: summary(f, &used, &fit, &mix),
+        summary: summary(f, &used, &fit, &mix, &proof),
         mix,
     })
 }
@@ -225,7 +228,13 @@ fn facts(f: &Func, used: &Usage, fit: &Fit) -> Vec<(&'static str, u32)> {
     ]
 }
 
-fn summary(f: &Func, used: &Usage, fit: &Fit, mix: &BTreeMap<&str, usize>) -> String {
+fn summary(
+    f: &Func,
+    used: &Usage,
+    fit: &Fit,
+    mix: &BTreeMap<&str, usize>,
+    proof: &Proof,
+) -> String {
     let (bound, resident) = fit.least();
     let mut out = format!(
         "{}: {} instructions, vgpr {} agpr {} sgpr {}",
@@ -245,6 +254,19 @@ fn summary(f: &Func, used: &Usage, fit: &Fit, mix: &BTreeMap<&str, usize>) -> St
             out,
             "\n  note: a grid past {all} WGs runs in rounds, for want of {bound}"
         );
+    }
+    let [bound, free] = proof.addresses;
+    if bound + free > 0 {
+        let all = bound + free;
+        let _ = write!(
+            out,
+            "\n  proved: {bound} of {all} addresses stay in 32 bits"
+        );
+    }
+    let accesses = f.insts().filter(|(_, i)| i.access.is_some()).count();
+    if accesses > 0 {
+        let known = proof.bytes.len();
+        let _ = write!(out, ", {known} of {accesses} LDS accesses in their region");
     }
     out
 }
