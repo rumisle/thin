@@ -51,7 +51,7 @@ pub static GFX1201: Target = Target {
         unified: false,
     },
     hazards: Hazards::Rdna4,
-    named: &[
+    registers: &[
         ("off", 0, 0),
         ("vcc", 106, 1),
         ("vcc_lo", 106, 1),
@@ -203,7 +203,7 @@ const CDNA: Target = Target {
         unified: true,
     },
     hazards: Hazards::Cdna3,
-    named: &[
+    registers: &[
         ("off", 0, 0),
         ("vcc", 106, 2),
         ("vcc_lo", 106, 1),
