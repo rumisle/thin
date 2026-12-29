@@ -1,0 +1,41 @@
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "thin"
+description = "A Python DSL for writing AMD GPU kernels at the instruction level"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+authors = [{ name = "rumisle" }]
+version = "0.1.0"
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.6", "numpy>=1.26"]
+
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "core/**/*.rs" },
+    { file = "tables/*.txt" },
+]
+
+[tool.maturin]
+module-name = "thin._core"
+python-source = "python"
+features = ["pyo3/extension-module"]
+editable-profile = "iterate"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["python", "."]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "D", "N", "SIM", "RUF"]
+ignore = ["D105", "D107", "D203", "D213", "D401"]

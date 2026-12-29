@@ -1,0 +1,36 @@
+[package]
+name = "thin-core"
+description = "thin's compiler: a recorded kernel in, a checked code object out"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.86"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "_core"
+path = "core/src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3 = { version = "0.30", features = ["abi3-py310"] }
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+
+# The editable install: optimized, and rebuilt in about a second.
+[profile.iterate]
+inherits = "release"
+lto = false
+strip = false
+incremental = true
+codegen-units = 256

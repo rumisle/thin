@@ -1,0 +1,121 @@
+# thin's core
+
+A kernel is recorded in Python and compiled by one call into `thin-core`.
+
+```
+kernel body ──Builder──> record ───compile────> verify ─> waits ─> ranges, lds ─> alloc ─> hazards ─> encode ─> object
+ (Python)                (tuples)                 └───────────────────────────────── core/ ──────────────────────────────────┘
+```
+
+This repository starts empty and holds only this. Nothing is copied or translated from the old core
+(`~/work/thin-public`, read-only): it is read for hardware facts, and run as an oracle by tests.
+
+| | |
+|---|---|
+| `python/thin/` | the DSL, the errors and their rendering |
+| `core/src/` | the compiler, one crate, and `py.rs`, its one Python function |
+| `tables/` | one text table per target, written by `tools/tables.py` |
+| `tests/` | the tests; `tests/old.py` is the only file that knows where the old thin is |
+
+Each step reads the kernel (`ir::Func`) and returns what it found wrong. The first step with findings
+ends the compilation, and all its findings are raised together. There is no other path: no text
+is parsed back, no pass runs twice, no option picks another algorithm.
+
+## Rules
+
+- **One place for each fact.** What a pass must know about an op is a column of
+  `tables/<target>.txt`. No Rust or Python code tests a mnemonic by name or prefix; the one that does is
+  `tools/tables.py`. A target difference is table data, not an `if target`.
+- **One solver.** An analysis implements `flow::Flow`. None walks the graph by itself.
+- **One register space.** `ir::Cell` numbers a dword of state: SCC, VCC, EXEC and M0 are cells like any
+  other, so no pass treats them apart.
+- **Python records, Rust decides.** Python lowers expressions and control flow to instructions, and
+  refuses only what it cannot record. Whether an instruction exists, takes an operand or needs a wait
+  is Rust's to say, once.
+- **No special cases to match the old core.** Where the old core's output differs, understand why. Where the
+  new one is right and simpler, it stands. Register numbers, wait places and wording may differ;
+  what a kernel computes, what is refused and how many registers it needs may not get worse.
+- No dead options, no wrappers that only forward, no comments that say what the code says. A
+  comment gives a fact of the hardware or a reason, in a line or two.
+- The budget is 5,000 lines of code in all (tables aside, tests aside, rustfmt and ruff as
+  configured, no golfing).
+
+Before `alloc` a value's cells are its own (`ir::VIRTUAL` on). `alloc` sets each `Value::cell` to its hardware
+register, so `Func::cells` answers with hardware registers from there on.
+
+## The record
+
+`thin._core.compile(target, symbol, values, items, launch, options)`. Everything is a plain tuple, list,
+dict, str, int or float.
+
+**values**: `(file, dwords, align, pin, same_as, name)`, numbered by position; `file` is `"v" "s" "a"`, `pin` and
+`same_as` None or a number.
+
+**items**, in stream order, each a tuple that starts with its kind:
+
+| Item | Fields |
+|---|---|
+| `("i", op, args, fields, loc, comment, extra)` | an instruction. `op` is a mnemonic or a dotted name. `fields` is a dict or None. `extra` is None or a dict with any of `auto`, `droppable`, `raw` (True), `tag` (str), `access` (`(region, what, ordered)`), `waves` (int mask) |
+| `("label", name, loc, conservative)` | a label |
+| `("wait", regs, regions, tags, counters, left, loc, text)` | a wait. `regs` are `(value, lo, n)`, `regions` indices, `counters` names, `left` None or int. `text` is its comment |
+| `("claim", kind, regs, lo, hi, loc, why)` | `kind`: `uniform undefined assume discard` |
+| `("comment", text)` | a comment line |
+| `("enter", loc)`, `("leave", loc)` | after the instruction that narrows EXEC for a lane region; before the one that restores it |
+
+An **operand** is `(value, lo, n, mods)` for a register, `(name, mods)` for a named register or a label
+(labels start with `.`), an `int` or a `float`. `mods` is 1 for neg, 2 for abs, 3 for `-|x|`. VCC and EXEC are
+`vcc` and `exec`: the wave's whole mask, 1 dword on wave32.
+
+A **field** is a bool, an int, a str or a list of ints, by its assembly name (`offset`, `th`, `op_sel`, `dpp`).
+
+**launch** is a dict: `args` (a list of argument record dicts, as `Args` makes them), `kernarg`, `wgsize`, `wg`, `preload`, `max_grid`,
+`grid`, `build`, `lds`, `regions` (`(name, base, size, within)`), `layout` (the layout's table lines), `wave_reg` (`(value, lo, n)` or None), `by_wave`,
+`limits` (`(vgprs, sgprs)`), `ablated`, `needs`.
+
+It returns `(asm, code_object, manifest_json, summary)`, or raises `thin.errors.Diag` through `thin.errors.raised(diags)`, given a list
+of `(kind, code, message, [(loc, text)], [note], [help])`.
+
+### Three marks that replace passes
+
+- `auto`: a load the Builder made itself (kernel arguments, `shuffle`). Where the first instruction needs it, the waits step
+  places the wait. For any other load a missing wait is an error.
+- `droppable`: a move the Builder made itself (workgroup ids, a lane region's exit). It is
+  deleted when nothing reads what it writes.
+- `raw`: inside `b.raw_exec`: EXEC is unknown.
+
+### Lane regions
+
+Regions nest, so liveness keeps one set of cells per nesting depth: set `d` is the cells
+live in the lanes on at depth `d` and off deeper. Entering a region splits the innermost lanes in two, leaving
+joins them. A write in a region ends a value only in the region's own lanes.
+
+## Running with the old thin
+
+Kernels in the old repository's `examples/` run unchanged on this core with the old runtime, library and emulator.
+`tests/old.py` does it by adding the old `python/thin` to the end of `thin.__path__`: `thin.dsl`, `thin.errors` and
+`thin._core` come from here, `thin.runtime`, `thin.lib` and `thin.emu` from there. No shipped file knows of it.
+
+## Diagnostics
+
+A finding is a `diag::Diag`: a stable code, one line saying what is wrong, the line it is about, the lines
+that explain it, notes, and help that says what to write. The model is rustc:
+
+```
+error[missing-wait]: `v_add_f32` reads `a` while its load is in flight
+  --> vadd.py:14:13
+   |
+12 |         b.emit(O.global_load(a, off, x))
+   |         ------------------------------- `a` is loaded here
+13 |         b.emit(O.global_load(c, off, y))
+14 |             a += c
+   |             ^^^^^^ read here, 1 load later
+   |
+   = help: wait before it: b.wait(a)
+```
+
+A location is the frame chain of the author's call (code object and instruction offset), resolved to
+file, line and columns only when a diagnostic is printed. A line in a library function is followed by the lines
+that called it (`in this call`).
+
+Messages name values as the author did, never by cell or register number unless that is the point. A pass reports
+every finding it has, not only the first, but one cause gives one finding.

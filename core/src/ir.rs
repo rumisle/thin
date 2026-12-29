@@ -1,0 +1,432 @@
+//! The recorded kernel: values and items, in the author's order.
+//!
+//! A pass reads an [`Func`] and returns findings, a placement or items to
+//! insert; none edits it in place but [`Func::insert`] and [`Func::remove`].
+
+use std::ops::Range;
+
+use crate::diag::Loc;
+use crate::table::{Op, Role, Target};
+
+/// One dword of register state.
+///
+/// 0..768 are the hardware's own operand codes: 0..106 the SGPRs, 106..256
+/// the named scalars (`vcc` 106, `ttmp0` 108, `m0` 125, `exec` 126, `scc`
+/// 253), 256.. the VGPRs and 512.. the AGPRs. From [`VIRTUAL`] on, the dwords
+/// of the values before placement.
+pub type Cell = u32;
+
+/// The first cell of a value.
+pub const VIRTUAL: Cell = 768;
+/// VCC's first cell.
+pub const VCC: Cell = 106;
+/// M0's cell.
+pub const M0: Cell = 125;
+/// EXEC's first cell.
+pub const EXEC: Cell = 126;
+/// SCC's cell.
+pub const SCC: Cell = 253;
+
+/// A register file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum File {
+    /// VGPRs.
+    V,
+    /// SGPRs.
+    S,
+    /// AGPRs.
+    A,
+}
+
+impl File {
+    /// Its first physical cell.
+    pub fn base(self) -> Cell {
+        match self {
+            File::S => 0,
+            File::V => 256,
+            File::A => 512,
+        }
+    }
+
+    /// Its letter.
+    pub fn letter(self) -> char {
+        match self {
+            File::S => 's',
+            File::V => 'v',
+            File::A => 'a',
+        }
+    }
+}
+
+/// A value: consecutive dwords of one file.
+#[derive(Clone, Debug)]
+pub struct Value {
+    /// Its file.
+    pub file: File,
+    /// Its dwords.
+    pub n: u32,
+    /// Its alignment.
+    pub align: u32,
+    /// The register that holds it at entry, if the hardware fills it.
+    pub pin: Option<u32>,
+    /// Its name in messages and comments.
+    pub name: String,
+    /// Its first cell; values that share storage share it.
+    pub cell: Cell,
+}
+
+/// Dwords `lo..lo + n` of a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Reg {
+    /// The value.
+    pub val: u32,
+    /// The first dword.
+    pub lo: u32,
+    /// The dwords.
+    pub n: u32,
+}
+
+/// What an operand is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Arg {
+    /// Part of a value.
+    Reg(Reg),
+    /// A named register: its first cell and dwords.
+    Named(Cell, u32),
+    /// An integer.
+    Int(i64),
+    /// A float.
+    Float(f64),
+    /// A label.
+    Label(String),
+}
+
+/// An operand and its source modifiers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Operand {
+    /// What it is.
+    pub arg: Arg,
+    /// Whether it is negated.
+    pub neg: bool,
+    /// Whether its absolute value is taken (before the negation).
+    pub abs: bool,
+}
+
+/// A field's value as written.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Field {
+    /// A flag or a number.
+    Int(i64),
+    /// A name, as `SCOPE_DEV`.
+    Name(String),
+    /// One bit per operand.
+    Bits(Vec<u8>),
+}
+
+/// An LDS access of the kernel's layout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Access {
+    /// The region's index in [`Func::regions`].
+    pub region: usize,
+    /// The address as the author wrote it.
+    pub what: String,
+    /// Why its order needs no proof; empty for none.
+    pub ordered: String,
+}
+
+/// An instruction.
+#[derive(Clone, Debug)]
+pub struct Inst {
+    /// Its row in the target's table.
+    pub op: &'static Op,
+    /// Its explicit operands, destinations first.
+    pub args: Vec<Operand>,
+    /// Its fields.
+    pub fields: Vec<(String, Field)>,
+    /// The author's line.
+    pub loc: Loc,
+    /// The comment printed after it.
+    pub comment: String,
+    /// The Builder's own load: landed where it is first read, not refused.
+    pub auto: bool,
+    /// The Builder's own move: deleted when nothing reads it.
+    pub droppable: bool,
+    /// EXEC may be anything here: its writes keep other lanes.
+    pub raw: bool,
+    /// The author's tag, a wait's name for it.
+    pub tag: Option<String>,
+    /// Its LDS access.
+    pub access: Option<Access>,
+    /// On a wave block's skip branch, the waves that take it, a bit each.
+    pub waves: Option<u64>,
+}
+
+/// What a wait names; with empty lists, everything on `counters`.
+#[derive(Clone, Debug, Default)]
+pub struct Wait {
+    /// The loads that write these.
+    pub regs: Vec<Reg>,
+    /// The ops on these LDS regions.
+    pub regions: Vec<usize>,
+    /// The ops with these tags.
+    pub tags: Vec<String>,
+    /// The counters it is about, by index; empty: those of the ops it names.
+    pub counters: Vec<usize>,
+    /// All but this many of its counters' ops.
+    pub left: Option<u32>,
+}
+
+/// A fact the author states.
+#[derive(Clone, Debug)]
+pub enum Claim {
+    /// Every wave holds the same value.
+    Uniform,
+    /// Nothing reads what the registers hold.
+    Undefined,
+    /// Each dword is in this range.
+    Assume(i64, i64),
+    /// The write before it is kept though nothing reads it.
+    Discard,
+}
+
+/// What stands at a place of the stream.
+#[derive(Clone, Debug)]
+pub enum What {
+    /// An instruction.
+    Inst(Box<Inst>),
+    /// A label. `conservative`: as a loop's head, its waits may exceed what a
+    /// later trip needs.
+    Label {
+        /// Its name.
+        name: String,
+        /// Whether a loop here may wait for its entry's sake.
+        conservative: bool,
+    },
+    /// A wait the author asked for.
+    Wait(Wait),
+    /// The author's claim about registers.
+    Claim(Claim, Vec<Reg>),
+    /// A comment line.
+    Comment(String),
+    /// A lane region opens, right after the instruction that narrows EXEC.
+    Enter,
+    /// The innermost lane region closes, right before EXEC is restored.
+    Leave,
+}
+
+/// An item of the stream.
+#[derive(Clone, Debug)]
+pub struct Item {
+    /// What it is.
+    pub what: What,
+    /// The author's line.
+    pub loc: Loc,
+    /// A wait's comment, or a claim's reason.
+    pub text: String,
+}
+
+/// A region of the LDS layout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Region {
+    /// Its name.
+    pub name: String,
+    /// Its first byte.
+    pub base: u32,
+    /// Its bytes.
+    pub size: u32,
+    /// The names of the regions it is part of, outermost first.
+    pub within: Vec<String>,
+}
+
+/// A kernel argument.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Param {
+    /// Its name.
+    pub name: String,
+    /// Its kind, as `ptr`.
+    pub kind: String,
+    /// Its first byte in the block.
+    pub offset: u32,
+    /// Its bytes.
+    pub bytes: u32,
+    /// The least value bind takes.
+    pub lo: Option<i64>,
+    /// The greatest value bind takes.
+    pub hi: Option<i64>,
+}
+
+/// A recorded kernel.
+#[derive(Clone, Debug)]
+pub struct Func {
+    /// Its target.
+    pub target: &'static Target,
+    /// Its symbol.
+    pub symbol: String,
+    /// Its values.
+    pub values: Vec<Value>,
+    /// Its stream.
+    pub items: Vec<Item>,
+    /// Its LDS regions.
+    pub regions: Vec<Region>,
+    /// Its LDS bytes.
+    pub lds: u32,
+    /// Its arguments.
+    pub params: Vec<Param>,
+    /// The argument block's bytes.
+    pub kernarg: u32,
+    /// Lanes a workgroup.
+    pub wgsize: u32,
+    /// The workgroup ids it reads: 1 (x) or 2 (x and y).
+    pub wg: u32,
+    /// Argument dwords in SGPRs at entry.
+    pub preload: u32,
+    /// The largest grid; empty for no bound.
+    pub max_grid: Vec<u64>,
+    /// The register that holds the wave's index in its workgroup.
+    pub wave_reg: Option<Reg>,
+    /// Whether waves are checked apart, each on its own path.
+    pub by_wave: bool,
+    /// The VGPRs and SGPRs it may use.
+    pub limits: [u32; 2],
+    /// Whether parts are ablated: checks an ablation breaks are off.
+    pub ablated: bool,
+}
+
+/// A register an instruction touches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Touch {
+    /// Its cells.
+    pub cells: Range<Cell>,
+    /// The operand it is, or none when the op implies it.
+    pub arg: Option<usize>,
+}
+
+impl Func {
+    /// The instruction at `k`, if it is one.
+    pub fn inst(&self, k: usize) -> Option<&Inst> {
+        match &self.items[k].what {
+            What::Inst(i) => Some(i),
+            _ => None,
+        }
+    }
+
+    /// The instructions and their places.
+    pub fn insts(&self) -> impl Iterator<Item = (usize, &Inst)> {
+        (0..self.items.len()).filter_map(|k| Some((k, self.inst(k)?)))
+    }
+
+    /// The cells of part of a value.
+    pub fn cells(&self, r: Reg) -> Range<Cell> {
+        let first = self.values[r.val as usize].cell + r.lo;
+        first..first + r.n
+    }
+
+    /// Per item, how many lane regions are open before it.
+    pub fn depths(&self) -> Vec<u32> {
+        let mut depth = 0;
+        let mut before = |i: &Item| {
+            let here = depth;
+            match i.what {
+                What::Enter => depth += 1,
+                What::Leave => depth -= 1,
+                _ => {}
+            }
+            here
+        };
+        self.items.iter().map(&mut before).collect()
+    }
+
+    /// One past the last cell in use.
+    pub fn ncells(&self) -> usize {
+        let last = self.values.iter().map(|v| v.cell + v.n).max();
+        last.unwrap_or(0).max(VIRTUAL) as usize
+    }
+
+    /// What instruction `i` reads, explicit operands first.
+    pub fn uses(&self, i: &Inst) -> Vec<Touch> {
+        self.touches(i, Role::R)
+    }
+
+    /// What instruction `i` writes, explicit operands first.
+    pub fn defs(&self, i: &Inst) -> Vec<Touch> {
+        self.touches(i, Role::W)
+    }
+
+    fn touches(&self, i: &Inst, role: Role) -> Vec<Touch> {
+        let explicit = i.args.iter().enumerate().filter_map(|(k, o)| {
+            let cells = match o.arg {
+                Arg::Reg(r) => self.cells(r),
+                Arg::Named(c, n) => c..c + n,
+                _ => return None,
+            };
+            let slot = i.op.slots.get(k)?;
+            slot.role.has(role).then_some(Touch {
+                cells,
+                arg: Some(k),
+            })
+        });
+        let implied = match role {
+            Role::W => &i.op.writes,
+            _ => &i.op.reads,
+        };
+        let implied = implied.iter().map(|r| Touch {
+            cells: r.clone(),
+            arg: None,
+        });
+        explicit.chain(implied).collect()
+    }
+
+    /// Puts each new item before the item at its place; equal places keep
+    /// their order.
+    pub fn insert(&mut self, mut new: Vec<(usize, Item)>) {
+        new.sort_by_key(|n| n.0);
+        let old = std::mem::take(&mut self.items);
+        self.items.reserve(old.len() + new.len());
+        let mut new = new.into_iter().peekable();
+        for (k, item) in old.into_iter().enumerate() {
+            while let Some((_, item)) = new.next_if(|n| n.0 <= k) {
+                self.items.push(item);
+            }
+            self.items.push(item);
+        }
+        self.items.extend(new.map(|n| n.1));
+    }
+
+    /// Drops the items `gone` marks.
+    pub fn remove(&mut self, gone: &[bool]) {
+        let mut k = 0;
+        self.items.retain(|_| {
+            k += 1;
+            !gone[k - 1]
+        });
+    }
+}
+
+impl Item {
+    /// An instruction a pass inserts for the author's line `loc`.
+    pub fn inst(op: &'static Op, args: Vec<Arg>, loc: Loc, comment: &str) -> Item {
+        let args = args.into_iter().map(|arg| Operand {
+            arg,
+            neg: false,
+            abs: false,
+        });
+        let inst = Inst {
+            op,
+            args: args.collect(),
+            fields: Vec::new(),
+            loc,
+            comment: comment.to_owned(),
+            auto: false,
+            droppable: false,
+            raw: false,
+            tag: None,
+            access: None,
+            waves: None,
+        };
+        Item {
+            what: What::Inst(Box::new(inst)),
+            loc,
+            text: String::new(),
+        }
+    }
+}
