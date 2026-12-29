@@ -559,27 +559,20 @@ impl Target {
     }
 }
 
+const TABLES: [&str; 3] = [
+    include_str!("../../tables/gfx1201.txt"),
+    include_str!("../../tables/gfx942.txt"),
+    include_str!("../../tables/gfx950.txt"),
+];
+
+/// Every target.
+pub const NAMES: [&str; 3] = ["gfx1201", "gfx942", "gfx950"];
+
 /// The target `name`, read on first use.
 pub fn target(name: &str) -> Option<&'static Target> {
-    static TARGETS: [(&str, &str, OnceLock<Target>); 3] = [
-        (
-            "gfx1201",
-            include_str!("../../tables/gfx1201.txt"),
-            OnceLock::new(),
-        ),
-        (
-            "gfx942",
-            include_str!("../../tables/gfx942.txt"),
-            OnceLock::new(),
-        ),
-        (
-            "gfx950",
-            include_str!("../../tables/gfx950.txt"),
-            OnceLock::new(),
-        ),
-    ];
-    let (_, text, cell) = TARGETS.iter().find(|t| t.0 == name)?;
-    Some(cell.get_or_init(|| read(text)))
+    static READ: [OnceLock<Target>; 3] = [const { OnceLock::new() }; 3];
+    let i = NAMES.iter().position(|n| *n == name)?;
+    Some(READ[i].get_or_init(|| read(TABLES[i])))
 }
 
 type Words = std::str::SplitWhitespace<'static>;

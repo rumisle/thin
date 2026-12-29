@@ -128,7 +128,13 @@ fn inst(f: &mut Func, name: &str, rest: &str, loc: u32) -> Inst {
         let value = value.trim_end_matches(')');
         let bits = value.strip_prefix('[').and_then(|v| v.strip_suffix(']'));
         // The controls LLVM writes with no key.
-        for (key, names) in [("dpp", "row_shl row_shr row_ror wave_ row_xmask row_share row_mirror row_half quad"), ("omod", "mul div")] {
+        for (key, names) in [
+            (
+                "dpp",
+                "row_shl row_shr row_ror wave_ row_xmask row_share row_mirror row_half quad",
+            ),
+            ("omod", "mul div"),
+        ] {
             if w != &"row_mask" && names.split(' ').any(|n| w.starts_with(n)) {
                 return (key.to_owned(), Field::Name((*w).to_owned()));
             }
@@ -153,8 +159,13 @@ fn inst(f: &mut Func, name: &str, rest: &str, loc: u32) -> Inst {
 
 fn number(t: &str) -> Option<Arg> {
     let (sign, digits) = t.strip_prefix('-').map_or((1, t), |t| (-1, t));
-    let hex = digits.strip_prefix("0x").and_then(|h| i64::from_str_radix(h, 16).ok());
-    let int = hex.map(|h| h * sign).or_else(|| t.parse().ok()).map(Arg::Int);
+    let hex = digits
+        .strip_prefix("0x")
+        .and_then(|h| i64::from_str_radix(h, 16).ok());
+    let int = hex
+        .map(|h| h * sign)
+        .or_else(|| t.parse().ok())
+        .map(Arg::Int);
     int.or_else(|| t.parse().ok().map(Arg::Float))
 }
 

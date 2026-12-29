@@ -189,7 +189,11 @@ impl<'a> Fit<'a> {
                 let file = self.f.values[r.val as usize].file;
                 self.register(k, file, self.f.cells(r).start, r.n, r.lo, slot, field)
             }
-            Arg::Named(_, 0) if slot.takes.off && (slot.by.is_none() || self.dwords(slot) == Some(0)) => Ok(()),
+            Arg::Named(_, 0)
+                if slot.takes.off && (slot.by.is_none() || self.dwords(slot) == Some(0)) =>
+            {
+                Ok(())
+            }
             Arg::Named(cell, n) => self.register(k, File::S, cell, n, 0, slot, field),
             Arg::Label(_) if slot.takes.label => Ok(()), // `encode` knows where it is.
             Arg::Label(_) => Err(Fault::Operand(k)),
@@ -404,7 +408,10 @@ fn literal(arg: &Arg, slot: &Slot) -> Result<u32, fn(usize) -> Fault> {
             Ok((x.to_bits() >> 32) as u32)
         }
         Arg::Float(x)
-            if slot.bits == 32 && slot.num != Num::Packed && (f64::from(x as f32) == x || x.is_nan()) => {
+            if slot.bits == 32
+                && slot.num != Num::Packed
+                && (f64::from(x as f32) == x || x.is_nan()) =>
+        {
             Ok((x as f32).to_bits())
         }
         _ => Err(Fault::Float),
