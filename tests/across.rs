@@ -126,10 +126,13 @@ fn registers_by_number() {
         0x7E06_0300, // v_mov_b32 v3, v0
         0xBF9C_0000, // s_set_gpr_idx_off
         0x7E0A_0300, // v_mov_b32 v5, v0
+        0xBE82_008F, // s_mov_b32 s2, 15
+        0xBF11_0102, // s_set_gpr_idx_on s2, gpr_idx(SRC0)
+        0x7E0C_0301, // v_mov_b32 v6, v1, past the last
         0xBF81_0000, // s_endpgm
     ];
     run_words("gfx942", &mut w, &words).expect("known");
-    assert_eq!([2, 4, 5].map(|r| w.vectors[r][3]), [30, 3, 3]);
+    assert_eq!([2, 4, 5, 6].map(|r| w.vectors[r][3]), [30, 3, 3, 3]);
 }
 
 #[test]
