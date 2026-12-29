@@ -22,9 +22,9 @@ KEPT = Path.home() / ".cache/thin-next/aoc"
 SLOW = ("aoc 10.2",)
 """Those that take seconds."""
 WRONG = {"aoc 07.2": "stale-read", "aoc 10.2": "global-race"}
-"""07.2 loads a row that another wave wrote before the barrier with no scope: from a WGP's other half
-its cache may hold the old one. 10.2 reads an entry of 16 bytes while it is stored, and takes it to be
-whole when its last dword is there: AMD promises that of 8."""
+"""07.2 loads a row that another wave wrote before the barrier with no scope: from a WGP's other
+half its cache may hold the old one. 10.2 also loads what is past a list's end, where others store
+16 bytes each, and drops it."""
 
 
 def kept(slow: bool = True) -> list[tuple]:

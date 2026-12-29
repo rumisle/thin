@@ -45,7 +45,7 @@ class Whole:
             return "" if code in ("bad-launch", "refused") else "the hardware has no room for it"
         if self.name in aoc.WRONG:
             code = aoc.WRONG[self.name]
-            return "" if [f.code for f in run.findings] == [code] else f"{code} is there"
+            return "" if {f.code for f in run.findings} == {code} else f"{code} is there"
         if run.refused or run.findings:
             return str(run.refused or run.findings[0])
         places = [k for k, a in enumerate(self.launch.args) if a.ndim]
