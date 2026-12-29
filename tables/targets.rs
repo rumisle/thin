@@ -58,6 +58,9 @@ pub static GFX1201: Target = Target {
         atomic: [Reach::Wave, Reach::Group, Reach::Agent, Reach::System],
         near: Reach::Wave,
         shared: Reach::Agent,
+        // Assumed: AMD promises it of 4 bytes, and of atomics. What thin's hand-offs between
+        // workgroups send, 16 bytes with the tag in the last dword, rests on it, and works.
+        whole: 16,
     },
     chip: Chip {
         cus: 32,
@@ -235,6 +238,7 @@ const CDNA: Target = Target {
         atomic: [Reach::Agent, Reach::Agent, Reach::System, Reach::System],
         near: Reach::Group,
         shared: Reach::Group,
+        whole: 8, // assumed too
     },
     chip: Chip {
         cus: 0,

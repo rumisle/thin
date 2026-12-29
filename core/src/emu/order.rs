@@ -295,6 +295,15 @@ impl Book<'_> {
         self.kinds[self.steps[id as usize] as usize]
     }
 
+    /// The number of the vector cache that `id` goes through.
+    fn cache(&self, id: Id) -> u32 {
+        let wave = self.owner(id);
+        match self.scopes.near {
+            Reach::Wave => wave + 1,
+            _ => self.waves[wave as usize].group + 1,
+        }
+    }
+
     fn owner(&self, id: Id) -> u32 {
         self.owners[id as usize / CHUNK]
     }
@@ -366,7 +375,7 @@ impl Book<'_> {
     fn meet(&self, ground: u32, a: Id, b: Id, apart: Reach) -> Meeting {
         let (a, b) = (self.kind(a), self.kind(b));
         let (atomics, alike) = (a.atomic() && b.atomic(), a.bytes == b.bytes);
-        let far = |k: Kind| k.bytes <= 8 && k.scope >= apart;
+        let far = |k: Kind| k.bytes <= self.scopes.whole && k.scope >= apart;
         match ground {
             _ if apart == Reach::Wave => Meeting::Race,
             // (There are no scopes on the LDS.)
@@ -507,6 +516,8 @@ impl Book<'_> {
 
 /// How many bytes a page of memory has.
 pub const PAGE: usize = 4096;
+/// How many a line of any cache has.
+const LINE: usize = 128;
 
 /// A page's places.
 #[derive(Debug, Default)]
@@ -520,6 +531,33 @@ struct Page {
     places: Vec<[Id; 2]>,
     /// The places in use are among these.
     used: [usize; 2],
+    /// Its lines in the vector caches, and in the scalar cache.
+    lines: [Lines; 2],
+}
+
+/// What caches may hold of a page.
+#[derive(Clone, Copy, Debug, Default)]
+struct Lines {
+    /// By line, the cache that loaded it, by a number: 0 is none, and [`MANY`] more than one.
+    loaded: [u32; PAGE / LINE],
+    /// The lines that changed behind the back of a cache that had loaded them, a bit each.
+    old: u32,
+}
+
+const MANY: u32 = u32::MAX;
+
+impl Lines {
+    /// Notes that `cache` loads or changes the lines `at`.
+    fn pass(&mut self, at: Range<usize>, cache: u32, [loads, changes]: [bool; 2]) {
+        for line in at {
+            let by = &mut self.loaded[line];
+            let other = ![0, cache].contains(by);
+            self.old |= u32::from(changes && other) << line;
+            if loads {
+                *by = if other { MANY } else { cache };
+            }
+        }
+    }
 }
 
 impl Page {
@@ -527,6 +565,7 @@ impl Page {
     fn wipe(&mut self) {
         let [from, to] = std::mem::replace(&mut self.used, [usize::MAX, 0]);
         self.places[from.min(to)..to].fill([0; 2]);
+        self.lines = Default::default();
     }
 
     /// Splits the places until none is larger than `1 << shift` bytes.
@@ -890,6 +929,15 @@ impl<'a> Order<'a> {
             let first = (part.start % PAGE) >> page.shift;
             let last = first + (part.len() >> page.shift);
             page.used = [page.used[0].min(first), page.used[1].max(last)];
+            let kind = book.kind(id);
+            let lines = part.start % PAGE / LINE..(part.end - 1) % PAGE / LINE + 1;
+            for (scalar, all) in page.lines.iter_mut().enumerate() {
+                let loads = kind.load && !kind.store && kind.scalar == (scalar == 1);
+                // (No store goes through a scalar cache.)
+                let cache = if kind.scalar { MANY } else { book.cache(id) };
+                all.pass(lines.clone(), cache, [loads, changed]);
+            }
+            let old = page.lines[usize::from(kind.scalar)].old;
             let mut from = first;
             while from < last {
                 // As many places at once as remember the same.
@@ -907,15 +955,25 @@ impl<'a> Order<'a> {
                     let byte = |k: usize| here * PAGE + (k << page.shift);
                     let at = byte(run.start)..byte(run.end);
                     let mut again = true;
-                    if was[0] != 0 && book.kind(id).load {
-                        again = book.reads(id, span, at.clone(), was)?;
+                    if was[0] != 0 && kind.load {
+                        again = match book.reads(id, span, at.clone(), was) {
+                            // Nobody can hold what was before, if nobody loaded it.
+                            Err(race) if race.stale => {
+                                let mut all = run.clone();
+                                match all.find(|k| old >> ((k << page.shift) / LINE) & 1 == 1) {
+                                    Some(k) => return Err(book.race(span, byte(k), was[0], true)),
+                                    None => false,
+                                }
+                            }
+                            other => other?,
+                        };
                     }
                     let mut now = [id, 0];
                     if !changed {
                         now = [was[0], book.reader(was[1], id)];
                     } else if was != [0; 2] {
                         book.follows(id, span, at.start, was)?;
-                        again &= book.kind(id).store && !book.kind(id).load;
+                        again &= !kind.load;
                         if let Some(step) = book.outside(was) {
                             let place = (table, here, page.shift);
                             pages.early.push((place, (run.clone(), step)));
