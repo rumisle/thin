@@ -359,8 +359,10 @@ where
             } else {
                 0
             };
-            let (at, room) = (cell - file.base(), of.files[file as usize] + more);
-            if at < self.target.files[file as usize] {
+            let all = self.target.files[file as usize];
+            let room = all.min(of.files[file as usize].saturating_add(more));
+            let at = cell - file.base();
+            if at < all {
                 if at + n <= room {
                     continue;
                 }

@@ -17,9 +17,8 @@ import numpy as np
 
 sys.path.insert(0, ".")
 
-from thin.runtime import emulated
-
 import thin
+from thin.runtime import emulated
 
 
 def peak() -> int:

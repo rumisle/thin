@@ -34,9 +34,8 @@ def kept(slow: bool = True) -> list[tuple]:
 
 def _launch(bound):
     """A call of the old runtime as a launch, and which of its arguments are the caller's arrays."""
-    from thin.runtime.args import magic
-
     from tests.emu.emulators import Launch
+    from thin.runtime.args import magic
 
     args, ours = [], []
     for name, about in bound.kernel.args.items():

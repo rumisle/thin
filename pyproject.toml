@@ -42,6 +42,10 @@ src = ["python", "."]
 select = ["E", "F", "W", "I", "B", "UP", "D", "N", "SIM", "RUF"]
 ignore = ["D105", "D107", "D203", "D213", "D401", "SIM905"]
 
+[tool.ruff.lint.isort]
+known-first-party = ["thin"]
+split-on-trailing-comma = false
+
 [tool.ruff.lint.pep8-naming]
 extend-ignore-names = ["Diag"]
 
