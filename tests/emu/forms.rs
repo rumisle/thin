@@ -743,7 +743,13 @@ impl Kernel<'_> {
             let n = dwords(slot.bits);
             let file = arg.chars().next().expect("an operand");
             let named = self.t.register(arg).is_some();
-            for d in (0..n).filter(|_| !named) {
+            // (Four scalars of each are kept, and none is read that nobody wrote.)
+            let given = if file == 's' {
+                n.next_multiple_of(4)
+            } else {
+                n
+            };
+            for d in (0..given).filter(|_| !named) {
                 if file == 's' {
                     let from = SCALARS + (scalars + d + 4) % 30;
                     self.line(&format!("s_mov_b32 s{}, s{from}", TO_S + scalars + d));
@@ -763,7 +769,7 @@ impl Kernel<'_> {
                 vectors.push(format!("{file}{to}"));
             }
             match file {
-                's' if !named => scalars += n.next_multiple_of(4),
+                's' if !named => scalars += given,
                 _ => vectors.resize(vectors.len().next_multiple_of(4), String::new()),
             }
         }
@@ -917,6 +923,9 @@ impl Kernel<'_> {
         let dma = op.unit == Unit::Vmem && op.is(Flag::Lds);
         let m0 = if dma { LOCAL.to_string() } else { "s54".into() };
         self.lines(&format!("{mov} vcc, {}\ns_mov_b32 m0, {m0}", self.mask(52)));
+        if wave == 32 {
+            self.lines("s_mov_b32 vcc_hi, s53\ns_mov_b32 exec_hi, s51");
+        }
         if form.mode != DEFAULT {
             self.line(&format!("s_setreg_imm32_b32 {MODE}, {}", form.mode));
         }

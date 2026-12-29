@@ -543,7 +543,7 @@ add v10, v11, 8, dev
 end
 when group 1
 spin 8
-acquire dev                     ! global-race
+acquire dev
 release dev
 add v10, v11, 12, dev
 end
