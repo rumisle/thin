@@ -1,8 +1,8 @@
 What the emulator gets wrong: a test, then a name and why a line. `known.py` reads it.
 
 == captures
-probes_scale_r3_gfx1201/V_RCP_F64 # an approximation whose bits nobody knows
-probes_scale_r3_gfx1201/V_SQRT_F64 # an approximation whose bits nobody knows
+probes_scale_r3_gfx1201/V_RCP_F64 # how the chip approximates it
+probes_scale_r3_gfx1201/V_SQRT_F64 # how the chip approximates it
 gfx950/c0r2/c0r2 # the rounding of f8f6f4 sums
 gfx950/c1r0/c1r0 # the rounding of f8f6f4 sums
 gfx950/c2r0/c2r0 # the rounding of f8f6f4 sums
@@ -16,6 +16,21 @@ gfx950/c3r3/c3r3 # the rounding of f8f6f4 sums
 == kernels
 
 == bugs
+gfx1201, Five workgroups read, a sixth writes when all have, with `when_group_loads 0` # a word remembers three loads
+gfx1201, Five workgroups read, a sixth writes when all have, with `when_group_loads 1` # a word remembers three loads
+gfx1201, Five workgroups read, a sixth writes when all have, with `when_group_loads 2` # a word remembers three loads
+gfx1201, Five workgroups read, a sixth writes when all have, with `when_group_loads 3` # a word remembers three loads
+gfx1201, Five workgroups read, a sixth writes when all have, with `when_group_loads 4` # a word remembers three loads
+gfx942, Five workgroups read, a sixth writes when all have, with `when_group_loads 0` # a word remembers three loads
+gfx942, Five workgroups read, a sixth writes when all have, with `when_group_loads 1` # a word remembers three loads
+gfx942, Five workgroups read, a sixth writes when all have, with `when_group_loads 2` # a word remembers three loads
+gfx942, Five workgroups read, a sixth writes when all have, with `when_group_loads 3` # a word remembers three loads
+gfx942, Five workgroups read, a sixth writes when all have, with `when_group_loads 4` # a word remembers three loads
+gfx950, Five workgroups read, a sixth writes when all have, with `when_group_loads 0` # a word remembers three loads
+gfx950, Five workgroups read, a sixth writes when all have, with `when_group_loads 1` # a word remembers three loads
+gfx950, Five workgroups read, a sixth writes when all have, with `when_group_loads 2` # a word remembers three loads
+gfx950, Five workgroups read, a sixth writes when all have, with `when_group_loads 3` # a word remembers three loads
+gfx950, Five workgroups read, a sixth writes when all have, with `when_group_loads 4` # a word remembers three loads
 
 == time
-gfx1201, 1,000 workgroups of 4 waves count in one word # every pair of waves that met is remembered
+gfx1201, 1,000 workgroups of 4 waves count in one word # the time grows with the cube of the waves

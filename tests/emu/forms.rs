@@ -170,6 +170,9 @@ fn usage(op: &Op, k: usize) -> Use {
 /// The forms there are.
 type Seen = BTreeSet<(Vec<u8>, u32, Reach)>;
 
+/// Where a case starts, where its instruction is and how long that is.
+type Part = (usize, usize, usize);
+
 /// Deterministic, and good enough.
 struct Random(u64);
 
@@ -999,7 +1002,7 @@ impl Kernel<'_> {
     }
 
     /// Its code object, where the code is there, and for each case its instruction's place and size.
-    fn finish(mut self) -> (Vec<u8>, [usize; 2], Vec<(usize, usize, usize)>) {
+    fn finish(mut self) -> (Vec<u8>, [usize; 2], Vec<Part>) {
         self.line("s_endpgm");
         let last = self.text.len();
         let wave = self.t.wave;

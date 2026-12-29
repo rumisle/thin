@@ -973,6 +973,21 @@ end
 load v2, v10, 12
 wait load
 fetch_max v5, v10, v0, 0, group
+release group
+barrier
+acquire group
+one
+load v2, v10
+wait load
+when wave 2
+store v10, v2, 4
+end
+
+== All lanes add up, read after the barrier
+: waves=4 out[1]={4*lanes}
+load v2, v10, 12
+wait load
+fetch_add v5, v10, v11, 0, group
 release group                   ! global-race
 barrier                         ! global-race
 acquire group                   ! stale-read gfx1201
@@ -1189,3 +1204,28 @@ end
 + when_wave_lds_loads 2         ! lds-race
 + when_wave_lds_loads 3         ! lds-race
 + when_wave_lds_loads 4         ! lds-race
+
+== One wave loads a word before another adds to it
+: waves=2
+one
+when wave 0
+load v2, v10
+wait load
+end
+barrier                         ! global-race
+when wave 1
+add v10, v11, group
+end
+
+== One wave loads a word after another added to it
+: waves=2
+one
+when wave 0
+add v10, v11, group
+release group
+end
+barrier                         ! global-race
+acquire group
+when wave 1
+load v2, v10
+end
