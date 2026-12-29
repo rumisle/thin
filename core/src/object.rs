@@ -55,12 +55,12 @@ impl Usage {
 fn number(f: &Func, used: &Usage, code: usize, fact: Fact) -> u32 {
     match fact {
         Fact::Is(n) => n,
-        Fact::Lds => f.lds,
-        Fact::Kernarg => f.kernarg,
-        Fact::Preload => f.preload,
-        Fact::UserSgprs => 2 + f.preload,
-        Fact::IdY => f.wg - 1,
-        Fact::Wgsize => f.wgsize,
+        Fact::Lds => f.launch.lds,
+        Fact::Kernarg => f.launch.kernarg,
+        Fact::Preload => f.launch.preload,
+        Fact::UserSgprs => 2 + f.launch.preload,
+        Fact::IdY => f.launch.wg - 1,
+        Fact::Wgsize => f.launch.wgsize,
         Fact::Vectors => used.vectors(),
         Fact::Agprs => used.a,
         Fact::AgprsFrom => used.split(),
@@ -105,7 +105,7 @@ fn metadata(f: &Func, used: &Usage) -> Meta {
     };
     let block = Meta::Map(vec![
         (".offset", Meta::Int(0)),
-        (".size", Meta::Int(f.kernarg.into())),
+        (".size", Meta::Int(f.launch.kernarg.into())),
         (".value_kind", Meta::Text("by_value".into())),
     ]);
     let mut kernel = vec![(".args", Meta::List(vec![block]))];

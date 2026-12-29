@@ -11,7 +11,7 @@
 
 use _core::diag::Diag;
 use _core::ir::{
-    Arg, Claim, Field, File, Func, Inst, Item, Operand, Reg, Value, Wait, What, VIRTUAL,
+    Arg, Claim, Field, File, Func, Inst, Item, Launch, Operand, Reg, Value, Wait, What, VIRTUAL,
 };
 use _core::table::Target;
 
@@ -22,18 +22,12 @@ pub fn read(target: &'static Target, text: &str) -> Func {
         symbol: "test".into(),
         values: Vec::new(),
         items: Vec::new(),
-        regions: Vec::new(),
-        lds: 0,
-        params: Vec::new(),
-        kernarg: 0,
-        wgsize: target.wave,
-        wg: 1,
-        preload: 0,
-        max_grid: Vec::new(),
-        wave_reg: None,
-        by_wave: false,
-        limits: [256, 102],
-        ablated: false,
+        launch: Launch {
+            wgsize: target.wave,
+            wg: 1,
+            limits: [256, 102],
+            ..Launch::default()
+        },
     };
     for (n, line) in text.lines().enumerate() {
         let (line, loc) = (line.trim(), n as u32 + 1);
@@ -107,13 +101,13 @@ fn value(f: &mut Func, name: &str, file: File, n: u32, pin: Option<u32>, cell: u
     } else {
         1
     };
-    let name = name.to_owned();
+    let names = vec![name.to_owned()];
     f.values.push(Value {
         file,
         n,
         align,
         pin,
-        name,
+        names,
         cell,
     });
     f.values.len() as u32 - 1
@@ -202,11 +196,11 @@ fn inst(f: &mut Func, name: &str, rest: &str, loc: u32) -> Inst {
     let args: Vec<Operand> = args.into_iter().map(|t| operand(f, t)).collect();
     let op = f.target.op(name, args.len(), &fields);
     let op = op.unwrap_or_else(|why| panic!("{name} of {} operands: {why:?}", args.len()));
-    let What::Inst(mut i) = Item::inst(op, Vec::new(), loc, "").what else {
-        unreachable!()
-    };
-    (i.args, i.fields) = (args, fields);
-    *i
+    Inst {
+        args,
+        fields,
+        ..Inst::new(op, Vec::new(), loc, "")
+    }
 }
 
 fn number(t: &str) -> Option<Arg> {
@@ -234,10 +228,7 @@ fn operand(f: &mut Func, token: &str) -> Operand {
         .map_or((false, token), |t| (true, t));
     let inner = token.strip_prefix('|').and_then(|t| t.strip_suffix('|'));
     let (abs, token) = (inner.is_some(), inner.unwrap_or(token));
-    let named = f
-        .target
-        .register(token)
-        .or((token == "off").then_some((0, 0)));
+    let named = f.target.register(token);
     let arg = match named {
         Some((cell, n)) => Arg::Named(cell, n),
         None if token.starts_with('.') => Arg::Label(token.into()),
@@ -251,7 +242,7 @@ fn register(f: &mut Func, token: &str) -> Reg {
     let part = part.trim_end_matches(']');
     let (lo, hi) = part.split_once(':').unwrap_or((part, part));
     let range = lo.parse().ok().zip(hi.parse::<u32>().ok());
-    if let Some(val) = f.values.iter().position(|v| v.name == name) {
+    if let Some(val) = f.values.iter().position(|v| v.name() == name) {
         let (lo, hi) = range.unwrap_or((0, f.values[val].n - 1));
         return Reg {
             val: val as u32,
@@ -259,7 +250,7 @@ fn register(f: &mut Func, token: &str) -> Reg {
             n: hi + 1 - lo,
         };
     }
-    if let Some(val) = f.values.iter().position(|v| v.name == token) {
+    if let Some(val) = f.values.iter().position(|v| v.name() == token) {
         return Reg {
             val: val as u32,
             lo: 0,
@@ -290,9 +281,9 @@ pub fn show(f: &Func, item: &Item) -> String {
             Arg::Reg(r) => {
                 let v = &f.values[r.val as usize];
                 match r.n == v.n {
-                    true => v.name.clone(),
-                    false if r.n == 1 => format!("{}[{}]", v.name, r.lo),
-                    false => format!("{}[{}:{}]", v.name, r.lo, r.lo + r.n - 1),
+                    true => v.name(),
+                    false if r.n == 1 => format!("{}[{}]", v.name(), r.lo),
+                    false => format!("{}[{}:{}]", v.name(), r.lo, r.lo + r.n - 1),
                 }
             }
             Arg::Named(106, _) => "vcc".into(),

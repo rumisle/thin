@@ -282,7 +282,7 @@ impl Flight<'_> {
     fn late(&self, g: &Cfg, found: &mut Found) {
         let f = self.f;
         visit(g, self, |k, state| {
-            let Some(i) = f.inst(k).filter(|_| !f.ablated) else {
+            let Some(i) = f.inst(k).filter(|_| !f.launch.ablated) else {
                 return;
             };
             let flying = state.iter().filter(|o| !self.lands(o, &self.plan[k]));
@@ -393,7 +393,7 @@ impl Flight<'_> {
             });
             for (_, what) in regs
                 .chain(tags)
-                .filter(|(one, _)| !f.ablated && !done(one.clone()))
+                .filter(|(one, _)| !f.launch.ablated && !done(one.clone()))
             {
                 let message = format!("a wait for {what}");
                 diags.push(Diag::new(Kind::Schedule, "idle-wait", item.loc, message));

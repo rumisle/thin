@@ -23,6 +23,24 @@ pub static GFX1201: Target = Target {
         counter("ds", "s_wait_dscnt", None, 63),
         counter("km", "s_wait_kmcnt", None, 31),
     ],
+    groups: &[
+        ("load", &[0]),
+        ("store", &[1]),
+        ("ds", &[2]),
+        ("km", &[3]),
+        ("vm", &[0, 1]),
+        ("lgkm", &[2, 3]),
+        ("smem", &[3]),
+    ],
+    wgids: &["ttmp9", "ttmp7"],
+    barrier: &[("s_barrier_signal", &[-1]), ("s_barrier_wait", &[0xFFFF])],
+    prefetch: Some(Prefetch {
+        enable: ("s_setreg_imm32_b32", [1 | 24 << 6, 1]), // MODE.SCALAR_PREFETCH_EN
+        op: "s_prefetch_inst_pc_rel",
+        line: 128,
+        lines: 32,
+        margin: 256,
+    }),
     chip: Chip {
         cus: 32,
         simds: 4,
@@ -34,6 +52,7 @@ pub static GFX1201: Target = Target {
     },
     hazards: Hazards::Rdna4,
     named: &[
+        ("off", 0, 0),
         ("vcc", 106, 1),
         ("vcc_lo", 106, 1),
         ("vcc_hi", 107, 1),
@@ -170,6 +189,10 @@ const CDNA: Target = Target {
         counter("vm", "s_waitcnt", Some("vmcnt"), 63),
         counter("lgkm", "s_waitcnt", Some("lgkmcnt"), 15),
     ],
+    groups: &[("vm", &[0]), ("lgkm", &[1]), ("smem", &[1])],
+    wgids: &[],
+    barrier: &[("s_barrier", &[])],
+    prefetch: None,
     chip: Chip {
         cus: 0,
         simds: 4,
@@ -181,6 +204,7 @@ const CDNA: Target = Target {
     },
     hazards: Hazards::Cdna3,
     named: &[
+        ("off", 0, 0),
         ("vcc", 106, 2),
         ("vcc_lo", 106, 1),
         ("vcc_hi", 107, 1),

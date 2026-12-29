@@ -19,7 +19,7 @@ cache-keys = [
     { file = "pyproject.toml" },
     { file = "Cargo.toml" },
     { file = "core/**/*.rs" },
-    { file = "tables/*.txt" },
+    { file = "tables/*.rs" },
 ]
 
 [tool.maturin]

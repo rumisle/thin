@@ -86,8 +86,8 @@ class TypedValue(Expr):
         return self.view(u32, 2, 1, ".shr")
 
     def __repr__(self) -> str:
-        name = self.b.values[self.reg[0]][5]
-        k = sum(v[5] == name for v in self.b.values[: self.reg[0] + 1])
+        name = self.b.values[self.reg[0]][5][0]
+        k = sum(v[5][0] == name for v in self.b.values[: self.reg[0] + 1])
         return f"{self.file}:{name}#{k}{self.name.removeprefix(name)}"
 
 
@@ -149,7 +149,7 @@ class RegFile:
             share = r[0]
         values = self.b.values
         reg = (len(values), 0, w, 0)
-        values.append((self.letter, w, 4 if w > 3 else 1 if w == 1 else 2, at, share, name))
+        values.append((self.letter, w, 4 if w > 3 else 1 if w == 1 else 2, at, share, (name,)))
         value = TypedValue(self.b, self.letter, ty, n, name, reg)
         if name in self.covered:
             self.b.undefined(value, why="the lanes written are the lanes read")

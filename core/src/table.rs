@@ -303,6 +303,21 @@ pub struct Counter {
     pub max: u32,
 }
 
+/// How a target reads code ahead.
+#[derive(Clone, Copy, Debug)]
+pub struct Prefetch {
+    /// The instruction that turns it on.
+    pub enable: (&'static str, [i64; 2]),
+    /// The one that prefetches: how far from its end, a register to add, and the lines less one.
+    pub op: &'static str,
+    /// Bytes a line.
+    pub line: usize,
+    /// The most lines at once.
+    pub lines: usize,
+    /// It must not read this close to the code's end, or as close to itself.
+    pub margin: usize,
+}
+
 /// What a workgroup processor has.
 #[derive(Clone, Copy, Debug)]
 pub struct Chip {
@@ -420,6 +435,15 @@ pub struct Target {
     pub lds_max: u32,
     /// Its counters.
     pub counters: &'static [Counter],
+    /// What a wait may call its counters: a name, and those it means by index.
+    pub groups: &'static [(&'static str, &'static [usize])],
+    /// The registers a workgroup's id is in at entry, x first; empty where the SGPRs after the
+    /// arguments hold it.
+    pub wgids: &'static [&'static str],
+    /// The instructions that wait for the workgroup.
+    pub barrier: &'static [(&'static str, &'static [i64])],
+    /// Its instruction prefetch.
+    pub prefetch: Option<Prefetch>,
     /// Its chip.
     pub chip: Chip,
     /// Its hazard rules.
@@ -509,6 +533,11 @@ impl Target {
         };
         let nearest = self.ops.iter().min_by_key(|o| far(o.name));
         nearest.expect("a target has ops").name
+    }
+
+    /// The counters a wait calls `name`, by index.
+    pub fn counters(&self, name: &str) -> Option<&'static [usize]> {
+        Some(self.groups.iter().find(|g| g.0 == name)?.1)
     }
 
     /// The named register `name`.

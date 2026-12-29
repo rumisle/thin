@@ -99,7 +99,7 @@ class Builder(Lowering):
 
     def temp(self, file: str, dwords: int = 1) -> tuple:
         """Registers of the Builder's own."""
-        self.values.append((file, dwords, 2 if dwords == 2 else 1, None, None, "t"))
+        self.values.append((file, dwords, 2 if dwords == 2 else 1, None, None, ("t",)))
         return (len(self.values) - 1, 0, dwords, 0)
 
     def let(self, x) -> TypedValue:
@@ -588,7 +588,13 @@ class Builder(Lowering):
             "preload": k.preload if k else 0,
             "lds": lay.size if lay else 0,
             "regions": [
-                (r.name, r.base, r.size, [r.parent.name] if r.parent else []) for r in regions
+                {
+                    "name": r.name,
+                    "base": r.base,
+                    "size": r.size,
+                    "within": [r.parent.name] if r.parent else [],
+                }
+                for r in regions
             ],
             "layout": lay.table() if lay else [],
             "wave_reg": None if r is None else r.reg[:3],

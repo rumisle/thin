@@ -14,7 +14,7 @@ This repository starts empty and holds only this. Nothing is copied or translate
 |---|---|
 | `python/thin/` | the DSL, the errors and their rendering |
 | `core/src/` | the compiler, one crate, and `py.rs`, its one Python function |
-| `tables/` | one text table per target, written by `tools/tables.py` |
+| `tables/` | the targets: `targets.rs` by hand, and one file of instructions each, written by `tools/tables.py` |
 | `tests/` | the tests; `tests/old.py` is the only file that knows where the old thin is |
 
 Each step reads the kernel (`ir::Func`) and returns what it found wrong. The first step with findings
@@ -24,7 +24,7 @@ is parsed back, no pass runs twice, no option picks another algorithm.
 ## Rules
 
 - **One place for each fact.** What a pass must know about an op is a column of
-  `tables/<target>.txt`. No Rust or Python code tests a mnemonic by name or prefix; the one that does is
+  `tables/<target>.rs`. No Rust or Python code tests a mnemonic by name or prefix; the one that does is
   `tools/tables.py`. A target difference is table data, not an `if target`.
 - **One solver.** An analysis implements `flow::Flow`. None walks the graph by itself.
 - **One register space.** `ir::Cell` numbers a dword of state: SCC, VCC, EXEC and M0 are cells like any
@@ -45,11 +45,11 @@ register, so `Func::cells` answers with hardware registers from there on.
 
 ## The record
 
-`thin._core.compile(target, symbol, values, items, launch, options)`. Everything is a plain tuple, list,
+`thin._core.compile(target, symbol, values, items, launch)`. Everything is a plain tuple, list,
 dict, str, int or float.
 
-**values**: `(file, dwords, align, pin, same_as, name)`, numbered by position; `file` is `"v" "s" "a"`, `pin` and
-`same_as` None or a number.
+**values**: `(file, dwords, align, pin, same_as, names)`, numbered by position; `file` is `"v" "s" "a"`, `pin` and
+`same_as` None or a number, `names` a tuple: the value's name, or one for each dword.
 
 **items**, in stream order, each a tuple that starts with its kind:
 
@@ -57,23 +57,28 @@ dict, str, int or float.
 |---|---|
 | `("i", op, args, fields, loc, comment, extra)` | an instruction. `op` is a mnemonic or a dotted name. `fields` is a dict or None. `extra` is None or a dict with any of `auto`, `droppable`, `raw` (True), `tag` (str), `access` (`(region, what, ordered)`), `waves` (int mask) |
 | `("label", name, loc, conservative)` | a label |
-| `("wait", regs, regions, tags, counters, left, loc, text)` | a wait. `regs` are `(value, lo, n)`, `regions` indices, `counters` names, `left` None or int. `text` is its comment |
+| `("wait", regs, regions, tags, counters, left, loc, text)` | a wait. `regs` are `(value, lo, n)`, `regions` indices, `counters` names of the target's `groups` (`load`, `vm`, `smem`, ..), `left` None or int. `text` is its comment |
 | `("claim", kind, regs, lo, hi, loc, why)` | `kind`: `uniform undefined assume discard` |
 | `("comment", text)` | a comment line |
 | `("enter", loc)`, `("leave", loc)` | after the instruction that narrows EXEC for a lane region; before the one that restores it |
 
-An **operand** is `(value, lo, n, mods)` for a register, `(name, mods)` for a named register or a label
-(labels start with `.`), an `int` or a `float`. `mods` is 1 for neg, 2 for abs, 3 for `-|x|`. VCC and EXEC are
+An **operand** is `(value, lo, n, mods)` for a register, `(name, mods)` for a named register, or for a
+label where no register has that name, an `int` or a `float`. `mods` is 1 for neg, 2 for abs, 3 for `-|x|`. VCC and EXEC are
 `vcc` and `exec`: the wave's whole mask, 1 dword on wave32.
 
 A **field** is a bool, an int, a str or a list of ints, by its assembly name (`offset`, `th`, `op_sel`, `dpp`).
 
 **launch** is a dict: `args` (a list of argument record dicts, as `Args` makes them), `kernarg`, `wgsize`, `wg`, `preload`, `max_grid`,
-`grid`, `build`, `lds`, `regions` (`(name, base, size, within)`), `layout` (the layout's table lines), `wave_reg` (`(value, lo, n)` or None), `by_wave`,
-`limits` (`(vgprs, sgprs)`), `ablated`, `needs`.
+`grid`, `build`, `lds`, `regions` (dicts of `name`, `base`, `size`, `within`), `layout` (the layout's table lines), `wave_reg` (`(value, lo, n)` or None), `by_wave`,
+`limits` (`(vgprs, sgprs)`), `ablated`, `needs`, `inst_prefetch` (bytes of code between prefetches, 0 for none). `ir::Launch` holds what
+the compiler reads; the rest goes from Python to the manifest.
 
-It returns `(asm, code_object, manifest_json, summary)`, or raises `thin.errors.Diag` through `thin.errors.raised(diags)`, given a list
-of `(kind, code, message, [(loc, text)], [note], [help])`.
+It returns `(asm, code_object, facts, summary)`, `facts` the manifest's entries that are its own to say, or raises `_core.Refused`
+whose one argument is a list of findings, `(kind, code, message, [(loc, text)], [note], [help])`; `thin.errors.raised`
+makes them the exception an author sees.
+
+`thin._core.facts(target)` is what the DSL lowers by: register counts, the constant bus, the offsets memory ops
+take, the barrier.
 
 ### Three marks that replace passes
 

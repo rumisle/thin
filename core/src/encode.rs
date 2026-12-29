@@ -9,14 +9,12 @@
 use std::collections::HashMap;
 
 use crate::diag::{Diag, Kind};
-use crate::ir::{Arg, Cell, File, Func, Inst, Operand, What, M0, VCC, VIRTUAL};
+use crate::ir::{Arg, Cell, File, Func, Inst, Operand, What, M0, NULL, VCC, VIRTUAL};
 use crate::table::{BitField, By, Class, Holds, Num, Role, Slot};
 use crate::verify;
 
 /// The code of a literal in a source field.
 const LITERAL: u32 = 255;
-/// The code of `null`, which reads as 0 and drops a write at any width.
-const NULL: Cell = 124;
 /// The floats with inline codes, from 240 up: 1/(2π) is the last.
 const FLOATS: [f64; 9] = [
     0.5,
@@ -43,6 +41,13 @@ pub struct Word {
     pub len: usize,
     /// The literal after it.
     pub literal: Option<u32>,
+}
+
+impl Word {
+    /// All its bytes.
+    pub fn size(&self) -> usize {
+        self.len + 4 * usize::from(self.literal.is_some())
+    }
 }
 
 /// Why an encoding does not take an instruction. Operands are by index.
@@ -438,7 +443,7 @@ pub fn encode(f: &Func) -> Result<(Vec<u8>, Vec<usize>), Vec<Diag>> {
             }
             What::Inst(i) => match word(f, i) {
                 Ok(w) => {
-                    at += w.len + 4 * usize::from(w.literal.is_some());
+                    at += w.size();
                     words.push((k, i, w));
                 }
                 Err(faults) => errors.extend(verify::explain(f, i, &faults)),
