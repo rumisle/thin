@@ -182,12 +182,9 @@ fn inst(f: &Func, t: &Bound<'_, PyTuple>, found: &mut Vec<Diag>) -> PyResult<Opt
         .map(|a| operand(f, a))
         .collect::<PyResult<Vec<_>>>()?;
     let fields: Vec<_> = fields.unwrap_or_default().into_iter().collect();
-    let op = match f.target.op(&name, args.len(), &fields) {
-        Ok(op) => op,
-        Err(why) => {
-            found.push(verify::no_op(f.target, &name, args.len(), loc, why));
-            return Ok(None);
-        }
+    let Some(op) = f.target.op(&name, args.len(), &fields) else {
+        found.push(verify::no_op(f.target, &name, args.len(), loc));
+        return Ok(None);
     };
     let mut i = Inst {
         args,

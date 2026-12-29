@@ -19,6 +19,7 @@ pub mod object;
 pub mod prefetch;
 pub mod print;
 mod py;
+pub mod ranges;
 pub mod table;
 pub mod verify;
 pub mod waits;

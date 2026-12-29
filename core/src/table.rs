@@ -52,10 +52,14 @@ pub enum Flag {
     Store,
     /// Reads and writes memory at once.
     Atomic,
+    /// An atomic on floats, in global memory.
+    FloatAtomic,
     /// An atomic whose order among its like does not matter.
     Commutes,
     /// Reads or writes the workgroup's LDS (not the lane permutes).
     Lds,
+    /// Counts the offsets of its two places in 64 elements.
+    Stride64,
     /// A flat, global or scratch op.
     Flat,
     /// Lands in no order: only a count of 0 waits for it.
@@ -72,8 +76,6 @@ pub enum Flag {
     SccCompare,
     /// Sets SCC to a carry.
     SccCarry,
-    /// Selects by SCC: it wants a comparison there.
-    SccSelect,
     /// Reads SCC as a carry.
     SccCarryIn,
     /// Compares into EXEC.
@@ -82,7 +84,7 @@ pub enum Flag {
     Permlane,
     /// Moves one lane from or to a scalar.
     Lane,
-    /// A dot product accumulating in place.
+    /// A dot product.
     Dot,
     /// A double-precision MFMA or fused multiply-add.
     Double,
@@ -99,6 +101,67 @@ pub enum Flag {
     HwReg,
     /// A `v_div_fmas`.
     DivFmas,
+}
+
+/// The greatest a dword holds.
+pub const TOP: i64 = u32::MAX as i64;
+
+/// How an op makes its first destination's dword from `a`, `b` and `c`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Calc {
+    /// `a`.
+    Copy,
+    /// `a` of the wave's first lane that is on.
+    First,
+    /// `a` or `b`.
+    Pick,
+    /// `a + b + c`.
+    Add,
+    /// `a - b`.
+    Sub,
+    /// `(a << b) + c`.
+    ShlAdd,
+    /// `(a + b) << c`.
+    AddShl,
+    /// `a * b + c`.
+    Mul,
+    /// `a * b + c`, of the low 24 bits of `a` and `b`.
+    Mul24,
+    /// `a >> b`.
+    Shr,
+    /// `a & b | c`.
+    AndOr,
+    /// `(a << b) | c`.
+    ShlOr,
+    /// `a | b | c`.
+    Or,
+    /// `a ^ b`.
+    Xor,
+    /// The least of `a` and `b`.
+    Min,
+    /// The greatest of `a` and `b`.
+    Max,
+    /// `c` bits of `a` from bit `b`.
+    Bits,
+    /// The same, both numbers in `b`.
+    PackedBits,
+    /// A mask of lanes that are on in all the masks it reads.
+    Masks,
+    /// A mask of the lanes where `a < b`, both at most this, or either above it.
+    Less(i64),
+    /// The same for `a <= b`.
+    LessEqual(i64),
+    /// The same for `a == b`.
+    Equal(i64),
+}
+
+/// Where a calculation takes a number from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Source {
+    /// An operand, by its place.
+    At(usize),
+    /// Itself.
+    Just(i64),
 }
 
 /// An instruction the target has: one spelling with one operand count.
@@ -125,6 +188,8 @@ pub struct Op {
     pub bytes: u32,
     /// The matrix pipeline's passes, 0 where none are counted.
     pub passes: u32,
+    /// What it makes of its operands, if the ranges follow it.
+    pub calc: Option<(Calc, [Source; 3])>,
     /// The ways it is encoded, the shortest first: a class and an opcode.
     pub encodings: &'static [(&'static Class, u32)],
 }
@@ -449,7 +514,7 @@ pub struct Target {
     /// Its hazard rules.
     pub hazards: Hazards,
     /// Its named registers: name, first cell and dwords.
-    pub named: &'static [(&'static str, Cell, u32)],
+    pub registers: &'static [(&'static str, Cell, u32)],
     /// Its hardware registers and their numbers.
     pub hwregs: &'static [(&'static str, u32)],
     /// Its code objects.
@@ -469,70 +534,33 @@ pub fn target(name: &str) -> Option<&'static Target> {
     TARGETS.into_iter().find(|t| t.name == name)
 }
 
-/// Why a target has no such op.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum NoOp {
-    /// No op has this name; the nearest one that exists.
-    Name(&'static str),
-    /// It takes other numbers of operands, these.
-    Count(Vec<usize>),
-}
-
 impl Target {
-    /// The op `name` (a mnemonic, or a dotted name; `mask` there is the
-    /// wave's `b32` or `b64`) with `arity` operands. Where the fields tell
-    /// two ops apart (a returning atomic), the one they fit.
-    pub fn op(
-        &self,
-        name: &str,
-        arity: usize,
-        fields: &[(String, Field)],
-    ) -> Result<&'static Op, NoOp> {
+    /// The ops of `name`: a mnemonic, or a dotted name, where `mask` is the wave's `b32` or `b64`.
+    pub fn named(&self, name: &str) -> impl Iterator<Item = &'static Op> {
         let name = name.replace(".mask", if self.wave == 32 { ".b32" } else { ".b64" });
         let known = self.dotted.binary_search_by_key(&name.as_str(), |d| d.0);
         let mnemonic = known.map_or_else(|_| name.replace('.', "_"), |k| self.dotted[k].1.into());
         let from = self.ops.partition_point(|o| o.name < mnemonic.as_str());
-        let named = || self.ops[from..].iter().take_while(|o| o.name == mnemonic);
-        if named().next().is_none() {
-            return Err(NoOp::Name(self.nearest(&mnemonic)));
-        }
+        self.ops[from..]
+            .iter()
+            .take_while(move |o| o.name == mnemonic)
+    }
+
+    /// The op `name` with `arity` operands. Where the fields tell two apart (an atomic that gives
+    /// the old value back), the one they fit.
+    pub fn op(&self, name: &str, arity: usize, fields: &[(String, Field)]) -> Option<&'static Op> {
         // How many of the fields it must have are given; none if one is not.
         let fits = |o: &&Op| {
             let given = |f: &BitField| {
-                fields
-                    .iter()
-                    .any(|(n, v)| n == f.name && f.code(v).is_some())
+                let holds = |(n, v): &(String, Field)| n == f.name && f.code(v).is_some();
+                fields.iter().any(holds)
             };
-            let must = o
-                .encodings
-                .last()?
-                .0
-                .modifiers
-                .iter()
-                .filter(|f| f.required);
+            let all = o.encodings.last()?.0.modifiers.iter();
+            let must = all.filter(|f| f.required);
             must.map(|f| given(f).then_some(1)).sum::<Option<u32>>()
         };
-        let best = named().filter(|o| o.slots.len() == arity).max_by_key(fits);
-        best.ok_or_else(|| NoOp::Count(named().map(|o| o.slots.len()).collect()))
-    }
-
-    /// The name of `ops` that is the fewest edits from `name`.
-    fn nearest(&self, name: &str) -> &'static str {
-        let far = |other: &str| {
-            let mut row: Vec<usize> = (0..=other.len()).collect();
-            for (i, a) in name.bytes().enumerate() {
-                let mut diagonal = std::mem::replace(&mut row[0], i + 1);
-                for (j, b) in other.bytes().enumerate() {
-                    let new = (diagonal + usize::from(a != b))
-                        .min(row[j] + 1)
-                        .min(row[j + 1] + 1);
-                    diagonal = std::mem::replace(&mut row[j + 1], new);
-                }
-            }
-            row[other.len()]
-        };
-        let nearest = self.ops.iter().min_by_key(|o| far(o.name));
-        nearest.expect("a target has ops").name
+        let ops = self.named(name).filter(|o| o.slots.len() == arity);
+        ops.max_by_key(fits)
     }
 
     /// The counters a wait calls `name`, by index.
@@ -542,7 +570,7 @@ impl Target {
 
     /// The named register `name`.
     pub fn register(&self, name: &str) -> Option<(Cell, u32)> {
-        let r = self.named.iter().find(|r| r.0 == name)?;
+        let r = self.registers.iter().find(|r| r.0 == name)?;
         Some((r.1, r.2))
     }
 }
@@ -558,6 +586,19 @@ impl Role {
     /// Whether it includes `other`.
     pub fn has(self, other: Role) -> bool {
         self == Role::RW || self == other
+    }
+}
+
+impl Slot {
+    /// The least and greatest integer a literal can give it.
+    pub fn literals(&self) -> (i64, i64) {
+        match (self.bits, self.num) {
+            (64, Num::Float) => (0, -1),
+            (64, Num::Int) => (0, u32::MAX.into()),
+            (64, Num::SignExtended) => (i32::MIN.into(), i32::MAX.into()),
+            (16, _) => (i16::MIN.into(), u16::MAX.into()),
+            _ => (i32::MIN.into(), u32::MAX.into()),
+        }
     }
 }
 
@@ -658,6 +699,7 @@ const fn op(
         writes: &[],
         bytes: 0,
         passes: 0,
+        calc: None,
         encodings,
     }
 }
@@ -673,6 +715,13 @@ impl Op {
 
     const fn passes(self, passes: u32) -> Op {
         Op { passes, ..self }
+    }
+
+    const fn calc(self, calc: Calc, from: [Source; 3]) -> Op {
+        Op {
+            calc: Some((calc, from)),
+            ..self
+        }
     }
 
     const fn reads(self, reads: &'static [Range<Cell>]) -> Op {

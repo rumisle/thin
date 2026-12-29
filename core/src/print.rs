@@ -62,7 +62,11 @@ fn operand(f: &Func, o: &Operand, slot: &Slot) -> String {
         Arg::Reg(r) => register(f, *r),
         Arg::Named(..) if o.arg.is_off() => "off".into(),
         Arg::Named(cell, n) => {
-            let named = f.target.named.iter().rfind(|r| (r.1, r.2) == (*cell, *n));
+            let named = f
+                .target
+                .registers
+                .iter()
+                .rfind(|r| (r.1, r.2) == (*cell, *n));
             named.map_or_else(|| format!("s{cell}"), |r| r.0.to_owned())
         }
         Arg::Int(v) if slot.takes.hwreg => {

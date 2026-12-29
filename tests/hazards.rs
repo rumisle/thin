@@ -167,3 +167,166 @@ fn a_load_or_a_memory_wait_leaves_nothing_to_hint_at() {
         s_endpgm",
     );
 }
+
+/// On both CDNA targets, the wait states before the second instruction.
+fn states(first: &str, second: &str) -> [u32; 2] {
+    ["gfx942", "gfx950"].map(|name| {
+        let text = format!("{first}\n{second}\ns_endpgm");
+        let f = common::read(_core::table::target(name).expect("a target"), &text);
+        let g = Cfg::new(&f, None).expect("labels");
+        let nops = hazards::place(&f, &g).into_iter().map(|(k, item)| {
+            assert_eq!(k, 1);
+            let nop = common::show(&f, &item);
+            nop["s_nop ".len()..].parse::<u32>().expect("a count") + 1
+        });
+        nops.sum()
+    })
+}
+
+#[test]
+fn a_matrix_result_takes_its_passes() {
+    let read = "v_accvgpr_read_b32 v20, a0";
+    let store = "global_store_dwordx2 v20, a[0:1], s[0:1]";
+    for (op, inputs, n, by_valu, by_memory) in [
+        (
+            "v_mfma_f32_4x4x4_16b_f16",
+            "v[2:3], v[4:5]",
+            4,
+            [5, 5],
+            [5, 5],
+        ),
+        (
+            "v_mfma_f32_16x16x16_f16",
+            "v[2:3], v[4:5]",
+            4,
+            [7, 8],
+            [7, 8],
+        ),
+        (
+            "v_mfma_f32_32x32x8_f16",
+            "v[2:3], v[4:5]",
+            16,
+            [11, 12],
+            [11, 12],
+        ),
+        (
+            "v_mfma_f32_32x32x4_2b_f16",
+            "v[2:3], v[4:5]",
+            32,
+            [19, 20],
+            [19, 20],
+        ),
+        ("v_mfma_f32_4x4x1_16b_f32", "v2, v3", 4, [4, 4], [4, 4]),
+        ("v_mfma_f32_16x16x4_f32", "v2, v3", 8, [10, 10], [10, 10]),
+        (
+            "v_mfma_f64_4x4x4_4b_f64",
+            "v[2:3], v[4:5]",
+            2,
+            [6, 6],
+            [9, 9],
+        ),
+        (
+            "v_mfma_f64_16x16x4_f64",
+            "v[2:3], v[4:5]",
+            8,
+            [11, 19],
+            [18, 18],
+        ),
+    ] {
+        let top = if op.contains("16x16x4_f32") { 3 } else { n - 1 };
+        let first = format!("{op} a[0:{top}], {inputs}, a[0:{top}]");
+        assert_eq!(states(&first, read), by_valu, "{op}, then a VALU op");
+        assert_eq!(states(&first, store), by_memory, "{op}, then a store");
+    }
+}
+
+#[test]
+fn a_matrix_result_reaches_the_same_op_sooner() {
+    let xdl =
+        |op: &str, d: &str, a: &str, c: &str| format!("v_mfma_f32_{op} {d}, {a}, v[4:5], {c}");
+    let first = xdl("16x16x16_f16", "v[8:11]", "v[2:3]", "v[8:11]");
+    for (second, want) in [
+        (xdl("16x16x16_f16", "v[8:11]", "v[6:7]", "v[8:11]"), [0, 0]),
+        (xdl("16x16x16_bf16", "v[8:11]", "v[6:7]", "v[8:11]"), [5, 6]),
+        (xdl("16x16x16_f16", "v[8:11]", "v[6:7]", "v[10:13]"), [5, 6]),
+        // The same register as C and as A: A needs it landed.
+        (xdl("16x16x16_f16", "v[8:11]", "v[8:9]", "v[8:11]"), [7, 8]),
+        (
+            "v_smfmac_f32_16x16x32_f16 a[0:3], v[2:3], v[4:7], v8".into(),
+            [7, 8],
+        ),
+    ] {
+        assert_eq!(states(&first, &second), want, "{second}");
+    }
+    let short = "v_mfma_f32_4x4x4_16b_f16 a[0:3], v[2:3], v[4:5], a[0:3]";
+    assert_eq!(states(short, short), [2, 2]);
+    let double = "v_mfma_f64_4x4x4_4b_f64 a[0:1], v[2:3], v[4:5], a[0:1]";
+    assert_eq!(states(double, double), [4, 4]);
+    assert_eq!(
+        states(double, "v_fma_f64 v[8:9], v[10:11], v[12:13], v[14:15]"),
+        [2, 2]
+    );
+}
+
+#[test]
+fn what_an_earlier_op_still_reads_is_not_written_over() {
+    let matrix = "v_mfma_f32_16x16x16_f16 a[0:3], v[2:3], v[4:5], a[8:11]";
+    assert_eq!(states(matrix, "v_accvgpr_write_b32 a8, v0"), [3, 3]);
+    let store = "global_store_dwordx4 v0, v[4:7], s[0:1]";
+    assert_eq!(states(store, "v_mov_b32 v5, 1"), [2, 2]);
+    let by_sgpr =
+        |offset: &str| format!("buffer_store_dwordx4 v[4:7], v0, s[8:11], {offset} offen");
+    assert_eq!(states(&by_sgpr("0"), "v_mov_b32 v5, 1"), [2, 2]);
+    assert_eq!(states(&by_sgpr("s4"), "v_mov_b32 v5, 1"), [0, 0]);
+}
+
+#[test]
+fn a_scalar_a_valu_op_writes_is_late_by_how_it_is_read() {
+    let write = "v_readfirstlane_b32 s4, v0";
+    for (second, want) in [
+        ("v_add_u32 v1, s4, v2", 2),
+        ("s_add_u32 s5, s4, 1", 0),
+        ("v_readlane_b32 s5, v1, s4", 4),
+        ("v_writelane_b32 v1, s4, s7", 2),
+        ("global_load_dword v2, v3, s[4:5]", 5),
+        ("s_load_dword s6, s[4:5], 0", 5),
+    ] {
+        assert_eq!(states(write, second), [want; 2], "{second}");
+    }
+    let vcc = "v_cmp_gt_f32_e64 vcc, v0, v1";
+    assert_eq!(states(vcc, "v_div_fmas_f32 v2, v3, v4, v5"), [4, 4]);
+    assert_eq!(
+        states("s_mov_b32 m0, 0", "global_load_lds_dword v0, s[0:1]"),
+        [1, 1]
+    );
+}
+
+#[test]
+fn a_valu_result_is_late_where_it_does_not_forward() {
+    let write = "v_mov_b32 v1, 1";
+    for (first, second, want) in [
+        (write, "v_add_u32 v2, v1, v3", 0),
+        (
+            write,
+            "v_mfma_f32_4x4x4_16b_f16 a[0:3], v[0:1], v[4:5], a[0:3]",
+            2,
+        ),
+        (write, "v_readfirstlane_b32 s0, v1", 1),
+        (write, "v_mov_b32_dpp v2, v1 row_shr:1", 2),
+        (write, "v_mov_b32_dpp v1, v2 row_shr:1", 2),
+        ("v_exp_f32 v1, v2", "v_add_u32 v3, v1, v4", 1),
+        ("v_fma_mixlo_f16 v1, v2, v3, v4", "v_mov_b32 v1, 1", 1),
+        (
+            "v_cmpx_gt_f32_e64 s[0:1], v0, v1",
+            "v_mov_b32_dpp v2, v3 row_shr:1",
+            5,
+        ),
+        (
+            "v_cmpx_gt_f32_e64 s[0:1], v0, v1",
+            "v_readfirstlane_b32 s4, v5",
+            4,
+        ),
+    ] {
+        assert_eq!(states(first, second), [want; 2], "{first}, {second}");
+    }
+}
