@@ -6,8 +6,8 @@ use std::sync::Arc;
 use pyo3::prelude::*;
 
 use super::entry::Given;
-use super::launch::{Array, Call};
-use super::memory;
+use super::launch::Call;
+use super::memory::{self, Array};
 use crate::foreign;
 use crate::image::{Image, Kernel, Passed};
 use crate::listing::Listing;
@@ -89,9 +89,9 @@ impl PyKernel {
         self.kernel.group
     }
 
-    /// Its arguments, but for the hidden ones: a name, a kind, the source's type and the bytes.
+    /// Its arguments, but for the hidden ones: a name, a kind, the source's type, and where in the block.
     #[getter]
-    fn args(&self) -> Vec<(&str, &'static str, &str, usize)> {
+    fn args(&self) -> Vec<(&str, &'static str, &str, usize, usize)> {
         let given = self.kernel.args.iter().filter_map(|a| {
             let kind = match a.kind {
                 Passed::Value => "value",
@@ -99,7 +99,7 @@ impl PyKernel {
                 Passed::Lds(_) => "lds",
                 Passed::Hidden(_) => return None,
             };
-            Some((&*a.name, kind, &*a.ctype, a.at.len()))
+            Some((&*a.name, kind, &*a.ctype, a.at.start, a.at.len()))
         });
         given.collect()
     }
@@ -114,25 +114,30 @@ impl PyKernel {
         rows(py.detach(|| foreign::check(&self.image, &self.kernel)))
     }
 
-    /// Runs it. An array is its name, its address there and here, and its bytes.
+    /// Runs it, all workgroups or those of `order`, with `lds` bytes of LDS that no argument has.
+    /// An array is its name, its address there and here, its bytes, and whether
+    /// nobody may write it.
+    #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
         py: Python,
-        arrays: Vec<(String, u64, usize, u64)>,
+        arrays: Vec<(String, u64, usize, u64, bool)>,
         args: Vec<Value>,
         shape: [[u32; 3]; 2],
-        seed: Option<u64>,
+        lds: u32,
+        order: Option<Vec<u64>>,
         threads: usize,
     ) -> PyResult<Ran> {
         let [groups, lanes] = shape;
         let arrays: Vec<Array> = arrays
             .iter()
-            .map(|(name, at, here, len)| Array {
+            .map(|(name, at, here, len, fixed)| Array {
                 name,
                 at: *at,
                 words: words(*here, *len),
                 skew: here % 4,
                 len: *len,
+                fixed: *fixed,
             })
             .collect();
         let args: Vec<Given> = args
@@ -144,7 +149,6 @@ impl PyKernel {
             })
             .collect();
         let all: u64 = groups.iter().map(|n| u64::from(*n)).product();
-        let order = seed.map(|seed| shuffled(all, seed));
         let nth = |n: u64| order.as_ref().map_or(n, |order| order[n as usize]);
         let call = Call {
             image: &self.image,
@@ -155,6 +159,8 @@ impl PyKernel {
             groups,
             lanes,
             threads,
+            lds,
+            count: order.as_ref().map_or(all, |order| order.len() as u64),
             nth: &nth,
         };
         let ran = py.detach(|| call.run()).map_err(refused)?;
@@ -172,21 +178,6 @@ fn words<'a>(at: usize, len: u64) -> &'a [AtomicU32] {
     // SAFETY: `emu.py` holds the array these bytes are of while the kernel runs, and a dword that
     // has one of them is in one page with it. Whoever writes them meanwhile races, atomics or not.
     unsafe { std::slice::from_raw_parts((at - at % 4) as *const AtomicU32, dwords) }
-}
-
-/// The numbers below `n`, mixed.
-fn shuffled(n: u64, seed: u64) -> Vec<u64> {
-    let mut all: Vec<u64> = (0..n).collect();
-    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-    for k in (1..n).rev() {
-        // xorshift64*
-        state ^= state >> 12;
-        state ^= state << 25;
-        state ^= state >> 27;
-        let other = state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 16;
-        all.swap(k as usize, (other % (k + 1)) as usize);
-    }
-    all
 }
 
 /// Where an array of `len` bytes goes, after what ends at `end`.

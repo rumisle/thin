@@ -342,6 +342,10 @@ impl Access {
                 let found = reached.arrays.below(to[lane as usize]);
                 let k = found.ok_or_else(nowhere)?;
                 let b = &reached.arrays.buffers[k];
+                if b.fixed && !matches!(self.does, Does::Load(..)) {
+                    let address = to[lane as usize];
+                    return Err(Fault::Fixed { lane, address });
+                }
                 (b.words(), Some(k as u32 + 1), b.base, b.len, b.skew, 0)
             }
             Space::Lds => {

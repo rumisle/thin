@@ -37,6 +37,8 @@ pub struct Launch<'a, const W: usize> {
     pub resident: u32,
     /// Threads to run on.
     pub threads: usize,
+    /// How many workgroups run.
+    pub count: u64,
     /// Which workgroup is the nth to start.
     pub nth: Nth<'a>,
 }
@@ -203,14 +205,14 @@ where
             (1, self.resident)
         };
         // Neighbours often touch the same pages: a thread takes some at once.
-        let share = (groups / (16 * threads as u64)).max(1);
+        let share = (self.count / (16 * threads as u64)).max(1);
         let one = || {
             let mut machine = Machine::new(self, arrays, &crowds);
             let mut mine = 0..0;
             let take = || {
                 if mine.is_empty() {
                     let from = next.fetch_add(share, Relaxed);
-                    mine = from..groups.min(from + share);
+                    mine = from..self.count.min(from + share);
                 }
                 mine.next().map(self.nth)
             };

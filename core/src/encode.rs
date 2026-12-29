@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use crate::diag::{Diag, Kind};
-use crate::ir::{Arg, Cell, File, Func, Inst, Operand, What, M0, NULL, VCC, VIRTUAL};
+use crate::ir::{Arg, Cell, Field, File, Func, Inst, Operand, What, M0, NULL, VCC, VIRTUAL};
 use crate::table::{BitField, By, Class, Holds, Mark, Num, Role, Slot, Take};
 use crate::verify;
 
@@ -326,7 +326,14 @@ impl<'a> Fit<'a> {
                 },
             }
         }
-        let given = |f: &&BitField| self.i.fields.iter().any(|(name, _)| name == f.name);
+        // (A flag that is 0 is as good as not given.)
+        let zero = |f: &BitField, v: &Field| {
+            matches!(f.holds, Holds::Flag | Holds::On) && *v == Field::Int(0)
+        };
+        let given = |f: &&BitField| {
+            let mut fields = self.i.fields.iter();
+            fields.any(|(name, v)| name == f.name && !zero(f, v))
+        };
         let missing = (self.class.modifiers.iter()).filter(|f| f.required && !given(f));
         self.faults.extend(missing.map(|f| Fault::Missing(f.name)));
     }

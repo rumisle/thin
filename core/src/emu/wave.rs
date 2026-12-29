@@ -18,20 +18,17 @@ pub fn step<const W: usize>(
 where
     Wave<W>: Size<Run = Run<W>>,
 {
-    let modifiers = i.op.modifiers();
-    let has = |name: &str| modifiers.iter().any(|f| f.name == name);
-    let code = |(name, x): &(String, Field)| modifiers.iter().find(|f| f.name == name)?.code(x);
+    let has = |name: &str| i.op.modifiers().iter().any(|f| f.name == name);
     // Both halves of a packed operand are chosen; where only the first of them is, the second is a
     // choice too: of an f16 or an f32.
     let packed = has("op_sel_hi");
     let mixed = packed && !has("neg_lo");
-    let high = i.fields.iter().find(|x| x.0 == "op_sel_hi").and_then(code);
-    let high = high.unwrap_or(if mixed { 0 } else { !0 });
+    let high = i.bits("op_sel_hi").unwrap_or(!0);
     // A field that the row asks for is its own.
     let mut left: Vec<&(String, Field)> = i.fields.iter().collect();
     let mut take = |name: &str| {
-        let k = left.iter().position(|x| x.0 == name)?;
-        code(left.remove(k))
+        left.remove(left.iter().position(|x| x.0 == name)?);
+        i.bits(name)
     };
     let given: Vec<u64> = sem
         .fields
@@ -58,12 +55,13 @@ where
     take("op_sel_hi");
     let [neg_lo, neg_hi] = ["neg_lo", "neg_hi"].map(|name| take(name).unwrap_or(0));
     let byte = take("byte_sel").unwrap_or(op_sel & 3) as u8;
-    let mut output = None;
+    let (mut output, mut clamps) = (None, false);
     if let Some(modify) = sem.output {
         let asked = Output {
             scale: take("omod").unwrap_or(0) as u8,
             clamp: take("clamp").is_some(),
         };
+        clamps = asked.clamp;
         output = (asked != Output::default()).then_some((modify, asked));
     }
     if sem.gives.iter().all(|shape| shape.mask) {
@@ -201,7 +199,10 @@ where
     }
     let mut step = Step {
         run: Wave::<W>::of(sem.kernel, from.len()),
-        compute: *sem,
+        compute: Compute {
+            modes: sem.modes | if clamps { Mode::CLAMPS } else { 0 },
+            ..*sem
+        },
         held: i.op.slots.iter().filter(|s| s.role == Role::RW).count(),
         from: [NOWHERE; SOURCES],
         to: [To {

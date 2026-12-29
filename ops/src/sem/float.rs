@@ -14,21 +14,27 @@ use super::format::{self, odd, Env, Format, Kind, Round, Value};
 pub struct Mode(pub u32);
 
 impl Mode {
-    /// To the nearest even, subnormals kept.
-    pub const DEFAULT: Mode = Mode(0xF0);
+    /// To the nearest even, subnormals kept, and NaNs as IEEE 754 has them.
+    pub const DEFAULT: Mode = Mode(0xF0 | Mode::NANS);
     /// The fields arithmetic reads: rounding, subnormals, and the one that keeps an f16 finite.
     pub const FIELDS: u32 = Mode::SATURATE | 0xFF;
     /// The fields of rounding.
     pub const ROUNDS: u32 = 0xF;
     /// The fields of subnormals.
     pub const SUBNORMALS: u32 = 0xF0;
+    /// CDNA's two of NaNs; other chips do as if they were set.
+    pub const NANS: u32 = Mode::CLAMPS | Mode::SIGNALS;
+    /// A clamp makes 0 of a NaN.
+    pub const CLAMPS: u32 = 1 << 8;
+    /// `max` and `min` give a NaN that signals, not the other operand.
+    pub const SIGNALS: u32 = 1 << 9;
     /// An f16 that would be infinite, but of an infinity, is the largest number.
     pub const SATURATE: u32 = 1 << 23;
 
     /// Whether arithmetic is as the host does it.
     #[inline(always)]
     pub const fn is_default(self) -> bool {
-        self.0 & Mode::FIELDS == Mode::DEFAULT.0
+        self.0 & (Mode::FIELDS | Mode::NANS) == Mode::DEFAULT.0
     }
 
     /// This, but rounding to the nearest.
@@ -473,17 +479,17 @@ fn lesser<T: Real>(a: T, b: T) -> T {
 pub enum NanRule {
     /// The other one (IEEE maximumNumber); of two NaNs the first, quieted.
     Number,
-    /// One that signals, quieted; else as [`NanRule::Number`] (the IEEE bit of MODE).
+    /// One that signals, quieted, if MODE says so; else as [`NanRule::Number`].
     Signals,
     /// The NaN, quieted (IEEE maximum).
     Propagates,
 }
 
 #[inline(always)]
-fn choose<T: Real>(rule: NanRule, a: T, b: T, pick: impl Fn(T, T) -> T) -> T {
+fn choose<T: Real>(m: Mode, rule: NanRule, a: T, b: T, pick: impl Fn(T, T) -> T) -> T {
     let shows = |x: T| match rule {
         NanRule::Number => false,
-        NanRule::Signals => signals(x),
+        NanRule::Signals => m.0 & Mode::SIGNALS != 0 && signals(x),
         NanRule::Propagates => is_nan(x),
     };
     if shows(a) {
@@ -504,13 +510,13 @@ fn choose<T: Real>(rule: NanRule, a: T, b: T, pick: impl Fn(T, T) -> T) -> T {
 /// The greater operand, +0 above -0.
 #[inline(always)]
 pub fn max<T: Real>(m: Mode, rule: NanRule, a: T, b: T) -> T {
-    choose(rule, read(m, a), read(m, b), greater)
+    choose(m, rule, read(m, a), read(m, b), greater)
 }
 
 /// The lesser operand, -0 below +0.
 #[inline(always)]
 pub fn min<T: Real>(m: Mode, rule: NanRule, a: T, b: T) -> T {
-    choose(rule, read(m, a), read(m, b), lesser)
+    choose(m, rule, read(m, a), read(m, b), lesser)
 }
 
 /// The middle one of three; with a NaN among them the least, two at a time.
@@ -518,7 +524,7 @@ pub fn min<T: Real>(m: Mode, rule: NanRule, a: T, b: T) -> T {
 pub fn med3<T: Real>(m: Mode, rule: NanRule, a: T, b: T, c: T) -> T {
     let [a, b, c] = [a, b, c].map(|x| read(m, x));
     if is_nan(a) || is_nan(b) || is_nan(c) {
-        choose(rule, choose(rule, a, b, lesser), c, lesser)
+        choose(m, rule, choose(m, rule, a, b, lesser), c, lesser)
     } else {
         greater(lesser(a, b), lesser(greater(a, b), c))
     }
@@ -618,6 +624,14 @@ pub(crate) mod tests {
             let by = c.code() as i32 % 300;
             same(ldexp(m, a, by), exact(m, [a], |[a], _| a.scaled(by)));
         }
+    }
+
+    #[test]
+    fn a_nan_that_signals_goes_by_mode() {
+        let signals = f32::from_bits(0x7F80_0001);
+        let of = |m| max(Mode(m), NanRule::Signals, 1.0, signals).to_bits();
+        assert_eq!(of(Mode::DEFAULT.0), 0x7FC0_0001);
+        assert_eq!(of(Mode::DEFAULT.0 & !Mode::SIGNALS), 1f32.to_bits());
     }
 
     #[test]
