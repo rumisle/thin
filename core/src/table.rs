@@ -401,6 +401,35 @@ pub struct Counter {
     pub max: u32,
 }
 
+/// A circle of waves around one: how far apart two are, or how far an access goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Reach {
+    /// The wave itself.
+    #[default]
+    Wave,
+    /// Its workgroup.
+    Group,
+    /// Its GPU.
+    Agent,
+    /// Every GPU.
+    System,
+}
+
+/// What a target's caches and the scopes of its memory instructions are.
+#[derive(Clone, Copy, Debug)]
+pub struct Scopes {
+    /// The fields that make the code of a scope, the lowest bits first.
+    pub fields: &'static [(&'static str, u32)],
+    /// By code, how far a load, a store or work on a cache goes.
+    pub plain: [Reach; 4],
+    /// The same for an atomic.
+    pub atomic: [Reach; 4],
+    /// The widest circle of waves that surely read through one vector cache.
+    pub near: Reach,
+    /// The widest circle whose stores need no write-back.
+    pub shared: Reach,
+}
+
 /// How a target reads code ahead.
 #[derive(Clone, Copy, Debug)]
 pub struct Prefetch {
@@ -489,6 +518,8 @@ pub struct Target {
     pub prefetch: Option<Prefetch>,
     /// Its chip.
     pub chip: Chip,
+    /// Its scopes.
+    pub scopes: Scopes,
     /// Its hazard rules.
     pub hazards: Hazards,
     /// Its named registers: name, first cell and dwords.

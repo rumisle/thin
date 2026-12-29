@@ -6,6 +6,7 @@
 pub mod wave;
 pub mod access;
 pub mod memory;
+pub mod order;
 pub mod program;
 pub mod run;
 pub mod semantics;
