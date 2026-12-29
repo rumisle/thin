@@ -207,7 +207,7 @@ class Lowering:
         """
         if op is None or (swapped and not self._vector(srcs[1]) and self._vector(srcs[0])):
             op, srcs = swapped, srcs[::-1]
-        srcs, seen = list(srcs), [c[0] for c in carry]
+        srcs, seen = list(srcs), [c[:-1] for c in carry]
         room, one = self.target.constant_bus, False
         for k, x in enumerate(srcs):
             if type(x) is tuple:
