@@ -13,6 +13,8 @@ import argparse
 import collections
 import concurrent.futures
 import dataclasses
+import functools
+import json
 import re
 import subprocess
 import sys
@@ -59,7 +61,7 @@ class File:
     cases: list[Case] = dataclasses.field(default_factory=list)
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(eq=False)
 class Forms:
     """A target's programs."""
 
@@ -99,6 +101,7 @@ def forms(target: str, directory: Path, only: str = "") -> Forms:
     return out
 
 
+@functools.cache
 def inputs(forms: Forms, grid: int) -> np.ndarray:
     """What the registers hold: by workgroup, row and lane."""
     rng, wave = np.random.default_rng(1), forms.wave
@@ -141,7 +144,8 @@ def run(emulator: Emulator, forms: Forms, file: File, given: np.ndarray) -> Answ
     at = {c.offset: k for k, c in enumerate(file.cases)}
     image, refused = bytearray(file.image), {}
     # What the memory ops find, beside where the results go.
-    before = values.vectors((file.grid, file.rows, forms.wave), 1, np.random.default_rng(2))
+    some = values.vectors((100_003,), 1, np.random.default_rng(2))
+    before = np.resize(some, (file.grid, file.rows, forms.wave))
     grid = 1  # until it runs through: what is refused is so whatever the numbers, but for a few
     while True:
         out = before[:grid].copy()
@@ -264,12 +268,13 @@ def compare(targets, jobs: int, only: str = "", tell=lambda text: None) -> list[
 
 def reason(text: str) -> str:
     """Why a form is refused, without what is of that form only."""
-    text = re.sub(r"^the kernel's own code does not decode: \S+ \S+ \w+: ", "undecoded, ", text)
-    text = re.sub(r"(instruction not emulated).*", r"\1", text)
-    text = re.sub(r"`[^`]*`|\b(v|s|ds|global|buffer|flat|scratch)_\w+[^:`]*", "it", text)
-    text = re.sub(r"\b(offset|quad_perm|op_sel\w*|neg_\w\w):[^:]*", "", text)
-    text = re.sub(r"\b[vs](\.\w+)+", "it", text)
-    return re.sub(r"\b0x[0-9a-f]+\b|\b\d+\b", "#", text)
+    parts = text.split(": ")
+    if "does not decode" in text:
+        why = "undecoded, " + ": ".join(parts[4:])
+    else:
+        why = parts[0] if "not emulated" in parts[0] else parts[-1]
+    why = re.sub(r"`[^`]*`|\b[vs](\.\w+)+", "it", why)
+    return re.sub(r"\b0x[0-9a-f]+\b|\b\d+\b", "#", why)
 
 
 def table(verdicts: list[Verdict]) -> str:
@@ -313,9 +318,13 @@ def main() -> None:
     parser.add_argument("targets", nargs="*", default=TARGETS)
     parser.add_argument("--only", default="", help="ops whose name has this in it")
     parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--keep", type=Path, help="a file for every verdict, one a line")
     given = parser.parse_args()
     tell = lambda text: print(text, file=sys.stderr, flush=True)  # noqa: E731
-    print(table(compare(given.targets or TARGETS, given.jobs, given.only, tell)))
+    verdicts = compare(given.targets or TARGETS, given.jobs, given.only, tell)
+    if given.keep:
+        given.keep.write_text("".join(json.dumps(dataclasses.asdict(v)) + "\n" for v in verdicts))
+    print(table(verdicts))
 
 
 if __name__ == "__main__":

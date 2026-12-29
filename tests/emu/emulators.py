@@ -60,6 +60,8 @@ class Launch:
     group: int | tuple = 64
     """Work-items of one."""
     kernel: str | None = None
+    dynamic_lds: int = 0
+    """Bytes of LDS beside those the kernel says."""
     trusted: bool = False
     """Only what it computes is asked for: the old one leaves out the checks it can."""
 
@@ -202,7 +204,8 @@ def old(launch: Launch) -> Run:
             bases = iter(b.base for b in buffers)
             args = [block(next(bases) if isinstance(a, np.ndarray) else a for a in args)]
         more = {"checks": {"hazards": "off"} if launch.trusted else hunting.CHECKS}
-        done = kernel.launch(launch.grid, launch.group, args, stall_rounds=1000, **more)
+        more |= {"stall_rounds": 1000, "dynamic_lds": launch.dynamic_lds}
+        done = kernel.launch(launch.grid, launch.group, args, **more)
         for a, b in zip(run.memory, buffers, strict=False):  # none, or one each
             a.reshape(-1).view(np.uint8)[:] = np.frombuffer(b.read(0, a.nbytes), np.uint8)
         run.findings = [finding(f) for f in done.findings if f.kind not in QUIET]

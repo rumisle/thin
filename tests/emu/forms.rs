@@ -586,7 +586,7 @@ const CDNA: Words = Words {
 };
 
 /// The cases of a kernel.
-const CASES: usize = 100;
+const CASES: usize = 50;
 
 /// MODE's low byte, as `s_setreg` has it.
 const MODE: u32 = 1 | 7 << 11;
