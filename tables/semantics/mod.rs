@@ -59,7 +59,7 @@ macro_rules! exec_masks {
 }
 
 /// What is assumed of one under a MODE that no guide speaks of for it.
-const NEAREST: &str = "it rounds to the nearest and keeps subnormals whatever MODE says";
+const NEAREST: &str = "it rounds to the nearest whatever MODE says";
 /// The same of one with noise.
 const CUT: &str = "it adds its noise and cuts, and keeps subnormals, whatever MODE says";
 

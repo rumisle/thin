@@ -136,8 +136,9 @@ pub fn fixup<T: Scaled>(m: Mode, quotient: T, den: T, num: T) -> T {
 }
 
 /// [`fixup`] for a quotient of f16s made in f32.
-pub fn fixup_half<T: Float>(quotient: T, den: T, num: T) -> T {
-    special(den, num).unwrap_or_else(|| with_sign(quotient, den, num))
+pub fn fixup_half<T: Float>(m: Mode, quotient: T, den: T, num: T) -> T {
+    let [quotient, den, num] = [quotient, den, num].map(|x| read(m, x));
+    special(den, num).unwrap_or_else(|| write(m, with_sign(quotient, den, num)))
 }
 
 #[cfg(test)]

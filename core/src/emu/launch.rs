@@ -8,7 +8,7 @@ use super::program::Program;
 use super::report::Seen;
 use super::run::{self, Nth, Outcome};
 use super::semantics::{known, Known};
-use super::wave::{Run, Size, Wave};
+use super::wave::{Mode, Run, Size, Wave};
 use crate::diag::Diag;
 use crate::image::{Image, Kernel};
 use crate::listing::Listing;
@@ -151,8 +151,9 @@ impl Call<'_> {
         }
         let ran = counts.iter().flat_map(|c| self.listing.insts(c.0));
         let mut unverified = BTreeMap::new();
+        let mode = Mode(Mode::DEFAULT.0 ^ outcome.modes);
         for op in ran.filter_map(|k| Some(self.listing.f.inst(k)?.op)) {
-            let why = match known(launch.target.name, op, entry.mode) {
+            let why = match known(launch.target.name, op, mode) {
                 Some(Known::Copied(chip)) => format!("as {chip} does it"),
                 Some(Known::Assumed(what)) => what.to_owned(),
                 _ => continue,

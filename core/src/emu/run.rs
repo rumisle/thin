@@ -64,6 +64,8 @@ pub struct Stopped {
 pub struct Outcome {
     /// How often each step was taken.
     pub counts: Vec<u64>,
+    /// The bits of MODE that some instruction ran under and that are not the default's.
+    pub modes: u32,
     /// The waves that were stopped, a workgroup's first, by workgroup.
     pub stopped: Vec<Stopped>,
     /// Races of workgroups that nothing can order.
@@ -226,6 +228,7 @@ where
                     .iter_mut()
                     .zip(other.counts)
                     .for_each(|(a, b)| *a += b);
+                all.modes |= other.modes;
                 all.stopped.extend(other.stopped);
             }
             all
@@ -415,7 +418,9 @@ where
             }
             match step {
                 Do::Compute(step) => {
-                    if (w.wave.mode.0 ^ Mode::DEFAULT.0) & step.compute.modes != 0 {
+                    let differs = w.wave.mode.0 ^ Mode::DEFAULT.0;
+                    self.found.modes |= differs;
+                    if differs & step.compute.modes != 0 {
                         let why = "it is known at the default MODE only";
                         return Err(Fault::Unknown(why.into()));
                     }

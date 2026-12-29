@@ -68,16 +68,16 @@ pub static ROWS: &[&[Row]] = &[
         row("v_cvt_u32_u16", GFX1201, lanes!(|a: u16| u32::from(a)), Manual),
         row("v_cvt_pk_i16_i32", ALL, lanes!(|a: i32, b: i32| [clipped(a, -32768, 32767) as u16, clipped(b, -32768, 32767) as u16]), Manual),
         row("v_cvt_pk_u16_u32", ALL, lanes!(|a: u32, b: u32| [a.min(0xFFFF) as u16, b.min(0xFFFF) as u16]), Manual),
-        row("v_cvt_pk_norm_i16_f32 v_cvt_pknorm_i16_f32", ALL, lanes!(|a: f32, b: f32| [part(a, true, 32767.0) as i16, part(b, true, 32767.0) as i16]).any_mode().guessing(Mode::FIELDS, NEAREST), Copied("gfx942")),
-        row("v_cvt_pk_norm_u16_f32 v_cvt_pknorm_u16_f32", ALL, lanes!(|a: f32, b: f32| [part(a, false, 65535.0) as u16, part(b, false, 65535.0) as u16]).any_mode().guessing(Mode::FIELDS, NEAREST), Copied("gfx942")),
-        row("v_cvt_pk_norm_i16_f16 v_cvt_pknorm_i16_f16", ALL, lanes!(|a: F16, b: F16| [part(a, true, 32767.0) as i16, part(b, true, 32767.0) as i16]).any_mode().guessing(Mode::FIELDS, NEAREST), Assumed("as from f32")),
-        row("v_cvt_pk_norm_u16_f16 v_cvt_pknorm_u16_f16", ALL, lanes!(|a: F16, b: F16| [part(a, false, 65535.0) as u16, part(b, false, 65535.0) as u16]).any_mode().guessing(Mode::FIELDS, NEAREST), Assumed("as from f32")),
-        row("v_cvt_norm_i16_f16", ALL, lanes!(|a: F16| part(a, true, 32767.0) as i16).any_mode().guessing(Mode::FIELDS, NEAREST), Assumed("as from f32")),
-        row("v_cvt_norm_u16_f16", ALL, lanes!(|a: F16| part(a, false, 65535.0) as u16).any_mode().guessing(Mode::FIELDS, NEAREST), Assumed("as from f32")),
+        row("v_cvt_pk_norm_i16_f32 v_cvt_pknorm_i16_f32", ALL, lanes!(|a: f32, b: f32| [part(a, true, 32767.0) as i16, part(b, true, 32767.0) as i16]).any_mode().guessing(Mode::ROUNDS, NEAREST), Copied("gfx942")),
+        row("v_cvt_pk_norm_u16_f32 v_cvt_pknorm_u16_f32", ALL, lanes!(|a: f32, b: f32| [part(a, false, 65535.0) as u16, part(b, false, 65535.0) as u16]).any_mode().guessing(Mode::ROUNDS, NEAREST), Copied("gfx942")),
+        row("v_cvt_pk_norm_i16_f16 v_cvt_pknorm_i16_f16", ALL, lanes!(|a: F16, b: F16| [part(a, true, 32767.0) as i16, part(b, true, 32767.0) as i16]).any_mode().guessing(Mode::ROUNDS, NEAREST), Assumed("as from f32")),
+        row("v_cvt_pk_norm_u16_f16 v_cvt_pknorm_u16_f16", ALL, lanes!(|a: F16, b: F16| [part(a, false, 65535.0) as u16, part(b, false, 65535.0) as u16]).any_mode().guessing(Mode::ROUNDS, NEAREST), Assumed("as from f32")),
+        row("v_cvt_norm_i16_f16", ALL, lanes!(|a: F16| part(a, true, 32767.0) as i16).any_mode().guessing(Mode::ROUNDS, NEAREST), Assumed("as from f32")),
+        row("v_cvt_norm_u16_f16", ALL, lanes!(|a: F16| part(a, false, 65535.0) as u16).any_mode().guessing(Mode::ROUNDS, NEAREST), Assumed("as from f32")),
         row("v_cvt_pk_u8_f32", ALL, lanes!(|a: f32, at: u32, rest: u32| {
             let shift = 8 * (at & 3);
             rest & !(0xFF << shift) | u32::from(a.round_ties_even() as u8) << shift
-        }).any_mode().guessing(Mode::FIELDS, NEAREST), Manual),
+        }).any_mode().guessing(Mode::ROUNDS, NEAREST), Manual),
         row("v_cvt_f16_f32", ALL, lanes!(|m, a: f32| to::<f32, F16>(m, a)), Manual),
         row("v_cvt_f32_f16", ALL, lanes!(|m, a: F16| to::<F16, f32>(m, a)), Manual),
         row("v_cvt_f32_f64", ALL, lanes!(|m, a: f64| to::<f64, f32>(m, a)), Manual),
