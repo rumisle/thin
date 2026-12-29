@@ -58,7 +58,10 @@ def _targets() -> None:
     for name in thin.target.target_names():
         t = old.target(name)
         thin.target.target(name).__dict__.update(
-            {k: getattr(t, k) for k in ("lib_hooks", "icache_inv", "profile", "fp8", "bf8")}
+            {
+                k: getattr(t, k)
+                for k in ("lib_hooks", "icache_inv", "profile", "fp8", "bf8", "forms")
+            }
         )
 
 

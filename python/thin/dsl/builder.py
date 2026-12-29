@@ -90,7 +90,7 @@ class Builder(Lowering):
             fail(FormError, "not-an-instruction", f"{x!r} is no instruction: O.op(..) makes one")
         self._at()
         if (x.abl or abl) and self.ablated((*x.abl, *abl)):
-            return
+            return self._flows() if "branch" in x.op else None
         args, fields, note, extra = x.args, x.fields, x.comment, x.extra
         if not ADDRESSES.isdisjoint(map(type, args)):
             args, fields, note, extra = place(self, x)
@@ -146,12 +146,15 @@ class Builder(Lowering):
         self._settle()
         self.items.append(("label", name, self._loc, conservative))
 
+    def _flows(self) -> None:
+        what = "control flow is not left out of a build"
+        how = ["mark the instructions inside it, not the block around it"]
+        fail(FlowError, "ablated-flow", what, help=how)
+
     def new_label(self, stem: str) -> str:
         """A label's name no other label has."""
         if self._open_classes and self.ablated():
-            what = "control flow is not left out of a build"
-            how = ["mark the instructions inside it, not the block around it"]
-            fail(FlowError, "ablated-flow", what, help=how)
+            self._flows()
         self._labels += 1
         return f".L{stem}_{self._labels}"
 
@@ -206,6 +209,9 @@ class Builder(Lowering):
 
     def need(self, what: str, why: str, arg: str | None = None) -> None:
         """Asks something of the launch: ``co_resident``, or ``same_grid`` for an argument."""
+        if what not in ("same_grid", "co_resident") or (arg is None) == (what == "same_grid"):
+            how = ['need("co_resident", why)', 'need("same_grid", why, argument)']
+            fail(ScheduleError, "bad-need", f"no launch honours {what!r} of {arg}", help=how)
         if what == "same_grid":
             self.needs.setdefault(what, {})[arg] = why
         else:
@@ -364,9 +370,14 @@ class Builder(Lowering):
         name = name or ("loop" if n is not None else "until" if until is not None else "repeat")
         if n is not None and until is not None:
             fail(FlowError, "bad-loop", f"loop {name} has a count and a condition: one of them")
+        if n is None and (i is not None or start != 0 or (peel and until is not None)):
+            what = (
+                f"loop {name} has no count, and start=, i= and the trips peeled of until= need one"
+            )
+            fail(FlowError, "bad-loop", what)
         if type(n) is int and type(start) is int and n <= start:
             fail(FlowError, "bad-loop", f"loop {name} runs no trip: from {start} to {n}")
-        it = _Loop(self, name, end)
+        it, top = _Loop(self, name, end), self.new_label(name)
         if n is not None:
             n = self.s.u32(n, name=f"{name}.n") if isinstance(n, Tree) else n
             it.i = self.s.u32(name=f"{name}.i") if i is None else i
@@ -378,7 +389,6 @@ class Builder(Lowering):
             yield from self._trip(it)
         if n is not None and (counted or peel):
             self._branch(it.i < n, False, it.end())
-        top = self.new_label(name)
         self._label(top, conservative)
         yield from self._trip(it)
         if n is not None:

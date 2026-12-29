@@ -131,48 +131,40 @@ def _held(b, space: str, x, c: int):
 def place(b, ins) -> tuple:
     """An instruction's operands, fields, comment and extra with its addresses put in registers.
 
-    An address in the LDS is a register too, but where another memory is loaded into the LDS: then
-    M0 and the instruction's offset field, which moves both addresses, are where in it.
+    A load into the LDS is of two addresses: M0 is where in the LDS, and the instruction's offset
+    field moves both, so M0 holds the LDS address less that.
     """
-    args, fields, extra, what = list(ins.args), dict(ins.fields or {}), ins.extra, ""
+    args, fields, extra = list(ins.args), dict(ins.fields or {}), ins.extra
     c, ordered = fields.pop("offset", 0), fields.pop("ordered", "")
     at = {type(a): k for k, a in enumerate(args)}
     k, m = at.get(Address), at.get(Offset)
-    if m is not None:
-        there = args[m]
-        x, more = split(there.x)
-        args[m], left = _held(b, there.space, x, c + more)
-        what = there.base and f"{there.base} + {text(plus(there.x, c))}"
-        c = left
     if k is not None:
         to = args[k] if m is not None else args[k] + c
+        if to.region.layout is not b.layout:
+            fail(MemError, "bad-address", f"`{to}` is of another Builder's layout")
+        x, start = split(to.offset)
+        start += to.region.base
         extra = {**(extra or {}), "access": (to.region.number, str(to), ordered)}
-        x, more = split(to.offset)
-        more += to.region.base
-        if m is None:
-            args[k], c = _held(b, "ds", x, more)
-        else:
-            _into_m0(b, to, plus(x, more - c))
-            del args[k]
         what = str(to)
+    if m is None:
+        args[k], c = _held(b, "ds", x, start)
+    else:
+        there = args[m]
+        if k is None:
+            what = there.base and f"{there.base} + {text(plus(there.x, c))}"
+        rest, more = split(there.x)
+        c += more
+        if k is not None and start < c:
+            rest, c = plus(rest, c), 0
+        args[m], c = _held(b, there.space, rest, c)
+    if k is not None and m is not None:
+        if file_of(x) == "v":
+            why = [
+                "a load into the LDS goes to one place, each lane's data after the lane's before"
+            ]
+            fail(MemError, "lane-address", f"`{to}` differs from lane to lane", notes=why)
+        b.lower(plus(x, start - c), M0, u32)
+        del args[k]
     if c:
         fields["offset"] = c
     return args, fields or None, ": ".join(filter(None, (what, ins.comment))), extra
-
-
-def _into_m0(b, to: Address, start) -> None:
-    if file_of(start) == "v":
-        fail(
-            MemError,
-            "lane-address",
-            f"`{to}` differs from lane to lane: a load into the LDS "
-            "goes to one place, each lane's data after the lane's before it",
-        )
-    if type(start) is int and start < 0:
-        fail(
-            MemError,
-            "bad-address",
-            f"`{to}` is below the load's offset field, which moves the LDS address too",
-            help=["add the offset to the memory address"],
-        )
-    b.lower(start, M0, u32)

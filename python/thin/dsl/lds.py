@@ -264,9 +264,10 @@ class Layout:
             return
         self._placed = True
         self._put(self._root, 0)
-        size, most = self._root.size, self.budget or self.b.target.lds_max
+        size, room = self._root.size, self.b.target.lds_max
+        most = room if self.budget is None else min(self.budget, room)
         if size > most:
-            whose = "its budget" if self.budget else "a workgroup"
+            whose = "its budget" if most < room else "a workgroup"
             what = f"the layout takes {size} bytes of LDS, and {whose} has {most}"
             fail(MemError, "lds-size", what, place=self._made, notes=self.table())
 

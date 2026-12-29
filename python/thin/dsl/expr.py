@@ -268,6 +268,7 @@ _WANTED = {
     "int": "a u32 or an i32",
     "wide": "a 64-bit value",
     "lanes": "a compare or a mask",
+    "pair": "an f32x2",
 }
 
 
@@ -275,7 +276,7 @@ def _taken(name: str, sorts: str, *xs) -> tuple:
     """A function's operands, each of one of these sorts; a float function's ints as floats."""
     for x in xs:
         t = type_of(x)
-        if t is None if sorts == "lanes" else t and t.sort not in sorts.split():
+        if t.sort not in sorts.split() if t else sorts in ("lanes", "pair"):
             want = " or ".join(_WANTED[s] for s in sorts.split())
             is_ = f"`{text(x)}` is {_a(t) if t else 'a constant'}"
             fail(ExprError, "bad-operand", f"{name}(..) takes {want}: {is_}")
@@ -332,7 +333,7 @@ def cvt_f32(x) -> Tree:
 def fma(a, b, c) -> Tree:
     """``a * b + c`` rounded once, of f32 or of f32x2."""
     pairs = builtins.any(isinstance(x, Expr) and x.type is f32x2 for x in (a, b, c))
-    return Tree("fma", f32x2, "v", (a, b, c)) if pairs else _fma(a, b, c)
+    return Tree("fma", f32x2, "v", _taken("fma", "pair", a, b, c)) if pairs else _fma(a, b, c)
 
 
 def bf16_lo(w):
