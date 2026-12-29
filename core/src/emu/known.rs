@@ -27,7 +27,7 @@ impl Clock {
 }
 
 /// How many waves' clocks are kept in one piece.
-const FEW: usize = 32;
+const FEW: usize = 64;
 /// The clocks of waves one after another: of one that nobody told of, zeros.
 type Few = [Clock; FEW];
 
@@ -70,7 +70,7 @@ impl Clocks {
 impl Known {
     /// The clock of one wave.
     pub fn of(wave: u32, clock: Clock) -> Known {
-        let mut some = Few::default();
+        let mut some = [Clock::default(); FEW];
         some[wave as usize % FEW] = clock;
         Known(Rc::new(Clocks {
             first: wave as usize / FEW,
@@ -103,7 +103,7 @@ impl Known {
             *self = other.clone();
             return;
         }
-        let nobody = Rc::<Few>::default();
+        let nobody = Rc::new([Clock::default(); FEW]);
         let first = mine.first.min(theirs.first);
         let all = (first..mine.range().end.max(theirs.range().end)).map(|n| {
             match (mine.few(n), theirs.few(n)) {
