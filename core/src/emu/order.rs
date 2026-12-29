@@ -322,16 +322,20 @@ impl Book<'_> {
         }
     }
 
+    /// A set without its latest access, and that one.
+    fn split(&self, set: Id) -> [Id; 2] {
+        match set & SET {
+            0 => [0, set],
+            _ => self.sets[(set & !SET) as usize],
+        }
+    }
+
     /// The accesses of a set, the latest first.
     fn members(&self, mut set: Id) -> impl Iterator<Item = Id> + '_ {
         std::iter::from_fn(move || {
-            let [rest, id] = match set {
-                0 => return None,
-                _ if set & SET != 0 => self.sets[(set & !SET) as usize],
-                _ => [0, set],
-            };
+            let [rest, id] = self.split(set);
             set = rest;
-            Some(id)
+            (id != 0).then_some(id)
         })
     }
 
@@ -484,6 +488,11 @@ impl Book<'_> {
             };
             first && before.store == kind.store
         };
+        // (One that reads again and again: the others were looked at the last time.)
+        let [rest, last] = self.split(readers);
+        if last != 0 && self.owner(last) == me && gone(&last) {
+            return self.set(rest, id);
+        }
         if !self.members(readers).any(|a| gone(&a)) {
             return self.set(readers, id);
         }
