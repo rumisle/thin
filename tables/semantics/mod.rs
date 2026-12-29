@@ -58,9 +58,14 @@ macro_rules! exec_masks {
     };
 }
 
-/// One on fp8, bf8, fp6, bf6 or fp4 under any MODE.
+/// What is assumed of one under a MODE that no guide speaks of for it.
+const NEAREST: &str = "it rounds to the nearest and keeps subnormals whatever MODE says";
+/// The same of one with noise.
+const CUT: &str = "it adds its noise and cuts, and keeps subnormals, whatever MODE says";
+
+/// One on fp8, bf8, fp6, bf6 or fp4 under any MODE. (They round to the nearest, the guide says.)
 const fn small(sem: Compute) -> Compute {
-    sem.only(Mode::SATURATE).guessing(
+    sem.any_mode().guessing(
         Mode::SUBNORMALS,
         "a flush does not reach the subnormals of formats under 16 bits",
     )

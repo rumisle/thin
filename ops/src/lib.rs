@@ -72,6 +72,16 @@ pub enum Sem {
     Nothing,
 }
 
+impl Sem {
+    /// The function in it.
+    pub fn compute(&self) -> Option<&Compute> {
+        match self {
+            Sem::Compute(f) | Sem::Load(f) | Sem::Store(f) | Sem::Atomic(f) => Some(f),
+            _ => None,
+        }
+    }
+}
+
 /// An instruction on some targets.
 #[derive(Debug)]
 pub struct Row {

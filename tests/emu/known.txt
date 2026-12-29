@@ -16,7 +16,6 @@ gfx950/c3r3/c3r3 # the rounding of f8f6f4 sums
 == kernels
 scan # no way to launch with LDS that no argument has
 lookup # `s_wait_expcnt`: which counters does it wait for?
-scratch # src_private_base reads as 0
 tt_softmax # no way to launch with LDS that no argument has
 tt_layernorm # no way to launch with LDS that no argument has
 tt_matmul # `v_mov_b16_e32`: its field `op_sel` is not modelled

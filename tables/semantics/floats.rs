@@ -5,9 +5,8 @@ use super::*;
 /// `a * b + c` of f16 and f32, as `op_sel_hi` says of each, into an f16.
 macro_rules! mixed_half {
     () => {
-        lanes!(|a: [u16; 2], b: [u16; 2], c: [u16; 2], halves: u32| {
-            let m = Mode::DEFAULT;
-            fma_half(convert::mixed(m, a, halves & 1), convert::mixed(m, b, halves & 2), convert::mixed(m, c, halves & 4))
+        lanes!(|m, a: [u16; 2], b: [u16; 2], c: [u16; 2], halves: u32| {
+            fma_half(m, convert::mixed(m, a, halves & 1), convert::mixed(m, b, halves & 2), convert::mixed(m, c, halves & 4))
         }).fields(&["op_sel_hi"])
     };
 }
@@ -79,7 +78,7 @@ pub static ROWS: &[&[Row]] = &[
     rows![GFX1201, Manual, scalar!(|m, a: T| whole(m, a, f64::floor)); "s_floor_f32" f32, "s_floor_f16" F16],
     rows![GFX1201, Manual, scalar!(|m, a: T| whole(m, a, f64::trunc)); "s_trunc_f32" f32, "s_trunc_f16" F16],
     rows![GFX1201, Manual, scalar!(|m, a: T| whole(m, a, f64::round_ties_even)); "s_rndne_f32" f32, "s_rndne_f16" F16],
-    rows![ALL, Manual, lanes!(|a: T| fract(a)); "v_fract_f32" f32, "v_fract_f16" F16, "v_fract_f64" f64],
+    rows![ALL, Manual, lanes!(|m, a: T| fract(m, a)); "v_fract_f32" f32, "v_fract_f16" F16, "v_fract_f64" f64],
     rows![ALL, Manual, lanes!(|m, a: T| frexp(m, a).0); "v_frexp_mant_f32" f32, "v_frexp_mant_f16" F16, "v_frexp_mant_f64" f64],
     rows![ALL, Manual, lanes!(|m, a: T| frexp(m, a).1); "v_frexp_exp_i32_f32" f32, "v_frexp_exp_i32_f64" f64],
     &[row("v_frexp_exp_i16_f16", ALL, lanes!(|m, a: F16| frexp(m, a).1 as i16), Manual)],
@@ -102,32 +101,31 @@ pub static ROWS: &[&[Row]] = &[
         row("v_exp_f32 v_exp_legacy_f32", ALL, lanes!(|a: f32| exp2(a)).any_mode(), Copied("gfx942")),
         row("v_log_f32", ALL, lanes!(|a: f32| log2(a)).any_mode(), Copied("gfx942")),
         row("v_log_legacy_f32", GFX950, lanes!(|a: f32| log2_legacy(a)).any_mode(), Assumed("v_log_f32 with the least number for minus infinity")),
-        row("v_rcp_f16", ALL, lanes!(|a: F16| half(a, f64::recip)), Copied("gfx942")),
-        row("v_rsq_f16", ALL, lanes!(|a: F16| half(a, |x| x.sqrt().recip())), Copied("gfx942")),
-        row("v_sqrt_f16", ALL, lanes!(|a: F16| half(a, f64::sqrt)), Copied("gfx942")),
-        row("v_exp_f16", ALL, lanes!(|a: F16| half(a, f64::exp2)), Copied("gfx942")),
-        row("v_log_f16", ALL, lanes!(|a: F16| half(a, f64::log2)), Copied("gfx942")),
+        row("v_rcp_f16", ALL, lanes!(|m, a: F16| half(m, a, f64::recip)).guessing(Mode::FIELDS, NEAREST), Copied("gfx942")),
+        row("v_rsq_f16", ALL, lanes!(|m, a: F16| half(m, a, |x| x.sqrt().recip())).guessing(Mode::FIELDS, NEAREST), Copied("gfx942")),
+        row("v_sqrt_f16", ALL, lanes!(|m, a: F16| half(m, a, f64::sqrt)).guessing(Mode::FIELDS, NEAREST), Copied("gfx942")),
+        row("v_exp_f16", ALL, lanes!(|m, a: F16| half(m, a, f64::exp2)).guessing(Mode::FIELDS, NEAREST), Copied("gfx942")),
+        row("v_log_f16", ALL, lanes!(|m, a: F16| half(m, a, f64::log2)).guessing(Mode::FIELDS, NEAREST), Copied("gfx942")),
         row("v_s_rcp_f32", GFX1201, scalar!(|a: f32| rcp(a)).any_mode(), Assumed("as v_rcp_f32")),
         row("v_s_rsq_f32", GFX1201, scalar!(|a: f32| rsq(a)).any_mode(), Assumed("as v_rsq_f32")),
         row("v_s_sqrt_f32", GFX1201, scalar!(|a: f32| sqrt(a)).any_mode(), Assumed("as v_sqrt_f32")),
         row("v_s_exp_f32", GFX1201, scalar!(|a: f32| exp2(a)).any_mode(), Assumed("as v_exp_f32")),
         row("v_s_log_f32", GFX1201, scalar!(|a: f32| log2(a)).any_mode(), Assumed("as v_log_f32")),
-        row("v_s_rcp_f16", GFX1201, scalar!(|a: F16| half(a, f64::recip)), Assumed("as v_rcp_f16")),
-        row("v_s_rsq_f16", GFX1201, scalar!(|a: F16| half(a, |x| x.sqrt().recip())), Assumed("as v_rsq_f16")),
-        row("v_s_sqrt_f16", GFX1201, scalar!(|a: F16| half(a, f64::sqrt)), Assumed("as v_sqrt_f16")),
-        row("v_s_exp_f16", GFX1201, scalar!(|a: F16| half(a, f64::exp2)), Assumed("as v_exp_f16")),
-        row("v_s_log_f16", GFX1201, scalar!(|a: F16| half(a, f64::log2)), Assumed("as v_log_f16")),
+        row("v_s_rcp_f16", GFX1201, scalar!(|m, a: F16| half(m, a, f64::recip)).guessing(Mode::FIELDS, NEAREST), Assumed("as v_rcp_f16")),
+        row("v_s_rsq_f16", GFX1201, scalar!(|m, a: F16| half(m, a, |x| x.sqrt().recip())).guessing(Mode::FIELDS, NEAREST), Assumed("as v_rsq_f16")),
+        row("v_s_sqrt_f16", GFX1201, scalar!(|m, a: F16| half(m, a, f64::sqrt)).guessing(Mode::FIELDS, NEAREST), Assumed("as v_sqrt_f16")),
+        row("v_s_exp_f16", GFX1201, scalar!(|m, a: F16| half(m, a, f64::exp2)).guessing(Mode::FIELDS, NEAREST), Assumed("as v_exp_f16")),
+        row("v_s_log_f16", GFX1201, scalar!(|m, a: F16| half(m, a, f64::log2)).guessing(Mode::FIELDS, NEAREST), Assumed("as v_log_f16")),
         // Within 2^-24.5 of it on gfx1201 (measured for rcp and sqrt), with 34 or 35 bits.
-        row("v_rcp_f64", ALL, lanes!(|a: f64| settle(rough(a.recip()), [a])), Assumed("the nearest of 26 bits")),
-        row("v_rsq_f64", ALL, lanes!(|a: f64| settle(rough(a.sqrt().recip()), [a])), Assumed("the nearest of 26 bits")),
-        row("v_sqrt_f64", ALL, lanes!(|a: f64| settle(rough(a.sqrt()), [a])), Assumed("the nearest of 26 bits")),
-        row("v_div_fixup_f16", ALL, lanes!(|a: F16, den: F16, num: F16| fixup_half(a, den, num)), Manual),
+        row("v_rcp_f64", ALL, lanes!(|a: f64| settle(rough(a.recip()), [a])).any_mode(), Assumed("the nearest of 26 bits")),
+        row("v_rsq_f64", ALL, lanes!(|a: f64| settle(rough(a.sqrt().recip()), [a])).any_mode(), Assumed("the nearest of 26 bits")),
+        row("v_sqrt_f64", ALL, lanes!(|a: f64| settle(rough(a.sqrt()), [a])).any_mode(), Assumed("the nearest of 26 bits")),
+        row("v_div_fixup_f16", ALL, lanes!(|a: F16, den: F16, num: F16| fixup_half(a, den, num)).any_mode().guessing(Mode::FIELDS, NEAREST), Manual),
     ],
-    // (How they round under another MODE is not known.)
-    rows![GFX1201, Manual, lanes!(|m, a: T, den: T, num: T| scale(m, a, den, num, true)).only(Mode::SUBNORMALS); "v_div_scale_f32" f32, "v_div_scale_f64" f64],
+    rows![GFX1201, Manual, lanes!(|m, a: T, den: T, num: T| scale(m, a, den, num, true)).guessing(Mode::ROUNDS, NEAREST); "v_div_scale_f32" f32, "v_div_scale_f64" f64],
     // A signaling NaN is handed on as it is (measured on gfx942 for f32).
-    rows![CDNA, Copied("gfx942"), lanes!(|m, a: T, den: T, num: T| scale(m, a, den, num, false)).only(Mode::SUBNORMALS); "v_div_scale_f32" f32, "v_div_scale_f64" f64],
-    rows![ALL, Copied("gfx942"), lanes!(|m, a: T, b: T, c: T, back: bool| fmas(m, a, b, c, back)).only(Mode::SUBNORMALS); "v_div_fmas_f32" f32, "v_div_fmas_f64" f64],
-    rows![ALL, Copied("gfx942"), lanes!(|m, a: T, den: T, num: T| fixup(m, a, den, num)).only(Mode::SUBNORMALS); "v_div_fixup_f32" f32, "v_div_fixup_f64" f64],
+    rows![CDNA, Copied("gfx942"), lanes!(|m, a: T, den: T, num: T| scale(m, a, den, num, false)).guessing(Mode::ROUNDS, NEAREST); "v_div_scale_f32" f32, "v_div_scale_f64" f64],
+    rows![ALL, Copied("gfx942"), lanes!(|m, a: T, b: T, c: T, back: bool| fmas(m, a, b, c, back)).guessing(Mode::ROUNDS, NEAREST); "v_div_fmas_f32" f32, "v_div_fmas_f64" f64],
+    rows![ALL, Copied("gfx942"), lanes!(|m, a: T, den: T, num: T| fixup(m, a, den, num)).guessing(Mode::ROUNDS, NEAREST); "v_div_fixup_f32" f32, "v_div_fixup_f64" f64],
 
 ];

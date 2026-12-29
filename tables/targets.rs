@@ -381,6 +381,14 @@ pub const USER: &[Load] = &[
 pub const SHARED_BASE: u64 = 1 << 48;
 /// Where it is the lane's scratch, as many.
 pub const PRIVATE_BASE: u64 = 2 << 48;
+/// What the registers read as that say so, by the number of the first: where each begins and ends.
+/// The first of their dwords is the low one: a 32-bit read of a base gives 0 (LLVM reads 64 bits).
+pub const APERTURES: [(u32, u64); 4] = [
+    (235, SHARED_BASE),
+    (236, SHARED_BASE | 0xFFFF_FFFF),
+    (237, PRIVATE_BASE),
+    (238, PRIVATE_BASE | 0xFFFF_FFFF),
+];
 
 /// The bits of M0 that say where in LDS a vector load into it begins, by whether it is from a buffer.
 pub const LDS_LOAD_FROM: [u32; 2] = [0x3_FFFC, 0x3_FFFF];

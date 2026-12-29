@@ -18,7 +18,7 @@ pub fn known(target: &str, op: &Op, mode: Mode) -> Option<Known> {
         ops::MEASURED.iter().flat_map(names).collect()
     });
     let row = find(target, op)?;
-    if let Sem::Compute(Compute { guess, .. }) = row.sem {
+    if let Some(Compute { guess, .. }) = row.sem.compute() {
         if (mode.0 ^ Mode::DEFAULT.0) & guess.0 != 0 {
             return Some(Known::Assumed(guess.1));
         }

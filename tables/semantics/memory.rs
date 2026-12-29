@@ -77,12 +77,12 @@ pub static ROWS: &[&[Row]] = &[
         does("add.f32 add.rtn.f32", ALL, Sem::Atomic(scalar!(|m, old: f32, x: f32| add(m.nearest(), x, old))), Copied("gfx1201")),
         does("add.f64 add.rtn.f64", ALL, Sem::Atomic(scalar!(|m, old: f64, x: f64| add(m.nearest(), x, old))), Manual),
     ],
-    atomic!(ALL, Copied("gfx1201"), scalar!(|old: T, x: T| zip(x, old, |x, old| add(Mode::DEFAULT, x, old))); "pk.add." "f16" [F16; 2]),
-    atomic!(ALL, Copied("gfx1201"), scalar!(|old: T, x: T| zip(x, old, |x, old| settle(Bf16::nearest(x.wide() + old.wide()), [x, old]))); "pk.add." "bf16" [Bf16; 2]),
-    atomic!(GFX1201, Manual, scalar!(|old: T, x: T| min(Mode::DEFAULT, Number, x, old)); "min." "f32" f32, "f64" f64),
-    atomic!(GFX1201, Manual, scalar!(|old: T, x: T| max(Mode::DEFAULT, Number, x, old)); "max." "f32" f32, "f64" f64),
-    atomic!(CDNA, Manual, scalar!(|old: T, x: T| min(Mode::DEFAULT, Signals, x, old)); "min." "f32" f32, "f64" f64),
-    atomic!(CDNA, Manual, scalar!(|old: T, x: T| max(Mode::DEFAULT, Signals, x, old)); "max." "f32" f32, "f64" f64),
+    atomic!(ALL, Copied("gfx1201"), scalar!(|old: T, x: T| zip(x, old, |x, old| add(Mode::DEFAULT, x, old))).any_mode().guessing(Mode::SUBNORMALS, "a flush does not reach it"); "pk.add." "f16" [F16; 2]),
+    atomic!(ALL, Copied("gfx1201"), scalar!(|old: T, x: T| zip(x, old, |x, old| settle(Bf16::nearest(x.wide() + old.wide()), [x, old]))).any_mode().guessing(Mode::SUBNORMALS, "a flush does not reach it"); "pk.add." "bf16" [Bf16; 2]),
+    atomic!(GFX1201, Manual, scalar!(|old: T, x: T| min(Mode::DEFAULT, Number, x, old)).any_mode().guessing(Mode::SUBNORMALS, "a flush does not reach it"); "min." "f32" f32, "f64" f64),
+    atomic!(GFX1201, Manual, scalar!(|old: T, x: T| max(Mode::DEFAULT, Number, x, old)).any_mode().guessing(Mode::SUBNORMALS, "a flush does not reach it"); "max." "f32" f32, "f64" f64),
+    atomic!(CDNA, Manual, scalar!(|old: T, x: T| min(Mode::DEFAULT, Signals, x, old)).any_mode().guessing(Mode::SUBNORMALS, "a flush does not reach it"); "min." "f32" f32, "f64" f64),
+    atomic!(CDNA, Manual, scalar!(|old: T, x: T| max(Mode::DEFAULT, Signals, x, old)).any_mode().guessing(Mode::SUBNORMALS, "a flush does not reach it"); "max." "f32" f32, "f64" f64),
 
     &[
         does("global_inv buffer_inv", ALL, Sem::Cache(Cache { back: false, vector: true, scalar: false }), Manual),

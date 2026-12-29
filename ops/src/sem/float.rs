@@ -18,6 +18,8 @@ impl Mode {
     pub const DEFAULT: Mode = Mode(0xF0);
     /// The fields arithmetic reads: rounding, subnormals, and the one that keeps an f16 finite.
     pub const FIELDS: u32 = Mode::SATURATE | 0xFF;
+    /// The fields of rounding.
+    pub const ROUNDS: u32 = 0xF;
     /// The fields of subnormals.
     pub const SUBNORMALS: u32 = 0xF0;
     /// An f16 that would be infinite, but of an infinity, is the largest number.
@@ -359,7 +361,8 @@ fn seen<T: Real>(a: T, b: T, c: T) -> T {
 
 /// [`fma`] rounded once to an F16.
 #[inline(always)]
-pub fn fma_half(a: f32, b: f32, c: f32) -> F16 {
+pub fn fma_half(m: Mode, a: f32, b: f32, c: f32) -> F16 {
+    let [a, b, c] = [a, b, c].map(|x| read(m, x));
     // Exact, as for an F16's own; the bit that says the sum goes on is binary64's last.
     let (product, more) = (a.wide() * b.wide(), c.wide());
     let sum = product + more;
@@ -368,7 +371,13 @@ pub fn fma_half(a: f32, b: f32, c: f32) -> F16 {
     let (above, below) = (lost > 0.0, lost < 0.0);
     let past = if sum > 0.0 { below } else { above };
     let toward_zero = sum.to_bits() - u64::from(past);
-    let half = F16::nearest(f64::from_bits(toward_zero | u64::from(above || below)));
+    let odd = f64::from_bits(toward_zero | u64::from(above || below));
+    let half = if m.is_default() {
+        F16::nearest(odd)
+    } else {
+        let env = m.env(F16::FORMAT);
+        F16::of(F16::FORMAT.encode(format::F64.decode(odd.to_bits()), env))
+    };
     let single = fma(Mode::DEFAULT, a, b, c);
     if is_nan(single) {
         super::convert::to(Mode::DEFAULT, single)
@@ -406,9 +415,10 @@ pub fn whole<T: Real>(m: Mode, x: T, how: impl Fn(f64) -> f64) -> T {
 
 /// `x - floor(x)`, below 1.
 #[inline(always)]
-pub fn fract<T: Real>(x: T) -> T {
+pub fn fract<T: Real>(m: Mode, x: T) -> T {
     let one = T::nearest(1.0);
-    let part = settle(T::nearest(x.wide() - x.wide().floor()), [x]);
+    let whole = T::nearest(read(m, x).wide().floor());
+    let part = add(m, x, neg(whole));
     if part.code() == one.code() {
         T::of(one.code() - 1)
     } else {
@@ -675,9 +685,9 @@ pub(crate) mod tests {
                 assert_eq!(f64::from(part) * 2f64.powi(exp), f64::from(x));
             }
         }
-        assert_eq!(fract(-1e-10f32), 1.0 - 2f32.powi(-24));
-        assert_eq!(fract(-0.25f32), 0.75);
-        assert_eq!(fract(f32::INFINITY).to_bits(), 0xFFC0_0000);
+        assert_eq!(fract(Mode::DEFAULT, -1e-10f32), 1.0 - 2f32.powi(-24));
+        assert_eq!(fract(Mode::DEFAULT, -0.25f32), 0.75);
+        assert_eq!(fract(Mode::DEFAULT, f32::INFINITY).to_bits(), 0xFFC0_0000);
         assert_eq!(whole(m, F16(0x4100), f64::round_ties_even).0, 0x4000);
         assert_eq!(whole(m, -0.3f32, f64::ceil).to_bits(), 0x8000_0000);
     }

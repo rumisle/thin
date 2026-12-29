@@ -4,7 +4,7 @@ pub use ops::wave::*;
 
 use crate::encode;
 use crate::ir::{Arg, Cell, Field, File, Inst, NULL};
-use crate::table::{Num, Role, Slot, Target, Unit};
+use crate::table::{Num, Role, Slot, Target, Unit, APERTURES};
 use ops::sem::float::{Bf16, Float, F16};
 
 /// Resolves the operands of a decoded instruction for the function of `sem`. `agprs`: the row of
@@ -65,6 +65,10 @@ where
             clamp: take("clamp").is_some(),
         };
         output = (asked != Output::default()).then_some((modify, asked));
+    }
+    if sem.gives.iter().all(|shape| shape.mask) {
+        // It asks a comparison for exceptions.
+        take("clamp");
     }
     if let Some((name, _)) = left.first() {
         return Err(format!("its field `{name}` is not modelled"));
@@ -205,6 +209,9 @@ where
 
 /// Where the register `cell` is, or is read from.
 pub fn place(cell: Cell, agprs: usize) -> Place {
+    if let Some((_, reads)) = APERTURES.iter().find(|(first, _)| *first == cell) {
+        return Place::Constant(*reads);
+    }
     match cell {
         NULL => Place::Constant(0),
         _ if cell < File::V.base() => Place::Scalar(cell as u8),

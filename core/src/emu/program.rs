@@ -9,9 +9,9 @@ use super::order::{self, Kind, Registers};
 use super::semantics::{find, Cache, Sem};
 use super::wave::{self, Compute, Exec, Place, Run, Size, Step, Wave};
 use crate::decode::Decoded;
-use crate::ir::{meet, Arg, Cell, Inst, EXEC, M0, NULL};
+use crate::ir::{meet, Arg, Cell, File, Inst, EXEC, M0, NULL, VCC, VIRTUAL};
 use crate::table::{
-    lds_load_apart, By, Flag, Op, Reach, Role, Target, Unit, COUNTERS, LDS_LOAD_FROM,
+    lds_load_apart, By, Flag, Op, Reach, Role, Target, Unit, APERTURES, COUNTERS, LDS_LOAD_FROM,
 };
 
 /// A condition on the two scalars from a cell on.
@@ -233,7 +233,32 @@ where
         }
     }
 
+    /// Whether what is in every register that `i` names is known.
+    fn registers(&self, i: &Inst) -> Result<(), String> {
+        for o in &i.args {
+            let Arg::Named(cell, n @ 1..) = o.arg else {
+                continue;
+            };
+            let named = |c: Cell| {
+                let mut all = self.target.registers.iter();
+                all.any(|(name, first, _)| *first == c && !["vccz", "execz"].contains(name))
+            };
+            let aperture = APERTURES.iter().any(|(first, _)| *first == cell);
+            let plain = |c: Cell| c < VCC + 2 || (File::V.base()..VIRTUAL).contains(&c);
+            let known = match aperture {
+                true => matches!(i.op.unit, Unit::Salu | Unit::Valu),
+                false => (cell..cell + n).all(|c| plain(c) || named(c)),
+            };
+            if !known {
+                let name = self.target.register_name(cell, n);
+                return Err(format!("nobody says what `{name}` holds there"));
+            }
+        }
+        Ok(())
+    }
+
     fn bind(&mut self, d: &Decoded, at: usize) -> Result<(), String> {
+        d.insts.iter().try_for_each(|i| self.registers(i))?;
         let [i] = &d.insts[..] else {
             return self.pair(&d.insts);
         };

@@ -110,17 +110,8 @@ fn another_mode_reaches_the_ones_that_take_it() {
     (add.run)(&mut w, &add, &mut work);
     assert_eq!(w.vectors[0][5], 0);
     // Without it a float op is for the default alone, one on integers for any.
-    let any = |name| match find(
-        "gfx1201",
-        t.ops.iter().find(|o| o.base == name).expect("an op"),
-    ) {
-        Some(row) => matches!(row.sem, Sem::Compute(f) if f.modes == 0),
-        None => panic!("no row for {name}"),
-    };
-    assert_eq!(
-        ["v_fract_f32", "v_add_nc_u32", "v_add_f32"].map(any),
-        [false, true, true]
-    );
+    assert_ne!(ops::lanes!(|a: f32| -a).modes, 0);
+    assert_eq!(ops::lanes!(|a: u32| !a).modes, 0);
 }
 
 #[test]
@@ -180,4 +171,14 @@ fn a_mixed_fma_reads_what_op_sel_hi_says() {
     let text = "v_fma_mixhi_f16 v4, v1, v2, v3 op_sel:[0,1,0] op_sel_hi:[0,1,1]";
     run("gfx1201", &mut w, text).expect("known");
     assert_eq!(w.vectors[4][0], 0x4680_5678);
+}
+
+#[test]
+fn registers_that_nobody_models_are_refused() {
+    let mut w = Wave::<32>::new(8);
+    let text = "s_mov_b64 s[0:1], src_private_base";
+    run("gfx1201", &mut w, text).expect("known");
+    assert_eq!(w.scalars[..2], [0, 2 << 16]);
+    let found = run("gfx1201", &mut w, "s_mov_b32 s0, execz");
+    assert!(found.expect_err("refused").contains("`execz`"));
 }

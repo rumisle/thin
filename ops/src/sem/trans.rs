@@ -4,7 +4,7 @@
 //! choose a cubic and computes that in fixed point, each term cut to its own width (found by AMD's
 //! rocjitsu, MIT). Whatever MODE says it reads a subnormal as a zero and gives a zero for one.
 
-use super::float::{invalid, settle, Float, F16};
+use super::float::{invalid, read, settle, write, Float, Mode, F16};
 
 #[path = "../../../tables/measured/trans.rs"]
 #[rustfmt::skip]
@@ -270,10 +270,11 @@ pub fn log2_legacy(x: f32) -> f32 {
     }
 }
 
-/// An f16 function: the nearest to the exact value, subnormals kept.
+/// An f16 function: the nearest to the exact value.
 #[inline(always)]
-pub fn half(x: F16, f: impl Fn(f64) -> f64) -> F16 {
-    settle(F16::nearest(f(x.wide())), [x])
+pub fn half(m: Mode, x: F16, f: impl Fn(f64) -> f64) -> F16 {
+    let x = read(m, x);
+    settle(write(m, F16::nearest(f(x.wide()))), [x])
 }
 
 /// `x` rounded to 26 bits: about as far from the exact result as the f64 approximations are.
@@ -314,7 +315,7 @@ mod tests {
 
     #[test]
     fn halves() {
-        let bits = |x, f: fn(f64) -> f64| half(F16(x), f).0;
+        let bits = |x, f: fn(f64) -> f64| half(Mode::DEFAULT, F16(x), f).0;
         assert_eq!(bits(0x0001, f64::recip), 0x7C00);
         assert_eq!(bits(0x4200, f64::recip), 0x3555);
         assert_eq!(bits(0xBC00, f64::sqrt), 0xFE00);
