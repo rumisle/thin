@@ -229,7 +229,7 @@ where
                 .push(Do::Go(None, d.to.ok_or("where does it go?")?));
         } else {
             let row = find(self.target.name, op);
-            let row = row.ok_or("it has no row in `tables/semantics.rs`")?;
+            let row = row.ok_or("it has no row in `tables/semantics/`")?;
             match (&row.sem, op.reads) {
                 (Sem::Compute(f), _) => self.compute(i, f)?,
                 (Sem::Go(when), [Range { start, .. }]) => {
@@ -307,8 +307,7 @@ where
             _ => return Err("a pair that reads each other's results is not modelled".into()),
         };
         for i in order {
-            let row =
-                find(self.target.name, i.op).ok_or("it has no row in `tables/semantics.rs`")?;
+            let row = find(self.target.name, i.op).ok_or("it has no row in `tables/semantics/`")?;
             let Sem::Compute(f) = &row.sem else {
                 return Err("its row does not fit it".into());
             };

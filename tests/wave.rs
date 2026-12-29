@@ -86,7 +86,7 @@ fn what_is_not_known_is_refused_where_it_is_reached() {
         outcome.stopped.into_iter().next().map(|s| s.why)
     };
     let unknown = |why: &str| Some(Fault::Unknown(why.into()));
-    let row = "it has no row in `tables/semantics.rs`";
+    let row = "it has no row in `tables/semantics/`";
     assert_eq!(why("v_sin_f32 v0, v1"), unknown(row));
     let clamp = "its field `clamp` is not modelled";
     assert_eq!(why("v_mad_u32_u24 v0, v1, v2, v3 clamp"), unknown(clamp));
@@ -99,7 +99,7 @@ fn what_is_not_known_is_refused_where_it_is_reached() {
 #[test]
 fn another_mode_reaches_the_ones_that_take_it() {
     let t = target("gfx1201").expect("a target");
-    let sem = _core::lanes!(|m, a: f32, b: f32| if m.is_default() { a + b } else { 0.0 });
+    let sem = ops::lanes!(|m, a: f32, b: f32| if m.is_default() { a + b } else { 0.0 });
     let i = &common::program(t, "v_add_f32 v0, 1.0, 1.0")[&0].insts[0];
     let add: Step<32> = step(t, i, &sem, 256).expect("known");
     let (mut w, mut work) = (Wave::new(1), Work::default());
@@ -130,7 +130,7 @@ fn a_row_can_refuse_what_its_fields_say() {
         t,
         "v_mfma_f32_16x16x16_f16 a[0:3], v[0:1], v[2:3], a[0:3] cbsz:3",
     );
-    let sem = _core::wave!(nothing).fields(&["cbsz"]);
+    let sem = ops::wave!(nothing).fields(&["cbsz"]);
     let sem = sem.refuses(|f| f[0] > 2, "its `cbsz` is reserved");
     let one = step::<64>(t, &code[&0].insts[0], &sem, 256);
     assert_eq!(one.unwrap_err(), "its `cbsz` is reserved");
