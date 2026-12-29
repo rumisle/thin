@@ -154,23 +154,25 @@ impl Crowd {
         let mut found = BTreeMap::new();
         for n in 0..self.pages.len() {
             let page = self.lock(n);
-            let mut to = 0;
-            while to < PAGE {
-                let at = to;
-                let ((end, stores), (last, reads)) = (page.stores.from(at), page.reads.from(at));
-                to = end.min(last);
-                let Some(pair) = self.pair(stores, reads) else {
-                    continue;
-                };
-                let steps = pair.map(|x| x % self.each);
-                let clash = found.entry(steps).or_insert(Clash {
-                    array,
-                    offset: (n * PAGE + at) as u64,
-                    bytes: 0,
-                    steps,
-                    groups: pair.map(|x| x / self.each - 1),
-                });
-                clash.bytes += (to - at) as u64;
+            for (run, stores) in page.stores.runs().filter(|x| x.1.changed) {
+                let mut to = run.start;
+                while to < run.end {
+                    let at = to;
+                    let (end, reads) = page.reads.from(at);
+                    to = end.min(run.end);
+                    let Some(pair) = self.pair(*stores, reads) else {
+                        continue;
+                    };
+                    let steps = pair.map(|x| x % self.each);
+                    let clash = found.entry(steps).or_insert(Clash {
+                        array,
+                        offset: (n * PAGE + at) as u64,
+                        bytes: 0,
+                        steps,
+                        groups: pair.map(|x| x / self.each - 1),
+                    });
+                    clash.bytes += (to - at) as u64;
+                }
             }
         }
         found.into_values().collect()

@@ -47,10 +47,9 @@ impl<T: Copy + Default + PartialEq> Block<T> {
             (self.from, self.count) = (all.len(), count);
             all.resize(all.len() + count, T::default());
         }
-        for n in 0..self.count {
-            all[self.from + n] = old
-                .alike
-                .unwrap_or_else(|| all[old.from + n * had / self.count]);
+        match old.alike {
+            Some(one) => all[self.from..][..self.count].fill(one),
+            None => (0..count).for_each(|n| all[self.from + n] = all[old.from + n * had / count]),
         }
         self.alike = None;
     }
@@ -141,7 +140,7 @@ impl<T: Copy + Default + PartialEq> Blocks<T> {
     }
 
     /// The blocks that anybody touched, and some between.
-    fn touched(&self) -> Range<usize> {
+    pub fn touched(&self) -> Range<usize> {
         self.used.start / BLOCK..self.used.end.div_ceil(BLOCK)
     }
 
