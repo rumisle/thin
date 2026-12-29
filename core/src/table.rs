@@ -15,7 +15,8 @@ use crate::object::{Directive, Meta};
 #[rustfmt::skip]
 mod targets;
 pub use targets::{
-    lds_load_apart, HIDDEN, LANE_IDS, LDS_LOAD_FROM, MODE, PACKET, PRIVATE_BASE, SHARED_BASE, USER,
+    lds_load_apart, APERTURES, HIDDEN, LANE_IDS, LDS_LOAD_FROM, MODE, PACKET, PRIVATE_BASE,
+    SHARED_BASE, USER,
 };
 
 /// The unit that runs an op.
@@ -68,6 +69,8 @@ pub enum Flag {
     Flat,
     /// Lands in no order: only a count of 0 waits for it.
     Unordered,
+    /// From here on, numbers are added to those of the vector registers instructions name.
+    Indexes,
     /// Reads lanes besides the active ones.
     CrossLane,
     /// Writes part of each destination dword, or some lanes: the rest stays.
@@ -384,6 +387,8 @@ pub enum Holds {
     Count,
     /// One bit an operand.
     List,
+    /// For each of eight lanes, which of them.
+    Eights,
     /// One of these names.
     Name(&'static [(&'static str, u64)]),
     /// One of these, written without the field's name: `row_shl:3` is the
@@ -448,6 +453,8 @@ pub struct Scopes {
     pub near: Reach,
     /// The widest circle whose stores need no write-back.
     pub shared: Reach,
+    /// The most bytes a lane moves that nobody sees a part of.
+    pub whole: u32,
 }
 
 /// A counter by index, and the lowest bit and the width of its count in a wait on several.
@@ -590,8 +597,8 @@ pub struct Target {
     pub vector_align: u32,
     /// M0's operand code.
     pub m0: u32,
-    /// Whether loads of global memory and scratch write their registers in the order they were
-    /// issued, so that a later one may overwrite an earlier one's (LLVM: not on GFX12).
+    /// Whether loads of global memory and scratch, and those of LDS, write their registers in the
+    /// order they were issued, so that a later one may overwrite an earlier one's (LLVM: not on GFX12).
     pub loads_in_order: bool,
     /// Whether an op whose result has 16 bits clears the rest of its dword.
     pub half_clears: bool,
@@ -667,8 +674,11 @@ impl Target {
         self.named(name)
             .filter(|o| o.slots.len() == arity)
             .max_by_key(|o| {
-                let must = o.modifiers().iter().filter(|f| f.required);
-                must.clone().all(given).then(|| must.count())
+                let fits = o.encodings.iter().map(|(class, _)| {
+                    let must = class.modifiers.iter().filter(|f| f.required);
+                    must.clone().all(given).then(|| must.count())
+                });
+                fits.max()
             })
     }
 
@@ -723,9 +733,15 @@ impl Target {
 }
 
 impl Op {
-    /// The fields it may be given: those of its longest encoding, which has the most.
-    pub fn modifiers(&self) -> &'static [BitField] {
-        self.encodings[self.encodings.len() - 1].0.modifiers
+    /// The fields it may be given, those of its longest encoding first.
+    pub fn modifiers(&self) -> Vec<&'static BitField> {
+        let mut all: Vec<&BitField> = Vec::new();
+        for f in self.encodings.iter().rev().flat_map(|e| e.0.modifiers) {
+            if all.iter().all(|other| other.name != f.name) {
+                all.push(f);
+            }
+        }
+        all
     }
 
     /// Whether it has `flag`.
@@ -830,6 +846,7 @@ impl BitField {
                 let ones = self.bits.iter().take_while(|b| b.1 != 0).enumerate();
                 Field::Bits(ones.map(|(n, _)| (v >> n & 1) as u8).collect())
             }
+            Holds::Eights => Field::Bits((0..8).map(|l| (v >> (3 * l) & 7) as u8).collect()),
             _ => Field::Int(self.signed(v)),
         }
     }
@@ -842,6 +859,10 @@ impl BitField {
                 let mut fits = bits.map(|(b, at)| *b == 0 || *b == 1 && at.1 == 1 && at.0 != ZERO);
                 let ok = list.len() <= self.bits.len() && fits.all(|fits| fits);
                 ok.then(|| list.iter().rev().fold(0, |v, b| v << 1 | u64::from(*b)))
+            }
+            (Holds::Eights, Field::Bits(lanes)) => {
+                let ok = lanes.len() == 8 && lanes.iter().all(|l| *l < 8);
+                ok.then(|| (lanes.iter().rev()).fold(0, |v, l| v << 3 | u64::from(*l)))
             }
             (Holds::Name(names), Field::Name(name)) => Some(names.iter().find(|n| n.0 == name)?.1),
             (Holds::Name(names), Field::Int(v)) => Some(names.iter().find(|n| n.1 as i64 == *v)?.1),
@@ -863,7 +884,7 @@ impl BitField {
                 let n = n.reduce(|v, l| Some(v? << 2 | l.filter(|l| *l < 4)?))??;
                 (least..=most).contains(&n).then_some(code + n)
             }
-            (Holds::List | Holds::Name(_) | Holds::Control(_), _) => None,
+            (Holds::List | Holds::Eights | Holds::Name(_) | Holds::Control(_), _) => None,
             (_, Field::Int(v)) => {
                 let (lo, hi) = self.range();
                 (lo..=hi).contains(v).then_some(*v as u64)

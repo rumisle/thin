@@ -69,6 +69,28 @@ fn dpp_brings_the_first_operand_from_another_lane() {
 }
 
 #[test]
+fn dpp8_brings_it_from_any_of_eight() {
+    let eights = "dpp8:[1,1,3,3,5,5,7,0]";
+    let from = |l: u32| (l & !7) + [1, 1, 3, 3, 5, 5, 7, 0][l as usize % 8];
+    let mov = |more: &str| {
+        let text = format!(
+            "v_mov_b32 v1, -1
+            s_mov_b32 exec_lo, 0xfffffffd
+            v_mov_b32_dpp v1, v0 {eights}{more}
+            s_mov_b32 exec_lo, -1"
+        );
+        lanes("gfx1201", &text)
+    };
+    // Lane 1 is off: lane 0, which reads it, gets 0 unless it is told that such a one counts.
+    let with = |first: u32| {
+        let by = |l| [first, !0].get(l as usize).copied().unwrap_or(from(l));
+        (0..32).map(by).collect::<Vec<_>>()
+    };
+    assert_eq!(mov(""), with(0));
+    assert_eq!(mov(" fi:1"), with(1));
+}
+
+#[test]
 fn a_dpp_source_that_is_off_is_none() {
     let text = "v_mov_b32 v1, -1
         s_mov_b32 exec_lo, 0xfffffffe
@@ -305,7 +327,7 @@ fn a_flat_address_says_which_memory_it_is_in() {
 }
 
 /// The first dword of each of v0 to v3 after `code`, where they hold 1.0 to 4.0 before.
-fn pair(code: &[u8]) -> Result<[f32; 4], String> {
+fn pair(code: &[u8]) -> [f32; 4] {
     use _core::emu::program::{Do, Program};
     use _core::emu::wave::{Wave, Work};
     let t = target("gfx1201").expect("a target");
@@ -313,24 +335,24 @@ fn pair(code: &[u8]) -> Result<[f32; 4], String> {
     let program = Program::<32>::new(t, &code, [6, 0]);
     let (mut wave, mut work) = (Wave::new(6), Work::default());
     (0..4).for_each(|n| wave.vectors[n] = [(n as f32 + 1.0).to_bits(); 32]);
-    for step in &program.steps[..2] {
+    for step in &program.steps[..3] {
         match step {
             Do::Compute(step) => (step.run)(&mut wave, step, &mut work),
-            Do::Unknown(why) => return Err(why.clone()),
+            Do::Put(put) => put.run(&mut wave),
             other => panic!("{other:?}"),
         }
     }
-    Ok(std::array::from_fn(|n| f32::from_bits(wave.vectors[n][7])))
+    std::array::from_fn(|n| f32::from_bits(wave.vectors[n][7]))
 }
 
 #[test]
 fn both_of_a_pair_read_before_either_writes() {
-    // v_dual_mov_b32 v1, v2 :: v_dual_add_f32 v2, v1, v3 would each read the other's result.
+    // v_dual_mov_b32 v1, v2 :: v_dual_add_f32 v2, v1, v3 each read the other's result.
     let both = [0x02, 0x01, 0x08, 0xca, 0x01, 0x07, 0x02, 0x01];
-    assert!(pair(&both).unwrap_err().contains("each other's results"));
+    assert_eq!(pair(&both), [1.0, 3.0, 6.0, 4.0]);
     // v_dual_add_f32 v0, v1, v2 :: v_dual_mul_f32 v3, v0, v5: the second reads v0 as it was.
     let second = [0x01, 0x05, 0x06, 0xc9, 0x00, 0x07, 0x02, 0x00];
-    assert_eq!(pair(&second), Ok([5.0, 2.0, 3.0, 4.0]));
+    assert_eq!(pair(&second), [5.0, 2.0, 3.0, 4.0]);
 }
 
 #[test]

@@ -8,10 +8,7 @@ use crate::wave::{From, Place, Run, Shape, Size, Step, To, Wave, Work, M0};
 type Row<const W: usize> = [u32; W];
 
 /// A dword a lane.
-const ONE: Shape = Shape {
-    dwords: 1,
-    mask: false,
-};
+const ONE: Shape = Shape::new(1);
 
 /// Source `n`, a row.
 fn source<const W: usize>(wave: &Wave<W>, step: &Step<W>, n: usize) -> Row<W> {
@@ -375,7 +372,7 @@ fn register_bits(code: u32) -> (u32, u32) {
 /// Whether we know the register that `code` means bits of, to write them: MODE, and of that the
 /// fields of floats, of prefetching, which no result shows, and of indexed registers.
 pub fn may_write(code: u64) -> bool {
-    let known = Mode::FIELDS | 1 << 24 | INDEXED;
+    let known = Mode::FIELDS | Mode::NANS | 1 << 24 | INDEXED;
     code & 63 == 1 && register_bits(code as u32).1 & !known == 0
 }
 
@@ -405,6 +402,7 @@ pub fn write_subnormals<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &
 pub fn read_register<const W: usize>(wave: &mut Wave<W>, step: &Step<W>, _: &mut Work<W>) {
     let code = scalar(wave, step, 0);
     let x = match code & 63 {
+        1 if W == 32 => wave.mode.0 & !Mode::NANS, // gfx1201 has no such bits
         1 => wave.mode.0,
         30 => (wave.clock >> 32) as u32,
         _ => tick(wave) as u32,

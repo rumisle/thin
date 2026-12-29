@@ -38,7 +38,11 @@ struct Entry {
 
 /// Per target, in the order of [`TARGETS`], the entries a first dword may be of, by its nine
 /// highest bits.
-static INDEX: LazyLock<[Vec<Vec<Entry>>; 3]> = LazyLock::new(|| TARGETS.map(index));
+static INDEX: [LazyLock<Vec<Vec<Entry>>>; 3] = [
+    LazyLock::new(|| index(TARGETS[0])),
+    LazyLock::new(|| index(TARGETS[1])),
+    LazyLock::new(|| index(TARGETS[2])),
+];
 
 fn index(t: &Target) -> Vec<Vec<Entry>> {
     let mut all: Vec<Vec<Entry>> = (0..512).map(|_| Vec::new()).collect();
@@ -52,13 +56,16 @@ fn index(t: &Target) -> Vec<Vec<Entry>> {
         let mask = class.fixed();
         let word = class.base & mask | u128::from(opcode) << class.op;
         let (must, are) = (mask as u32 >> 23, word as u32 >> 23);
-        for n in (0..512).filter(|n| n & must == are) {
-            all[n as usize].push(Entry {
+        // Every value of the bits that are not fixed.
+        let mut free = Some(!must & 511);
+        while let Some(n) = free {
+            all[(n | are) as usize].push(Entry {
                 op,
                 class,
                 mask,
                 word,
             });
+            free = n.checked_sub(1).map(|n| n & !must & 511);
         }
     }
     all
@@ -149,7 +156,7 @@ impl Word {
         );
         for f in self.class.modifiers {
             let v = f.get(self.word);
-            if f.required && f.holds == Holds::Flag && v == 0 {
+            if f.required && matches!(f.holds, Holds::Flag | Holds::On) && v == 0 {
                 return None; // the op without it
             }
             if f.required || v != f.get(self.class.base) {

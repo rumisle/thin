@@ -8,7 +8,8 @@ A kernel a section: right as it stands, and wrong in each way its marks say.
 
 `bugs.py` has the words that differ by target (`load`, `store`, `barrier`, ..) and what the registers
 hold at the start. `:` before the first line says the launch and what the words of the output are
-after the right one; with `finds=code` the section is wrong as it stands.
+after the right one; with `finds=code` the section is wrong as it stands. A cache is stale only in a
+line that it loaded: where that matters, the kernel loads a word of the line first.
 
 
 == A register is read after its load landed
@@ -282,6 +283,8 @@ lds_store_128 v5, v[20:23]
 
 == A store to global memory before the barrier, a load after it
 : out[1]=9
+load v2, v10, 12
+wait load
 when wave 0
 store_one v10, v12
 release group                   ! global-race
@@ -308,6 +311,8 @@ end
 
 == A scalar load after a vector store
 : out[1]=9
+sload s8, 12
+wait scalar
 when wave 0
 store_one v10, v12
 release group                   ! global-race
@@ -330,6 +335,8 @@ store v1, v2, 1024
 
 == A wave loads as a scalar what it stored
 : waves=1 out[1]=9
+sload s8, 12
+wait scalar
 one
 store v10, v12
 release group                   ! stale-read
@@ -403,6 +410,8 @@ end
 
 == A flag set by an atomic, and read by one
 : groups=2 waves=1 out[1]=9
+load v2, v10, 12
+wait load
 one
 when group 0
 store v10, v12
@@ -418,6 +427,8 @@ end
 
 == A flag's fences reach as far as its readers
 : gfx1201 groups=2 waves=1 out[1]=9
+load v2, v10, 12
+wait load
 one
 when group 0
 store v10, v12
@@ -433,6 +444,8 @@ end
 
 == A flag's fences reach as far as its readers, on CDNA
 : gfx942 gfx950 groups=2 waves=1 out[1]=9
+load v2, v10, 12
+wait load
 one
 when group 0
 store v10, v12
@@ -491,6 +504,8 @@ end
 
 == A store carried by a barrier, then by a flag of another wave
 : groups=2 waves=2 out[1]=9
+load v2, v10, 12
+wait load
 one
 when group 0
 when wave 1
@@ -640,6 +655,8 @@ end
 
 == The last workgroup to finish adds up
 : groups=4 waves=1 out[1]=46
+load v2, v10, 1040
+wait load
 one
 v_lshlrev_b32 v5, 2, v6
 v_add_u32 v8, 10, v6
@@ -953,6 +970,8 @@ end
 
 == The greatest of all lanes, read after the barrier
 : waves=4 out[1]={4*lanes-1}
+load v2, v10, 12
+wait load
 fetch_max v5, v10, v0, 0, group
 release group                   ! global-race
 barrier                         ! global-race
@@ -966,6 +985,8 @@ end
 
 == Four waves hand a word around in as many phases
 : waves=4 out[0]=4
+load v2, v10, 12
+wait load
 one
 v_mov_b32 v20, 1
 when wave 0

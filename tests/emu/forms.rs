@@ -408,7 +408,7 @@ fn legal(t: &'static Target, mut form: Form) -> Option<(Form, Vec<u8>)> {
                 form.args[k] = all.into_iter().find(|c| c.starts_with(file))?;
             }
             Fault::Missing(name) => {
-                let field = form.op.modifiers().iter().find(|f| f.name == name)?;
+                let field = form.op.modifiers().into_iter().find(|f| f.name == name)?;
                 let all = values(field);
                 // (A control that some lanes have no source for.)
                 let first = all.iter().find(|v| v.starts_with("row_shr")).or(all.last());

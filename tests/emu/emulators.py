@@ -249,11 +249,12 @@ def new(launch: Launch) -> Run:
                 a = np.uint64(memory.add(a, slots[not packed and k][0]))
             args.append(int(a) if buffer and not a.ndim else a)
         if packed:
-            args = [block(args).ljust(slots[0][3], b"\0")]
+            args = [block(args).ljust(slots[0][4], b"\0")]
         group = three(launch.group)
         grid = [n * g for n, g in zip(three(launch.grid), group, strict=True)]
         threads = int(os.environ.get("RAYON_NUM_THREADS", 0)) or None
-        kernel.launch(*args, grid=grid, group=group, memory=memory, threads=threads)
+        more = {"memory": memory, "threads": threads, "lds": launch.dynamic_lds}
+        kernel.launch(*args, grid=grid, group=group, **more)
         if not launch.trusted:
             kernel.check()
     except Diag as e:

@@ -4,7 +4,8 @@ pub use ops::wave::*;
 
 use crate::encode;
 use crate::ir::{Arg, Cell, Field, File, Inst, NULL};
-use crate::table::{Num, Role, Slot, Target, Unit};
+use crate::table::{Num, Role, Slot, Target, Unit, APERTURES};
+use ops::sem::float::{Bf16, Float, F16};
 
 /// Resolves the operands of a decoded instruction for the function of `sem`. `agprs`: the row of
 /// the first AGPR. If there is something in it that this does not know, says what.
@@ -17,11 +18,17 @@ pub fn step<const W: usize>(
 where
     Wave<W>: Size<Run = Run<W>>,
 {
+    let has = |name: &str| i.op.modifiers().iter().any(|f| f.name == name);
+    // Both halves of a packed operand are chosen; where only the first of them is, the second is a
+    // choice too: of an f16 or an f32.
+    let packed = has("op_sel_hi");
+    let mixed = packed && !has("neg_lo");
+    let high = i.bits("op_sel_hi").unwrap_or(!0);
+    // A field that the row asks for is its own.
     let mut left: Vec<&(String, Field)> = i.fields.iter().collect();
     let mut take = |name: &str| {
-        let k = left.iter().position(|x| x.0 == name)?;
-        let field = i.op.modifiers().iter().find(|f| f.name == name)?;
-        field.code(&left.remove(k).1)
+        left.remove(left.iter().position(|x| x.0 == name)?);
+        i.bits(name)
     };
     let given: Vec<u64> = sem
         .fields
@@ -44,23 +51,22 @@ where
         Some(clamped) if take("clamp").is_some() => clamped,
         _ => sem,
     };
-    let modifiers = i.op.modifiers();
-    let has = |name: &str| modifiers.iter().any(|f| f.name == name);
     let op_sel = take("op_sel").unwrap_or(0);
-    // Both halves of a packed operand are chosen; where only the first of them is, the second is a
-    // choice too: of an f16 or an f32.
-    let packed = has("op_sel_hi");
-    let mixed = packed && !has("neg_lo");
-    let high = take("op_sel_hi").unwrap_or(!0);
+    take("op_sel_hi");
     let [neg_lo, neg_hi] = ["neg_lo", "neg_hi"].map(|name| take(name).unwrap_or(0));
     let byte = take("byte_sel").unwrap_or(op_sel & 3) as u8;
-    let mut output = None;
+    let (mut output, mut clamps) = (None, false);
     if let Some(modify) = sem.output {
         let asked = Output {
             scale: take("omod").unwrap_or(0) as u8,
             clamp: take("clamp").is_some(),
         };
+        clamps = asked.clamp;
         output = (asked != Output::default()).then_some((modify, asked));
+    }
+    if sem.gives.iter().all(|shape| shape.mask) {
+        // It asks a comparison for exceptions.
+        take("clamp");
     }
     if let Some((name, _)) = left.first() {
         return Err(format!("its field `{name}` is not modelled"));
@@ -68,9 +74,14 @@ where
 
     let sources = i.op.slots.iter().filter(|s| s.role.has(Role::R)).count();
     let bit = |list: u64, n: usize| (list >> n & 1) as u8;
+    // Which bits of `op_sel` choose something.
+    let mut chosen = 0;
     let mut from = Vec::new();
     let mut to = Vec::new();
     for (k, (o, slot)) in i.args.iter().zip(i.op.slots).enumerate() {
+        // Its place among the sources; the bits of a list are in their order, then the result's.
+        let source = from.len();
+        let number = sem.takes.get(source).map(|shape| shape.number);
         let (cell, place) = match o.arg {
             Arg::Named(_, 0) => (NULL, place(NULL, agprs)),
             Arg::Named(cell, _) => (cell, place(cell, agprs)),
@@ -80,16 +91,21 @@ where
                     num: Num::Float,
                     ..*slot
                 };
-                (NULL, Place::Constant(constant(&o.arg, &half)?))
+                (NULL, Place::Constant(constant(&o.arg, &half, number)?))
             }
-            _ => (NULL, Place::Constant(constant(&o.arg, slot)?)),
+            // (What the elements of a matrix are only its unit knows.)
+            Arg::Float(x) if i.op.unit == Unit::Matrix => (NULL, Place::Constant(x.to_bits())),
+            _ => (NULL, Place::Constant(constant(&o.arg, slot, number)?)),
         };
-        // Its place among the sources; the bits of a list are in their order, then the result's.
-        let source = from.len();
         if slot.role.has(Role::W) {
+            chosen |= match slot.bits {
+                8 => 0b1100,
+                16 if k == 0 => 1 << sources,
+                _ => 0,
+            };
             let at = match slot.bits {
                 8 => 8 * (op_sel >> 2 & 3) as u8,
-                16 if k == 0 => 16 * bit(op_sel, sources),
+                16 if k == 0 => 16 * (bit(op_sel, sources) | u8::from(sem.high)),
                 _ => 0,
             };
             let clears = t.half_clears && at == 0 && slot.num != Num::Packed && !sem.keeps;
@@ -112,6 +128,13 @@ where
                     format!("`neg_lo` or `neg_hi` of its source {source}, which has no halves,");
                 return Err(format!("{what} is not modelled"));
             }
+            if number == Some(Number::Int) && bit(neg_lo | neg_hi, source) == 1 {
+                return Err("nobody says what a sign does to an integer".into());
+            }
+            chosen |= match slot.bits {
+                8 => 0b11,
+                _ => u64::from(halves) << source,
+            };
             const SIGN: u32 = 1 << 31;
             let (at, signs) = match (slot.num, slot.bits) {
                 (_, 8) => ([8 * byte, 16], [0; 2]),
@@ -143,6 +166,9 @@ where
             });
         }
     }
+    if op_sel & !chosen != 0 {
+        return Err("its `op_sel` chooses halves of what has none".into());
+    }
     // A lane that is off computes nothing, so that a function of lanes needs no EXEC.
     let lanes = i.op.unit != Unit::Salu;
     let implied =
@@ -173,7 +199,10 @@ where
     }
     let mut step = Step {
         run: Wave::<W>::of(sem.kernel, from.len()),
-        compute: *sem,
+        compute: Compute {
+            modes: sem.modes | if clamps { Mode::CLAMPS } else { 0 },
+            ..*sem
+        },
         held: i.op.slots.iter().filter(|s| s.role == Role::RW).count(),
         from: [NOWHERE; SOURCES],
         to: [To {
@@ -197,6 +226,9 @@ where
 
 /// Where the register `cell` is, or is read from.
 pub fn place(cell: Cell, agprs: usize) -> Place {
+    if let Some((_, reads)) = APERTURES.iter().find(|(first, _)| *first == cell) {
+        return Place::Constant(*reads);
+    }
     match cell {
         NULL => Place::Constant(0),
         _ if cell < File::V.base() => Place::Scalar(cell as u8),
@@ -205,10 +237,14 @@ pub fn place(cell: Cell, agprs: usize) -> Place {
     }
 }
 
-/// The bits a constant operand holds.
-fn constant(arg: &Arg, slot: &Slot) -> Result<u64, String> {
+/// The bits a constant operand holds, for a function that takes `number` there. A float is in the
+/// low half of a pair, and the other is 0 (measured for f16 on gfx1201).
+fn constant(arg: &Arg, slot: &Slot, number: Option<Number>) -> Result<u64, String> {
     match *arg {
         Arg::Int(x) => Ok(x as u64),
+        Arg::Float(x) if number == Some(Number::F16) => Ok(F16::nearest(x).code()),
+        Arg::Float(x) if number == Some(Number::Bf16) => Ok(Bf16::nearest(x).code()),
+        Arg::Float(x) if slot.num == Num::Packed => Ok((x as f32).to_bits().into()),
         Arg::Float(x) => encode::round(x, slot)
             .map(|(bits, _)| bits as u64)
             .ok_or_else(|| format!("the constant {x}")),
