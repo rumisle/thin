@@ -225,6 +225,8 @@ pub enum What {
     Claim(Claim, Vec<Reg>),
     /// A comment line.
     Comment(String),
+    /// What comes next starts at a multiple of 256 bytes.
+    Align,
     /// A lane region opens, right after the instruction that narrows EXEC.
     Enter,
     /// The innermost lane region closes, right before EXEC is restored.

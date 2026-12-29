@@ -362,11 +362,13 @@ b.emit(O.op("v_and_b32", u, u, w, clamp=True))
 ```
 
 ```error
-error[no-encoding]: `v_and_b32`: Field("clamp")
+error[unknown-field]: `v_and_b32` has no field `clamp`
  --> kernel.py:2:1
   |
 2 | b.emit(O.op("v_and_b32", u, u, w, clamp=True))
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: it has none
 ```
 
 Three keywords are not fields: `comment=` (the text after `//`), `tag=`
@@ -460,6 +462,8 @@ error[operand-count]: `v_mul_lo_u32` takes 3 operands, not 4
   |
 2 | b.emit(O.op("v_mul_lo_u32", u, w, w, 3))
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: it takes: a VGPR it writes; a VGPR, an SGPR or a constant; a VGPR, an SGPR or a constant
 ```
 
 an operand of the wrong file or width for its slot, a VALU instruction reading more than two SGPRs or literals
@@ -473,11 +477,13 @@ b.emit(O.op("v_add3_u32", u, k0, k1, k2))
 ```
 
 ```error
-error[no-encoding]: `v_add3_u32`: Bus(2)
+error[constant-bus]: `v_add3_u32` reads 3 scalars, `k0`, `k1`, `k2`, and gfx1201 lets it read 2
  --> kernel.py:3:1
   |
 3 | b.emit(O.op("v_add3_u32", u, k0, k1, k2))
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: write `V.u32(k2)` in place of `k2`: a copy in a VGPR
 ```
 
 ```python
@@ -486,11 +492,13 @@ b.emit(O.op("ds_store_b32", u, w, offset=65536))
 ```
 
 ```error
-error[no-encoding]: `ds_store_b32`: Value("offset")
+error[field-value]: `offset` of `ds_store_b32` is 0 to 65535, not `65536`
  --> kernel.py:2:1
   |
 2 | b.emit(O.op("ds_store_b32", u, w, offset=65536))
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: add the rest to the address
 ```
 
 a modifier on a slot that takes none, and an unknown `th` or `scope`. What
@@ -1693,7 +1701,16 @@ compile_kernel(b, "k", max_grid=(1 << 26,))
 ```
 
 ```error
-(accepted: this check is not written yet)
+error[address-wrap]: the address of `global_store_b32` may pass 32 bits
+ --> kernel.py:5:1
+  |
+4 | o = V.u32(i * 4, name="o")
+  |     ---------------------- `o` may come to 17179869180 here
+5 | b.emit(O.global_store(o, i, out))
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `o` is its offset
+  |
+  = help: bound what it comes from: a smaller max_grid, or a range of an argument
+  = help: say what is known of it: b.assume(i, hi=.., why=..)
 ```
 
 `b.assume(x, lo=0, hi=, why=)` states a range the check cannot derive.
@@ -1872,6 +1889,7 @@ b.emit(O.ds_write(cur.at(1, 1), tot))
 ; lds: 12800 B
 ;   offset    size  region
 ;        0   12800  Tile [32, 96] u32, strides 400 x 4
+; assume: v3 in [0, 29] (the tile has 32 rows, and cur.at moves by 2)
 	v_mul_u32_u24 v0, 400, v3                                    // cur = mul24(r, 400) + (c * 4)
 	s_delay_alu 1                                                // instid0(VALU_DEP_1)
 	v_lshl_add_u32 v0, v5, 2, v0
@@ -1985,6 +2003,7 @@ b.emit(O.global_store(src + i * 8 + 4096, x))
 ```
 
 ```asm
+; assume: v5 in [0, 4095] (the matrix has 4096 rows)
 	v_mul_u32_u24 v0, 768, v5                                    // adr = mul24(j, 768) + (i * 8)
 	s_delay_alu 1                                                // instid0(VALU_DEP_1)
 	v_lshl_add_u32 v0, v4, 3, v0
@@ -2169,6 +2188,7 @@ print(art.summary)
 3 10 28
 	.amdgcn_target "amdgcn-amd-amdhsa--gfx1201"
 vadd: 15 instructions, vgpr 3 agpr 0 sgpr 10, 8 WGs per CU
+  proved: 3 of 3 addresses stay in 32 bits
 ```
 
 `with thin.codegen.using(inst_prefetch=n):` builds the kernels of its block

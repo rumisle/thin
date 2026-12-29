@@ -271,6 +271,7 @@ pub fn show(f: &Func, item: &Item) -> String {
         What::Inst(i) => i,
         What::Label { name, .. } => return format!("{name}:"),
         What::Comment(c) => return format!("; {c}"),
+        What::Align => return "align".into(),
         What::Enter => return "enter".into(),
         What::Leave => return "leave".into(),
         What::Wait(_) => return "wait".into(),

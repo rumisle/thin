@@ -39,7 +39,7 @@ SKIP = {
     r"test_kernel\[.*(vadd|needs)\[|rebuilds_the_kept_kernels|counts_by_class": BYTES,
     "still_dead|u64_constant_out|encoding_moves|sign_of_zero|peeled_loop_compiles": WORDS,
     "vadd_wave64|test_occupancy|prefetches_are_placed|vgprs_is_the_builders_file": WORDS,
-    "public_language|high_level_mfma|mfma_validation": WORDS,
+    "public_language|high_level_mfma|mfma_validation|a_preload_kernel_runs": WORDS,
     "thin_store|evict|processes|killed_holder|another_process|busy_folder|helpers_edit": CHILD,
     "loads?_no|loads_only|root_exposes|reads?_nothing|reads_metadata": CHILD,
 }

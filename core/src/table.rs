@@ -246,6 +246,8 @@ pub struct Takes {
     pub off: bool,
     /// `c`: an inline constant.
     pub inline: bool,
+    /// `z`: 0, written as `null`, which reads as 0.
+    pub zero: bool,
     /// `k`: a 32-bit literal.
     pub literal: bool,
     /// `n`: negation.
@@ -661,6 +663,10 @@ impl BitField {
                 let n = n.parse().ok()?;
                 (*least..=*most).contains(&n).then_some(code + n)
             }
+            (Holds::Control(all), Field::Int(v)) => {
+                let named = all.iter().find(|c| c.3 == 0 && c.1 as i64 == *v)?;
+                Some(named.1)
+            }
             (Holds::List | Holds::Name(_) | Holds::Control(_), _) => None,
             (_, Field::Int(v)) => {
                 let (lo, hi) = self.range();
@@ -781,6 +787,7 @@ impl Takes {
             m0: has(letters, b'0'),
             off: has(letters, b'o'),
             inline: has(letters, b'c'),
+            zero: has(letters, b'z'),
             literal: has(letters, b'k'),
             neg: has(letters, b'n'),
             abs: has(letters, b'm'),
