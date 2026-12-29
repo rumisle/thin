@@ -3,14 +3,15 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
-use super::access::Reached;
+use super::access::{Does, Reached};
 use super::crowd::{self, Clash, Crowd};
 use super::entry::{Entry, Place};
 use super::memory::Memory;
 use super::order::Order;
 use super::program::{Do, Program};
 use super::wave::{Mode, Run, Size, Wave, Work};
-use super::Fault;
+use super::{Awaited, Fault, Waiting};
+use crate::ir::EXEC;
 use crate::table::{Reach, COUNTERS};
 
 /// A launch, ready to run.
@@ -28,6 +29,8 @@ pub struct Launch<'a, const W: usize> {
     pub waves: u32,
     /// Its bytes of LDS.
     pub lds: u32,
+    /// Bytes of scratch a lane.
+    pub scratch: u32,
     /// Whether its waves stay on one compute unit of a workgroup processor.
     pub one_unit: bool,
     /// How many workgroups the chip holds at once.
@@ -70,6 +73,10 @@ struct Runner<const W: usize> {
     wave: Wave<W>,
     /// Its next step.
     at: usize,
+    /// Its lanes' scratch.
+    scratch: Vec<AtomicU32>,
+    /// The lanes that were on before a step turned some off for one instruction.
+    exec: u64,
     state: State,
     barrier: Barrier,
     /// How often it jumped back, and how it was the last time that was looked at.
@@ -159,7 +166,12 @@ struct Machine<'a, const W: usize> {
     found: Outcome,
     /// Workgroups that ended, to be used again.
     spare: Vec<Group<W>>,
+    /// Steps since something last changed for somebody.
+    idle: u64,
 }
+
+/// So many steps in which nobody changes memory are for ever: some, and some more for each wave.
+const PATIENCE: [u64; 2] = [10_000_000, 1_000_000];
 
 impl<const W: usize> Launch<'_, W>
 where
@@ -243,6 +255,7 @@ where
                 ..Outcome::default()
             },
             spare: Vec::new(),
+            idle: 0,
         }
     }
 
@@ -269,24 +282,18 @@ where
                     groups.push(group);
                     continue;
                 }
-                moved = true;
+                (moved, self.idle) = (true, 0);
                 if !self.crowds.is_empty() {
                     crowd::gather(self.crowds, &self.order, group.number);
                     self.order.clear();
                 }
                 self.spare.push(group);
             }
-            if !moved {
-                for group in groups.drain(..) {
-                    let wave = group.waves.iter().position(|w| w.state != State::Done);
-                    let wave = wave.expect("a wave that waits");
-                    self.found.stopped.push(Stopped {
-                        group: group.number,
-                        wave: wave as u32,
-                        step: group.waves[wave].at as u32,
-                        why: Fault::Stuck,
-                    });
-                }
+            let alive = (groups.len() * self.launch.waves as usize) as u64;
+            if !moved || self.idle > PATIENCE[0] + PATIENCE[1] * alive {
+                let stuck = stuck(&mut groups);
+                self.found.stopped.extend(stuck);
+                self.idle = 0;
             }
         }
     }
@@ -298,6 +305,10 @@ where
             let runner = |_| Runner {
                 wave: Wave::new(launch.program.rows),
                 at: 0,
+                scratch: (0..W * launch.scratch.div_ceil(4) as usize)
+                    .map(|_| AtomicU32::new(0))
+                    .collect(),
+                exec: 0,
                 state: State::Ready,
                 barrier: Barrier::None,
                 laps: 0,
@@ -319,6 +330,7 @@ where
         let place = [number % x, number / x % y, number / x / y];
         for (n, w) in (0..).zip(&mut group.waves) {
             w.wave.vectors.fill([0; W]);
+            w.scratch.iter_mut().for_each(|x| *x.get_mut() = 0);
             let at = Place {
                 group: place,
                 wave: n,
@@ -353,6 +365,7 @@ where
             // The barrier is complete when every wave that is left has signalled.
             let left = || group.waves.iter().filter(|w| w.state != State::Done);
             if left().count() > 0 && left().all(|w| w.barrier == Barrier::Signalled) {
+                self.idle = 0;
                 self.order.complete(group.first);
                 for w in group.waves.iter_mut().filter(|w| w.state != State::Done) {
                     (w.state, w.barrier) = (State::Ready, Barrier::Open);
@@ -375,8 +388,10 @@ where
         };
         let w = &mut group.waves[n];
         let order = &mut self.order;
+        let news = order.news;
         loop {
             let at = w.at;
+            self.idle = if order.news == news { self.idle + 1 } else { 0 };
             let step = &program.steps[at];
             if let Some(load) = order.in_flight(me, at) {
                 return Err(Fault::InFlight(load));
@@ -389,9 +404,25 @@ where
                     }
                     (step.run)(&mut w.wave, step, &mut self.work);
                 }
-                Do::Access(access) => {
+                Do::Lanes(lanes) => {
+                    w.exec = w.wave.exec();
+                    lanes.run(&mut w.wave);
+                }
+                Do::Restore => w.wave.set_mask(EXEC as usize, w.exec),
+                Do::Part(part) => part.run(&mut w.wave),
+                Do::Put(put) => put.run(&mut w.wave),
+                Do::Access(access, makes) => {
+                    let stores = matches!(access.does, Does::Store(_));
+                    let mut make = |now: bool, wave: &mut Wave<W>| {
+                        let make = makes.iter().filter(|_| now);
+                        make.for_each(|step| (step.run)(wave, step, &mut self.work));
+                    };
+                    make(stores, &mut w.wave);
                     let id = order.issue(me, at);
+                    let scratch = &w.scratch[..];
+                    let reached = Reached { scratch, ..reached };
                     access.run(&mut w.wave, &reached, order, (id, at as u32))?;
+                    make(!stores, &mut w.wave);
                 }
                 Do::Scalar(load) => {
                     let id = order.issue(me, at);
@@ -432,7 +463,7 @@ where
                     w.barrier = Barrier::Signalled;
                 }
                 Do::Pass => match w.barrier {
-                    Barrier::None => return Err(Fault::Stuck),
+                    Barrier::None => return Err(Fault::Unsignalled),
                     Barrier::Signalled => {
                         w.state = State::Waits;
                         return Ok(());
@@ -455,4 +486,36 @@ where
             w.at += 1;
         }
     }
+}
+
+/// Ends every wave of `groups`, which get no further, and says why.
+fn stuck<const W: usize>(groups: &mut [Group<W>]) -> Option<Stopped> {
+    let mut all: Vec<Waiting> = Vec::new();
+    for group in groups {
+        for (n, w) in (0..).zip(&mut group.waves) {
+            let what = match std::mem::replace(&mut w.state, State::Done) {
+                State::Done => continue,
+                State::Waits => Awaited::Barrier,
+                State::Polls(_) => Awaited::Memory,
+                State::Ready => Awaited::Unknown,
+            };
+            let step = w.at as u32;
+            match all.iter_mut().find(|x| (x.what, x.step) == (what, step)) {
+                Some(like) => like.waves += 1,
+                None => all.push(Waiting {
+                    what,
+                    step,
+                    waves: 1,
+                    first: [group.number, n],
+                }),
+            }
+        }
+    }
+    let first = all.first()?;
+    Some(Stopped {
+        group: first.first[0],
+        wave: first.first[1],
+        step: first.step,
+        why: Fault::Stuck(all),
+    })
 }

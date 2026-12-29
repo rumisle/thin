@@ -13,6 +13,8 @@
 //! Of the thousand functions only their loops are made each on its own. What is around them, the
 //! fetching and the writing, is made once for a number of operands.
 
+use super::across;
+use super::forms::SPARE;
 use crate::encode;
 use crate::ir::{Arg, Cell, Field, File, Inst, EXEC, NULL};
 pub use crate::sem::float::Mode;
@@ -30,11 +32,13 @@ const RESULTS: usize = 3;
 pub struct Wave<const W: usize> {
     /// The SGPRs and the named scalars, by [`Cell`].
     pub scalars: [u32; 256],
-    /// The VGPRs, then the AGPRs, a row each, then one that data smaller than a dword passes
-    /// through on its way from or to memory.
+    /// The VGPRs, then the AGPRs, a row each, then some that operands pass through on their way
+    /// from or to them.
     pub vectors: Vec<[u32; W]>,
     /// The MODE register.
     pub mode: Mode,
+    /// Its clock.
+    pub clock: u64,
 }
 
 /// The rows of a value, its low dword's first.
@@ -92,8 +96,9 @@ impl<const W: usize> Wave<W> {
     pub fn new(rows: usize) -> Wave<W> {
         let mut wave = Wave {
             scalars: [0; 256],
-            vectors: vec![[0; W]; rows + 1],
+            vectors: vec![[0; W]; rows + SPARE],
             mode: Mode::DEFAULT,
+            clock: 0,
         };
         wave.set_mask(EXEC as usize, Wave::<W>::ALL);
         wave
@@ -159,6 +164,15 @@ pub struct From {
     pub flip: [u32; 2],
 }
 
+/// An operand there is not.
+pub const NOWHERE: From = From {
+    place: Place::Nowhere,
+    rows: None,
+    at: [0, 16],
+    keep: [!0; 2],
+    flip: [0; 2],
+};
+
 /// Where a result goes.
 #[derive(Clone, Copy, Debug)]
 pub struct To {
@@ -193,6 +207,8 @@ pub struct Step<const W: usize> {
     pub compute: Compute,
     /// What it reads: its operands in order, then what it implies.
     pub from: [From; SOURCES],
+    /// How many of these, the first, are what the results held.
+    pub held: usize,
     /// What it writes, in the same order.
     pub to: [To; RESULTS],
 }
@@ -208,6 +224,8 @@ pub struct Compute {
     pub gives: &'static [Shape],
     /// The bits of MODE that make it wrong unless they are the default's.
     pub modes: u32,
+    /// Bits of MODE that nobody measured it under, and what it takes them to do.
+    pub guess: (u32, &'static str),
     /// Whether it leaves the other half of its register as it is on a target that clears it.
     pub keeps: bool,
     /// The output modifiers of its first result, if that is a float.
@@ -216,7 +234,14 @@ pub struct Compute {
     pub clamped: Option<&'static Compute>,
     /// The fields it takes as numbers, after its other operands.
     pub fields: &'static [&'static str],
+    /// Which values of those it does not know, and what to say of them.
+    pub refuses: Option<Refusal>,
+    /// Whether it knows what the instruction's immediate stands for, if that is not a number.
+    pub about: Option<fn(u64) -> bool>,
 }
+
+/// Whether an instruction with these fields is not known, and why.
+pub type Refusal = (fn(&[u64]) -> bool, &'static str);
 
 /// Applies output modifiers to a value.
 pub type Modify = fn([u32; DWORDS], Output) -> [u32; DWORDS];
@@ -235,6 +260,15 @@ impl Compute {
         }
     }
 
+    /// This, for one that goes by what we think these bits of MODE do.
+    pub const fn guessing(self, bits: u32, what: &'static str) -> Compute {
+        Compute {
+            modes: self.modes & !bits,
+            guess: (bits, what),
+            ..self
+        }
+    }
+
     /// This, or on integers `other` if the result is to be clamped.
     pub const fn clamped(self, other: &'static Compute) -> Compute {
         Compute {
@@ -243,17 +277,26 @@ impl Compute {
         }
     }
 
+    /// This, for one that knows only some of what an immediate can stand for.
+    pub const fn about(self, known: fn(u64) -> bool) -> Compute {
+        Compute {
+            about: Some(known),
+            ..self
+        }
+    }
+
     /// What memory holds after this, from what it held and the instruction's data.
-    pub fn change(&self, mode: Mode, old: [u32; DWORDS], data: [u32; 4]) -> [u32; DWORDS] {
+    pub fn change(
+        &self,
+        mode: Mode,
+        old: [u32; DWORDS],
+        data: [[u32; DWORDS]; 2],
+    ) -> [u32; DWORDS] {
         let Kernel::Scalar(kernel) = self.kernel else {
             return old;
         };
         let mut given = [[0; DWORDS]; SOURCES];
-        given[0] = old;
-        let each = self.gives[0].dwords;
-        for (given, data) in given[1..].iter_mut().zip(data.chunks(each)) {
-            given[..each].copy_from_slice(data);
-        }
+        (given[0], given[1], given[2]) = (old, data[0], data[1]);
         kernel(mode, &given)[0]
     }
 
@@ -269,6 +312,15 @@ impl Compute {
     /// list's first is the lowest bit.
     pub const fn fields(self, fields: &'static [&'static str]) -> Compute {
         Compute { fields, ..self }
+    }
+
+    /// This, for one that does not know the instruction where `when` holds of its fields' values:
+    /// it is refused with `why`.
+    pub const fn refuses(self, when: fn(&[u64]) -> bool, why: &'static str) -> Compute {
+        Compute {
+            refuses: Some((when, why)),
+            ..self
+        }
     }
 }
 
@@ -298,6 +350,19 @@ impl Size for Wave<64> {
             Kernel::Lanes(_) => run_lanes(sources),
             Kernel::Scalar(_) => run_scalar,
             Kernel::Wave(_, run) => run,
+        }
+    }
+}
+
+impl<const W: usize> Step<W>
+where
+    Wave<W>: Size<Run = Run<W>>,
+{
+    /// This, in a program that may add to the numbers of vector registers.
+    pub fn indexed(self) -> Step<W> {
+        Step {
+            run: across::run_indexed,
+            ..self
         }
     }
 }
@@ -714,10 +779,13 @@ where
         takes: F::TAKES,
         gives: F::GIVES,
         modes: if F::FLOAT { modes } else { 0 },
+        guess: (0, ""),
         keeps: false,
         output: F::OUTPUT,
         clamped: None,
         fields: &[],
+        refuses: None,
+        about: None,
     }
 }
 
@@ -774,10 +842,13 @@ macro_rules! wave {
             takes: &[],
             gives: &[],
             modes: 0,
+            guess: (0, ""),
             keeps: false,
             output: None,
             clamped: None,
             fields: &[],
+        refuses: None,
+            about: None,
         }
     };
 }
@@ -804,6 +875,18 @@ where
         .iter()
         .map(|name| take(name).unwrap_or(0))
         .collect();
+    if let Some((_, why)) = sem.refuses.filter(|(when, _)| when(&given)) {
+        return Err(why.into());
+    }
+    let immediate = i.args.iter().find_map(|o| match o.arg {
+        Arg::Int(x) => Some(x as u64),
+        _ => None,
+    });
+    if let (Some(known), Some(x)) = (sem.about, immediate) {
+        if !known(x) {
+            return Err(format!("what {x:#x} stands for in it"));
+        }
+    }
     let sem = match sem.clamped {
         Some(clamped) if take("clamp").is_some() => clamped,
         _ => sem,
@@ -830,13 +913,6 @@ where
         return Err(format!("its field `{name}` is not modelled"));
     }
 
-    let nowhere = From {
-        place: Place::Nowhere,
-        rows: None,
-        at: [0, 16],
-        keep: [!0; 2],
-        flip: [0; 2],
-    };
     let sources = i.op.slots.iter().filter(|s| s.role.has(Role::R)).count();
     let bit = |list: u64, n: usize| (list >> n & 1) as u8;
     let mut from = Vec::new();
@@ -866,7 +942,10 @@ where
             let clears = t.half_clears && at == 0 && slot.num != Num::Packed && !sem.keeps;
             let written = u32::MAX >> (32 - slot.bits.min(32)) << at;
             to.push(To {
-                place: if cell == NULL { Place::Nowhere } else { place },
+                place: match o.arg {
+                    Arg::Named(..) if cell == NULL => Place::Nowhere,
+                    _ => place,
+                },
                 at,
                 keep: if clears { 0 } else { !written },
                 output: output.filter(|_| k == 0),
@@ -874,6 +953,12 @@ where
         }
         if slot.role.has(Role::R) {
             let half = mixed && bit(high, source) == 1;
+            let halves = mixed || slot.bits == 16 || slot.num == Num::Packed;
+            if !halves && bit(neg_lo | neg_hi, source) == 1 {
+                let what =
+                    format!("`neg_lo` or `neg_hi` of its source {source}, which has no halves,");
+                return Err(format!("{what} is not modelled"));
+            }
             const SIGN: u32 = 1 << 31;
             let (at, signs) = match (slot.num, slot.bits) {
                 (_, 8) => ([8 * byte, 16], [0; 2]),
@@ -913,11 +998,11 @@ where
             .filter(|cells| !(lanes && cells.start == EXEC));
     from.extend(implied.map(|cells| From {
         place: place(cells.start, agprs),
-        ..nowhere
+        ..NOWHERE
     }));
     from.extend(given.iter().map(|x| From {
         place: Place::Constant(*x),
-        ..nowhere
+        ..NOWHERE
     }));
     to.extend(i.op.writes.iter().map(|cells| To {
         place: place(cells.start, agprs),
@@ -936,7 +1021,8 @@ where
     let mut step = Step {
         run: Wave::<W>::of(sem.kernel, from.len()),
         compute: *sem,
-        from: [nowhere; SOURCES],
+        held: i.op.slots.iter().filter(|s| s.role == Role::RW).count(),
+        from: [NOWHERE; SOURCES],
         to: [To {
             place: Place::Nowhere,
             at: 0,
@@ -954,6 +1040,30 @@ where
     step.from[..from.len()].copy_from_slice(&from);
     step.to[..to.len()].copy_from_slice(&to);
     Ok(step)
+}
+
+/// A step that makes the dwords from row `to` on of those from the rows of `from` on.
+pub fn between<const W: usize>(sem: &Compute, from: &[u16], to: u16) -> Step<W>
+where
+    Wave<W>: Size<Run = Run<W>>,
+{
+    let mut step = Step {
+        run: Wave::<W>::of(sem.kernel, from.len()),
+        compute: *sem,
+        held: 0,
+        from: [NOWHERE; SOURCES],
+        to: [To {
+            place: Place::Row(to),
+            at: 0,
+            keep: 0,
+            output: None,
+        }; RESULTS],
+    };
+    for (one, row) in step.from.iter_mut().zip(from) {
+        one.place = Place::Row(*row);
+        one.rows = Some([*row; 2]);
+    }
+    step
 }
 
 /// Where the register `cell` is, or is read from.
