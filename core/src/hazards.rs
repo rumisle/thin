@@ -5,7 +5,7 @@
 //! needs `s_wait_alu` before some reads of an SGPR ([`Sgprs`]) and takes hints
 //! on how far back a VALU op's inputs were made ([`Delays`]).
 
-use crate::flow::{visit, Cfg, Flow, Way};
+use crate::flow::{sooner, visit, Cfg, Flow, Since, Way};
 use crate::ir::{meet, Arg, Field, File, Func, Inst, Item, Touch, What, EXEC, M0, VCC, VIRTUAL};
 use crate::table::{Flag, Hazards, Op, Role, Unit};
 
@@ -356,9 +356,9 @@ impl Rules {
     }
 
     /// How much further back what came before item `k` must be.
-    fn need(&self, k: usize, state: &[(usize, u32)]) -> u32 {
+    fn need(&self, k: usize, state: &Since) -> u32 {
         let Some(b) = &self.sites[k] else { return 0 };
-        let short = |&(p, back): &(usize, u32)| {
+        let short = |(&p, &back): (&usize, &u32)| {
             let a = self.sites[p].as_ref().expect("an instruction");
             let both = |n: &usize| (a.from & b.to) >> n & 1 == 1;
             let rules = (0..self.table.len()).filter(both);
@@ -370,35 +370,26 @@ impl Rules {
 }
 
 impl Flow for Rules {
-    type State = Vec<(usize, u32)>;
+    type State = Since;
     const WAY: Way = Way::Forward;
 
-    fn boundary(&self) -> Self::State {
-        Vec::new()
+    fn boundary(&self) -> Since {
+        Since::new()
     }
 
-    fn join(&self, into: &mut Self::State, from: &Self::State, _: bool) -> bool {
-        let mut changed = false;
-        for &(p, back) in from {
-            match into.iter_mut().find(|x| x.0 == p) {
-                Some(x) if x.1 <= back => continue,
-                Some(x) => x.1 = back,
-                None => into.push((p, back)),
-            }
-            changed = true;
-        }
-        changed
+    fn join(&self, into: &mut Since, from: &Since, _: bool) -> bool {
+        sooner(into, from)
     }
 
-    fn step(&self, k: usize, state: &mut Self::State) {
+    fn step(&self, k: usize, state: &mut Since) {
         let Some(site) = &self.sites[k] else { return };
         let moved = self.need(k, state) + site.moves;
-        state.retain_mut(|(p, back)| {
+        state.retain(|_, back| {
             *back += moved;
-            *back < WINDOW && *p != k
+            *back < WINDOW
         });
         if site.from != 0 {
-            state.push((k, 0));
+            state.insert(k, 0);
         }
     }
 }

@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use crate::diag::{Diag, Kind};
-use crate::flow::{visit, Cfg, Flow, Loop, Way};
+use crate::flow::{sooner, visit, Cfg, Flow, Loop, Since, Way};
 use crate::ir::{meet, Arg, Cells, Field, Func, Inst, Item, Landing, What};
 use crate::table::{Flag, Unit};
 
@@ -26,15 +26,6 @@ fn tighten(a: &mut Counts, b: &Counts) {
     a.iter_mut().zip(b).for_each(|(a, b)| *a = (*a).min(*b));
 }
 
-/// An operation in flight, by its item, and the fewest operations of its
-/// counter issued since, on any path.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Flying {
-    /// Its item.
-    pub op: usize,
-    age: u32,
-}
-
 /// What an operation does to its counter.
 struct Issue {
     counter: usize,
@@ -46,7 +37,8 @@ struct Issue {
     named: bool,
 }
 
-/// The operations in flight in a kernel.
+/// The operations in flight in a kernel, by their items, and the fewest
+/// operations of its counter issued since each, on any path: its age.
 pub struct Flight<'a> {
     f: &'a Func,
     issues: Vec<Option<Issue>>,
@@ -142,19 +134,19 @@ impl<'a> Flight<'a> {
 
     /// What must be waited for before item `k`: what its wait names, or the
     /// Builder's own loads it touches.
-    fn need(&self, k: usize, state: &[Flying]) -> Counts {
+    fn need(&self, k: usize, state: &Since) -> Counts {
         let mut counts = FREE;
-        for o in state {
-            let issue = self.issue(o.op);
+        for (&op, &age) in state {
+            let issue = self.issue(op);
             let (asked, left) = match &self.f.items[k].what {
-                What::Wait(all, left) => (all.iter().any(|w| self.is(o.op, w)), *left),
-                What::Inst(_) => (self.auto(o.op) && self.touched(k, o.op).is_some(), None),
+                What::Wait(all, left) => (all.iter().any(|w| self.is(op, w)), *left),
+                What::Inst(_) => (self.auto(op) && self.touched(k, op).is_some(), None),
                 _ => (false, None),
             };
-            if asked || self.asks[k].contains(&o.op) {
-                let age = if issue.ordered { o.age } else { 0 };
+            if asked || self.asks[k].contains(&op) {
+                let age = if issue.ordered { age } else { 0 };
                 let most = self.f.target.counters[issue.counter].max;
-                let count = (left.unwrap_or(age).min(most), o.op);
+                let count = (left.unwrap_or(age).min(most), op);
                 counts[issue.counter] = count.min(counts[issue.counter]);
             }
         }
@@ -166,11 +158,19 @@ impl<'a> Flight<'a> {
         self.f.inst(op).is_some_and(|i| i.auto)
     }
 
-    /// Whether waiting to `counts` lands `o`.
-    fn lands(&self, o: &Flying, counts: &Counts) -> bool {
-        let issue = self.issue(o.op);
+    /// Whether waiting to `counts` lands `op`.
+    fn lands(&self, op: usize, age: u32, counts: &Counts) -> bool {
+        let issue = self.issue(op);
         let left = counts[issue.counter].0;
-        left == 0 || issue.ordered && o.age >= left
+        left == 0 || issue.ordered && age >= left
+    }
+
+    /// The operations still in flight at item `k`, its waits done.
+    fn flying<'s>(&'s self, k: usize, state: &'s Since) -> impl Iterator<Item = usize> + 's {
+        let left = state
+            .iter()
+            .filter(move |(&op, &age)| !self.lands(op, age, &self.plan[k]));
+        left.map(|(&op, _)| op)
     }
 
     /// Finds the counts that are each just enough under one another. Should
@@ -233,42 +233,32 @@ fn written(f: &Func, k: usize) -> Counts {
 }
 
 impl Flow for Flight<'_> {
-    type State = Vec<Flying>;
+    type State = Since;
     const WAY: Way = Way::Forward;
 
-    fn boundary(&self) -> Vec<Flying> {
-        Vec::new()
+    fn boundary(&self) -> Since {
+        Since::new()
     }
 
-    fn join(&self, into: &mut Vec<Flying>, from: &Vec<Flying>, _: bool) -> bool {
-        let mut changed = false;
-        for o in from {
-            match into.binary_search_by_key(&o.op, |x| x.op) {
-                Ok(j) if into[j].age <= o.age => continue,
-                Ok(j) => into[j].age = o.age,
-                Err(j) => into.insert(j, *o),
-            }
-            changed = true;
-        }
-        changed
+    fn join(&self, into: &mut Since, from: &Since, _: bool) -> bool {
+        sooner(into, from)
     }
 
-    fn step(&self, k: usize, state: &mut Vec<Flying>) {
+    fn step(&self, k: usize, state: &mut Since) {
         let mut counts = self.need(k, state);
         tighten(&mut counts, &self.plan[k]);
         if counts != FREE {
-            state.retain(|o| !self.lands(o, &counts));
+            state.retain(|&op, age| !self.lands(op, *age, &counts));
         }
         let Some(new) = &self.issues[k] else { return };
         // Of those nothing names, the last one stands for all.
-        state.retain_mut(|o| {
-            let old = self.issue(o.op);
+        state.retain(|&op, age| {
+            let old = self.issue(op);
             let same = old.counter == new.counter;
-            o.age += u32::from(same && new.ordered);
-            o.op != k && (new.named || old.named || !same)
+            *age += u32::from(same && new.ordered);
+            new.named || old.named || !same
         });
-        let at = state.partition_point(|o| o.op < k);
-        state.insert(at, Flying { op: k, age: 0 });
+        state.insert(k, 0);
     }
 }
 
@@ -277,45 +267,40 @@ type Found = BTreeMap<(usize, usize), Diag>;
 
 impl Flight<'_> {
     /// The registers `i`, item `k`, touches while their load may be in flight.
-    fn late(&self, k: usize, i: &Inst, state: &[Flying], found: &mut Found) {
+    fn late(&self, k: usize, i: &Inst, state: &Since, found: &mut Found) {
         let f = self.f;
-        for o in state
-            .iter()
-            .filter(|o| !self.lands(o, &self.plan[k]) && !self.auto(o.op))
-        {
-            let Some(touched) = self.touched(k, o.op) else {
+        for op in self.flying(k, state).filter(|&op| !self.auto(op)) {
+            let Some(touched) = self.touched(k, op) else {
                 continue;
             };
-            let (name, loaded) = (f.name(k, touched), f.name(o.op, touched));
+            let (name, loaded) = (f.name(k, touched), f.name(op, touched));
             let (verb, done) = match f.uses(i).any(|t| t.cells == *touched) {
                 true => ("reads", "read"),
                 false => ("writes", "written"),
             };
-            let when = if o.op >= k { ", a trip earlier" } else { "" };
+            let when = if op >= k { ", a trip earlier" } else { "" };
             let message = format!(
                 "`{}` {verb} `{name}` while its load is in flight",
                 i.op.name
             );
             let diag = Diag::new(Kind::Schedule, "missing-wait", i.loc, message)
                 .here(format!("{done} here"))
-                .label(
-                    f.items[o.op].loc,
-                    format!("`{loaded}` is loaded here{when}"),
-                )
+                .label(f.items[op].loc, format!("`{loaded}` is loaded here{when}"))
                 .help(format!("wait before it: b.wait({loaded})"));
-            found.entry((o.op, 0)).or_insert(diag);
+            found.entry((op, 0)).or_insert(diag);
         }
     }
 
     /// The float atomics not landed when `i`, an integer one, may tell other
     /// workgroups of them: memory takes the two in any order.
-    fn ticket(&self, k: usize, i: &Inst, state: &[Flying], found: &mut Found) {
+    fn ticket(&self, k: usize, i: &Inst, state: &Since, found: &mut Found) {
         let sums = |i: &Inst| i.op.is(Flag::FloatAtomic);
         if i.op.unit != Unit::Vmem || !i.op.is(Flag::Atomic) || sums(i) {
             return;
         }
-        let mut flying = state.iter().filter(|o| !self.lands(o, &self.plan[k]));
-        let sum = flying.find_map(|o| self.f.inst(o.op).filter(|i| sums(i)));
+        let sum = self
+            .flying(k, state)
+            .find_map(|op| self.f.inst(op).filter(|i| sums(i)));
         let Some(sum) = sum else { return };
         let counter = self.f.target.counters[sum.op.counter.unwrap_or(0)].name;
         let message = format!("`{}` may be seen before the sums it counts", i.op.name);
@@ -340,7 +325,7 @@ impl Flight<'_> {
         let mut loops: Vec<(Loop, Vec<usize>)> = loops.map(|l| (l, Vec::new())).collect();
         visit(g, self, |k, state| {
             for (_, lasting) in loops.iter_mut().filter(|l| l.0.back.contains(&k)) {
-                lasting.extend(state.iter().map(|o| o.op));
+                lasting.extend(state.keys());
             }
         });
         visit(g, self, |k, state| {
@@ -348,8 +333,8 @@ impl Flight<'_> {
                 return;
             };
             for (l, lasting) in loops.iter().filter(|l| l.0.items.contains(&k)) {
-                let later = |o: &&Flying| l.items.contains(&o.op) || lasting.contains(&o.op);
-                let later: Vec<Flying> = state.iter().filter(later).copied().collect();
+                let mut later = state.clone();
+                later.retain(|op, _| l.items.contains(op) || lasting.contains(op));
                 let counts = self.need(k, state).into_iter().zip(self.need(k, &later));
                 let mut counts = counts.zip(f.target.counters);
                 let Some((((count, op), (then, _)), counter)) =

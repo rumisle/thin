@@ -308,33 +308,40 @@ impl<'a> Lds<'a> {
         Ok(Lds { f, ops, of, epochs })
     }
 
+    /// The pairs of an epoch's ops that may be out of order: with a write.
+    fn pairs<'s>(
+        &'s self,
+        ops: &'s BTreeSet<usize>,
+    ) -> impl Iterator<Item = (&'s Op<'a>, &'s Op<'a>)> {
+        let all = ops
+            .iter()
+            .flat_map(move |&a| ops.range(a..).map(move |&b| (a, b)));
+        let all = all.map(|(a, b)| (&self.ops[a], &self.ops[b]));
+        all.filter(|(a, b)| a.writes() || b.writes())
+    }
+
     /// The epochs, for a prover.
     fn told(&self) -> Vec<Epoch> {
         let ds = self.f.insts().filter(|(_, i)| i.op.unit == Unit::Ds);
         let ds: Vec<usize> = ds.map(|(k, _)| k).collect();
         let place = |op: &Op| ds.binary_search(&op.k).map_or(-1, |n| n as i64);
-        let pair = |a: &Op, b: &Op| {
-            let claims = [a, b]
+        let pair = |(a, b): (&Op, &Op)| {
+            let mut claims = [a, b]
                 .into_iter()
                 .filter(|op| !op.access.ordered.is_empty());
             let claim = claims
-                .map(|op| (op.access.ordered.clone(), op.text()))
-                .next();
+                .next()
+                .map(|op| (op.access.ordered.clone(), op.text()));
             let (why, what) = claim.unwrap_or_default();
             (place(a), place(b), a.order(b), why, what)
         };
-        let epoch = |(n, ops): (usize, &BTreeSet<usize>)| {
-            let all: Vec<&Op> = ops.iter().map(|&n| &self.ops[n]).collect();
-            let pairs = all
+        let epoch = |(n, ops): (usize, &BTreeSet<usize>)| Epoch {
+            name: format!("epoch {n}"),
+            accesses: ops
                 .iter()
-                .enumerate()
-                .flat_map(|(n, a)| all[n..].iter().map(move |b| (a, b)));
-            let pairs = pairs.filter(|(a, b)| a.writes() || b.writes());
-            Epoch {
-                name: format!("epoch {n}"),
-                accesses: all.iter().map(|op| (place(op), op.writes())).collect(),
-                pairs: pairs.map(|(a, b)| pair(a, b)).collect(),
-            }
+                .map(|&n| (place(&self.ops[n]), self.ops[n].writes()))
+                .collect(),
+            pairs: self.pairs(ops).map(pair).collect(),
         };
         self.epochs.values().enumerate().map(epoch).collect()
     }
@@ -353,13 +360,8 @@ impl<'a> Lds<'a> {
     }
 
     /// Two ops of an epoch that two waves may run in either order.
-    fn races<'s>(&'s self, found: &mut Found) {
-        let pairs = |ops: &'s BTreeSet<usize>| {
-            ops.iter()
-                .flat_map(move |&a| ops.range(a..).map(move |&b| (a, b)))
-        };
-        for (a, b) in self.epochs.values().flat_map(pairs) {
-            let (a, b) = (&self.ops[a], &self.ops[b]);
+    fn races(&self, found: &mut Found) {
+        for (a, b) in self.epochs.values().flat_map(|ops| self.pairs(ops)) {
             let Some((x, y, bytes)) = a.clash(b) else {
                 continue;
             };
@@ -399,9 +401,7 @@ impl<'a> Lds<'a> {
                     .into_iter()
                     .flatten()
                     .map(|&b| &self.ops[b]);
-                let flying = flying
-                    .iter()
-                    .filter_map(|o| Some(&self.ops[self.of[o.op]?]));
+                let flying = flying.keys().filter_map(|&k| Some(&self.ops[self.of[k]?]));
                 let clash = |a: &&Op| after.clone().find(|b| a.clash(b).is_some());
                 let mut clashes = flying.filter_map(|a| Some((a, clash(&a)?)));
                 let Some((a, b)) = clashes.next() else { return };

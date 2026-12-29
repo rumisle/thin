@@ -284,6 +284,21 @@ pub fn visit<F: Flow>(g: &Cfg, flow: &F, mut see: impl FnMut(usize, &F::State)) 
     }
 }
 
+/// How long ago some items came, on the shortest path from each.
+pub type Since = BTreeMap<usize, u32>;
+
+/// Joins `from` into `into`; whether that changed it.
+pub fn sooner(into: &mut Since, from: &Since) -> bool {
+    from.iter()
+        .fold(false, |changed, (&k, &age)| match into.get_mut(&k) {
+            Some(known) if *known <= age => changed,
+            _ => {
+                into.insert(k, age);
+                true
+            }
+        })
+}
+
 /// The items that came last of those `is` picks, none where none came yet.
 pub struct Last<P: Fn(usize) -> bool> {
     /// Whether it is one.

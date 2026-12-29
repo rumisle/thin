@@ -188,8 +188,8 @@ impl Rows {
         let mut runs: HashMap<usize, Vec<Range<u32>>> = HashMap::new();
         visit(g, &Flight::new(f), |k, state| {
             let row = from + 2 * k as u32;
-            for o in state.iter().filter(|o| !effects[o.op].writes.is_empty()) {
-                let runs = runs.entry(o.op).or_default();
+            for &op in state.keys().filter(|&&op| !effects[op].writes.is_empty()) {
+                let runs = runs.entry(op).or_default();
                 match runs.last_mut() {
                     Some(r) if r.end == row => r.end = row + 2,
                     _ => runs.push(row..row + 2),
