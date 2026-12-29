@@ -105,6 +105,23 @@ impl<T: Copy + Default + PartialEq> Blocks<T> {
         Ok(())
     }
 
+    /// What byte `at` remembers, and up to where those after it do too.
+    pub fn from(&self, at: usize) -> (usize, T) {
+        if !self.used.contains(&at) {
+            let to = if at < self.used.start {
+                self.used.start
+            } else {
+                PAGE
+            };
+            return (to, T::default());
+        }
+        let places = self.blocks[at / BLOCK].places(&self.places);
+        let bytes = BLOCK / places.len();
+        let rest = &places[at % BLOCK / bytes..];
+        let alike = rest.iter().take_while(|place| **place == rest[0]).count();
+        ((at / bytes + alike) * bytes, rest[0])
+    }
+
     /// The bytes that anybody touched, and some others, and what they remember, in runs.
     pub fn runs(&self) -> impl Iterator<Item = (Range<usize>, &T)> {
         self.touched().flat_map(|n| {
