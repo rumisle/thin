@@ -92,10 +92,11 @@ impl Page {
         if self.0.is_empty() {
             self.0 = vec![Block::Alike(Place::default()); PAGE / BLOCK];
         }
-        for n in at.start / BLOCK..at.end.div_ceil(BLOCK) {
+        let blocks = at.start / BLOCK..at.end.div_ceil(BLOCK);
+        for (n, block) in blocks.clone().zip(&mut self.0[blocks]) {
             let first = n * BLOCK;
             let part = at.start.max(first) - first..at.end.min(first + BLOCK) - first;
-            self.0[n].change(part, &f);
+            block.change(part, &f);
         }
     }
 }

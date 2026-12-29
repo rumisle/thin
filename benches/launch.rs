@@ -7,8 +7,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::Instant;
 
-use _core::emu::launch::{Array, Call, Value};
+use _core::emu::entry::Given;
+use _core::emu::launch::{Array, Call};
+use _core::emu::memory;
 use _core::image::Image;
+use _core::listing::Listing;
 use _core::table::target;
 
 const VADD: &str = "
@@ -124,31 +127,35 @@ impl Saved {
         // (So that the peak counts from now on.)
         let _ = std::fs::write("/proc/self/clear_refs", "5");
         let (before, start) = (peak(), Instant::now());
-        let arrays: Vec<Array> = (self.arrays.iter().zip(&held))
-            .map(|(x, words)| Array {
-                name: &x.0,
+        let (mut end, mut block, mut arrays) = (0, self.block.clone(), Vec::new());
+        for ((name, place, _), words) in self.arrays.iter().zip(&held) {
+            let len = 4 * words.len() as u64;
+            let at = memory::place(end, len);
+            end = at + len;
+            block[*place..place + 8].copy_from_slice(&at.to_le_bytes());
+            arrays.push(Array {
+                name,
+                at,
                 words,
                 skew: 0,
-                len: 4 * words.len() as u64,
-            })
-            .collect();
-        let places = (self.arrays.iter().zip(0..))
-            .map(|(x, k)| (x.1, k))
-            .collect();
+                len,
+            });
+        }
         let image = Image::read(&self.file, None).expect("an image");
+        let kernel = image.kernel(None).expect("a kernel");
         let call = Call {
             image: &image,
-            kernel: None,
+            kernel: &kernel,
+            listing: &Listing::of(image.target, &image.program(&kernel)),
             arrays: &arrays,
-            args: vec![Value::Bytes(self.block.clone(), places)],
+            args: &[Given::Bytes(&block)],
             groups: self.groups,
             lanes: self.lanes,
             threads,
             nth: &|n| n,
         };
-        let outcome = call
-            .run()
-            .unwrap_or_else(|found| panic!("{}", common::report(&found)));
+        let ran = call.run();
+        let ran = ran.unwrap_or_else(|found| panic!("{}", common::report(&found)));
         let (took, more) = (start.elapsed(), peak() - before);
         let wrong = |(x, words): (&Held, &Vec<AtomicU32>)| {
             let pairs = x.2[1].iter().zip(words);
@@ -160,15 +167,11 @@ impl Saved {
             self.name,
             took.as_secs_f64() * 1e3,
             more as f64 / 1024.0,
-            outcome.counts.iter().sum::<u64>(),
+            ran.outcome.counts.iter().sum::<u64>(),
         );
-        if let Some(stopped) = outcome.stopped.first() {
-            println!("  {} stopped, first {stopped:?}", outcome.stopped.len());
+        if !ran.found.is_empty() {
+            println!("{}", common::report(&ran.found));
         }
-        outcome
-            .clashes
-            .iter()
-            .for_each(|clash| println!("  {clash:?}"));
     }
 }
 

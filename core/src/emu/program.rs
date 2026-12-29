@@ -5,11 +5,11 @@ use std::ops::Range;
 
 use super::access::{Access, Address, Descriptor, Does, Scalar, Space};
 use super::forms::{self, Form, Lanes, Part, Put};
-use super::order::{Kind, Registers};
+use super::order::{self, Kind, Registers};
 use super::semantics::{find, Cache, Sem};
 use super::wave::{self, Compute, Place, Run, Size, Step, Wave};
 use crate::decode::Decoded;
-use crate::ir::{meet, Arg, Inst, EXEC, NULL};
+use crate::ir::{meet, Arg, Cell, Inst, EXEC, NULL};
 use crate::table::{By, Flag, Op, Reach, Role, Target, Unit, COUNTERS};
 
 /// A condition on the two scalars from a cell on.
@@ -116,6 +116,17 @@ where
         p.kinds.push(Kind::default());
         p.uses.push([Registers::default(); 2]);
         p
+    }
+
+    /// What the registers that step `k` uses hold in lane `lane` of `wave`.
+    pub fn holds(&self, k: usize, wave: &Wave<W>, lane: u32) -> Vec<(Cell, u32)> {
+        let value = |cell| match wave::place(cell, self.agprs) {
+            Place::Scalar(cell) => wave.scalars[cell as usize],
+            Place::Row(row) => wave.vectors[row as usize][lane as usize],
+            _ => 0,
+        };
+        let cells = order::cells(&self.uses[k][0]);
+        cells.map(|cell| (cell, value(cell))).collect()
     }
 
     /// The step at the code's address `at`.

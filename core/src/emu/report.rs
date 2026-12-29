@@ -1,0 +1,368 @@
+//! What a run found, for who wrote the kernel: at which line or instruction, which wave and lane,
+//! and what its address was made of.
+
+use std::collections::hash_map::{Entry, HashMap};
+
+use super::access::Space;
+use super::crowd::Clash;
+use super::memory::Memory;
+use super::order::{cells, Kind};
+use super::program::{Do, Program};
+use super::run::{Outcome, Stopped};
+use super::{Awaited, Fault};
+use crate::diag::{Diag, Kind as Class};
+use crate::foreign;
+use crate::ir::{Cell, Func, Inst};
+use crate::listing::Listing;
+use crate::table::{By, Role, Unit};
+
+/// What a report needs beside what the machine says.
+pub struct Seen<'a, const W: usize> {
+    /// What stands where in the kernel's code.
+    pub listing: &'a Listing,
+    /// The kernel as it ran.
+    pub program: &'a Program<W>,
+    /// The launch's arrays.
+    pub memory: &'a Memory<'a>,
+    /// Its workgroups, x first.
+    pub groups: [u32; 3],
+    /// The bytes of LDS of each.
+    pub lds: u32,
+}
+
+/// A wave: its workgroup, and its place there if it is known.
+type Who = (u32, Option<u32>);
+
+impl<const W: usize> Seen<'_, W> {
+    /// One finding for each cause, of the first workgroup it stopped.
+    pub fn report(&self, outcome: &Outcome) -> Vec<Diag> {
+        let mut found: Vec<(Diag, u32)> = Vec::new();
+        let mut known = HashMap::new();
+        for s in &outcome.stopped {
+            let cause = match &s.why {
+                Fault::Unmapped { address, .. } => [0, self.near(s.step, *address).0 as u32],
+                Fault::InFlight(load) => [1, *load],
+                Fault::Race(race) => [2, race.other[0]],
+                Fault::Unsignalled => [3, 0],
+                Fault::Stuck(_) => [4, 0],
+                Fault::Unknown(_) => [5, 0],
+            };
+            match known.entry((s.step, cause)) {
+                Entry::Vacant(new) => {
+                    new.insert(found.len());
+                    found.push((self.stopped(s), 0));
+                }
+                Entry::Occupied(k) => found[*k.get()].1 += 1,
+            }
+        }
+        let mut found: Vec<Diag> = found
+            .into_iter()
+            .map(|(diag, more)| match more {
+                0 => diag,
+                1 => diag.note("the same in 1 more workgroup"),
+                _ => diag.note(format!("the same in {more} more workgroups")),
+            })
+            .collect();
+        found.extend(outcome.clashes.iter().map(|c| self.clash(c)));
+        found
+    }
+
+    fn stopped(&self, s: &Stopped) -> Diag {
+        let op = self.op(s.step);
+        let who = |lane| self.who(lane, (s.group, Some(s.wave)));
+        match &s.why {
+            Fault::Unmapped { lane, address } => {
+                let (_, over, place, help) = self.near(s.step, *address);
+                let does = self.does(s.step);
+                let what = format!("`{op}` {does} {over}");
+                let bytes = self.program.kinds[s.step as usize].bytes;
+                let diag = Diag::new(Class::Run, "out-of-bounds", self.loc(s.step), what)
+                    .here(format!("{place}: {bytes} bytes"))
+                    .note(format!("{}{}", who(Some(*lane)), self.made(s)));
+                help.into_iter().fold(diag, Diag::help)
+            }
+            Fault::InFlight(load) => {
+                let uses = &self.program.uses[s.step as usize][0];
+                let loads = &self.program.uses[*load as usize][1];
+                let both = std::array::from_fn(|n| uses[n] & loads[n]);
+                let mut both = cells(&both);
+                let first = both.next().unwrap_or(0);
+                let n = (1..).zip(both).take_while(|(n, c)| *c == first + n).count();
+                let [here, load] = [s.step, *load].map(|k| self.item(k));
+                let last = first + n as Cell + 1;
+                let diag = foreign::in_flight(&self.listing.f, here, load, &(first..last));
+                diag.note(who(None))
+            }
+            Fault::Race(race) => {
+                let [step, group, wave] = race.other;
+                let what = Meeting {
+                    steps: [step, s.step],
+                    who: [(group, Some(wave)), (s.group, Some(s.wave))],
+                    place: self.place(race.place.0, race.place.1),
+                    lds: race.place.0 == 0,
+                    stale: race.stale,
+                };
+                self.race(&what)
+                    .note(format!("{}{}", who(Some(race.lane)), self.made(s)))
+            }
+            Fault::Unsignalled => {
+                let what = format!("`{op}` waits for a barrier that this wave did not signal");
+                Diag::new(Class::Run, "deadlock", self.loc(s.step), what).note(who(None))
+            }
+            Fault::Stuck(all) => {
+                let what = "no wave gets any further";
+                let mut diag = Diag::new(Class::Run, "deadlock", self.loc(s.step), what);
+                for (n, w) in all.iter().enumerate() {
+                    let first = self.who(None, (w.first[0], Some(w.first[1])));
+                    let waves = match w.waves {
+                        1 => format!("{first} waits here"),
+                        n => format!("{n} waves wait here, the first {first}"),
+                    };
+                    let text = match w.what {
+                        Awaited::Barrier => {
+                            ", until the others of its workgroup signal the barrier"
+                        }
+                        Awaited::Memory => ", going round its loop until memory changes",
+                        Awaited::Unknown => {
+                            ", going round a loop, and memory has not changed for long"
+                        }
+                    };
+                    let text = waves + text;
+                    diag = match n {
+                        0 => diag.here(text),
+                        _ => diag.label(self.loc(w.step), text),
+                    };
+                }
+                diag
+            }
+            Fault::Unknown(why) => {
+                let what = match op {
+                    "" => "the code goes on where there is no instruction".into(),
+                    op => format!("the emulator does not know `{op}`: {why}"),
+                };
+                Diag::new(Class::Run, "not-modelled", self.loc(s.step), what).note(who(None))
+            }
+        }
+    }
+
+    fn clash(&self, c: &Clash) -> Diag {
+        let more = c.bytes - 1;
+        let place = self.place(c.array as u32 + 1, c.offset);
+        let meeting = Meeting {
+            steps: c.steps,
+            who: c.groups.map(|g| (g, None)),
+            place: place.clone(),
+            lds: false,
+            stale: false,
+        };
+        let diag = self.race(&meeting);
+        match more {
+            0 => diag,
+            _ => diag.note(format!("{} bytes in all, the first at {place}", c.bytes)),
+        }
+    }
+
+    fn race(&self, m: &Meeting) -> Diag {
+        let kind = |k: u32| self.program.kinds[k as usize];
+        let does = m.steps.map(|k| match kind(k) {
+            Kind { store: true, .. } => "writes",
+            _ => "reads",
+        });
+        let [a, b] = m.who.map(|(group, wave)| {
+            let group = self.group(group);
+            match wave {
+                Some(wave) => format!("wave {wave} of workgroup {group}"),
+                None => format!("workgroup {group}"),
+            }
+        });
+        let group = m.who[0].0 == m.who[1].0;
+        let Meeting { place, .. } = m;
+        let (code, what, help) = match (m.stale, m.lds, group) {
+            (true, ..) => (
+                "stale-read",
+                format!("`{}` may read what {place} held before", self.op(m.steps[1])),
+                "drop what this wave's cache holds after it learns of the write, and before it reads",
+            ),
+            (_, lds, true) => (
+                if lds { "lds-race" } else { "global-race" },
+                format!("nothing orders two waves of a workgroup at {place}"),
+                "order them: the first waits for its access to land, then both pass a barrier",
+            ),
+            _ => (
+                "global-race",
+                format!("nothing orders two workgroups at {place}"),
+                "a barrier does not reach another workgroup: give each its own bytes, or let one \
+                 tell the other by an atomic that is released and acquired",
+            ),
+        };
+        Diag::new(Class::Run, code, self.loc(m.steps[1]), what)
+            .here(format!("{b} {} it here", does[1]))
+            .label(self.loc(m.steps[0]), format!("{a} {} it here", does[0]))
+            .help(help)
+    }
+
+    /// The buffer an address that is in none is nearest to, what is wrong with it there, where it
+    /// is, and what may have made it.
+    fn near(&self, step: u32, address: u64) -> (usize, String, String, Option<&'static str>) {
+        let space = match &self.program.steps[step as usize] {
+            Do::Access(access, _) => access.space,
+            _ => Space::Global,
+        };
+        if space != Space::Global {
+            let what = match space {
+                Space::Lds => format!("the LDS, which has {} bytes", self.lds),
+                _ => "its scratch".into(),
+            };
+            return (
+                0,
+                format!("past the end of {what}"),
+                format!("byte {address}"),
+                None,
+            );
+        }
+        const CLOSE: u64 = 1 << 31;
+        let all = &self.memory.buffers;
+        let after = all.partition_point(|b| b.base <= address);
+        if let Some(k) = after.checked_sub(1) {
+            let (b, offset) = (&all[k], address - all[k].base);
+            if offset < b.len + CLOSE {
+                let what = format!("past the end of {}, which has {} bytes", b.name, b.len);
+                return (k, what, format!("{} + {offset}", b.name), None);
+            }
+        }
+        if let Some(b) = all.get(after).filter(|b| b.base - address < CLOSE) {
+            let what = format!("before the start of {}", b.name);
+            let place = format!("{} - {}", b.name, b.base - address);
+            return (after, what, place, None);
+        }
+        let place = format!("{address:#x}");
+        for (off, said) in [(1 << 32, "below"), (u64::MAX << 32, "above")] {
+            let right = address.wrapping_add(off);
+            let Some(k) = self.memory.below(right) else {
+                continue;
+            };
+            if right - all[k].base < all[k].len {
+                let what = format!("4 GiB {said} {}", self.address(right));
+                let help = "its address was made in 32 bits: the high dword needs the carry";
+                return (k, what, place, Some(help));
+            }
+        }
+        (all.len(), "where no array is".into(), place, None)
+    }
+
+    /// Which wave it is, and which lane.
+    fn who(&self, lane: Option<u32>, (group, wave): Who) -> String {
+        let lane = lane.map_or(String::new(), |l| format!("lane {l} of "));
+        let wave = wave.map_or(String::new(), |w| format!("wave {w}, "));
+        format!("{lane}{wave}workgroup {}", self.group(group))
+    }
+
+    /// What the registers that made its address held.
+    fn made(&self, s: &Stopped) -> String {
+        let Some(i) = self.inst(s.step) else {
+            return String::new();
+        };
+        let mut out = String::new();
+        for (first, n) in addressed(&self.listing.f, i) {
+            let at = s.holds.iter().position(|h| h.0 == first);
+            let Some(held) = at.and_then(|k| s.holds.get(k..k + n as usize)) else {
+                continue;
+            };
+            // (A buffer's descriptor starts with its address, of 48 bits.)
+            let held = held.iter().take(2).rev();
+            let value = held.fold(0, |v, h| v << 32 | u64::from(h.1));
+            let value = if n == 4 {
+                value & 0xFFFF_FFFF_FFFF
+            } else {
+                value
+            };
+            let name = self.listing.f.name(self.item(s.step), &(first..first + n));
+            let value = match n {
+                1 => value.to_string(),
+                _ => self.address(value),
+            };
+            // (That a pointer is the array it was given says nothing.)
+            if value != format!("`{name}`") {
+                out += if out.is_empty() { ": " } else { ", " };
+                out += &format!("`{name}` is {value}");
+            }
+        }
+        out
+    }
+
+    /// An address, by the array it is in.
+    fn address(&self, address: u64) -> String {
+        let k = self.memory.below(address);
+        let b = k.map(|k| &self.memory.buffers[k]);
+        match b.filter(|b| address - b.base <= b.len) {
+            Some(b) if address == b.base => b.name.clone(),
+            Some(b) => format!("{} + {}", b.name, address - b.base),
+            None => format!("{address:#x}"),
+        }
+    }
+
+    /// A byte of a memory, as in [`super::order::Place`].
+    fn place(&self, memory: u32, byte: u64) -> String {
+        match (memory as usize).checked_sub(1) {
+            None => format!("byte {byte} of the LDS"),
+            Some(k) => format!("{} + {byte}", self.memory.buffers[k].name),
+        }
+    }
+
+    /// A workgroup's numbers.
+    fn group(&self, n: u32) -> String {
+        let [x, y, _] = self.groups;
+        format!("({}, {}, {})", n % x, n / x % y, n / x / y)
+    }
+
+    fn does(&self, step: u32) -> &'static str {
+        match self.program.kinds[step as usize].store {
+            true => "writes",
+            false => "reads",
+        }
+    }
+
+    /// The item of the listing that a step is of.
+    fn item(&self, step: u32) -> usize {
+        let at = self.program.at[step as usize];
+        self.listing.insts(at).next().unwrap_or(usize::MAX)
+    }
+
+    fn inst(&self, step: u32) -> Option<&Inst> {
+        self.listing.f.inst(self.item(step))
+    }
+
+    fn op(&self, step: u32) -> &'static str {
+        self.inst(step).map_or("", |i| i.op.name)
+    }
+
+    fn loc(&self, step: u32) -> u32 {
+        let item = self.listing.f.items.get(self.item(step));
+        item.map_or(0, |i| i.loc)
+    }
+}
+
+/// Two accesses that nothing orders, the earlier one first.
+struct Meeting {
+    steps: [u32; 2],
+    who: [Who; 2],
+    place: String,
+    lds: bool,
+    stale: bool,
+}
+
+/// The registers that make the address of a memory instruction: the first cell and how many.
+fn addressed(f: &Func, i: &Inst) -> Vec<(Cell, u32)> {
+    let reads = (0..i.args.len()).filter(|k| i.op.slots[*k].role != Role::W);
+    let by = |k: &usize| i.op.slots[*k].by;
+    let args: Vec<usize> = match reads.clone().find(|k| by(k) != By::Nothing) {
+        Some(at) => match by(&at) {
+            By::Base(base) => vec![base, at],
+            _ => reads.filter(|k| *k >= at).collect(), // a buffer's: its data are before these
+        },
+        None if i.op.unit == Unit::Smem => reads.collect(),
+        None => reads.take(1).collect(),
+    };
+    let cells = args.into_iter().filter_map(|k| f.cells_of(&i.args[k].arg));
+    cells.map(|c| (c.start, c.end - c.start)).collect()
+}
