@@ -11,6 +11,8 @@
 //! cannot tell whether it was there.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+use std::ops::Range;
 use std::rc::Rc;
 
 use super::program::COUNTERS;
@@ -141,21 +143,47 @@ pub struct Race {
     pub stale: bool,
 }
 
-/// Where the lanes of an access go in one memory.
+/// Bytes that lanes one after another move, each lane's after the last one's.
 #[derive(Clone, Copy, Debug)]
-pub struct Lanes<'a> {
+pub struct Span {
     /// Which memory, as in a [`Place`].
     pub ground: u32,
-    /// Each lane's byte, but for `plus`.
-    pub at: &'a [usize],
-    /// What to add to each.
-    pub plus: usize,
-    /// How many bytes, 4 at most but for an atomic.
+    /// The first byte.
+    pub at: usize,
+    /// How many.
     pub bytes: usize,
-    /// The lanes.
-    pub on: u64,
-    /// Those whose store changed something.
-    pub changed: u64,
+    /// The first lane.
+    pub lane: usize,
+    /// The bytes of a lane.
+    pub each: usize,
+}
+
+impl Span {
+    /// The largest places, `1 << this` bytes and 4 at most, that each lane has whole ones of.
+    pub fn shift(&self) -> u32 {
+        (self.at | self.each | self.bytes).trailing_zeros().min(2)
+    }
+
+    /// Its bytes, a page's at once.
+    pub fn pages(&self) -> impl Iterator<Item = Range<usize>> {
+        pages(self.at..self.at + self.bytes)
+    }
+
+    /// The lane byte `at` is of, and the first of that lane's.
+    fn lane(&self, at: usize) -> (usize, usize) {
+        let n = (at - self.at) / self.each;
+        (self.lane + n, self.at + n * self.each)
+    }
+}
+
+/// Bytes, a page's at once.
+fn pages(all: Range<usize>) -> impl Iterator<Item = Range<usize>> {
+    let (mut at, end) = (all.start, all.end);
+    std::iter::from_fn(move || {
+        let part = at..end.min((at / PAGE + 1) * PAGE);
+        at = part.end;
+        (!part.is_empty()).then_some(part)
+    })
 }
 
 /// What two accesses to one place are to each other when nothing orders them.
@@ -164,6 +192,28 @@ enum Meeting {
     Race,
     /// Both atomic; and whether the later one learns what the earlier one's wave knew.
     Atomic(bool),
+}
+
+/// A map by small numbers.
+type Quick<K, V> = HashMap<K, V, BuildHasherDefault<Mix>>;
+
+/// Mixes numbers by multiplication.
+#[derive(Default)]
+struct Mix(u64);
+
+impl Hasher for Mix {
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|x| self.write_u64((*x).into()));
+    }
+    fn write_u32(&mut self, x: u32) {
+        self.write_u64(x.into());
+    }
+    fn write_u64(&mut self, x: u64) {
+        self.0 = (self.0.rotate_left(26) ^ x).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+    fn finish(&self) -> u64 {
+        self.0 ^ self.0 >> 32
+    }
 }
 
 /// The accesses and the waves.
@@ -178,9 +228,9 @@ struct Book<'a> {
     owners: Vec<u32>,
     /// Sets of accesses: the rest and the latest; and the number of each.
     sets: Vec<[Id; 2]>,
-    numbers: HashMap<[Id; 2], Id>,
+    numbers: Quick<[Id; 2], Id>,
     /// The flag an atomic replaced, by its place.
-    replaced: HashMap<(Place, Id), Id>,
+    replaced: Quick<(Place, Id), Id>,
     /// By workgroup, what those that signalled know, and what the last barrier gave.
     barriers: Vec<[Known; 2]>,
 }
@@ -260,41 +310,81 @@ impl Book<'_> {
         }
     }
 
-    /// Whether load `id` may read what `store` left, `readers` having read it since; the flag it
-    /// found if it is one.
-    fn reads(&self, place: Place, id: Id, store: Id, readers: Id) -> Result<Option<Id>, bool> {
+    /// Whether load `id` may read the bytes `at` of `span`, which are places that remember `was`;
+    /// whether that is all to know of others like them.
+    fn reads(
+        &mut self,
+        id: Id,
+        span: &Span,
+        at: Range<usize>,
+        [store, readers]: [Id; 2],
+    ) -> Result<bool, Race> {
         let (me, kind) = (self.owner(id), self.kind(id));
         let wave = &self.waves[me as usize];
         let apart = self.apart(self.owner(store), me);
-        let sees = match kind.scalar {
-            true => &wave.sees[1],
-            false if place.0 == 0 || apart <= self.scopes.near.max(kind.scope) => &wave.knows,
-            false => &wave.sees[0],
+        let cached = span.ground != 0 && apart > self.scopes.near.max(kind.scope);
+        let sees = match (kind.scalar, cached) {
+            (true, _) => &wave.sees[1],
+            (_, true) => &wave.sees[0],
+            _ => &wave.knows,
         };
         if apart == Reach::Wave && !kind.scalar || self.covers(sees, store, apart) {
-            return Ok(None);
+            return Ok(true);
         }
-        if let Meeting::Atomic(flag) = self.meet(place.0, store, id, apart) {
-            return Ok(Some(store).filter(|_| flag));
-        }
-        // It stored the same value itself.
-        let mine = |a: Id| self.owner(a) == me && self.kind(a).store;
-        if self.members(readers).any(mine) {
-            return Ok(None);
-        }
-        Err(apart == Reach::Wave || self.covers(&wave.knows, store, apart))
-    }
-
-    /// Whether store `id` may come after `a`; whether it takes a flag's place.
-    fn follows(&self, place: Place, id: Id, a: Id) -> Result<bool, ()> {
-        let me = self.owner(id);
-        let apart = self.apart(self.owner(a), me);
-        if apart == Reach::Wave || self.covers(&self.waves[me as usize].knows, a, apart) {
+        if let Meeting::Atomic(flag) = self.meet(span.ground, store, id, apart) {
+            // (A flag that something else is written over in part is none.)
+            let (_, first) = span.lane(at.start);
+            let lanes = (first..at.end).step_by(span.each);
+            let whole = lanes.filter(|x| flag && *x >= at.start && x + span.each <= at.end);
+            let flags = whole.map(|x| (id, (span.ground, x as u64), store));
+            self.waves[me as usize].flags.extend(flags);
             return Ok(false);
         }
-        match self.meet(place.0, a, id, apart) {
-            Meeting::Atomic(flag) => Ok(flag),
-            Meeting::Race => Err(()),
+        // It may have stored the same value itself.
+        let mine = |a: Id| self.owner(a) == me && self.kind(a).store;
+        if self.members(readers).any(mine) {
+            return Ok(true);
+        }
+        let stale = apart == Reach::Wave || self.covers(&wave.knows, store, apart);
+        Err(self.race(span, at.start, store, stale))
+    }
+
+    /// Whether store `id` may come after all that is remembered of byte `at` of `span`.
+    fn follows(
+        &mut self,
+        id: Id,
+        span: &Span,
+        at: usize,
+        [store, readers]: [Id; 2],
+    ) -> Result<(), Race> {
+        let me = self.owner(id);
+        match self.after(me, span.ground, id, store) {
+            Some(true) if self.kind(id).load => {
+                let place = (span.ground, span.lane(at).1 as u64);
+                self.replaced.insert((place, id), store);
+            }
+            Some(_) => {}
+            None => return Err(self.race(span, at, store, false)),
+        }
+        let before = |a: &Id| self.after(me, span.ground, id, *a).is_none();
+        match self.members(readers).find(before) {
+            Some(a) => Err(self.race(span, at, a, false)),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether store `id` of wave `me` may come after `a`; and whether it takes a flag's place.
+    fn after(&self, me: u32, ground: u32, id: Id, a: Id) -> Option<bool> {
+        if a == 0 {
+            return Some(false);
+        }
+        let apart = self.apart(self.owner(a), me);
+        if apart == Reach::Wave || self.covers(&self.waves[me as usize].knows, a, apart) {
+            return Some(false);
+        }
+        match self.meet(ground, a, id, apart) {
+            Meeting::Atomic(flag) => Some(flag),
+            Meeting::Race => None,
         }
     }
 
@@ -310,6 +400,9 @@ impl Book<'_> {
             };
             first && before.store == kind.store
         };
+        if !self.members(readers).any(|a| gone(&a)) {
+            return self.set(readers, id);
+        }
         let mut left: Vec<Id> = self.members(readers).filter(|a| !gone(a)).collect();
         left.insert(0, id);
         left.iter().rev().fold(0, |set, a| self.set(set, *a))
@@ -362,6 +455,9 @@ impl Page {
     }
 }
 
+/// Places of a page, and the step that read them first.
+pub type Run = (Range<usize>, u32);
+
 /// What is remembered of memory, where it was touched.
 #[derive(Debug, Default)]
 struct Pages {
@@ -370,8 +466,9 @@ struct Pages {
     /// Those in use, then some to use again.
     pages: Vec<Page>,
     used: usize,
-    /// Places read before a store of the same workgroup changed them: their bytes and the step.
-    early: Vec<(Place, usize, u32)>,
+    /// Places read before a store of the same workgroup changed them: their memory, page and
+    /// shift, then the place in it and the step.
+    early: Vec<((u32, usize, u32), Run)>,
 }
 
 impl Pages {
@@ -406,6 +503,8 @@ pub struct Order<'a> {
     pages: Pages,
     /// How often memory was changed.
     pub news: u64,
+    /// What the last access did last: to places that remembered what, and what they do now.
+    memo: ((Id, bool, [Id; 2]), [Id; 2]),
 }
 
 impl<'a> Order<'a> {
@@ -425,8 +524,8 @@ impl<'a> Order<'a> {
                 steps: Vec::new(),
                 owners: Vec::new(),
                 sets: Vec::new(),
-                numbers: HashMap::new(),
-                replaced: HashMap::new(),
+                numbers: Quick::default(),
+                replaced: Quick::default(),
                 barriers: Vec::new(),
             },
             pages: Pages {
@@ -434,6 +533,7 @@ impl<'a> Order<'a> {
                 ..Pages::default()
             },
             news: 0,
+            memo: Default::default(),
         };
         order.clear();
         order
@@ -441,6 +541,7 @@ impl<'a> Order<'a> {
 
     /// Forgets everything.
     pub fn clear(&mut self) {
+        self.memo = Default::default();
         let b = &mut self.book;
         b.waves.clear();
         b.steps.clear();
@@ -629,117 +730,99 @@ impl<'a> Order<'a> {
         );
     }
 
-    /// Checks and remembers what access `id` does in one memory.
-    pub fn touch(&mut self, id: Id, lanes: &Lanes) -> Result<(), Race> {
-        let Order { book, pages, news } = self;
-        *news += u64::from(lanes.changed != 0);
-        let kind = book.kind(id);
-        let all = each(lanes.on).fold(lanes.bytes | lanes.plus, |all, l| all | lanes.at[l]);
-        let shift = all.trailing_zeros().min(2);
-        // The last store that was fine, and what the last readers became.
-        let (mut fine, mut readers) = (0, [0, id]);
-        let mut here = usize::MAX;
-        let mut k = 0;
-        for l in each(lanes.on) {
-            let changed = lanes.changed >> l & 1 == 1;
-            let from = lanes.at[l] + lanes.plus;
-            for at in (from..from + lanes.bytes).step_by(1 << shift) {
-                if at / PAGE != here {
-                    here = at / PAGE;
-                    k = pages.find(lanes.ground, here);
-                    pages.pages[k].split(shift);
-                }
-                let page = &mut pages.pages[k];
-                let first = at % PAGE >> page.shift;
-                let last = first + (1 << (shift - page.shift));
-                page.used = [page.used[0].min(first), page.used[1].max(last)];
-                for k in first..last {
-                    let place = (lanes.ground, at as u64);
-                    let [store, before] = page.places[k];
-                    if kind.load && store != fine {
-                        match book.reads(place, id, store, before) {
-                            Ok(None) => fine = store,
-                            Ok(Some(flag)) => {
-                                // A flag that something else is written over in part is none.
-                                let all = from % PAGE..from % PAGE + lanes.bytes;
-                                let all = all.step_by(1 << page.shift).map(|x| x >> page.shift);
-                                if all.clone().all(|k| page.places[k][0] == flag) {
-                                    book.found(id, (lanes.ground, from as u64), flag);
-                                }
-                            }
-                            Err(stale) => return Err(book.race(l, place, store, stale)),
-                        }
+    /// Checks and remembers what access `id` does to the bytes `at` of `span`; `changed`: whether it
+    /// stored something else than there was.
+    pub fn touch(
+        &mut self,
+        id: Id,
+        span: &Span,
+        at: Range<usize>,
+        changed: bool,
+    ) -> Result<(), Race> {
+        self.news += u64::from(changed);
+        let shift = span.shift();
+        for part in pages(at) {
+            let here = part.start / PAGE;
+            let n = self.pages.find(span.ground, here);
+            let Order {
+                book, pages, memo, ..
+            } = self;
+            let page = &mut pages.pages[n];
+            page.split(shift);
+            let first = part.start % PAGE >> page.shift;
+            let last = first + (part.len() >> page.shift);
+            page.used = [page.used[0].min(first), page.used[1].max(last)];
+            let mut from = first;
+            while from < last {
+                // As many places at once as remember the same.
+                let was = page.places[from];
+                let all = page.places[from..last].iter();
+                let like = match all.clone().fold(true, |all, x| all & (*x == was)) {
+                    true => last - from,
+                    false => all.take_while(|x| **x == was).count(),
+                };
+                let run = from..from + like;
+                from = run.end;
+                let now = if memo.0 == (id, changed, was) {
+                    memo.1
+                } else {
+                    let byte = |k: usize| here * PAGE + (k << page.shift);
+                    let at = byte(run.start)..byte(run.end);
+                    let mut again = true;
+                    if was[0] != 0 && book.kind(id).load {
+                        again = book.reads(id, span, at.clone(), was)?;
                     }
+                    let mut now = [id, 0];
                     if !changed {
-                        if before != readers[0] {
-                            readers = [before, book.reader(before, id)];
-                        }
-                        page.places[k][1] = readers[1];
-                        continue;
-                    }
-                    if store != 0 && store != fine {
-                        match book.follows(place, id, store) {
-                            Ok(true) if kind.load => {
-                                book.replaced
-                                    .insert(((lanes.ground, from as u64), id), store);
-                            }
-                            Ok(_) => {}
-                            Err(()) => return Err(book.race(l, place, store, false)),
+                        now = [was[0], book.reader(was[1], id)];
+                    } else if was != [0; 2] {
+                        book.follows(id, span, at.start, was)?;
+                        again &= book.kind(id).store && !book.kind(id).load;
+                        if let Some(step) = book.outside(was) {
+                            let place = (span.ground, here, page.shift);
+                            pages.early.push((place, (run.clone(), step)));
+                            again = false;
                         }
                     }
-                    if before != 0 {
-                        let after = |a: &Id| book.follows(place, id, *a).is_err();
-                        if let Some(other) = book.members(before).find(after) {
-                            return Err(book.race(l, place, other, false));
-                        }
-                        if let Some(step) = book.outside([store, before]) {
-                            pages.early.push((place, 1 << page.shift, step));
-                        }
+                    if again {
+                        *memo = ((id, changed, was), now);
                     }
-                    page.places[k] = [id, 0];
-                }
+                    now
+                };
+                page.places[run].fill(now);
             }
         }
         Ok(())
     }
 
-    /// Calls `f` for every place whose first access was a load: the place, its bytes, the step.
-    pub fn outside(&self, mut f: impl FnMut(Place, usize, u32)) {
-        let pages = &self.pages;
-        pages
-            .early
-            .iter()
-            .for_each(|&(place, bytes, step)| f(place, bytes, step));
-        for page in &pages.pages[..pages.used] {
-            let (mut last, mut step) = ([0; 2], None);
-            for k in page.used[0]..page.used[1] {
-                if page.places[k] != last {
-                    last = page.places[k];
-                    step = self.book.outside(last);
-                }
-                if let Some(step) = step {
-                    let at = page.page as usize * PAGE + (k << page.shift);
-                    f((page.ground, at as u64), 1 << page.shift, step);
-                }
+    /// Calls `f` for the places whose first access was a load, a page of a memory at once: the
+    /// bytes of one as a shift, and runs of places read first by one step.
+    pub fn outside(&self, mut f: impl FnMut(u32, usize, u32, &[Run])) {
+        for ((ground, page, shift), run) in &self.pages.early {
+            f(*ground, *page, *shift, std::slice::from_ref(run));
+        }
+        let mut runs = Vec::new();
+        for page in &self.pages.pages[..self.pages.used] {
+            runs.clear();
+            let mut from = page.used[0];
+            for all in page.places[from..page.used[1]].chunk_by(|a, b| a == b) {
+                let run = from..from + all.len();
+                from = run.end;
+                runs.extend(self.book.outside(all[0]).map(|step| (run, step)));
             }
+            f(page.ground, page.page as usize, page.shift, &runs);
         }
     }
 }
 
 impl Book<'_> {
-    fn race(&self, lane: usize, place: Place, other: Id, stale: bool) -> Race {
+    fn race(&self, span: &Span, at: usize, other: Id, stale: bool) -> Race {
         Race {
-            lane: lane as u32,
-            place,
+            lane: span.lane(at).0 as u32,
+            place: (span.ground, at as u64),
             other: (self.steps[other as usize], self.owner(other)),
             stale,
         }
-    }
-
-    /// Load `id` found a flag, from which its wave learns once it lands.
-    fn found(&mut self, id: Id, place: Place, flag: Id) {
-        let me = self.owner(id) as usize;
-        self.waves[me].flags.push((id, place, flag));
     }
 
     /// The step that first read a place, if it was not stored to before.
@@ -748,15 +831,4 @@ impl Book<'_> {
         let load = !self.kind(first).store;
         load.then(|| self.steps[first as usize])
     }
-}
-
-/// The lanes in `on`.
-#[inline(always)]
-pub fn each(on: u64) -> impl Iterator<Item = usize> {
-    let mut left = on;
-    std::iter::from_fn(move || {
-        let l = left.trailing_zeros() as usize;
-        left &= left.wrapping_sub(1);
-        (l < 64).then_some(l)
-    })
 }

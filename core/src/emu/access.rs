@@ -1,8 +1,10 @@
 //! Memory instructions: where each lane goes, and what it moves there.
 
+use std::ops::Range;
+
 use super::crowd::Crowd;
 use super::memory::{self, Memory, Words};
-use super::order::{each, Id, Lanes, Order};
+use super::order::{Id, Order, Span, PAGE};
 use super::semantics::Rmw;
 use super::wave::{pack, Wave};
 use super::Fault;
@@ -121,36 +123,67 @@ impl Access {
         while left != 0 {
             let piece = self.piece(reached, &to, left)?;
             left &= !piece.on;
-            for n in 0..self.parts() {
-                let changed = self.transfer(wave, &piece, n, reached, step);
-                let Some(ground) = piece.ground else { continue };
-                let lanes = Lanes {
-                    ground,
-                    at: &piece.at,
-                    plus: 4 * n,
-                    bytes: self.part(n),
-                    on: piece.on,
-                    changed,
-                };
-                order.touch(id, &lanes).map_err(Fault::Race)?;
+            let mut lanes = piece.on;
+            while lanes != 0 {
+                let span = self.span(&piece, &mut lanes);
+                let mut runs = Vec::new();
+                match self.does {
+                    Does::Load(row) => {
+                        load(&mut wave.vectors[row as usize..], &piece, &span);
+                        runs.push((span.at..span.at + span.bytes, false));
+                    }
+                    Does::Store(row) => {
+                        let array = piece.ground.and_then(|g| (g as usize).checked_sub(1));
+                        let crowd = array.and_then(|k| reached.crowds.get(k));
+                        for part in span.pages() {
+                            let who = [reached.group, step];
+                            let page = crowd.map(|c| c.open(part.start / PAGE, span.shift(), who));
+                            let from = runs.len();
+                            let rows = &wave.vectors[row as usize..];
+                            store(rows, &piece, &span, part, &mut runs);
+                            if let Some(mut page) = page {
+                                let new = runs[from..].iter().cloned();
+                                new.for_each(|(run, changed)| page.store(run, changed));
+                            }
+                        }
+                    }
+                    Does::Atomic(f, data, old) => {
+                        let changed = atomic(wave, &piece, &span, (f, data, old));
+                        runs.push((span.at..span.at + span.bytes, changed));
+                    }
+                }
+                for (run, changed) in runs.into_iter().filter(|_| piece.ground.is_some()) {
+                    order.touch(id, &span, run, changed).map_err(Fault::Race)?;
+                }
             }
         }
         Ok(())
     }
 
-    /// How many pieces a lane's bytes are moved in: dwords, but for an atomic.
-    fn parts(&self) -> usize {
-        match self.does {
+    /// The first lanes of `left` whose bytes are one after another, which it takes out.
+    fn span<const W: usize>(&self, piece: &Piece<W>, left: &mut u64) -> Span {
+        let (lane, each) = (left.trailing_zeros() as usize, self.bytes as usize);
+        let first = piece.at[lane];
+        let follows = |all: bool, (n, at): (usize, &usize)| all & (*at == first + n * each);
+        let lanes = match self.does {
+            // (Those may share a place, and one sees what the other did.)
             Does::Atomic(..) => 1,
-            _ => self.bytes.div_ceil(4) as usize,
-        }
-    }
-
-    /// The bytes of the `n`th.
-    fn part(&self, n: usize) -> usize {
-        match self.does {
-            Does::Atomic(..) => self.bytes as usize,
-            _ => (self.bytes as usize - 4 * n).min(4),
+            _ if *left == Wave::<W>::ALL && piece.at.iter().enumerate().fold(true, follows) => W,
+            _ => {
+                let next = |n: &usize| {
+                    let l = lane + n;
+                    l < W && *left >> l & 1 == 1 && piece.at[l] == first + n * each
+                };
+                (1..).take_while(next).count() + 1
+            }
+        };
+        *left &= !(u64::MAX >> (64 - lanes) << lane);
+        Span {
+            ground: piece.ground.unwrap_or(0),
+            at: first,
+            bytes: lanes * each,
+            lane,
+            each,
         }
     }
 
@@ -197,70 +230,79 @@ impl Access {
             on,
         })
     }
+}
 
-    /// Moves the `n`th part of each lane; the lanes whose store changed something.
-    #[inline]
-    fn transfer<const W: usize>(
-        &self,
-        wave: &mut Wave<W>,
-        piece: &Piece<W>,
-        n: usize,
-        reached: &Reached,
-        step: u32,
-    ) -> u64 {
-        let words = piece.words;
-        let at = |l: usize| piece.at[l] + piece.skew + 4 * n;
-        let bytes = self.part(n);
-        let mut changed = 0;
-        match self.does {
-            Does::Load(row) => {
-                let row = &mut wave.vectors[row as usize + n];
-                let mask = u32::MAX >> (32 - 8 * bytes);
-                each(piece.on).for_each(|l| row[l] = memory::load(words, at(l)) & mask);
-            }
-            // (The highest lane's stays where several write one place.)
-            Does::Store(row) => {
-                let row = &wave.vectors[row as usize + n];
-                let array = piece.ground.and_then(|g| (g as usize).checked_sub(1));
-                match array.and_then(|k| reached.crowds.get(k)) {
-                    Some(crowd) => {
-                        let id = crowd.visitor(reached.group, step);
-                        let mut held = None;
-                        for l in each(piece.on) {
-                            let at = [piece.at[l] + 4 * n, piece.skew];
-                            let new = crowd.store(&mut held, words, at, bytes, row[l], id);
-                            changed |= u64::from(new) << l;
-                        }
-                    }
-                    None => each(piece.on).for_each(|l| {
-                        changed |= u64::from(memory::store(words, at(l), bytes, row[l])) << l;
-                    }),
-                }
-            }
-            Does::Atomic(f, data, old) => {
-                let dwords = self.bytes as usize / 4;
-                for l in each(piece.on) {
-                    let given = |n| {
-                        wave.vectors
-                            .get(data as usize + n)
-                            .map_or(0, |r: &[u32; W]| r[l])
-                    };
-                    let given = std::array::from_fn(given);
-                    let mut was = [0; 2];
-                    (0..dwords).for_each(|n| was[n] = memory::load(words, at(l) + 4 * n));
-                    let new = f(was, given);
-                    for n in 0..dwords {
-                        memory::store(words, at(l) + 4 * n, 4, new[n]);
-                        if let Some(old) = old {
-                            wave.vectors[old as usize + n][l] = was[n];
-                        }
-                    }
-                    changed |= u64::from(was != new) << l;
-                }
-            }
+/// Reads `span` into rows.
+fn load<const W: usize>(rows: &mut [[u32; W]], piece: &Piece<W>, span: &Span) {
+    let first = span.at + piece.skew;
+    for (n, row) in rows.iter_mut().enumerate().take(span.each.div_ceil(4)) {
+        let mask = u32::MAX >> (32 - 8 * (span.each - 4 * n).min(4));
+        for (l, x) in row[span.lane..][..span.bytes / span.each]
+            .iter_mut()
+            .enumerate()
+        {
+            *x = memory::load(piece.words, first + l * span.each + 4 * n) & mask;
         }
-        changed
     }
+}
+
+/// Writes the bytes `at` of `span` from rows. Adds to `runs` which of them that changed and which
+/// it did not.
+fn store<const W: usize>(
+    rows: &[[u32; W]],
+    piece: &Piece<W>,
+    span: &Span,
+    at: Range<usize>,
+    runs: &mut Vec<(Range<usize>, bool)>,
+) {
+    let mut lane = span.lane + (at.start - span.at) / span.each;
+    let mut into = (at.start - span.at) % span.each;
+    let (mut from, mut last) = (at.start, None);
+    let mut here = at.start;
+    while here < at.end {
+        // (A dword that is in two pages is stored in two parts.)
+        let bytes = (4 - into % 4).min(span.each - into).min(at.end - here);
+        let x = rows[into / 4][lane] >> (into % 4 * 8);
+        let changed = memory::store(piece.words, here + piece.skew, bytes, x);
+        if last.is_some_and(|last| last != changed) {
+            runs.push((from..here, !changed));
+            from = here;
+        }
+        last = Some(changed);
+        (here, into) = (here + bytes, into + bytes);
+        if into == span.each {
+            (into, lane) = (0, lane + 1);
+        }
+    }
+    runs.extend(last.map(|changed| (from..at.end, changed)));
+}
+
+/// Changes the one lane of `span` at once, with the data in rows from `data` on, and gives what was
+/// there to those from `old` on; whether it is something else now.
+fn atomic<const W: usize>(
+    wave: &mut Wave<W>,
+    piece: &Piece<W>,
+    span: &Span,
+    (f, data, old): (Rmw, u16, Option<u16>),
+) -> bool {
+    let (l, at) = (span.lane, span.at + piece.skew);
+    let given = |n| {
+        wave.vectors
+            .get(data as usize + n)
+            .map_or(0, |r: &[u32; W]| r[l])
+    };
+    let given = std::array::from_fn(given);
+    let mut was = [0; 2];
+    let dwords = span.each / 4;
+    (0..dwords).for_each(|n| was[n] = memory::load(piece.words, at + 4 * n));
+    let new = f(was, given);
+    for n in 0..dwords {
+        memory::store(piece.words, at + 4 * n, 4, new[n]);
+        if let Some(old) = old {
+            wave.vectors[old as usize + n][l] = was[n];
+        }
+    }
+    was != new
 }
 
 /// A scalar load.
@@ -290,20 +332,19 @@ impl Scalar {
         if to - b.base + 4 * n as u64 > b.len {
             return Err(Fault::Unmapped(0));
         }
-        let at: [usize; 16] = std::array::from_fn(|n| (to - b.base) as usize + 4 * n);
+        let span = Span {
+            ground: k as u32 + 1,
+            at: (to - b.base) as usize,
+            bytes: 4 * n,
+            lane: 0,
+            each: 4 * n,
+        };
         if let Some(cell) = self.to {
-            for (n, at) in at[..n].iter().enumerate() {
-                scalars[cell as usize + n] = memory::load(b.words(), at + b.skew);
+            for (n, x) in scalars[cell as usize..][..n].iter_mut().enumerate() {
+                *x = memory::load(b.words(), span.at + b.skew + 4 * n);
             }
         }
-        let lanes = Lanes {
-            ground: k as u32 + 1,
-            at: &at,
-            plus: 0,
-            bytes: 4,
-            on: (1 << n) - 1,
-            changed: 0,
-        };
-        order.touch(id, &lanes).map_err(Fault::Race)
+        let all = span.at..span.at + span.bytes;
+        order.touch(id, &span, all, false).map_err(Fault::Race)
     }
 }

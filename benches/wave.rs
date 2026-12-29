@@ -30,6 +30,12 @@ const VADD: &str = "
     global_store_b32 v0, v1, s[2:3]";
 
 fn main() {
+    // (`cargo bench -- vadd 1` is the kernel alone, on one thread.)
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(k) = args.iter().position(|a| a == "vadd") {
+        let threads = args.get(k + 1).and_then(|n| n.parse().ok());
+        return vadd(&[threads.unwrap_or(1)]);
+    }
     let t = target("gfx1201").expect("a target");
     for (name, exec) in [("all lanes on", !0), ("some off", 0x7fff_fffe)] {
         println!("{name}:");
@@ -60,11 +66,11 @@ fn main() {
             println!("  {each:5.1} ns  {text}");
         }
     }
-    vadd();
+    vadd(&[1, 2, 4, 8, 16, 32]);
 }
 
 /// Adds two arrays of 2^21 floats, on one thread and on more.
-fn vadd() {
+fn vadd(threads: &[usize]) {
     const N: usize = 1 << 21;
     let array = |f: fn(usize) -> f32| -> Vec<AtomicU32> {
         (0..N).map(|k| AtomicU32::new(f(k).to_bits())).collect()
@@ -72,7 +78,7 @@ fn vadd() {
     let (x, y) = (array(|k| k as f32), array(|_| 0.5));
     let count = [AtomicU32::new(N as u32)];
     let t = target("gfx1201").expect("a target");
-    for threads in [1, 2, 4, 8, 16, 32] {
+    for &threads in threads {
         let z = array(|_| 0.0);
         let start = Instant::now();
         let shape = [N as u32 / 256, 256];
