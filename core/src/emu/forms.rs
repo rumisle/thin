@@ -113,9 +113,7 @@ impl Put {
             let x = new[l] << at & mask;
             row[l] = x | match self.rest {
                 Rest::Zero => 0,
-                Rest::Sign if x >> (at + bits - 1) & 1 == 1 => {
-                    !(mask | (mask & mask.wrapping_neg()) - 1)
-                }
+                Rest::Sign if x >> (at + bits - 1) & 1 == 1 => !(mask | ((1 << at) - 1)),
                 Rest::Sign => 0,
                 Rest::Kept => row[l] & !mask,
             };

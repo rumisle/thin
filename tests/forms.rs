@@ -19,7 +19,11 @@ fn run(name: &str, body: &str) -> (Vec<u32>, Option<Fault>) {
     let t = target(name).expect("a target");
     let (load, store, wait) = match name {
         "gfx1201" => ("s_load_b64", "global_store_b32", "s_wait_kmcnt 0"),
-        _ => ("s_load_dwordx2", "global_store_dword", "s_waitcnt lgkmcnt(0)"),
+        _ => (
+            "s_load_dwordx2",
+            "global_store_dword",
+            "s_waitcnt lgkmcnt(0)",
+        ),
     };
     let text = format!(
         "{load} s[4:5], s[0:1], 0
@@ -36,13 +40,27 @@ fn run(name: &str, body: &str) -> (Vec<u32>, Option<Fault>) {
 
 #[test]
 fn dpp_brings_the_first_operand_from_another_lane() {
-    let mov = |control: &str| lanes("gfx1201", &format!("v_mov_b32 v1, -1\n v_mov_b32_dpp v1, v0 {control}"));
+    let mov = |control: &str| {
+        lanes(
+            "gfx1201",
+            &format!("v_mov_b32 v1, -1\n v_mov_b32_dpp v1, v0 {control}"),
+        )
+    };
     let by = |f: fn(u32) -> u32| (0..32).map(f).collect::<Vec<_>>();
     let all = "row_mask:0xf bank_mask:0xf";
-    assert_eq!(mov(&format!("dpp:row_mirror {all}")), by(|l| (l & 16) + 15 - (l & 15)));
-    assert_eq!(mov(&format!("dpp:quad_perm:[3,2,1,0] {all}")), by(|l| l ^ 3));
+    assert_eq!(
+        mov(&format!("dpp:row_mirror {all}")),
+        by(|l| (l & 16) + 15 - (l & 15))
+    );
+    assert_eq!(
+        mov(&format!("dpp:quad_perm:[3,2,1,0] {all}")),
+        by(|l| l ^ 3)
+    );
     // A lane with no source does nothing, or reads 0.
-    assert_eq!(mov(&format!("dpp:row_shl:1 {all}")), by(|l| if l & 15 == 15 { !0 } else { l + 1 }));
+    assert_eq!(
+        mov(&format!("dpp:row_shl:1 {all}")),
+        by(|l| if l & 15 == 15 { !0 } else { l + 1 })
+    );
     let bound = mov(&format!("dpp:row_shl:1 {all} bound_ctrl:1"));
     assert_eq!(bound, by(|l| if l & 15 == 15 { 0 } else { l + 1 }));
     // The masks leave lanes as they were.
@@ -56,7 +74,11 @@ fn a_dpp_source_that_is_off_is_none() {
         s_mov_b32 exec_lo, 0xfffffffe
         v_mov_b32_dpp v1, v0 dpp:row_share:0 row_mask:0xf bank_mask:0xf
         s_mov_b32 exec_lo, -1";
-    assert_eq!(lanes("gfx1201", text), [!0; 32]);
+    let row = |l: usize| if l < 16 { !0 } else { 16 };
+    assert_eq!(
+        lanes("gfx1201", text),
+        std::array::from_fn::<u32, 32, _>(row)
+    );
 }
 
 #[test]
@@ -64,10 +86,19 @@ fn sdwa_reads_and_writes_parts() {
     let before = "v_mov_b32 v1, 0x11223344\n v_mov_b32 v2, 0x8090a0b0\n v_mov_b32 v3, 1\n";
     let one = |text: &str| lanes("gfx950", &format!("{before}{text}"))[5];
     let add = "v_add_u32_sdwa v1, v2, v3 src1_sel:DWORD";
-    assert_eq!(one(&format!("{add} src0_sel:BYTE_1 dst_sel:DWORD dst_unused:UNUSED_PAD")), 0xa1);
-    let signed = format!("{add} sext:1,0 src0_sel:BYTE_3 dst_sel:DWORD dst_unused:UNUSED_PAD");
+    assert_eq!(
+        one(&format!(
+            "{add} src0_sel:BYTE_1 dst_sel:DWORD dst_unused:UNUSED_PAD"
+        )),
+        0xa1
+    );
+    let signed = format!("{add} sext:[1,0] src0_sel:BYTE_3 dst_sel:DWORD dst_unused:UNUSED_PAD");
     assert_eq!(one(&signed), 0xffffff81);
-    let into = |unused: &str| one(&format!("{add} src0_sel:BYTE_1 dst_sel:BYTE_1 dst_unused:{unused}"));
+    let into = |unused: &str| {
+        one(&format!(
+            "{add} src0_sel:BYTE_1 dst_sel:BYTE_1 dst_unused:{unused}"
+        ))
+    };
     assert_eq!(into("UNUSED_PRESERVE"), 0x1122a144);
     assert_eq!(into("UNUSED_PAD"), 0xa100);
     assert_eq!(into("UNUSED_SEXT"), 0xffffa100);
@@ -135,8 +166,11 @@ fn a_flat_address_says_which_memory_it_is_in() {
         v_lshlrev_b32 v6, 8, v6
         v_or_b32 v1, v1, v6";
     // Lane 16 + l reads what lane l put in LDS, and its own from scratch.
-    let want = |l: u32| if l < 16 { l } else { l - 16 | l << 8 };
-    assert_eq!(lanes("gfx1201", text), (0..32).map(want).collect::<Vec<_>>());
+    let want = |l: u32| if l < 16 { l } else { (l - 16) | (l << 8) };
+    assert_eq!(
+        lanes("gfx1201", text),
+        (0..32).map(want).collect::<Vec<_>>()
+    );
 }
 
 /// The first dword of each of v0 to v3 after `code`, where they hold 1.0 to 4.0 before.

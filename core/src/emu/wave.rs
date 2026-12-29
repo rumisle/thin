@@ -227,8 +227,11 @@ pub struct Compute {
     /// The fields it takes as numbers, after its other operands.
     pub fields: &'static [&'static str],
     /// Which values of those it does not know, and what to say of them.
-    pub refuses: Option<(fn(&[u64]) -> bool, &'static str)>,
+    pub refuses: Option<Refusal>,
 }
+
+/// Whether an instruction with these fields is not known, and why.
+pub type Refusal = (fn(&[u64]) -> bool, &'static str);
 
 /// Applies output modifiers to a value.
 pub type Modify = fn([u32; DWORDS], Output) -> [u32; DWORDS];
