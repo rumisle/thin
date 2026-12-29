@@ -1137,7 +1137,7 @@ pub static OPS: &[Op] = &[
     op("s_set_gpr_idx_idx", "s.set.gpr.idx.idx", Salu, &[Foreign], RI32SCK, &[(&SOP1_1, 50)]).reads(&[M0]).writes(&[M0]),
     op("s_set_gpr_idx_mode", "s.set.gpr.idx.mode", Salu, &[Foreign], RI16I, &[(&SOPP_1A, 29)]).reads(&[M0]).writes(&[M0]),
     op("s_set_gpr_idx_off", "s.set.gpr.idx.off", Salu, &[Foreign], &[], &[(&SOPP_0, 28)]),
-    op("s_set_gpr_idx_on", "s.set.gpr.idx.on", Salu, &[Foreign], RI32SCK_RI32I, &[(&SOPC_2A, 17)]).reads(&[M0]).writes(&[M0]),
+    op("s_set_gpr_idx_on", "s.set.gpr.idx.on", Salu, &[Foreign, Indexes], RI32SCK_RI32I, &[(&SOPC_2A, 17)]).reads(&[M0]).writes(&[M0]),
     op("s_sethalt", "s.sethalt", Salu, &[], RI16I, &[(&SOPP_1A, 13)]),
     op("s_setkill", "s.setkill", Salu, &[], RI16I, &[(&SOPP_1A, 11)]),
     op("s_setpc_b64", "s.setpc.b64", Salu, &[Foreign, Branch, Always], RI64S, &[(&SOP1_1, 29)]),
