@@ -35,6 +35,8 @@ pub enum Unit {
 /// What passes ask of an op.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Flag {
+    /// Only code from elsewhere has it: the DSL offers none, and the compiler takes none.
+    Foreign,
     /// Goes to its label operand.
     Branch,
     /// Never falls through.
@@ -173,12 +175,16 @@ pub struct Op {
     /// Its name across targets: mnemonics that do the same share it, dotted
     /// (`v.add.u32`).
     pub canon: &'static str,
+    /// The instruction it encodes: `v_add_f32` for its `_e64`, `_dpp`, `_sdwa` and `v_dual_` forms.
+    pub base: &'static str,
     /// Its unit.
     pub unit: Unit,
     /// What passes ask of it.
     pub flags: &'static [Flag],
     /// The counter it counts on, by index in [`Target::counters`].
     pub counter: Option<usize>,
+    /// The counter a flat op counts on as well, as it may reach the LDS.
+    pub also: Option<usize>,
     /// Its explicit operands, destinations first.
     pub slots: &'static [Slot],
     /// The registers it reads unwritten in its operands.
@@ -295,6 +301,19 @@ pub struct Class {
     pub operands: &'static [BitField],
     /// Its other fields, given by name.
     pub modifiers: &'static [BitField],
+    /// Which of a pair it encodes, where the word holds two instructions.
+    pub dual: Option<Dual>,
+    /// The bits nobody reads: the other of a pair's, or a source the op has not.
+    pub free: u128,
+}
+
+/// One of the two instructions of a VOPD word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dual {
+    /// The first.
+    X,
+    /// The second.
+    Y,
 }
 
 /// A field of a class.
@@ -305,14 +324,14 @@ pub struct BitField {
     /// What it holds.
     pub holds: Holds,
     /// Its bits from the lowest up: position and width, at [`ZERO`] for a bit
-    /// that must be 0.
+    /// that must be 0, with [`NOT`] for one that holds the opposite.
     pub bits: [(u8, u8); 4],
     /// Whether it must be given.
     pub required: bool,
     /// The number is stored divided by this.
     pub unit: u32,
     /// The operand's [`Mark`]s: each one's bit, if it has one.
-    pub marks: [Option<u8>; 4],
+    pub marks: [Option<u8>; 5],
 }
 
 /// What one bit beside an operand's field says.
@@ -326,10 +345,14 @@ pub enum Mark {
     Agpr,
     /// There is a register.
     Given,
+    /// It is an SGPR, where the field holds a VGPR's number otherwise.
+    Sgpr,
 }
 
 /// No bit: what goes here must be 0.
 pub const ZERO: u8 = u8::MAX;
+/// Added to a bit's place: it holds the opposite.
+pub const NOT: u8 = 0x80;
 
 /// What a field holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -488,7 +511,12 @@ pub fn target(name: &str) -> Option<&'static Target> {
 }
 
 impl Target {
-    /// The ops of `name`: a mnemonic, or a dotted name, where `mask` is the wave's `b32` or `b64`.
+    /// The instructions a kernel compiled here may have.
+    pub fn offered(&self) -> impl Iterator<Item = &'static Op> {
+        self.ops.iter().filter(|o| !o.is(Flag::Foreign))
+    }
+
+    /// The offered ops of `name`: a mnemonic, or a dotted name, where `mask` is the wave's `b32` or `b64`.
     pub fn named(&self, name: &str) -> impl Iterator<Item = &'static Op> {
         let name = name.replace(".mask", if self.wave == 32 { ".b32" } else { ".b64" });
         let known = self.dotted.binary_search_by_key(&name.as_str(), |d| d.0);
@@ -497,6 +525,7 @@ impl Target {
         self.ops[from..]
             .iter()
             .take_while(move |o| o.name == mnemonic)
+            .filter(|o| !o.is(Flag::Foreign))
     }
 
     /// The op `name` with `arity` operands. Where the fields tell two apart (an atomic that gives
@@ -541,6 +570,21 @@ impl Op {
     /// Whether it has `flag`.
     pub fn is(&self, flag: Flag) -> bool {
         self.flags.contains(&flag)
+    }
+}
+
+impl Class {
+    /// The bits that are the same in every word of the class, and the opcode's.
+    pub fn fixed(&self) -> u128 {
+        let fields = self.operands.iter().chain(self.modifiers);
+        let places = fields.flat_map(|f| {
+            let marks = f.marks.into_iter().flatten().map(|bit| (bit, 1));
+            f.bits.into_iter().filter(|b| b.0 != ZERO).chain(marks)
+        });
+        let free = places.fold(self.free, |all, (at, width)| {
+            all | ((1 << width) - 1) << (at & !NOT)
+        });
+        !0 >> (128 - 8 * self.bytes) & !free
     }
 }
 
@@ -591,9 +635,41 @@ impl BitField {
         for (at, width) in self.bits {
             let mask = (1 << width) - 1;
             if at != ZERO {
-                *word = *word & !(mask << at) | (v & mask) << at;
+                let bits = if at & NOT == 0 { v & mask } else { !v & mask };
+                *word = *word & !(mask << (at & !NOT)) | bits << (at & !NOT);
             }
             v >>= width;
+        }
+    }
+
+    /// The number in its place in `word`.
+    pub fn get(&self, word: u128) -> u64 {
+        let mut v = 0;
+        for (at, width) in self.bits.into_iter().rev() {
+            let bits = match at {
+                ZERO => 0,
+                _ if at & NOT == 0 => word >> at,
+                _ => !word >> (at & !NOT),
+            };
+            v = v << width | bits as u64 & ((1 << width) - 1);
+        }
+        v
+    }
+
+    /// The bits `v` as the number they stand for.
+    pub fn signed(&self, v: u64) -> i64 {
+        let negative = self.holds == Holds::Signed && v >> (self.width() - 1) & 1 == 1;
+        v as i64 - i64::from(negative) * (1 << self.width())
+    }
+
+    /// The value whose bits here are `v`.
+    pub fn value(&self, v: u64) -> Field {
+        match self.holds {
+            Holds::List => {
+                let ones = self.bits.iter().take_while(|b| b.1 != 0).enumerate();
+                Field::Bits(ones.map(|(n, _)| (v >> n & 1) as u8).collect())
+            }
+            _ => Field::Int(self.signed(v)),
         }
     }
 
@@ -607,8 +683,12 @@ impl BitField {
                 ok.then(|| list.iter().rev().fold(0, |v, b| v << 1 | u64::from(*b)))
             }
             (Holds::Name(names), Field::Name(name)) => Some(names.iter().find(|n| n.0 == name)?.1),
+            (Holds::Name(names), Field::Int(v)) => Some(names.iter().find(|n| n.1 as i64 == *v)?.1),
             (Holds::Control(all), Field::Int(v)) => {
-                Some(all.iter().find(|c| c.3 == 0 && c.1 as i64 == *v)?.1)
+                let v = u64::try_from(*v).ok()?;
+                let mut all = all.iter();
+                all.any(|c| (c.1 + c.2..=c.1 + c.3).contains(&v))
+                    .then_some(v)
             }
             (Holds::Control(all), Field::Name(text)) => {
                 if let Some(c) = all.iter().find(|c| c.0 == text && c.3 == 0) {
@@ -645,9 +725,11 @@ const fn op(
     Op {
         name,
         canon,
+        base: name,
         unit,
         flags,
         counter: None,
+        also: None,
         slots,
         reads: &[],
         writes: &[],
@@ -662,6 +744,15 @@ impl Op {
     const fn moves(mut self, bytes: u32, counter: usize) -> Op {
         (self.bytes, self.counter) = (bytes, Some(counter));
         self
+    }
+
+    const fn of(self, base: &'static str) -> Op {
+        Op { base, ..self }
+    }
+
+    const fn also(self, counter: usize) -> Op {
+        let also = Some(counter);
+        Op { also, ..self }
     }
 
     const fn passes(self, passes: u32) -> Op {
@@ -727,6 +818,8 @@ const fn class(
         half: false,
         operands,
         modifiers,
+        dual: None,
+        free: 0,
     }
 }
 
@@ -734,6 +827,15 @@ impl Class {
     const fn literal(mut self) -> Class {
         self.literal = true;
         self
+    }
+
+    const fn dual(self, one: Dual) -> Class {
+        let dual = Some(one);
+        Class { dual, ..self }
+    }
+
+    const fn free(self, free: u128) -> Class {
+        Class { free, ..self }
     }
 
     const fn half(self) -> Class {
@@ -758,7 +860,7 @@ const fn pieces(name: &'static str, holds: Holds, at: &[(u8, u8)]) -> BitField {
         bits,
         required: false,
         unit: 1,
-        marks: [None; 4],
+        marks: [None; 5],
     }
 }
 

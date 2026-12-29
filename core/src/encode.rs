@@ -16,9 +16,9 @@ use crate::verify;
 /// `s_nop 0`, on every target.
 const S_NOP: [u8; 4] = [0, 0, 0x80, 0xBF];
 /// The code of a literal in a source field.
-const LITERAL: u32 = 255;
+pub const LITERAL: u32 = 255;
 /// The floats with inline codes, from 240 up: 1/(2π) is the last.
-const FLOATS: [f64; 9] = [
+pub const FLOATS: [f64; 9] = [
     0.5,
     -0.5,
     1.0,
@@ -183,20 +183,22 @@ impl<'a> Fit<'a> {
             let is_it = o.arg == Arg::Named(vcc.0, vcc.1) && !o.neg && !o.abs;
             return is_it.then_some(None).ok_or(Why::Vcc);
         }
-        for (on, take, mark) in [(o.neg, Take::Neg, Mark::Neg), (o.abs, Take::Abs, Mark::Abs)] {
+        for (on, mark) in [(o.neg, Mark::Neg), (o.abs, Mark::Abs)] {
             if on {
-                let bit = field.marks[mark as usize].filter(|_| slot.takes(take));
-                self.word.bits |= 1 << bit.ok_or(Why::Sign)?;
+                self.word.bits |= 1 << field.marks[mark as usize].ok_or(Why::Sign)?;
             }
         }
         let none = slot.by == By::Nothing || self.dwords(slot) == Some(0);
+        // Unmarked, the word says VCC, or `off`.
+        let given = field.marks[Mark::Given as usize].is_some();
         let code = match o.arg {
             Arg::Reg(r) => {
                 let file = self.f.values[r.val as usize].file;
                 self.register(at, file, self.f.cells(r).start, r.n, r.lo)
             }
             Arg::Named(_, 0) if slot.takes(Take::Off) && none => return Ok(None),
-            Arg::Named(cell, n) => self.register(at, File::S, cell, n, 0),
+            Arg::Named(VCC, _) if given && !slot.takes(Take::Off) => return Ok(None),
+            Arg::Named(cell, n) => self.register(at, File::of(cell), cell, n, 0),
             Arg::Label(_) if slot.takes(Take::Label) => return Ok(None), // `encode` knows where it is
             Arg::Label(_) => Err(Why::Operand),
             Arg::Int(0) if slot.takes(Take::Zero) => Ok(NULL.into()),
@@ -212,22 +214,7 @@ impl<'a> Fit<'a> {
 
     /// The dwords of a register in `slot`; none for what a wrong field gives.
     fn dwords(&self, slot: &Slot) -> Option<u32> {
-        let bits = match slot.by {
-            By::Nothing => slot.bits,
-            By::Base(k) if self.i.args[k].arg.is_off() => 64,
-            By::Base(_) => 32,
-            By::Fields(names, bits) => {
-                let mut index = 0;
-                for name in names {
-                    let field = self.class.modifiers.iter().find(|f| f.name == *name)?;
-                    let given = self.i.fields.iter().find(|(n, _)| n == name);
-                    let v = given.map_or(Some(0), |(_, v)| field.code(v))?;
-                    index = index << field.width() | v as usize;
-                }
-                bits[index]
-            }
-        };
-        Some(bits.div_ceil(32))
+        dwords(self.class, self.i, slot)
     }
 
     /// The code of registers: `n` from `cell` on, which are dwords `lo` on of their value.
@@ -240,6 +227,7 @@ impl<'a> Fit<'a> {
         lo: u32,
     ) -> Result<u64, Why> {
         let Place { k, slot, field, .. } = place;
+        let sgpr = field.marks[Mark::Sgpr as usize].filter(|_| file == File::S);
         let fits = match file {
             File::V => slot.takes(Take::V),
             File::A => slot.takes(Take::A),
@@ -248,7 +236,7 @@ impl<'a> Fit<'a> {
         let fits = fits
             && match field.holds {
                 Holds::Source => true,
-                Holds::Vector => file != File::S,
+                Holds::Vector => (file == File::S) == sgpr.is_some(),
                 Holds::Scalar => file == File::S,
                 _ => false,
             };
@@ -274,8 +262,7 @@ impl<'a> Fit<'a> {
         if placed && self.class.half && slot.bits == 16 && file != File::S && at >= 128 {
             return Err(Why::High);
         }
-        let either = slot.takes(Take::V) && slot.takes(Take::A);
-        if let Some(bit) = field.marks[Mark::Agpr as usize].filter(|_| either) {
+        if let Some(bit) = field.marks[Mark::Agpr as usize] {
             if let Some(b) = self.banks.iter().find(|b| b.0 == bit && b.1 != file) {
                 return Err(Why::Mixed(b.2));
             }
@@ -285,6 +272,7 @@ impl<'a> Fit<'a> {
         if let Some(bit) = field.marks[Mark::Given as usize] {
             self.word.bits |= 1 << bit;
         }
+        self.word.bits |= sgpr.map_or(0, |bit| 1 << bit);
         if file == File::S {
             self.reads(cell, n, place);
         }
@@ -342,6 +330,26 @@ impl<'a> Fit<'a> {
         let missing = (self.class.modifiers.iter()).filter(|f| f.required && !given(f));
         self.faults.extend(missing.map(|f| Fault::Missing(f.name)));
     }
+}
+
+/// The dwords of a register in `slot` of `i`; none for what a wrong field gives.
+pub fn dwords(class: &Class, i: &Inst, slot: &Slot) -> Option<u32> {
+    let bits = match slot.by {
+        By::Nothing => slot.bits,
+        By::Base(k) if i.args[k].arg.is_off() => 64,
+        By::Base(_) => 32,
+        By::Fields(names, bits) => {
+            let mut index = 0;
+            for name in names {
+                let field = class.modifiers.iter().find(|f| f.name == *name)?;
+                let given = i.fields.iter().find(|(n, _)| n == name);
+                let v = given.map_or(Some(0), |(_, v)| field.code(v))?;
+                index = index << field.width() | v as usize;
+            }
+            bits[index]
+        }
+    };
+    Some(bits.div_ceil(32))
 }
 
 /// `x` as the slot's type, rounded to the nearest: its bits and its value. None where that would

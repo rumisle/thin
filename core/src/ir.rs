@@ -59,6 +59,15 @@ impl File {
         }
     }
 
+    /// The one a physical cell is in.
+    pub fn of(cell: Cell) -> File {
+        match cell {
+            0..256 => File::S,
+            256..512 => File::V,
+            _ => File::A,
+        }
+    }
+
     /// Its letter.
     pub fn letter(self) -> char {
         match self {

@@ -13,7 +13,7 @@ use _core::table::{self, Target};
 /// The line's bytes in hex, or why it has none.
 fn bytes(target: &'static Target, line: &str) -> Result<String, String> {
     let op = line.split_whitespace().next().unwrap_or_default();
-    if !target.ops.iter().any(|o| o.name == op) {
+    if target.named(op).next().is_none() {
         return Err("no such op".into());
     }
     let line = &line.replace("hwreg(1, 0, 4)", "6145");
@@ -75,6 +75,8 @@ fn lines_encode_as_llvm_and_the_old_thin_do() {
         let says = match &got {
             Ok(b) if b == old || b == llvm => "the same",
             Ok(_) if llvm == "-" && TAKEN.iter().any(|t| line.starts_with(t)) => "harmless",
+            // The half of a register is `v24.h` to LLVM, `op_sel` to us.
+            Ok(_) if llvm == "-" && name == "gfx1201" && line.contains("_sel:[") => "halves",
             Ok(_) if llvm == "-" => "BAD: neither takes it",
             // Of a literal for 16 bits the rest is not read, and LLVM varies it.
             Ok(b) if b.len() == llvm.len() && half(b) == half(llvm) => "the same",

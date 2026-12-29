@@ -513,7 +513,7 @@ pub fn no_op(t: &Target, name: &str, n: usize, loc: u32) -> Diag {
     let others: Vec<(&str, &Op)> = others.collect();
     if let Some((other, op)) = others.first() {
         let have: Vec<&str> = others.iter().map(|o| o.0).collect();
-        match t.ops.iter().find(|o| o.canon == op.canon) {
+        match t.offered().find(|o| o.canon == op.canon) {
             Some(op) => say.help = format!("what {other} calls so is `{}` here", op.name),
             None => say.note = format!("it is an instruction of {}", have.join(" and ")),
         }
@@ -521,7 +521,7 @@ pub fn no_op(t: &Target, name: &str, n: usize, loc: u32) -> Diag {
         let dotted = name.contains('.');
         say.meant(
             name,
-            t.ops.iter().map(|o| if dotted { o.canon } else { o.name }),
+            t.offered().map(|o| if dotted { o.canon } else { o.name }),
         );
     }
     say.diag("unknown-op", loc, format!("{} has no `{name}`", t.name))

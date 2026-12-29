@@ -106,8 +106,8 @@ CASES = {
          "field-value: `offset` of `ds_store_b32` is 0 to 65535, not `70000`"),
         ("global_load_b32 v, w, p, th='TH_LOAD_NV'",
          "field-value: `th` of `global_load_b32` is one of `TH_LOAD_RT`, `TH_LOAD_NT`, "
-         "`TH_LOAD_HT`, `TH_LOAD_NT_RT`, `TH_LOAD_RT_NT`, `TH_LOAD_NT_HT`, "
-         "not `TH_LOAD_NV`",
+         "`TH_LOAD_HT`, `TH_LOAD_LU`, `TH_LOAD_BYPASS`, `TH_LOAD_NT_RT`, "
+         "`TH_LOAD_RT_NT`, `TH_LOAD_NT_HT`, not `TH_LOAD_NV`",
          emit("global_load_b32 v, w, p, th='TH_LOAD_NT'")),
         ("v_mov_b32_dpp v, w, dpp='row_shl:16'",
          "field-value: `dpp` of `v_mov_b32_dpp` is `row_shl:1` to `row_shl:15`, "
