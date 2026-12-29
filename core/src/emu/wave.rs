@@ -1,14 +1,17 @@
 //! A wave's registers, and an instruction ready to run on them.
 //!
-//! A [`Step`] is made once from an instruction: which function computes it and
-//! where its operands are. Running one looks nothing up and allocates nothing.
+//! A [`Step`] is made once from an instruction: which function computes it and where its operands
+//! are. Running one looks nothing up and allocates nothing.
 //!
-//! What an instruction computes is written on typed values. [`lanes!`] makes the
-//! whole wave's loop of it, [`scalar!`] one call, and [`wave!`] hands over the
-//! wave itself, for what works across lanes. A function takes the operands the
-//! instruction reads in their order, then what it reads unwritten (VCC, SCC,
-//! M0; not EXEC), and gives what it writes in the same order. A mask of lanes, and
-//! SCC, are `bool`. One that depends on MODE takes it first: `|m, a: f32|`.
+//! What an instruction computes is written on typed values. [`lanes!`] makes a loop over 32 lanes of
+//! it, [`scalar!`] one call, and [`wave!`] hands over the wave itself, for what works across lanes.
+//! A function takes the operands the instruction reads in their order, then what it reads unwritten
+//! (VCC, SCC, M0; not EXEC but on scalars), then the fields it asks for, and gives what it writes in
+//! the same order. A mask of lanes, and SCC, are `bool`. One that depends on MODE takes it first:
+//! `|m, a: f32|`.
+//!
+//! Of the thousand functions only their loops are made each on its own. What is around them, the
+//! fetching and the writing, is made once for a number of operands.
 
 use crate::encode;
 use crate::ir::{Arg, Cell, Field, File, Inst, EXEC, NULL};
@@ -50,13 +53,18 @@ pub type Given<'a> = [[&'a [u32; 32]; DWORDS]; SOURCES];
 /// Those of every result.
 pub type Made = [Rows<32>; RESULTS];
 
+/// Every operand's first and last dword.
+pub type Scalars = [[u32; DWORDS]; SOURCES];
+/// Every result's.
+pub type ScalarResults = [[u32; DWORDS]; RESULTS];
+
 /// What an instruction computes, apart from where its operands are.
 #[derive(Clone, Copy, Debug)]
 pub enum Kernel {
     /// In 32 lanes.
     Lanes(fn(Mode, &Given, &mut Made)),
     /// Once.
-    Scalar(fn(Mode, &[[u32; DWORDS]; SOURCES]) -> [[u32; DWORDS]; RESULTS]),
+    Scalar(fn(Mode, &Scalars) -> ScalarResults),
     /// Across lanes, all by itself.
     Wave(Run<32>, Run<64>),
 }
@@ -317,7 +325,11 @@ fn run<const W: usize, const N: usize>(wave: &mut Wave<W>, step: &Step<W>, work:
     for (part, made) in work.to.iter_mut().enumerate().take(W / 32) {
         let mut given = [[&NOTHING; DWORDS]; SOURCES];
         for n in 0..N {
-            given[n] = rows[n].map(|row| &row.as_chunks().0[part]);
+            given[n] = rows[n].map(|row| {
+                row[32 * part..]
+                    .first_chunk()
+                    .expect("a row has 32 or 64 lanes")
+            });
         }
         kernel(wave.mode, &given, made);
     }
@@ -603,7 +615,7 @@ pub trait Results: Copy {
     /// Whether the first is a float.
     const FLOAT: bool;
     /// Their dwords.
-    fn put(self) -> [[u32; DWORDS]; RESULTS];
+    fn put(self) -> ScalarResults;
     /// The first's dwords after output modifiers.
     fn modify(x: [u32; DWORDS], output: Output) -> [u32; DWORDS];
 }
@@ -614,7 +626,7 @@ macro_rules! results {
             const SHAPES: &'static [Shape] = &[$first::SHAPE $(, $t::SHAPE)*];
             const FLOAT: bool = $first::FLOAT;
             #[inline(always)]
-            fn put(self) -> [[u32; DWORDS]; RESULTS] {
+            fn put(self) -> ScalarResults {
                 let mut all = [[0; DWORDS]; RESULTS];
                 all[0] = self.0.dwords();
                 $(all[$n] = self.$n.dwords();)*
@@ -633,7 +645,7 @@ impl<T: Value> Results for T {
     const SHAPES: &'static [Shape] = <(T,)>::SHAPES;
     const FLOAT: bool = T::FLOAT;
     #[inline(always)]
-    fn put(self) -> [[u32; DWORDS]; RESULTS] {
+    fn put(self) -> ScalarResults {
         (self,).put()
     }
     fn modify(x: [u32; DWORDS], output: Output) -> [u32; DWORDS] {
@@ -654,7 +666,7 @@ pub trait Function<Args, R> {
     /// Computes 32 lanes.
     fn lanes(self, given: &Given, made: &mut Made);
     /// Computes once.
-    fn scalar(self, given: &[[u32; DWORDS]; SOURCES]) -> [[u32; DWORDS]; RESULTS];
+    fn scalar(self, given: &Scalars) -> ScalarResults;
 }
 
 macro_rules! functions {
@@ -677,7 +689,7 @@ macro_rules! functions {
                 }
             }
             #[inline(always)]
-            fn scalar(self, given: &[[u32; DWORDS]; SOURCES]) -> [[u32; DWORDS]; RESULTS] {
+            fn scalar(self, given: &Scalars) -> ScalarResults {
                 self($($t::from_dwords(given[$n][0], given[$n][1])),*).put()
             }
         }
