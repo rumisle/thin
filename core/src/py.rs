@@ -75,6 +75,7 @@ fn refused(found: Vec<Diag>) -> PyErr {
             Kind::Assign => "assign",
             Kind::Range => "range",
             Kind::Mem => "mem",
+            Kind::Launch => "launch",
         };
         let labels: Vec<_> = d.labels.into_iter().map(|l| (l.loc, l.text)).collect();
         (kind, d.code, d.message, labels, d.notes, d.help)

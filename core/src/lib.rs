@@ -16,6 +16,7 @@ pub mod encode;
 pub mod facts;
 pub mod flow;
 pub mod hazards;
+pub mod image;
 pub mod ir;
 pub mod lds;
 pub mod live;

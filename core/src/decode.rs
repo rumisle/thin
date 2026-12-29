@@ -10,9 +10,9 @@ use std::ops::Range;
 use std::sync::LazyLock;
 
 use crate::encode::{dwords, FLOATS, LITERAL};
-use crate::ir::{Arg, Cell, File, Inst, Operand, M0, NULL, VCC};
+use crate::ir::{Arg, Cell, Field, File, Inst, Operand, M0, NULL, VCC};
 use crate::table::{
-    BitField, By, Class, Dual, Flag, Holds, Mark, Num, Op, Slot, Take, Target, TARGETS,
+    BitField, By, Class, Dual, Flag, Holds, Mark, Num, Op, Role, Slot, Take, Target, TARGETS,
 };
 
 /// What stands at an address of a kernel's code.
@@ -155,10 +155,28 @@ impl Word {
                 i.fields.push((f.name.to_owned(), value));
             }
         }
-        // An address's width depends on an operand after it.
+        let sources = |n: usize| op.slots[..n].iter().filter(|s| s.role == Role::R).count();
+        let mut halves = vec![0; op.slots.len()]; // as `op_sel` has them: the sources, the result
+                                                  // An address's width depends on an operand after it.
         for (k, f) in self.class.operands.iter().enumerate().rev() {
-            let n = dwords(self.class, &i, &op.slots[k])?;
-            i.args[k] = self.operand(f, &op.slots[k], n)?;
+            let slot = &op.slots[k];
+            let n = dwords(self.class, &i, slot)?;
+            i.args[k] = self.operand(f, slot, n)?;
+            match &mut i.args[k].arg {
+                // Of the 128 registers a short form can name, the high half.
+                Arg::Named(reg, _) if self.class.half && slot.bits == 16 && *reg >= 256 + 128 => {
+                    *reg -= 128;
+                    halves[sources(if slot.role == Role::R {
+                        k
+                    } else {
+                        op.slots.len()
+                    })] = 1;
+                }
+                _ => {}
+            }
+        }
+        if halves.contains(&1) {
+            i.fields.push(("op_sel".to_owned(), Field::Bits(halves)));
         }
         Some(Decoded {
             size: self.size,

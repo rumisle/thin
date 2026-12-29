@@ -17,6 +17,8 @@ pub enum Kind {
     Range,
     /// LDS.
     Mem,
+    /// A code object, or a launch of it.
+    Launch,
 }
 
 /// A source line and what happens there.
