@@ -237,14 +237,15 @@ impl Op<'_> {
     }
 
     /// Why this and `other` do not race, by a word: the bytes of any two waves are
-    /// `apart`, or each in its own `region`, unless their order is settled.
+    /// `apart`, or each in its own `region`, unless their order is settled. The
+    /// LDS runs two atomics one after the other.
     fn order(&self, other: &Op) -> &'static str {
         let ordered = !self.access.ordered.is_empty() || !other.access.ordered.is_empty();
-        let commute = self.i.op.is(Flag::Commutes) && self.i.op.name == other.i.op.name;
+        let atomic = self.i.op.is(Flag::Atomic) && other.i.op.is(Flag::Atomic);
         match self.bytes.is_some() && other.bytes.is_some() {
             true if ordered => "ordered",
             false if ordered => "loaded",
-            _ if commute => "commute",
+            _ if atomic => "commute",
             true => "apart",
             false => "region",
         }

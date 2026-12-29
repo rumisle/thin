@@ -47,7 +47,6 @@ FLAGS = {
     "Store": "(ds|global|flat|scratch|buffer|s|s_buffer)_(store|write)",
     "Atomic": "(global|flat|buffer)_atomic|ds_(?!load|store|read|write|b?permute|swizzle|nop)",
     "FloatAtomic": r"(global|flat|buffer)_atomic_\w*_(num_)?(b?f16|f32|f64)$",
-    "Commutes": r"ds_(add|sub|min|max|and|or|xor)_[uib]\d+$",
     "Lds": r"ds_(?!b?permute|swizzle|nop)|.*_load_lds_|.*\+lds",
     "Stride64": r"ds_\w+(st64|stride64)_",
     "Flat": "global_|flat_|scratch_",

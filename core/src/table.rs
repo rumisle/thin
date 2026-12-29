@@ -55,8 +55,6 @@ pub enum Flag {
     Atomic,
     /// An atomic on floats, in global memory.
     FloatAtomic,
-    /// An atomic whose order among its like does not matter.
-    Commutes,
     /// Reads or writes the workgroup's LDS (not the lane permutes).
     Lds,
     /// Counts the offsets of its two places in 64 elements.

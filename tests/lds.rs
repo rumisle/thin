@@ -63,7 +63,7 @@ fn two_waves_race_without_a_barrier() {
 }
 
 #[test]
-fn an_op_races_with_itself_unless_it_commutes() {
+fn an_op_races_with_itself_unless_it_is_atomic() {
     let first = "v_mov_b32 a, 0\n";
     refuse(
         &format!("{first} ds_store_b32 a, x @R"),
@@ -73,6 +73,12 @@ fn an_op_races_with_itself_unless_it_commutes() {
         note: bytes 0 to 4 of it",
     );
     accept(&format!("{first} ds_add_u32 a, x @R"));
+    accept(&format!(
+        "{first} ds_add_u32 a, x @R\n ds_max_rtn_u32 y, a, x @R"
+    ));
+    assert!(
+        found(&format!("{first} ds_add_u32 a, x @R\n ds_load_b32 y, a @R")).starts_with("lds-race")
+    );
     accept(&format!("{first} ds_load_b32 y, a @R"));
     // One wave alone.
     accept(&format!(
