@@ -560,7 +560,8 @@ class Table:
             ways = [(operands, more, {})]
             if cls.endswith("DPP8"):  # another code for its first source says that lanes off count
                 lo = self.fields[cls]["src0"]["lo"]
-                fi = f'pieces("fi", On, &[(NOT | {lo}, 1)]).must()'
+                place = f"NOT | {lo}" if lo else "NOT"
+                fi = f'pieces("fi", On, &[({place}, 1)]).must()'
                 ways.insert(0, (operands, [*more, fi], {"src0": 234}))
             if "SMEM_OFFSET" in kinds:
                 ways = [
