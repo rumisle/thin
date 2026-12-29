@@ -78,21 +78,30 @@ fn conditions(f: &Func, g: &Cfg, found: &mut Found) {
     visit(g, &Writers { f, cell: SCC }, |k, last| {
         let Some(i) = f.inst(k) else { return };
         let (flag, meant) = match () {
-            _ if i.op.is(Flag::SccSelect) => (Flag::SccCompare, "a compare"),
-            _ if i.op.is(Flag::SccCarryIn) => (Flag::SccCarry, "the add or subtract below it"),
-            _ => return,
+            _ if !reads(f, i, SCC) => return,
+            _ if i.op.is(Flag::SccCarryIn) => (Flag::SccCarry, "add or subtract"),
+            _ => (Flag::SccCompare, "compare"),
         };
         let right = |w: &Option<usize>| w.and_then(|w| f.inst(w)).is_some_and(|w| w.op.is(flag));
         let Some(wrong) = last.iter().find(|w| !right(w)) else {
             return;
         };
-        let message = format!("`{}` reads an SCC that {meant} did not write", i.op.name);
-        let diag = Diag::new(Kind::Schedule, "wrong-scc", i.loc, message);
+        let name = i.op.name;
+        let new = |message| Diag::new(Kind::Schedule, "wrong-scc", i.loc, message);
         let diag = match wrong.and_then(|w| f.inst(w)) {
-            Some(w) => diag
-                .label(w.loc, format!("`{}` writes SCC last", w.op.name))
-                .help(format!("move it before {meant}, or the reader up to it")),
-            None => diag.note("nothing writes SCC on a path to it"),
+            Some(w) => new(format!(
+                "`{name}` reads the SCC of `{}`, not of a {meant}",
+                w.op.name
+            ))
+            .here("needs its condition or carry")
+            .label(w.loc, "writes SCC over")
+            .help(format!(
+                "move it before the {meant}, or `{name}` to right after that"
+            )),
+            None => new(format!(
+                "`{name}` reads SCC where nothing may have written it"
+            ))
+            .here(format!("needs a {meant} before it on every path")),
         };
         found.entry((k, SCC)).or_insert(diag);
     });
@@ -185,7 +194,10 @@ fn unwritten(f: &Func, g: &Cfg, effects: &[Effect], found: &mut Found) {
 fn unread(f: &Func, g: &Cfg, effects: &[Effect], found: &mut Found) {
     let live = Live::new(f, effects, true);
     visit(g, &live, |k, state| {
-        let Some(i) = f.inst(k).filter(|i| !i.droppable && !i.op.is(Flag::Atomic)) else {
+        let Some(i) = f
+            .inst(k)
+            .filter(|i| !i.droppable && !i.raw && !i.op.is(Flag::Atomic))
+        else {
             return;
         };
         let dead = live.dead(k, state);
@@ -195,11 +207,12 @@ fn unread(f: &Func, g: &Cfg, effects: &[Effect], found: &mut Found) {
         let name = part(f, k, &dead);
         let again = |w: &usize| effects[*w].writes.iter().any(|c| c.contains(&dead[0]));
         let again = (k + 1..f.items.len()).chain(0..k).find(again);
-        let message = format!("nothing reads the `{name}` that `{}` writes", i.op.name);
+        let message = format!("`{name}` is written again before anything reads it");
         let diag = Diag::new(Kind::Schedule, "dead-write", i.loc, message)
+            .here("this write is lost")
             .label(
                 again.map_or(i.loc, |w| f.items[w].loc),
-                "it is written again here",
+                "written again here",
             )
             .help("drop the write")
             .help(format!("or say why it stays: b.discard({name}, why)"));

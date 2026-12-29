@@ -16,6 +16,8 @@ pub struct Effect {
     pub reads: Vec<Range<Cell>>,
     /// What it writes, in a lane or in all.
     pub writes: Vec<Range<Cell>>,
+    /// Those of its writes that have a dword per lane.
+    vector: Vec<Range<Cell>>,
     /// What it leaves nothing of in the lanes that are on.
     ends: Vec<Range<Cell>>,
     /// The same in every lane: scalars.
@@ -53,11 +55,13 @@ fn effect(f: &Func, i: &Inst) -> Effect {
     let defs = f.defs(i);
     let (scalar, vector): (Vec<Touch>, Vec<Touch>) =
         defs.iter().cloned().partition(|t| !per_lane(f, i, t));
+    let vector: Vec<Range<Cell>> = vector.into_iter().map(cells).collect();
     let whole = !i.raw && !i.op.is(Flag::Partial);
     Effect {
         reads: f.uses(i).into_iter().map(cells).collect(),
         writes: defs.into_iter().map(cells).collect(),
-        ends: vector.into_iter().filter(|_| whole).map(cells).collect(),
+        ends: if whole { vector.clone() } else { Vec::new() },
+        vector,
         ends_all: scalar.into_iter().map(cells).collect(),
         crosses: i.op.is(Flag::CrossLane),
         droppable: i.droppable,
@@ -109,12 +113,11 @@ impl<'a> Live<'a> {
         e.droppable && !self.any(state, &e.writes)
     }
 
-    /// Those of what item `k` writes in vector registers that no lane it
-    /// writes reads later.
+    /// The vector registers item `k` writes that no lane it writes reads later.
     pub fn dead(&self, k: usize, state: &[Bits]) -> Vec<Cell> {
         let ring = &state[self.depths[k] as usize];
-        let ends = self.effects[k].ends.iter().flat_map(|c| c.clone());
-        ends.filter(|&c| !ring.has(c)).collect()
+        let written = self.effects[k].vector.iter().flat_map(|c| c.clone());
+        written.filter(|&c| !ring.has(c)).collect()
     }
 }
 

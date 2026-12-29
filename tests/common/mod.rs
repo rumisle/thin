@@ -3,7 +3,8 @@
 //! A line is an instruction (`v_add_f32 x, y, 1.0 dpp:8`), a label (`.L:`,
 //! `.L: conservative`), `let x y: v[4]`, `enter`, `leave`, `wait x`,
 //! `uniform x`, `undefined x`, `discard x` or `; a comment`. `auto` before an
-//! instruction marks it the Builder's own, `drop` its own move. A register is a value `let` gave a name
+//! instruction marks it the Builder's own, `drop` its own move, `raw` one of
+//! `b.raw_exec`. A register is a value `let` gave a name
 //! (`x`, `x[1]`, `x[0:1]`) or a hardware register (`v5`, `s[0:1]`, `vcc`).
 //! A line's number is its location.
 #![allow(dead_code)]
@@ -129,12 +130,12 @@ fn item(f: &mut Func, line: &str, loc: u32) -> (What, String) {
     };
     let what = match head {
         ";" => What::Comment(rest.into()),
-        "auto" | "drop" => {
+        "auto" | "drop" | "raw" => {
             let (what, text) = item(f, rest, loc);
             let What::Inst(mut i) = what else {
                 panic!("{rest}: no instruction")
             };
-            (i.auto, i.droppable) = (head == "auto", head == "drop");
+            (i.auto, i.droppable, i.raw) = (head == "auto", head == "drop", head == "raw");
             return (What::Inst(i), text);
         }
         "enter" => What::Enter,
