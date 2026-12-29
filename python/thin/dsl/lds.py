@@ -349,7 +349,7 @@ class Layout:
         for r in self.regions.values():
             if r.parent:
                 r.start = r.parent.start + r.parent.children.index(r) * r.parent.strides[0]
-        most = self.budget or self.b.target.lds
+        most = self.budget or self.b.target.lds_max
         if self._root.size > most:
             what = "its budget" if self.budget else "a workgroup"
             fail(
@@ -556,7 +556,6 @@ def dma(b, ins):
         parts, fields = (reg, base), {"offset": c}
     else:
         parts, fields = _buffer_parts(b, ins, addr, *where)
-        fields["lds"] = True
     x, c = split(to.offset)
     if file_of(x) == "v":
         fail(

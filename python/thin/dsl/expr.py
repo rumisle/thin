@@ -7,6 +7,12 @@ import builtins
 from thin.dsl.types import DslType, cond, f32, f32x2, i32, ptr, u32, u64
 from thin.errors import ExprError, FormError, fail
 
+__all__ = """
+    Tree across all any bf16 bf16_hi bf16_lo cvt_f32 cvt_i32 cvt_u32 exp2 first first_lane fma
+    lane_read lane_write log2 mad24 magic max max3 med3 min min3 mul24 mul_wide mulhi op pack2
+    pair pk_bf16 popcount rank rcp rsq scan select shuffle sqrt unpack unpack2
+""".split()
+
 M32 = 0xFFFF_FFFF
 
 INFIX = {
@@ -590,7 +596,7 @@ def pack2(a, b, fmt, into=None, at: int = 0) -> Tree:
 def magic(d: int) -> tuple[int, int, bool]:
     """``(m, s, short)`` of a division by ``d``.
 
-    Short: ``mulhi(x, m) >> s``. Else, with ``q = mulhi(x, m)``: ``(((x - q) >> 1) + q) >> (s - 1)``.
+    Short: ``mulhi(x, m) >> s``. Else ``(((x - q) >> 1) + q) >> (s - 1)`` of ``q = mulhi(x, m)``.
     """
     for s in range(32):
         m = -(-(1 << (32 + s)) // d)

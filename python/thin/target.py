@@ -13,6 +13,31 @@ __all__ = ["target", "target_names", "targeting"]
 
 _CURRENT = contextvars.ContextVar("thin.target", default="gfx1201")
 
+_RDNA4 = {
+    "constant_bus": 2,
+    "vop3_literal": True,
+    "wgids": ["ttmp9", "ttmp7"],
+    "barrier": [("s_barrier_signal", [-1]), ("s_barrier_wait", [65535])],
+    "offsets": {
+        "ds": (0, (1 << 16) - 1),
+        "global": (-(1 << 23), (1 << 23) - 1),
+        "buffer": (0, (1 << 23) - 1),
+        "smem": (-(1 << 23), (1 << 23) - 1),
+    },
+}
+_CDNA = {
+    "constant_bus": 1,
+    "vop3_literal": False,
+    "wgids": [],
+    "barrier": [("s_barrier", [])],
+    "offsets": {
+        "ds": (0, (1 << 16) - 1),
+        "global": (-(1 << 12), (1 << 12) - 1),
+        "buffer": (0, (1 << 12) - 1),
+        "smem": (-(1 << 20), (1 << 20) - 1),
+    },
+}
+
 
 def target_names() -> list[str]:
     """Every target."""
@@ -23,7 +48,8 @@ def target_names() -> list[str]:
 def _facts(name: str) -> SimpleNamespace:
     if name not in _core.TARGETS:
         raise ValueError(f"no target {name!r}: {', '.join(_core.TARGETS)}")
-    return SimpleNamespace(name=name, **_core.facts(name))
+    known = _core.facts(name)
+    return SimpleNamespace(name=name, **known, **(_RDNA4 if known["wave"] == 32 else _CDNA))
 
 
 def target(name: str | None = None) -> SimpleNamespace:

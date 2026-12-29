@@ -639,7 +639,7 @@ class Builder(Lowering):
         return {
             "args": k.args.records() if k else [],
             "kernarg": k.args.size if k else 0,
-            "wgsize": k.wgsize if k else None,
+            "wgsize": (k and k.wgsize) or self.target.wave,
             "wg": k.wg if k else 1,
             "preload": k.preload if k else 0,
             "lds": lay.size if lay else 0,
@@ -647,7 +647,7 @@ class Builder(Lowering):
                 (r.name, r.base, r.size, [r.parent.name] if r.parent else []) for r in regions
             ],
             "layout": lay.table() if lay else [],
-            "wave_reg": r and r.reg[:3],
+            "wave_reg": None if r is None else r.reg[:3],
             "by_wave": self.by_wave,
             "limits": self.limits,
             "ablated": bool(self.ablate),

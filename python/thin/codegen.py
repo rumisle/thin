@@ -56,9 +56,10 @@ def compile_kernel(
         "build": build or {},
     }
     options = {"inst_prefetch": _OPTIONS.get().inst_prefetch}
-    out = _core.compile(b.target.name, symbol, b.values, b.items, launch, options)
-    if isinstance(out, list):
-        raise raised(out, b.sites)
+    try:
+        out = _core.compile(b.target.name, symbol, b.values, b.items, launch, options)
+    except _core.Refused as e:
+        raise raised(e.args[0], b.sites) from None
     asm, co, manifest, summary = out
     return Artifact(asm, co, json.loads(manifest), summary)
 

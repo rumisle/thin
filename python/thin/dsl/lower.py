@@ -67,6 +67,8 @@ ONLY_LONG = {
 UNIT = {"add": 0, "sub": 0, "or": 0, "xor": 0, "shl": 0, "shr": 0, "mul": 1, "and": M32}
 """The right operand that leaves the left one as it is."""
 
+NOTHING = Tree("", u32, "s", ())
+
 INLINE = {0.0, 0.5, 1.0, 2.0, 4.0, -0.5, -1.0, -2.0, -4.0}
 
 
@@ -88,6 +90,8 @@ def constant(c, ty):
             return c
         fail(ExprError, "bad-constant", f"{c} is a float where a {ty} is computed")
     if ty is not None and ty.sort == "wide":
+        if not -(1 << 63) <= c < 1 << 64:
+            fail(ExprError, "bad-constant", f"{text(c)} is outside the u64 range")
         return (c + (1 << 63)) % (1 << 64) - (1 << 63)
     return c if -(1 << 31) <= c < 1 << 32 else c & M32
 
@@ -290,8 +294,8 @@ class Lowering:
         """The rewrites of integer formulas: one instruction for two, all exact."""
         op, scalar = x.op, x.file == "s"
         a, b = x.args[0], x.args[-1]
-        inner = a if isinstance(a, Tree) and type(a.args[-1]) is int else None
-        if op in ("add", "sub") and type(b) is int and inner and inner.op in ("add", "sub"):
+        inner = a if isinstance(a, Tree) and type(a.args[-1]) is int else NOTHING
+        if op in ("add", "sub") and type(b) is int and inner.op in ("add", "sub"):
             c = (inner.args[1] if inner.op == "add" else -inner.args[1]) + (
                 b if op == "add" else -b
             )
@@ -308,11 +312,11 @@ class Lowering:
                     srcs = [self.operand(s[0], x.type), self.operand(s[1], u32)]
                     self.valu(fused, d, [*srcs, self.operand(y, x.type)])
                     return True
-                if s and op == "add" and s[1] in (1, 2, 3, 4) and type(s[1]) is int:
+                if s and op == "add" and type(s[1]) is int and 1 <= s[1] <= 4:
                     srcs = [self.operand(s[0], x.type), self.operand(y, x.type)]
                     self.salu(f"s.lshl{s[1]}.add.u32", d, srcs)
                     return True
-        if op == "and" and type(b) is int and inner and inner.op == "shr":
+        if op == "and" and type(b) is int and inner.op == "shr":
             low, width = inner.args[1], b.bit_length()
             if b > 0 and b & (b + 1) == 0 and low >= 0 and low + width <= 32:
                 y = self.operand(inner.args[0], x.type)
@@ -618,7 +622,7 @@ class Lowering:
             name, to = ("lg", 0) if c.op == "any" else ("eq", EXEC)
             self.salu(f"s.cmp.{name}.u{self.target.wave}", None, [m, to])
             return
-        bit = b == 0 and type(b) is int and isinstance(a, Tree) and a.op == "and" and a.args[1]
+        bit = type(b) is int and b == 0 and isinstance(a, Tree) and a.op == "and" and a.args[1]
         if type(bit) is int and bit > 0 and bit & (bit - 1) == 0 and c.op in ("eq", "ne"):
             srcs = [self.operand(a.args[0], u32), bit.bit_length() - 1]
             self.salu("s.bitcmp0.b32" if c.op == "eq" else "s.bitcmp1.b32", None, srcs)

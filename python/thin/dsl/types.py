@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import itertools
 from types import MappingProxyType
 
 from thin.errors import FormError, fail
+
+__all__ = """
+    Args DslType Kind carried f32 f32x2 gens i32 kept lib_arg mapped mask peers ptr scratch u32
+    u64
+""".split()
 
 
 class DslType:
@@ -152,7 +158,7 @@ class Args:
             if name not in kinds:
                 fail(FormError, "argument-place", f"at= places {name}, which is no argument")
         placed = sorted(self._records.values(), key=lambda a: a["offset"])
-        for a, b in zip(placed, placed[1:], strict=False):
+        for a, b in itertools.pairwise(placed):
             if b["offset"] < a["offset"] + a["bytes"]:
                 fail(FormError, "argument-place", f"arguments {a['name']} and {b['name']} overlap")
 
