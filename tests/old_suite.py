@@ -31,6 +31,7 @@ OLD_FACTS = "asks the old thin.target for forms and flags"
 BYTES = "compares whole files with the old core's"
 WORDS = "matches the words or the spelling of the old core, or where it refuses"
 CHILD = "imports thin in a process of its own, which this bridge is not in"
+EMULATOR = "asks the old emulator for what ours has no such thing as"
 
 SKIP = {
     "test_lib.py::test_gfx1201|test_entry_moves|test_load_hold|without_the_load_hold": OLD_RECORD,
@@ -42,6 +43,9 @@ SKIP = {
     "public_language|high_level_mfma|mfma_validation|a_preload_kernel_runs": WORDS,
     "lds_dma_multiwave|wave_dependent_exit_before": WORDS,
     "thin_store|evict|processes|killed_holder|another_process|busy_folder|helpers_edit": CHILD,
+    "poisoned_scratch|stale_read_the_flight|staged_copy_takes|past_what_the_chip": EMULATOR,
+    "manifest_that_disagrees|overlapping_manifest|listing_(of|line)": EMULATOR,
+    "bank_|under_slow|bank_conflict": EMULATOR,
     "loads?_no|loads_only|root_exposes|reads?_nothing|reads_metadata": CHILD,
 }
 """Tests that ask what this core does not have or does otherwise, by what their ids match."""
@@ -50,6 +54,7 @@ SKIP = {
 def pytest_configure() -> None:
     """Puts the old thin on this core before its tests are imported."""
     old.install()
+    old.emulator().__enter__()
 
 
 def pytest_collection_modifyitems(items) -> None:

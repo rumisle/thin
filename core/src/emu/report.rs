@@ -159,12 +159,12 @@ impl<const W: usize> Seen<'_, W> {
                 "drop what this wave's cache holds after it learns of the write, and before it reads",
             ),
             (_, lds, true) => (
-                if lds { "lds-race" } else { "race" },
+                if lds { "lds-race" } else { "global-race" },
                 format!("nothing orders two waves of a workgroup at {place}"),
                 "order them: the first waits for its access to land, then both pass a barrier",
             ),
             _ => (
-                "race",
+                "global-race",
                 format!("nothing orders two workgroups at {place}"),
                 "a barrier does not reach another workgroup: give each its own bytes, or let one \
                  tell the other by an atomic that is released and acquired",
@@ -222,7 +222,7 @@ impl<const W: usize> Seen<'_, W> {
                 return (k, what, place, Some(help));
             }
         }
-        (all.len(), "to no array".into(), place, None)
+        (all.len(), "where no array is".into(), place, None)
     }
 
     /// Which wave it is, and which lane.

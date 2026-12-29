@@ -21,7 +21,7 @@ use _core::decode::{self, Decoded};
 use _core::diag::Diag;
 use _core::emu::{
     entry::Given,
-    launch::{Array, Call},
+    launch::{Array, Call, Ran},
     memory::place,
     program::{Do, Program},
     run::{Nth, Outcome},
@@ -116,10 +116,22 @@ pub fn emulate_on(
     target: &'static Target,
     text: &str,
     arrays: &[&[AtomicU32]],
-    [groups, lanes]: [u32; 2],
+    shape: [u32; 2],
     nth: Nth,
     threads: usize,
 ) -> Outcome {
+    ran(target, text, arrays, shape, nth, threads).outcome
+}
+
+/// The same, and what is said of it.
+pub fn ran(
+    target: &'static Target,
+    text: &str,
+    arrays: &[&[AtomicU32]],
+    [groups, lanes]: [u32; 2],
+    nth: Nth,
+    threads: usize,
+) -> Ran {
     let mut f = read(target, &format!("{text}\ns_endpgm"));
     (f.launch.wgsize, f.launch.lds) = (lanes, 1024);
     f.launch.kernarg = 8 * arrays.len() as u32;
@@ -170,7 +182,6 @@ pub fn emulate_on(
     };
     call.run()
         .unwrap_or_else(|found| panic!("{}", report(&found)))
-        .outcome
 }
 
 /// Runs the steps of a kernel in assembly on `wave`, whatever they jump over: why one is unknown.

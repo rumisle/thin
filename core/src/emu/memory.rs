@@ -92,7 +92,10 @@ pub struct Memory<'a> {
 /// of each, so that an address made in 32 bits is wrong for half of it, and nothing is around it.
 pub fn place(end: u64, len: u64) -> u64 {
     let boundary = ((end.max(1 << 44) >> 32) + 2) << 32;
-    boundary - (len / 2).next_multiple_of(4096).min(1 << 31)
+    // As aligned as half of it allows: to a page as the runtime's are, or 16 bytes at least.
+    let half = (len / 2).clamp(16, 1 << 31);
+    let align = (1 << half.ilog2()).min(4096);
+    boundary - half / align * align
 }
 
 impl<'a> Memory<'a> {

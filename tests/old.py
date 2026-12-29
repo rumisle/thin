@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import importlib
 import importlib.util
 import itertools
 import json
@@ -19,6 +20,23 @@ from types import SimpleNamespace
 
 ROOT = Path(os.environ.get("THIN_OLD", Path.home() / "work" / "thin-public"))
 OLD = ROOT / "python" / "thin"
+
+
+EMU = None
+"""The old emulator's package."""
+
+
+@contextlib.contextmanager
+def emulator():
+    """Makes ``thin.emu`` the old emulator, for tests that run it by itself."""
+    import thin
+
+    ours = thin.emu
+    sys.modules["thin.emu"] = thin.emu = EMU
+    try:
+        yield
+    finally:
+        sys.modules["thin.emu"] = thin.emu = ours
 
 
 def _load(name: str, file: str):
@@ -177,7 +195,7 @@ def _compiler() -> dict:
 
 
 CAUSES = {"deadlock": "deadlock"}
-KINDS = {"lds-race": "lds_race", "race": "global_race", "stale-read": "scope"}
+KINDS = {"lds-race": "lds_race", "stale-read": "scope"}
 """What the old emulator called our findings, where that is not the same name."""
 
 
@@ -190,8 +208,13 @@ def _emulator(compiled: dict) -> None:
     from thin.errors import LaunchError, RunError
     from thin.target import target as facts
 
-    # Tests that run the old emulator by itself import it by the name that is ours.
-    thin.emu = _load("thin.emu", "emu/__init__.py")
+    # The old emulator's modules are at their names, and what is in it and not in ours, too.
+    global EMU
+    EMU = _load("thin.emu", "emu/__init__.py")
+    for part in ("codeobject", "cluster", "hunting", "gemm", "numbers", "fingerprint"):
+        importlib.import_module(f"thin.emu.{part}")
+    sys.modules["thin.emu"] = thin.emu = emu
+    emu.__getattr__ = lambda name: getattr(EMU, name)
     from thin.runtime import emulated
     from thin.runtime.errors import DeviceFault, NotEmulated
     from thin.runtime.errors import LaunchError as OldLaunchError
@@ -266,8 +289,13 @@ def _emulator(compiled: dict) -> None:
             rows[:] = [(at.get(row[1], row[0]), *row[1:]) for row in rows]
 
     def spec(key, image, symbol, asm):
+        # (A group's ranks must have one.)
+        known = emulated._SPECS
         try:
-            return emu.CodeObject(compiled.get(image, image)).kernel(symbol)
+            if (image, asm) not in known:
+                co = emu.CodeObject(compiled.get(image, image))
+                known[image, asm] = co.kernel(symbol)
+            return known[image, asm]
         except LaunchError as e:
             raise OldLaunchError(f"{key}: {e}") from None
 

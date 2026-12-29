@@ -168,6 +168,8 @@ def _record(a: dict) -> tuple:
 
 
 FLOATS = {2: "e", 4: "f", 8: "d"}
+INTS = ("u32", "i32", "u64")
+"""What a manifest calls them."""
 
 
 def _value(name: str, kind: str, ctype: str, size: int, v, memory: Memory):
@@ -193,7 +195,7 @@ def _value(name: str, kind: str, ctype: str, size: int, v, memory: Memory):
             return struct.pack("<4I", v, inverse % (1 << 32), shift, 0)
         if -1 << 8 * size - 1 <= v < 1 << 8 * size:
             return (v % (1 << 8 * size)).to_bytes(size, "little")
-    elif isinstance(v, (int, float)) and size in FLOATS:
+    elif isinstance(v, (int, float)) and size in FLOATS and ctype not in INTS:
         return struct.pack("<" + FLOATS[size], v)
     return refuse(f"{size} bytes, which {v!r} does not fit")
 

@@ -1,0 +1,133 @@
+"""The emulator from Python: arrays in place, arguments packed, and what an error says."""
+
+from __future__ import annotations
+
+import re
+import struct
+
+import numpy as np
+import pytest
+
+from thin import codegen, emu
+from thin.dsl import Args, O, f32, ptr, u32
+from thin.errors import LaunchError, RunError
+from thin.target import target_names, targeting
+
+
+def scale(b, k):
+    x, z, n, by = k.load("x", "z", "n", "by")
+    i = b.v.u32(k.wgid * 64 + k.tid, name="i")
+    with b.lanes(i < n):
+        off = b.v.u32(i * 4, name="off")
+        a = b.v.f32(name="a")
+        b.emit(O.global_load(a, off, x))
+        b.wait(a)
+        a *= by
+        b.emit(O.global_store(off, a, z))
+
+
+def build(target="gfx1201"):
+    with targeting(target):
+        return codegen.build("scale", Args(x=ptr, z=ptr, n=u32, by=f32), scale, 64)
+
+
+@pytest.mark.parametrize("target", target_names())
+@pytest.mark.parametrize("how", [{}, {"seed": 3}, {"threads": 1}])
+def test_a_run_uses_the_arrays_in_place(target, how):
+    x, z = np.arange(1001, dtype=np.float32), np.zeros(1001, np.float32)
+    run = emu.CodeObject(build(target)).kernel().launch(x[1:], z[1:], 999, 0.5, grid=1024, **how)
+    assert np.array_equal(z, np.r_[0, x[1:1000] / 2, 0])
+    waves = 1024 // (32 if target == "gfx1201" else 64)
+    assert set(run.counts.values()) == {waves}
+    assert run.unverified == {}
+
+
+def test_a_foreign_kernel_takes_what_its_metadata_says(tmp_path):
+    file = tmp_path / "scale.co"
+    file.write_bytes(build().co)
+    x = np.ones(64, np.float32)
+    memory = emu.Memory()
+    block = struct.pack("<QQIf", memory.add(x), memory.add(x), 64, 3)
+    co = emu.CodeObject(str(file))
+    assert (co.target, co.kernels) == ("gfx1201", ["scale"])
+    co.kernel("scale").launch(block, grid=64, group=64, memory=memory)
+    assert (x == 3).all()
+
+
+def error(kernel, *args, **how) -> str:
+    with pytest.raises(RunError) as e:
+        kernel.launch(*args, **how)
+    assert e.value.run.counts
+    return re.sub(r"\S*test_emu", "test_emu", str(e.value))
+
+
+def test_what_is_wrong_is_at_the_authors_line():
+    x, z = np.ones(256, np.float32), np.ones(16, np.float32)
+    got = error(emu.CodeObject(build()).kernel(), x, z, 256, 1.0, grid=256)
+    line = scale.__code__.co_firstlineno + 9
+    assert (
+        got
+        == f"""\
+error[out-of-bounds]: `global_store_b32` writes past the end of `z`, which has 64 bytes
+  --> test_emu.py:{line}:9
+   |
+{line} |         b.emit(O.global_store(off, a, z))
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `z` + 64: 4 bytes
+   |
+   = note: lane 16 of wave 0, workgroup (0, 0, 0): `off` is 64
+   = note: the same in 3 more workgroups"""
+    )
+
+
+def test_what_is_wrong_in_foreign_code_is_at_its_address():
+    x, z = np.ones(256, np.float32), np.ones(16, np.float32)
+    memory = emu.Memory()
+    block = struct.pack("<QQIf", memory.add(x, "x"), memory.add(z, "z"), 256, 1)
+    kernel = emu.CodeObject(build().co).kernel()
+    got = error(kernel, block, grid=256, group=64, memory=memory)
+    assert (
+        got
+        == """\
+error[out-of-bounds]: `global_store_b32` writes past the end of `z`, which has 64 bytes
+      --> scale:0x15c0
+       |
+0x15ac | global_load_b32 v1, v0, s[4:5]
+0x15b8 | s_wait_loadcnt 0
+0x15bc | v_mul_f32_e32 v1, s9, v1
+0x15c0 | global_store_b32 v0, v1, s[6:7]
+       | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `z` + 64: 4 bytes
+0x15cc | s_endpgm
+       |
+       = note: lane 16 of wave 0, workgroup (0, 0, 0): `s[6:7]` is `z`, `v0` is 64
+       = note: the same in 3 more workgroups"""
+    )
+
+
+@pytest.mark.parametrize(
+    ("args", "why"),
+    [
+        ((1, 2), "`scale` takes 4 arguments, not 2"),
+        ((0, 0, 1.5, 1.0), "argument `n` is 4 bytes, which 1.5 does not fit"),
+        ((0, 0, 1 << 32, 1.0), "argument `n` is 4 bytes, which 4294967296 does not fit"),
+        (("x", 0, 1, 1.0), "argument `x` is an array, not str"),
+        ((np.ones((4, 4))[:, 0], 0, 1, 1.0), "x is not in one piece"),
+    ],
+)
+def test_an_argument_that_does_not_fit_is_refused(args, why):
+    with pytest.raises(LaunchError, match=re.escape(why)):
+        emu.CodeObject(build()).kernel().launch(*args, grid=64)
+
+
+def test_arrays_that_share_part_of_their_memory():
+    memory, x = emu.Memory(), np.ones(64, np.float32)
+    whole = memory.add(x, "x")
+    assert memory.add(x[4:8]) == whole + 16
+    y = np.ones(64, np.float32)
+    memory.add(y[:8], "part")
+    with pytest.raises(LaunchError, match="shares part of its memory with part"):
+        memory.add(y, "y")
+
+
+def test_a_grid_is_whole_workgroups():
+    with pytest.raises(LaunchError, match="no whole number of workgroups"):
+        emu.CodeObject(build()).kernel().launch(0, 0, 1, 1.0, grid=100)
