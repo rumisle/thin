@@ -21,6 +21,7 @@ from examples.gfx1201.gemm.formats.records import TYPES
 from examples.gfx1201.mk import check_llama, gguf, llama
 from examples.vadd import build_vadd
 from tests.kernels import noise
+from thin.dsl import ptr
 from thin.target import target_names, targeting
 
 
@@ -256,3 +257,47 @@ def test_gptoss_layer_compiles(window, batch):
         params.append((name, tuple(sorted(made.items()))))
     kernel = mk.compile(gptoss.gen_layer, bps=tuple(params), window=window, batch=batch)
     assert kernel.manifest.resident * 32 >= mk.WGS
+
+
+def test_gptoss_tokens_at_other_positions():
+    """Up to the router each token of a batch is as it is alone. (16 rows of weights, repeated.)"""
+    from examples.gfx1201 import mk
+    from examples.gfx1201.gemm import plan
+    from examples.gfx1201.mk import gptoss as g
+
+    rng, heads = np.random.default_rng(8), g.HEADS * g.HD
+    rows = {"q": heads, "k": g.KV * g.HD, "v": g.KV * g.HD, "o": g.H}
+    params, weights, seen = [], {}, {}
+    for name, n in rows.items():
+        k = heads if name == "o" else g.H
+        packed = convert.to_records("q8_0", convert.random_gguf(rng, "q8_0", 16, k))
+        whole, m = dataclasses.replace(packed, n=n), g.VIRT[name][1]
+        made = g.planned(whole, m, plan.Options(g.ROLE[name]))
+        params.append((name, tuple(sorted(made.items()))))
+        for plane, x in packed.planes.items():
+            weights[f"{plane}_{name}"] = np.tile(np.asarray(x).reshape(-1), -(-n // 16))
+        weights[f"BIAS_{name}"] = rng.normal(size=n).astype(np.float16)
+    given = {x: rng.normal(size=n) for x, n in dict(g1=g.H, g2=g.H, sinks=g.HEADS).items()}
+    given |= {"wr": rng.normal(size=(g.NE, g.H)), "br": rng.normal(size=g.NE)}
+    given |= {"accin": rng.normal(size=(4, g.H)), "cs": rng.normal(size=(4, 64))}
+    given = {x: a.astype(np.float32) for x, a in given.items()}
+    half = {"hin": (4, g.H), "kc": (4, g.LMAX, g.KV, g.HD), "vc": (4, g.LMAX, g.KV, g.HD)}
+    given |= {x: rng.normal(size=n).astype(np.float16) for x, n in half.items()}
+    given["poss"] = np.array([3, 130, 8, 127], np.uint32)
+    made = dict(x=g.H, xn=g.H, q=heads, k=rows["k"], v=rows["k"], attn=heads, h1=g.H, hn=g.H)
+    for tokens in ([0, 1, 2, 3], [2]):
+        nb = len(tokens)
+        stages = g.stages((*params, ("gu", ()), ("down", ())), 128, nb)[:8]
+        buffers = {x: ptr for x in g.BUFFERS if not x.startswith("act")}
+        kernel = mk.compile(lambda st=stages, bufs=buffers: mk.build(st, "to_router", bufs))
+        arrays = {x: np.full(nb * n, np.nan, np.float16) for x, n in made.items()}
+        own = {x: given[x][tokens] for x in ("hin", "accin", "cs", "kc", "vc", "poss")}
+        own |= {"acc": np.zeros(nb * g.H, np.float32), "claims": np.zeros(g.CLAIMS, np.uint32)}
+        numbers = {f"m_{x}": nb for x in rows} | {f"n_{x}": n for x, n in rows.items()}
+        numbers |= {"m": 1, "pos": 0, "err": np.zeros(4, np.uint32)}
+        args = given | weights | own | arrays | numbers | mk.sizes(len(stages), stages[-1].mails)
+        names = kernel.definition.args.names()
+        kernel.bind(mk.WGS, {x: args[x] for x in names}).emulate()
+        seen[nb] = {x: a.reshape(nb, -1).astype(np.float32) for x, a in arrays.items()}
+    for x, alone in seen[1].items():
+        assert np.allclose(seen[4][x][2], alone[0], rtol=2e-2, atol=2e-2 * abs(alone).max()), x

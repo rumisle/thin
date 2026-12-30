@@ -241,7 +241,6 @@ class Attention(mk.Stage):
         b.emit(O.global_load(pv, v.u32(tok * 4, name="apo"), poss))
         b.wait(pv)
         pos = s.u32(first_lane(pv) & (LMAX - 1), name="apos")
-        b.uniform(pos, why="every lane loaded the token's one position")
         if True:
             kvh = s.u32(hh // group, name="kvh")
             pg, dc = v.u32(lane >> 3, name="apg"), v.u32(lane & 7, name="adc")
