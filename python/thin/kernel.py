@@ -243,7 +243,9 @@ class Call:
         self.owned: dict = {}
         """The kernel's own memory as the last run left it, by name."""
         self.placed = None
-        """It on the GPU, once it was there."""
+        """It on the GPU, once it was there: with the memory of the stream that it ran on last."""
+        self.streams: dict = {}
+        """It on the GPU, by stream."""
         self.pointers: list = []
         """The arguments that are addresses, each with what it is the address of."""
         size = max((a.at + a.size for a in kernel.args), default=0)

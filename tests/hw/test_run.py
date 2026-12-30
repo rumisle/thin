@@ -10,8 +10,9 @@ import pytest
 import thin
 from tests import kernels
 from tests.hw.chip import NoChipError, _chip, alone
+from thin.dsl import Args, O, ptr, select
 from thin.errors import LaunchError
-from thin.lib import Laps
+from thin.lib import Laps, xwg
 
 
 def fails(why: str, does, *args, **more) -> None:
@@ -156,6 +157,41 @@ def tensors():
         fails("cannot run for the first time while torch captures", kernel(x=x, y=y, z=x, n=n).run)
 
 
+def streams_that_overlap():
+    """Two streams run one kernel at once, and count in memory of their own."""
+    import torch
+
+    counts = xwg.Counts()
+
+    def body(b, k):
+        """Each adds 1, some later than others, and the last to arrive looks whether all have."""
+        out = k.load("out")[0]
+        for _ in b.loop(k.wgid % 61 + 1, name="held"):
+            b.emit(O.op("s_sleep", 1))
+        at, seen = b.v.u32(4), b.v.u32()
+        with b.lanes(k.lane == 0):
+            b.global_atomic("add", at, b.v.u32(1), out, ret=seen, **b.target.atomic_reach["agent"])
+        b.wait(seen)
+        last = counts.begin(b, k).arrive(0, 256)
+        with b.when(last == 1), b.lanes(k.lane == 0):
+            b.emit(O.global_load(seen, at, out, **b.target.reach["agent"]))
+            b.wait(seen)
+            all_ = b.v.u32(select((seen & 255) == 0, 1, 0))
+            b.global_atomic("add", b.v.u32(0), all_, out)
+
+    args = Args(out=ptr, **counts.args())
+    kernel = thin.compile(lambda: thin.KernelDef("last", args, body, wgsize=32, grid=(256,)))
+    outs = [torch.zeros(2, dtype=torch.int32, device="cuda") for _ in range(2)]
+    calls = [kernel.bind(args={"out": out, **counts.sizes(1)}) for out in outs]
+    streams = [torch.cuda.Stream() for _ in outs]
+    for _ in range(500):
+        for call, stream in zip(calls, streams, strict=True):
+            with torch.cuda.stream(stream):
+                call.run()
+    torch.cuda.synchronize()
+    assert [out.tolist() for out in outs] == [[500, 500 * 256]] * 2
+
+
 def workgroups_that_wait_in_a_graph():
     """A graph lets all of them run at once too."""
     import torch
@@ -209,7 +245,8 @@ def what_a_run_costs():
 
 TESTS = (runs, arrays_that_overlap, own_memory, workgroups_that_wait_for_each_other, the_library,
          laps, wrong_uses,
-         takes_too_long, tensors, workgroups_that_wait_in_a_graph, what_a_run_costs)  # fmt: skip
+         takes_too_long, tensors, streams_that_overlap, workgroups_that_wait_in_a_graph,
+         what_a_run_costs)  # fmt: skip
 
 
 @pytest.mark.parametrize("name", [t.__name__ for t in TESTS])

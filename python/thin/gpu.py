@@ -188,10 +188,11 @@ class Room:
 class Placed:
     """A call on the GPU: its code, its arrays, and its arguments with the addresses of those."""
 
-    def __init__(self, on: Gpu, call: Call):
+    def __init__(self, on: Gpu, call: Call, stream: int | None):
         self.on, self.kernel, self.device = on, call.kernel, on.device()
         self.function = on.function(call.kernel)
-        self.own = call.own(("gpu", self.device), self._make)
+        # (Launches of two streams may overlap, and may not meet in the kernel's own memory.)
+        self.own = call.own(("gpu", self.device, stream), self._make)
         self._memory, self._rooms = Memory(), []
         self.block = call.block(self._address)
         """The bytes of its arguments."""
@@ -266,7 +267,11 @@ class Placed:
 
 def place(call: Call) -> tuple[Placed, bool]:
     """A call on the GPU, and whether its arrays are torch's."""
-    on, placed = gpu(), call.placed
+    on, placed, stream = gpu(), call.placed, None
+    # (A graph keeps the memory of the stream that the call ran on last.)
+    if placed and placed.tensors and not on.torch.cuda.is_current_stream_capturing():
+        stream = on.torch.cuda.current_stream(placed.device).cuda_stream
+        placed = call.placed = call.streams.get(stream)
     if placed is None:
         on.usable()
         given = {a.name: v for a, v in call.pointers if not a.own and not isinstance(v, int)}
@@ -276,7 +281,8 @@ def place(call: Call) -> tuple[Placed, bool]:
             fail(LaunchError, "bad-argument", what, notes=[f"tensors: {', '.join(tensors)}"])
         if tensors:
             _same_device(on, tensors)
-        placed = call.placed = Placed(on, call)
+            stream = on.torch.cuda.current_stream().cuda_stream
+        placed = call.placed = call.streams[stream] = Placed(on, call, stream)
         placed.tensors = bool(tensors)
         call.owned = _Left(placed.own)
     return placed, placed.tensors
