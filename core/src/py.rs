@@ -158,6 +158,7 @@ fn read_item(f: &Func, t: &Bound<'_, PyTuple>, found: &mut Vec<Diag>) -> PyResul
                 "uniform" => Claim::Uniform,
                 "assume" => Claim::Assume(range.0, range.1),
                 "discard" => Claim::Discard,
+                "must_read" => Claim::MustRead,
                 other => return Err(PyValueError::new_err(format!("a claim {other:?}"))),
             };
             (loc, What::Claim(claim, regs))

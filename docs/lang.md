@@ -2187,6 +2187,7 @@ checked by the emulator where it runs.
 | `b.uniform(*regs, why=)` | these SGPRs hold the same value in every wave |
 | `b.assume(x, lo=0, hi=, why=)` | each dword of `x` is from `lo` to `hi`, for the range checks |
 | `b.discard(reg, why)` | the register's contents are not read: the write before it is no dead write |
+| `b.must_read(reg, why)` | no fact but a wish: a kernel in which nothing after it reads `reg` is refused |
 
 ```python
 col, val = V.u32(name="col", at=2), V.u32(name="val", at=3)
@@ -2317,7 +2318,7 @@ What one workgroup stored, another may read once it knows that it is there.
 | `Gens(words=, wgsize=)`, `.begin(b, k, at)` | counts the launches, and gives this one's tag; each workgroup asks in every launch, at a word `at` of its own |
 | `Slots(slots=)`, `.begin(b, k, tag)` | places for a value each |
 | `xs.put(slot, value, lanes)` | each lane puts a value into a slot, which nobody else does in this launch; all that its wave stored is there before it |
-| `xs.poll([(slot, lanes), ..], spin)` | waits until each slot was put: the values, and 1, or 0 if some were not in `spin` rounds |
+| `xs.poll([(slot, lanes), ..], spin)` | waits until each slot was put: the values, and 1, or 0 if some were not in `spin` rounds, which a kernel must look at |
 | `Counts()`, `.begin(b, k)` | counts that are 0 again after each launch |
 | `cs.arrive(at, n)` | the wave arrives: 1 for the last of `n`, which may read what all stored before |
 

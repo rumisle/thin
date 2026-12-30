@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::diag::{Diag, Kind};
 use crate::flow::{visit, Bits, Cfg, Last};
-use crate::ir::{meet, Arg, Cell, Cells, Func, Inst, What, EXEC, SCC, VIRTUAL};
+use crate::ir::{meet, Arg, Cell, Cells, Claim, Func, Inst, What, EXEC, SCC, VIRTUAL};
 use crate::live::{effects, Effect, Live, Written};
 use crate::table::Flag;
 
@@ -23,6 +23,7 @@ pub fn check(f: &Func, graphs: &[Cfg]) -> Vec<Diag> {
     }
     masks(f, &mut found);
     saved(f, &effects, &mut found);
+    ignored(f, &effects, &mut found);
     if !f.launch.ablated {
         // On one graph of every wave: what one class loses another may read.
         match Cfg::new(f, None) {
@@ -161,6 +162,25 @@ fn unwritten(f: &Func, g: &Cfg, effects: &[Effect], found: &mut Found) {
             found.entry((k, missing[0])).or_insert(diag);
         }
     });
+}
+
+/// What nothing reads that must be read.
+fn ignored(f: &Func, effects: &[Effect], found: &mut Found) {
+    for (k, item) in f.items.iter().enumerate() {
+        let What::Claim(Claim::MustRead, regs) = &item.what else {
+            continue;
+        };
+        for cells in regs.iter().map(|r| f.cells(*r)) {
+            let reads = |e: &Effect| e.reads.iter().any(|c| meet(c, &cells));
+            if !effects[k + 1..].iter().any(reads) {
+                let message = format!("nothing looks at `{}`", f.name(k, &cells));
+                let diag = Diag::new(Kind::Schedule, "ignored", item.loc, message);
+                found
+                    .entry((k, cells.start))
+                    .or_insert(diag.here(item.text.clone()));
+            }
+        }
+    }
 }
 
 /// The vector registers written again on every path before a read.

@@ -199,6 +199,10 @@ class Builder(Lowering):
         """Claims that the write before is not read on purpose."""
         self._claim("discard", (reg,), why)
 
+    def must_read(self, reg, why: str) -> None:
+        """Refuses a kernel in which nothing after this reads ``reg``."""
+        self._claim("must_read", (reg,), why)
+
     def need(self, what: str, why: str) -> None:
         """Asks something of the launch.
 

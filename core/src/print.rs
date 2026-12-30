@@ -37,6 +37,7 @@ fn line(f: &Func, item: &Item, out: &mut String) {
                     writeln!(out, "; assume: {all} in [{lo}, {hi}] ({why})")
                 }
                 Claim::Discard => writeln!(out, "; discard {all}: {why}"),
+                Claim::MustRead => Ok(()),
             }
         }
         What::Wait(_) | What::Enter | What::Leave => Ok(()),

@@ -131,7 +131,7 @@ class SlotsBody:
         """Waits until each slot of ``reads``, pairs of one a lane and the lanes or none, was put.
 
         Gives the values, one for each pair, and a scalar that is 1, or 0 if not all were there in
-        ``spin`` rounds: then what they are is not known.
+        ``spin`` rounds: then what they are is not known, so something must look at it.
         """
         b, t = self._b, self._tag
         if type(spin) is not int or not 1 <= spin < 1 << 31:
@@ -156,7 +156,9 @@ class SlotsBody:
             it.break_when(rounds >= spin)
             b.emit(O.op("s_sleep", 1))
         _acquire(b)
-        return [word[0] for word in words], b.s.u32(select(rounds < spin, 1, 0), name="xwg_in")
+        there = b.s.u32(select(rounds < spin, 1, 0), name="xwg_in")
+        b.must_read(there, "it is 0 if some did not come, and then their values are not known")
+        return [word[0] for word in words], there
 
 
 class Counts:

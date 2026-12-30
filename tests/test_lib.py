@@ -11,7 +11,7 @@ import thin
 from tests import kernels
 from thin import KernelDef
 from thin.dsl import Args, O, ptr
-from thin.errors import FormError, RunError
+from thin.errors import FormError, RunError, ScheduleError
 from thin.lib import Laps, xwg
 from thin.target import target, target_names, targeting
 
@@ -111,6 +111,18 @@ def test_nothing_can_be_left_out(name, gen, part, code):
     with pytest.raises(RunError) as e:
         launched(kernel, HAND_OVER if handing else ARRIVALS)
     assert e.value.findings[0].code == code
+
+
+def test_a_kernel_looks_whether_all_came():
+    slots = xwg.Slots(slots=2)
+
+    def body(b, k):
+        (value,), _ = slots.begin(b, k, 5).poll([(0, k.lane < 1)], spin=7)
+        b.emit(O.global_store(b.v.u32(k.lane * 4), value, k.load("out")[0]))
+
+    args = Args(out=ptr, **slots.args())
+    with pytest.raises(ScheduleError, match=r"(?s)nothing looks at `xwg_in`.*if some did not come"):
+        thin.compile(lambda: KernelDef("trusts", args, body, wgsize=32))
 
 
 def test_a_poll_gives_up():

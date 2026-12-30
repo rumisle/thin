@@ -229,6 +229,8 @@ pub enum Claim {
     Assume(i64, i64),
     /// The write before it is kept though nothing reads it.
     Discard,
+    /// Something after it must read it.
+    MustRead,
 }
 
 /// What stands at a place of the stream.

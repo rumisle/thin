@@ -97,6 +97,27 @@ fn a_value_is_written_before_it_is_read_on_every_path() {
 }
 
 #[test]
+fn what_must_be_read_is() {
+    let kernel = |then: &str| {
+        format!(
+            "
+        let there: s
+        s_mov_b32 there, 1
+        must_read there
+        {then}
+        s_endpgm"
+        )
+    };
+    refuse(
+        &kernel("s_nop 0"),
+        "
+        ignored: nothing looks at `there`
+        3: ",
+    );
+    accept(&kernel("s_cmp_eq_u32 there, 0"));
+}
+
+#[test]
 fn a_value_is_read_before_it_is_written_again() {
     refuse(
         "

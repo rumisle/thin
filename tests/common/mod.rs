@@ -368,6 +368,7 @@ fn item(f: &mut Func, line: &str, loc: u32) -> (What, String) {
         }
         "uniform" => What::Claim(Claim::Uniform, regs(f)),
         "discard" => What::Claim(Claim::Discard, regs(f)),
+        "must_read" => What::Claim(Claim::MustRead, regs(f)),
         "assume" => {
             let words: Vec<&str> = rest.split_whitespace().collect();
             let end = |n: usize| words[n].parse().expect("an end of a range");

@@ -55,6 +55,7 @@ The summary names each `uniform`, `assume` and `ordered` by line, and says when 
 | `b.assume` | nowhere | for a number that memory holds | emulator |
 | `ordered=` | 32 in AoC | 12 are not needed, the rest refused as `lds-race` | emulator |
 | `b.discard` | 1, examples | refused as a dead write | harmless |
+| `b.must_read` | `xwg.poll` | | when it compiles, but only that something reads it |
 | `b.ablate` | `xwg`'s tests | | turns off dead writes, no more |
 | `ptr` without a size | most | with one, `bind` refuses a smaller array | emulator |
 | no `max_grid` | AoC | addresses made of `wgid` are not bounded | |
