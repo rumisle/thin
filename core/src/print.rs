@@ -33,10 +33,10 @@ fn line(f: &Func, item: &Item, out: &mut String) {
             let all = regs.join(", ");
             match claim {
                 Claim::Uniform => writeln!(out, "; uniform: {all} ({why})"),
-                Claim::Undefined => writeln!(out, "; undefined: {all} ({why})"),
+                Claim::Assume(lo, hi) => {
+                    writeln!(out, "; assume: {all} in [{lo}, {hi}] ({why})")
+                }
                 Claim::Discard => writeln!(out, "; discard {all}: {why}"),
-                Claim::Assume(lo, hi) => (regs.iter())
-                    .try_for_each(|r| writeln!(out, "; assume: {r} in [{lo}, {hi}] ({why})")),
             }
         }
         What::Wait(_) | What::Enter | What::Leave => Ok(()),

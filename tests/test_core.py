@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import io
 import re
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 import thin
+from tests.kernels import noise
 from thin import codegen, emu
-from thin.dsl import Args, Builder, O, ptr, u32
+from thin.dsl import Args, Builder, O, first_lane, ptr, u32
 from thin.errors import Diag
 from thin.target import target, target_names, targeting
 
@@ -80,7 +82,7 @@ def test_arguments_come_in_registers(name):
 
     with targeting(name):
         art = codegen.build("k", Args(n=u32, m=u32, x=ptr, z=ptr), add, 64, preload=5)
-    x, z = np.arange(64, dtype=np.uint32), np.zeros(64, np.uint32)
+    x, z = np.arange(64, dtype=np.uint32), noise(64)
     emu.CodeObject(art).kernel().launch(7, 0, x, z, grid=64)
     assert np.array_equal(z, x + 7)
 
@@ -94,6 +96,27 @@ def test_the_listing_says_what_is_encoded():
     asm = codegen.compile_kernel(b, "k").asm
     read = re.findall(r"v_(?:mul_f32|add_f16) v1, (\S+), v1", asm)
     assert read == ["0.5", "0x3dcccccd", "3.0", "0x3e22f983", "0x7f800000", "0x2e66"]
+
+
+@pytest.mark.parametrize("target", target_names())
+@pytest.mark.parametrize("on", [5, 0xFF, 0xF0F0F0F0, 0xFF00FF00FF, -1 << 8])
+def test_a_constant_says_which_lanes_are_on(target, on):
+    def body(b, k):
+        (x,) = k.load("x")
+        ran = b.v.u32(0)
+        with b.lanes(on):
+            ran[...] = 1
+            with b.lanes(0x3FFFF, on):
+                ran += 2
+        b.global_store(x + k.tid * 4, ran)
+
+    with targeting(target) as t:
+        x = np.zeros(t.wave, np.uint32)
+        art = codegen.build("on", Args(x=ptr), body, t.wave)
+        emu.CodeObject(art).kernel().launch(x, grid=t.wave)
+    lane = np.arange(t.wave)
+    wanted = [on >> n & 1 for n in lane.tolist()]
+    assert (x == np.array(wanted) * np.where(lane < 18, 3, 1)).all()
 
 
 def test_a_wait_may_end_a_lane_region():
@@ -118,3 +141,26 @@ def test_an_old_cpu_is_told_so(monkeypatch):
     monkeypatch.setattr("builtins.open", lambda _: io.StringIO(flags.format("")))
     with pytest.raises(ImportError, match=r"this one has no AVX2$"):
         thin._check_cpu()
+
+
+def test_the_summary_names_what_nothing_proves():
+    def body(b, k):
+        lds = b.lds().region("R", (32,), "u32")
+        (x,) = k.load()
+        word = b.v.u32(name="word")
+        for _ in range(2):
+            b.global_load(word, k.tid * 4, x)
+            b.wait(word)
+            b.ds_write(lds.at(word), k.tid, ordered="each lane loads another")
+        same = b.s.u32(first_lane(word), name="same")
+        b.uniform(same, why="they load one word")
+
+    art = codegen.build("k", Args(x=ptr), body, 32)
+    lines = art.summary.splitlines()
+    assert "  note: no max_grid, so nothing bounds the workgroup's number" in lines
+    at = lines.index("  not known to stay in 32 bits:")
+    here = re.escape(str(Path(__file__).name))
+    assert re.fullmatch(rf"    \S*{here}:\d+: `ds_store_b32` at `adr` \(2 times\)", lines[at + 1])
+    assert lines[at + 2] == "  claimed:"
+    assert lines[at + 3].endswith(": ordered `R + word * 4`: each lane loads another (2 times)")
+    assert lines[at + 4].endswith(": uniform `same`: they load one word")

@@ -37,9 +37,19 @@ pub struct Race {
     pub place: Place,
     /// The step of the earlier access, its workgroup and its wave there.
     pub other: [u32; 3],
-    /// Whether the earlier one is ordered, but a cache of this wave may still hold what was
-    /// before it.
-    pub stale: bool,
+    /// What is wrong between them.
+    pub what: Wrong,
+}
+
+/// What is wrong between two accesses to a place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wrong {
+    /// Nothing orders them.
+    Unordered,
+    /// The earlier one is ordered, but a cache of this wave may still hold what was before it.
+    Stale,
+    /// They are of two lanes of one store, which leave different values.
+    Lanes,
 }
 
 /// Bytes that lanes one after another move, each lane's after the last one's.
@@ -416,17 +426,26 @@ impl Access<'_, '_> {
         if mine || before && !old {
             return Ok(());
         }
-        Err(self.race(at.start, store, before))
+        let what = if before {
+            Wrong::Stale
+        } else {
+            Wrong::Unordered
+        };
+        Err(self.race(at.start, store, what))
     }
 
     /// Whether it may store to a place that remembers `was`.
     fn store(&mut self, at: usize, was: Past) -> Result<(), Race> {
         for a in [was.store].into_iter().chain(was.loads()) {
+            // (Its own load is a lane's store of the value that was there.)
+            if a == self.id && !self.kind.atomic() {
+                return Err(self.race(at, a, Wrong::Lanes));
+            }
             if a == 0 || self.waves.before(a, self.id, self.span.ground == 0) {
                 continue;
             }
             match self.meet(a) {
-                Meeting::Race => return Err(self.race(at, a, false)),
+                Meeting::Race => return Err(self.race(at, a, Wrong::Unordered)),
                 Meeting::Flag if a == was.store && self.kind.load => {
                     let (_, byte) = self.span.lane(at);
                     let told = self.told(byte, a);
@@ -486,12 +505,12 @@ impl Access<'_, '_> {
         few
     }
 
-    fn race(&self, at: usize, other: Id, stale: bool) -> Race {
+    fn race(&self, at: usize, other: Id, what: Wrong) -> Race {
         Race {
             lane: self.span.lane(at).0 as u32,
             place: (self.span.ground, at as u64),
             other: self.waves.who(other),
-            stale,
+            what,
         }
     }
 }

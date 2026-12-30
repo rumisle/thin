@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from types import MappingProxyType
 
 from thin.errors import FormError, fail
@@ -21,7 +22,13 @@ class DslType:
         self.name, self.dwords, self.sort = name, dwords, sort
 
     def __call__(self, x):
-        """The bits of ``x`` read as this type."""
+        """The bits of ``x`` read as this type.
+
+        ``ptr(lambda n: n * 4)`` is the kind of an argument with so many bytes there at least, by
+        the numbers that the arguments of these names are.
+        """
+        if self is ptr and callable(x):
+            return self.kind.with_("(..)", needs=x)
         from thin.dsl.expr import cast
 
         return cast(self, x)
@@ -132,6 +139,7 @@ _RECORD = {
     "library": None,
     "mem": None,
     "ranks": None,
+    "needs": None,
 }
 
 
@@ -161,6 +169,14 @@ class Args:
                 why = f"overlaps {clash[0]}" if clash else f"is not {align}-aligned"
                 fail(FormError, "argument-place", f"argument {name} at byte {offset} {why}")
             self._records[name] = {"name": name, "offset": offset, **_RECORD, **kind.facts}
+        numbers = [r["name"] for r in self.records() if r["kind"] != "ptr"]
+        for r in self.records():
+            for of in inspect.signature(r["needs"]).parameters if r["needs"] else ():
+                if of not in numbers:
+                    what = (
+                        f"argument {r['name']}: its size is by `{of}`, which is no number of these"
+                    )
+                    fail(FormError, "argument-size", what, notes=[f"the numbers: {numbers}"])
 
     @property
     def size(self) -> int:

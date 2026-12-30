@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from tests.emu.objects import assemble
+from tests.kernels import noise
 from thin import codegen, emu
 from thin.dsl import Args, O, f32, first_lane, ptr, u32
 from thin.errors import LaunchError, RunError
@@ -35,9 +36,10 @@ def build(target="gfx1201"):
 @pytest.mark.parametrize("target", target_names())
 @pytest.mark.parametrize("how", [{}, {"seed": 3}, {"threads": 1}])
 def test_a_run_uses_the_arrays_in_place(target, how):
-    x, z = np.arange(1001, dtype=np.float32), np.zeros(1001, np.float32)
+    x, z = np.arange(1001, dtype=np.float32), noise(1001, np.float32)
+    first, last = z[[0, -1]]
     run = emu.CodeObject(build(target)).kernel().launch(x[1:], z[1:], 999, 0.5, grid=1024, **how)
-    assert np.array_equal(z, np.r_[0, x[1:1000] / 2, 0])
+    assert np.array_equal(z, np.r_[first, x[1:1000] / 2, last])
     waves = 1024 // (32 if target == "gfx1201" else 64)
     assert set(run.counts.values()) == {waves}
     assert run.unverified == {}
@@ -123,7 +125,7 @@ def test_an_argument_that_does_not_fit_is_refused(args, why):
 
 
 def test_an_array_that_numpy_says_is_read_only():
-    x, z = np.ones(64, np.float32), np.zeros(64, np.float32)
+    x, z = np.ones(64, np.float32), noise(64, np.float32)
     fixed = np.frombuffer(x.tobytes(), np.float32)
     kernel = emu.CodeObject(build()).kernel()
     kernel.launch(fixed, z, 64, 2.0, grid=64)
@@ -133,10 +135,11 @@ def test_an_array_that_numpy_says_is_read_only():
 
 
 def test_some_workgroups_alone_and_lds_beside_the_kernels():
-    x, z = np.ones(256, np.float32), np.zeros(256, np.float32)
+    x, z = np.ones(256, np.float32), noise(256, np.float32)
     kernel = emu.CodeObject(build()).kernel()
+    before = z.copy()
     kernel.launch(x, z, 256, 2.0, grid=256, only=[(2, 0, 0)], lds=64)
-    assert np.flatnonzero(z).tolist() == list(range(128, 192))
+    assert np.flatnonzero(z != before).tolist() == list(range(128, 192))
 
 
 def test_arrays_that_share_part_of_their_memory():
@@ -154,19 +157,19 @@ def test_a_grid_is_whole_workgroups():
         emu.CodeObject(build()).kernel().launch(0, 0, 1, 1.0, grid=100)
 
 
-def claims(what, target="gfx1201"):
-    """Two waves, with a claim about each wave's first lane and what an argument makes."""
+def claims(what, target="gfx1201", most_lanes=127):
+    """Two waves, and a claim: that each wave's first lane, or what an argument makes, is alike."""
 
     def body(b, k):
         x, most = k.load("x", "most")
         lane = b.v.u32(k.tid, name="lane")
-        b.assume(lane, hi=127, why="a workgroup has no more")
         first = b.s.u32(first_lane(lane), name="first")
         alike = b.s.u32(most * 2, name="alike")
         for _ in b.loop(3):
-            b.uniform({"alike": alike, "first": first}[what], why="it is an argument's")
+            b.uniform(first if what == "first" else alike, why="it is an argument's")
             alike += 1
-        b.assume(alike, lo=3, hi=12, why="the argument is small")
+        if what == "most":
+            b.assume(lane, hi=most_lanes, why="so many lanes")
         b.emit(O.global_store(lane * 4, b.v.u32(lane + alike), x))
 
     with targeting(target):
@@ -179,12 +182,15 @@ def test_a_claim_is_checked_where_it_stands(target):
     x = np.zeros(128, np.uint32)
     claims("alike", target).launch(x, 4, grid=128)
     assert (x == np.arange(128) + 11).all()
-    got = error(claims("alike", target), x, 5, grid=128)
-    assert got.startswith("error[false-claim]: `alike` is 13, and is claimed to be in 3 .. 12\n")
-    assert "^ the argument is small\n" in got
     got = error(claims("first", target), x, 4, grid=128)
     wave = 32 if target == "gfx1201" else 64
-    assert f"`first` is {wave} here and 0 in wave 0, and is claimed to be the same" in got
+    assert got.startswith(
+        f"error[false-claim]: `first` is {wave} here and 0 in wave 0, and is claimed"
+    )
+    assert "^ it is an argument's\n" in got
+    claims("most", target).launch(x, 4, grid=128)
+    got = error(claims("most", target, most_lanes=99), x, 4, grid=128)
+    assert got.startswith("error[false-claim]: `lane` is 100, and is claimed to be in 0 .. 99")
 
 
 def test_parts_of_the_lds_are_arguments():

@@ -113,6 +113,8 @@ pub enum Flag {
     Half,
     /// Reads or writes a hardware register.
     HwReg,
+    /// Branches where the bit or mask it reads is 0.
+    IfZero,
     /// Gives each wave a number of its own.
     PerWave,
     /// A `v_div_fmas`.
@@ -163,12 +165,14 @@ pub enum Calc {
     PackedBits,
     /// A mask of lanes that are on in all the masks it reads.
     Masks,
-    /// A mask of the lanes where `a < b`, both at most this, or either above it.
+    /// A mask of the lanes, or SCC, where `a < b`, both at most this, or either above it.
     Less(i64),
     /// The same for `a <= b`.
     LessEqual(i64),
     /// The same for `a == b`.
     Equal(i64),
+    /// The same for `a != b`.
+    Unequal(i64),
 }
 
 /// Where a calculation takes a number from.

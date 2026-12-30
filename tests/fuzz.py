@@ -388,7 +388,10 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["new"]:
         import old
 
+        import thin.emu
+
         old.install()
+        vars(thin.emu).update(vars(old.EMU))  # (Both cores' kernels run on the old emulator.)
     if sys.argv[1:2] in (["old"], ["new"]):
         serve()
     else:

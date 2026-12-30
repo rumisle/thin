@@ -74,6 +74,7 @@ FLAGS = {
     "Indexes": "s_set_gpr_idx_on",
     "Skips": "s_setvskip",
     "HwReg": "s_[gs]etreg",
+    "IfZero": "s_cbranch_(scc0|vccz|execz)$",
     "PerWave": "s_(getreg|memtime|memrealtime|sendmsg_rtn)",
     "DivFmas": "v_div_fmas",
 }
@@ -112,6 +113,12 @@ CALCS = [
     ("v.cmp.gt.([iu])32", r"Less(\1)", "2 1"),
     ("v.cmp.ge.([iu])32", r"LessEqual(\1)", "2 1"),
     ("v.cmp.eq.([iu])32", r"Equal(\1)", "1 2"),
+    ("s.cmp.lt.([iu])32", r"Less(\1)", "0 1"),
+    ("s.cmp.le.([iu])32", r"LessEqual(\1)", "0 1"),
+    ("s.cmp.gt.([iu])32", r"Less(\1)", "1 0"),
+    ("s.cmp.ge.([iu])32", r"LessEqual(\1)", "1 0"),
+    ("s.cmp.eq.([iu])32", r"Equal(\1)", "0 1"),
+    ("s.cmp.lg.([iu])32", r"Unequal(\1)", "0 1"),
 ]
 # Ops that also read what they write.
 ACCUMULATES = r"v_(pk_)?(fmac|dot\d+c|dot.*acc|smfmac|swmmac|swap|permlane.*swap)"

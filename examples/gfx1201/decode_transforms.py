@@ -79,7 +79,8 @@ def build_routing(experts=256, topk=8, max_tokens=65536):
             b.emit(O.global_store(out, route_probs, weights))
         b.put_label("L_end", from_branches=True)
 
-    args = Args(logits=ptr, ids=ptr, weights=ptr, tokens=u32.within(1, max_tokens))
+    row, best = ptr(lambda tokens: tokens * experts * 4), ptr(lambda tokens: tokens * topk * 4)
+    args = Args(logits=row, ids=best, weights=best, tokens=u32.within(1, max_tokens))
     return KernelDef(
         "moe_routing", args, body, wgsize=128, max_grid=(cdiv(max_tokens, 4),), host=host
     )
@@ -157,7 +158,12 @@ def build_token_fp8(width=4096, max_tokens=65536):
                 convert_store(c, words)
         b.put_label("L_end", from_branches=True)
 
-    args = Args(x=ptr, codes=ptr, scale=ptr, tokens=u32.within(1, max_tokens))
+    args = Args(
+        x=ptr(lambda tokens: tokens * width * 2),
+        codes=ptr(lambda tokens: tokens * width),
+        scale=ptr(lambda tokens: tokens * 4),
+        tokens=u32.within(1, max_tokens),
+    )
     return KernelDef(
         "token_fp8", args, body, wgsize=128, max_grid=(cdiv(max_tokens, 4),), host=host
     )

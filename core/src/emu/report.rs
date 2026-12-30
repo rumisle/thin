@@ -5,8 +5,10 @@ use std::collections::hash_map::{Entry, HashMap};
 use std::mem::discriminant;
 
 use super::access::Space;
+use super::claims::Untrue;
 use super::crowd::Clash;
 use super::memory::{self, Memory};
+use super::order::Wrong;
 use super::program::{Do, Program};
 use super::run::{Outcome, Queued, Stopped};
 use super::semantics::Buffer;
@@ -14,7 +16,7 @@ use super::waves::cells;
 use super::{Awaited, Fault};
 use crate::diag::{Diag, Kind as Class};
 use crate::foreign;
-use crate::ir::{Cell, Claim, Func, Inst, What};
+use crate::ir::{Cell, Func, Inst};
 use crate::listing::Listing;
 use crate::table::{By, Role, Unit};
 
@@ -55,7 +57,8 @@ impl<const W: usize> Seen<'_, W> {
                 Fault::Race(race) => race.other[0],
                 Fault::False(claim) => claim.item,
                 Fault::Nowhere(address) => *address as u32,
-                Fault::Odd { .. } | Fault::Unsignalled | Fault::Stuck(_) | Fault::Unknown(_) => 0,
+                Fault::Lanes { .. } | Fault::Odd { .. } | Fault::Unsignalled => 0,
+                Fault::Stuck(_) | Fault::Unknown(_) => 0,
             };
             match known.entry((s.step, discriminant(&s.why), with)) {
                 Entry::Vacant(new) => {
@@ -167,10 +170,24 @@ impl<const W: usize> Seen<'_, W> {
                     who: [(step, group, Some(wave)), me],
                     place: self.place(race.place.0, race.place.1),
                     lds: race.place.0 == 0,
-                    stale: race.stale,
+                    stale: race.what == Wrong::Stale,
                 };
                 self.race(&what)
                     .note(format!("{}{}", who(Some(race.lane)), self.made(s)))
+            }
+            Fault::Lanes {
+                place,
+                lanes: [a, b],
+                values: [x, y],
+            } => {
+                let place = self.place(place.0, place.1);
+                let what = format!("two lanes of `{op}` store different values at {place}");
+                let diag = Diag::new(Class::Run, "lane-race", self.loc(s.step), what);
+                diag.here(format!("lane {a} stores {x}, lane {b} stores {y}"))
+                    .note(format!("{}{}", who(Some(*b)), self.made(s)))
+                    .help(
+                        "no lane is sure to be the last: give each its own bytes, or let one store",
+                    )
             }
             Fault::Unsignalled => {
                 let what = format!("`{op}` waits for a barrier that this wave did not signal");
@@ -206,18 +223,14 @@ impl<const W: usize> Seen<'_, W> {
                 let f = &self.listing(s.step).f;
                 let item = &f.items[claim.item as usize];
                 let name = f.name(claim.item as usize, &(claim.cell..claim.cell + 1));
-                let what = match (&item.what, claim.other) {
-                    (_, Some([wave, value])) => {
-                        let mine = claim.value;
-                        format!("`{name}` is {mine} here and {value} in wave {wave}, and is claimed to be the same")
+                let mine = claim.value;
+                let what = match claim.how {
+                    Untrue::Other(wave, theirs) => format!(
+                        "`{name}` is {mine} here and {theirs} in wave {wave}, and is claimed to be the same"
+                    ),
+                    Untrue::Past(lo, hi) => {
+                        format!("`{name}` is {mine}, and is claimed to be in {lo} .. {hi}")
                     }
-                    (What::Claim(Claim::Assume(lo, hi), _), _) => {
-                        format!(
-                            "`{name}` is {}, and is claimed to be in {lo} .. {hi}",
-                            claim.value
-                        )
-                    }
-                    _ => "a claim is false".into(),
                 };
                 let diag = Diag::new(Class::Run, "false-claim", item.loc, what);
                 diag.here(item.text.clone()).note(who(Some(claim.lane)))

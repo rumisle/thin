@@ -51,7 +51,8 @@ impl Span {
         Span { lo, hi, step }
     }
 
-    fn one(self) -> Option<i64> {
+    /// The one it is, if it is one.
+    pub fn one(self) -> Option<i64> {
         (self.lo == self.hi).then_some(self.lo)
     }
 
@@ -78,6 +79,21 @@ impl Span {
         (lo <= hi).then_some(Span { lo, hi, step })
     }
 
+    /// This and more: where an end lies past that of `before`, all up to that of `near`, if it says,
+    /// or down to 0.
+    pub fn widened(self, before: Span, near: [Option<i64>; 2]) -> Option<Span> {
+        let step = self.step.max(1);
+        let mut to = self;
+        if self.lo < before.lo {
+            let least = near[0].or((self.lo >= 0).then_some(0))?;
+            to.lo -= (self.lo - least).max(0) / step * step;
+        }
+        if self.hi > before.hi {
+            to.hi += (near[1]? - self.hi).max(0) / step * step;
+        }
+        Some(to)
+    }
+
     /// The sum of one of each.
     pub fn plus(self, b: Span) -> Span {
         Span {
@@ -89,6 +105,9 @@ impl Span {
 
     fn times(self, b: Span) -> Span {
         let a = self;
+        if let (Some(a), Some(b)) = (a.one(), b.one()) {
+            return Span::at(a.saturating_mul(b).clamp(-2 * FAR, 2 * FAR));
+        }
         let ends = [(a.lo, b.lo), (a.lo, b.hi), (a.hi, b.lo), (a.hi, b.hi)];
         let ends = ends.map(|(x, y)| x.saturating_mul(y).clamp(-2 * FAR, 2 * FAR));
         let (mut lo, mut hi) = (ends[0], ends[0]);
@@ -179,18 +198,22 @@ pub fn compute(calc: Calc, [a, b, c]: [Span; 3]) -> Option<Span> {
             (Some(first), n) if n.one().is_some() => a.low(32).shifted(first & 31).low(n.lo),
             (_, n) => Span::new(0, a.low(32).hi.min((1 << n.hi) - 1)),
         },
+        // Neither has more than a u32 holds, whatever wrapped.
+        Calc::Min | Calc::Shr => {
+            let [a, b] = [a, b].map(|s| s.whole().unwrap_or(ANY));
+            match (calc, b.one()) {
+                (Calc::Shr, Some(n)) => a.shifted(n & 31),
+                (Calc::Shr, None) => Span::new(a.lo >> b.hi.min(31), a.hi >> b.lo.min(31)),
+                _ => Span {
+                    hi: a.hi.min(b.hi),
+                    ..a.or(b)
+                },
+            }
+        }
         _ => match (a.whole(), b.whole(), c.whole()) {
             (Some(a), Some(b), Some(c)) => match calc {
                 Calc::Or => or(or(a, b), c),
                 Calc::Xor => xor(a, b),
-                Calc::Shr => match b.one() {
-                    Some(n) => a.shifted(n & 31),
-                    None => Span::new(a.lo >> b.hi.min(31), a.hi >> b.lo.min(31)),
-                },
-                Calc::Min => Span {
-                    hi: a.hi.min(b.hi),
-                    ..a.or(b)
-                },
                 Calc::Max => Span {
                     lo: a.lo.max(b.lo),
                     ..a.or(b)

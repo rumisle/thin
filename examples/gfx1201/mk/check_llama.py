@@ -86,7 +86,7 @@ def main(argv=None):
     ref, g1, g2, cs = reference(ck, x, kcr, vcr, a.pos)
     h = llama.H
     sizes = dict(xn=h, q=2048, k=512, v=512, attn=h, h1=h, hn=h, act=llama.FFN, out=h)
-    buf = {n: np.zeros(sz, np.float16) for n, sz in sizes.items()}
+    buf = {n: np.full(sz, np.nan, np.float16) for n, sz in sizes.items()}
     err = np.zeros(4, np.uint32)
     args = {"x": x, "g1": g1, "g2": g2, "cs": cs, "kc": kc, "vc": vc, "m": 1, "pos": a.pos}
     args |= {"err": err, **buf, **mk.sizes(9)}

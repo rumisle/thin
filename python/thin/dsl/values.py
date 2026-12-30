@@ -118,10 +118,10 @@ def _maker(ty, doc: str):
 class RegFile:
     """A register file: makes values, which the compiler places."""
 
-    __slots__ = ("b", "covered", "letter", "limit")
+    __slots__ = ("b", "letter", "limit")
 
     def __init__(self, b, letter: str, limit: int):
-        self.b, self.letter, self.limit, self.covered = b, letter, limit, set()
+        self.b, self.letter, self.limit = b, letter, limit
 
     def make(self, ty, n: int, name, at=None, same_as=None) -> TypedValue:
         """A value of ``n`` elements, nothing written into it."""
@@ -151,8 +151,6 @@ class RegFile:
         reg = (len(values), 0, w, 0)
         values.append((self.letter, w, 4 if w > 3 else 1 if w == 1 else 2, at, share, (name,)))
         value = TypedValue(self.b, self.letter, ty, n, name, reg)
-        if name in self.covered:
-            self.b.undefined(value, why="the lanes written are the lanes read")
         return value
 
     u32 = _maker(u32, "A u32 value.")
@@ -162,10 +160,6 @@ class RegFile:
     ptr = _maker(ptr, "An address.")
     f32x2 = _maker(f32x2, "A pair of f32.")
     mask = _maker(mask, "A lane mask.")
-
-    def lanes_covered(self, *names: str) -> None:
-        """Values made with these names from here on are read only in the lanes that wrote them."""
-        self.covered.update(names)
 
     def __repr__(self) -> str:
         return f"<file {self.letter}>"

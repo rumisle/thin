@@ -4,7 +4,7 @@
 //! of regions: a set is kept for the lanes on at depth `d` and off deeper.
 
 use crate::flow::{Bits, Flow, Way};
-use crate::ir::{Cell, Cells, Claim, File, Func, What, VIRTUAL};
+use crate::ir::{Cell, Cells, File, Func, What, VIRTUAL};
 use crate::table::Flag;
 
 /// The cells that have a dword for each lane.
@@ -23,8 +23,6 @@ pub struct Effect {
     pub reads: Vec<Cells>,
     /// What it writes, in a lane or in all.
     pub writes: Vec<Cells>,
-    /// What it says holds nothing of use.
-    clears: Vec<Cells>,
     /// It leaves nothing of what it writes over, in the lanes that are on.
     whole: bool,
     /// It reads lanes that are off, too.
@@ -40,24 +38,14 @@ pub fn effects(f: &Func) -> Vec<Effect> {
         What::Inst(i) => Effect {
             reads: f.uses(i).map(|t| t.cells).collect(),
             writes: f.defs(i).map(|t| t.cells).collect(),
-            clears: Vec::new(),
-            whole: !i.raw && !i.op.is(Flag::Partial),
+            whole: !i.op.is(Flag::Partial),
             crosses: i.op.is(Flag::CrossLane),
             droppable: i.droppable,
         },
-        What::Claim(claim, regs) => {
-            let regs = regs.iter().map(|&r| f.cells(r)).collect();
-            match claim {
-                Claim::Undefined => Effect {
-                    clears: regs,
-                    ..none()
-                },
-                _ => Effect {
-                    reads: regs,
-                    ..none()
-                },
-            }
-        }
+        What::Claim(_, regs) => Effect {
+            reads: regs.iter().map(|&r| f.cells(r)).collect(),
+            ..none()
+        },
         _ => none(),
     };
     f.items.iter().map(|i| of(&i.what)).collect()
@@ -136,11 +124,7 @@ impl Flow for Live<'_> {
                     .iter()
                     .partition(|c| self.vectors.any((*c).clone()));
                 for ring in state.iter_mut() {
-                    scalars
-                        .iter()
-                        .copied()
-                        .chain(&e.clears)
-                        .for_each(|c| ring.cut(c.clone()));
+                    scalars.iter().for_each(|c| ring.cut((*c).clone()));
                 }
                 vectors
                     .iter()

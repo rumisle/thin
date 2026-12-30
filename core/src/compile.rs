@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use crate::diag::{Diag, Kind};
 use crate::flow::{self, Cfg};
-use crate::ir::{Arg, File, Func, Item, Reg, Value, Wait, What};
+use crate::ir::{Arg, Claim, File, Func, Item, Reg, Value, Wait, What};
 use crate::lds::Epoch;
 use crate::listing::Listing;
 use crate::object::Placed;
@@ -25,6 +25,8 @@ pub struct Output {
     pub epochs: Vec<Epoch>,
     /// What it takes, for a person.
     pub summary: String,
+    /// The addresses that nothing bounds, and what the author claims, each with its place.
+    pub trusted: [Vec<(u32, String)>; 2],
     /// What stands where in its code.
     pub listing: Listing,
 }
@@ -42,6 +44,9 @@ pub fn compile(mut kernel: Func) -> Result<Output, Vec<Diag>> {
     let graphs = flow::graphs(f)?;
     let mut proof = ranges::check(f, &Cfg::new(f, None)?);
     step(std::mem::take(&mut proof.found))?;
+    let unknown = proof.unknown.iter();
+    let unknown = unknown.map(|(k, what)| (f.items[*k].loc, what.clone()));
+    let trusted = [unknown.collect(), claims(f)];
     let (found, epochs) = lds::check(f, &graphs, &proof)?;
     step(found)?;
     alloc::place(f, &graphs)?;
@@ -69,6 +74,7 @@ pub fn compile(mut kernel: Func) -> Result<Output, Vec<Diag>> {
         ],
         epochs,
         summary: summary(&k, &proof),
+        trusted,
         listing: Listing {
             at: code.at.iter().map(|at| start + at).collect(),
             f: kernel,
@@ -162,34 +168,65 @@ fn over_budget(k: &Placed) -> Vec<Diag> {
     over.map(diag).collect()
 }
 
+/// What the author claims of the kernel: that registers are alike in every wave, what they may
+/// hold, and the order of accesses to the LDS.
+fn claims(f: &Func) -> Vec<(u32, String)> {
+    let claim = |(k, item): (usize, &Item)| {
+        let (what, why) = match &item.what {
+            What::Claim(claim @ (Claim::Uniform | Claim::Assume(..)), regs) => {
+                let names = regs
+                    .iter()
+                    .map(|r| format!("`{}`", f.name(k, &f.cells(*r))));
+                let names: Vec<String> = names.collect();
+                let names = names.join(", ");
+                let what = match claim {
+                    Claim::Assume(lo, hi) => format!("assume {names} in {lo} .. {hi}"),
+                    _ => format!("uniform {names}"),
+                };
+                (what, &item.text)
+            }
+            What::Inst(i) => {
+                let access = i.access.as_ref().filter(|a| !a.ordered.is_empty())?;
+                (format!("ordered `{}`", access.what), &access.ordered)
+            }
+            _ => return None,
+        };
+        Some((item.loc, format!("{what}: {why}")))
+    };
+    f.items.iter().enumerate().filter_map(claim).collect()
+}
+
 fn summary(k: &Placed, proof: &Proof) -> String {
     let (resident, bound) = resident(k);
     let count = k.f.insts().count();
     let (name, v, a, s) = (&k.f.symbol, k.v, k.a, k.s);
-    let mut out = format!("{name}: {count} instructions, vgpr {v} agpr {a} sgpr {s}");
+    let mut takes = format!("{name}: {count} instructions, vgpr {v} agpr {a} sgpr {s}");
     if k.launch.lds > 0 {
-        let _ = write!(out, ", lds {}", k.launch.lds);
+        let _ = write!(takes, ", lds {}", k.launch.lds);
     }
-    let _ = write!(out, ", {resident} WGs per CU");
+    let _ = write!(takes, ", {resident} WGs per CU");
+    let mut out = vec![takes];
     if resident <= 4 {
         let all = resident * k.f.target.chip.cus;
-        let _ = write!(
-            out,
-            "\n  note: a grid past {all} WGs runs in rounds, for want of {bound}"
-        );
+        out.push(format!(
+            "  note: a grid past {all} WGs runs in rounds, for want of {bound}"
+        ));
     }
-    let [bound, free] = proof.addresses;
-    if bound + free > 0 {
-        let _ = write!(
-            out,
-            "\n  proved: {bound} of {} addresses stay in 32 bits",
-            bound + free
-        );
+    if k.launch.max_grid.is_empty() {
+        out.push("  note: no max_grid, so nothing bounds the workgroup's number".into());
     }
-    let accesses = k.f.insts().filter(|(_, i)| i.access.is_some()).count();
-    if accesses > 0 {
-        let known = proof.bytes.len();
-        let _ = write!(out, ", {known} of {accesses} LDS accesses in their region");
+    let (bounded, all) = (proof.bounded, proof.bounded + proof.unknown.len());
+    if all > 0 {
+        let mut proved = format!("  proved: {bounded} of {all} addresses stay in 32 bits");
+        let accesses = k.f.insts().filter(|(_, i)| i.access.is_some()).count();
+        if accesses > 0 {
+            let known = proof.bytes.len();
+            let _ = write!(
+                proved,
+                ", {known} of {accesses} LDS accesses in their region"
+            );
+        }
+        out.push(proved);
     }
-    out
+    out.join("\n")
 }

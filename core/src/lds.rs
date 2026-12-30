@@ -48,11 +48,9 @@ pub fn check(
     let lds = Lds::new(f, proof)?;
     lds.bare(&mut found);
     lds.overwritten(&every, &mut found);
-    if !f.launch.ablated {
-        lds.races(&mut found);
-        lds.early(graphs, &mut found);
-    }
-    let several = f.launch.wgsize > f.target.wave && !f.launch.ablated;
+    lds.races(&mut found);
+    lds.early(graphs, &mut found);
+    let several = f.launch.wgsize > f.target.wave;
     let epochs = if several { lds.told() } else { Vec::new() };
     Ok((found.into_values().collect(), epochs))
 }

@@ -1,5 +1,6 @@
 //! Control flow and the one dataflow solver every analysis uses.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
@@ -206,6 +207,16 @@ pub trait Flow {
     fn join(&self, into: &mut Self::State, from: &Self::State, closes: bool) -> bool;
     /// Item `k`'s effect.
     fn step(&self, k: usize, state: &mut Self::State);
+    /// What goes along the edge from block `from` to `to`, of what is known at its end; none if
+    /// nothing does.
+    fn along<'s>(
+        &self,
+        _g: &Cfg,
+        _edge: (usize, usize),
+        state: &'s Self::State,
+    ) -> Option<Cow<'s, Self::State>> {
+        Some(Cow::Borrowed(state))
+    }
 }
 
 /// Per block, what is known where the flow enters it (its start going
@@ -221,11 +232,13 @@ pub fn solve<F: Flow>(g: &Cfg, flow: &F) -> Vec<Option<F::State>> {
             (&g.pred, &g.succ)
         }
     };
-    let (ends, rest): (Vec<usize>, _) = order.iter().partition(|&&b| match F::WAY {
+    let (ends, rest): (Vec<usize>, Vec<usize>) = order.iter().partition(|&&b| match F::WAY {
         Way::Forward => b == 0,
         Way::Backward => last[b].is_empty(),
     });
-    // Going backward, a loop that no end is reached from is one itself.
+    // Going backward, a loop that no end is reached from is one itself. (Going forward, no edge that
+    // is taken leads to the rest.)
+    let rest = rest.into_iter().filter(|_| F::WAY == Way::Backward);
     for start in ends.into_iter().chain(rest) {
         if states[start].is_none() {
             states[start] = Some(flow.boundary());
@@ -245,9 +258,12 @@ pub fn solve<F: Flow>(g: &Cfg, flow: &F) -> Vec<Option<F::State>> {
                         (t, b)
                     };
                     let closes = g.closes(from, to);
+                    let Some(state) = flow.along(g, (from, to), &out) else {
+                        continue;
+                    };
                     dirty[t] |= match &mut states[t] {
-                        Some(s) => flow.join(s, &out, closes),
-                        none => none.replace(out.clone()).is_none(),
+                        Some(s) => flow.join(s, &state, closes),
+                        none => none.replace(state.into_owned()).is_none(),
                     };
                 }
             }

@@ -266,9 +266,7 @@ b.emit(O.op("v_mov_b32", x, y))
 ```
 
 Here `y = 5` must survive in lanes 10 and up, so `y` cannot take `tid`'s
-v0. `V.lanes_covered(name)` declares that the partial writes of the
-values named `name` cover every lane their reads use: such a write ends
-the old value. Lanes a region leaves off are not otherwise tracked: a
+v0. Lanes a region leaves off are not otherwise tracked: a
 value written only inside a region and read outside it holds, in the
 other lanes, whatever its register held.
 
@@ -1263,8 +1261,7 @@ with b.lanes(col >= 8):
 
 Inside a region, `b.narrow(c)` narrows EXEC further, to the region's
 end. An instruction that writes EXEC, or a branch out of the region, is
-refused: the region owns EXEC. `with b.raw_exec(why):` lets the block
-write EXEC itself.
+refused: the region owns EXEC.
 
 ```python
 col = V.u32(name="col", at=2)
@@ -1273,14 +1270,13 @@ with b.lanes(col >= 4):
 ```
 
 ```error
-error[exec-write]: `s_or_b32` writes EXEC outside `b.raw_exec`
+error[exec-write]: `s_or_b32` writes EXEC, which is the lane regions'
  --> kernel.py:3:5
   |
 3 |     b.emit(O.op("s_or_b32", O.EXEC, O.EXEC, 1))
-  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ turns lanes on or off behind the lane regions
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ turns lanes on or off behind them
   |
   = help: narrow the lanes with a region: with b.lanes(condition):
-  = help: or take the mask over: with b.raw_exec(why):
 ```
 
 ## 4.5 Wave blocks
@@ -1513,6 +1509,7 @@ record (`offset`, `bytes`, `kind`, `lo`, `hi`, `divisor`, `multiple`,
 | Kind | The argument |
 |---|---|
 | `ptr` | a buffer: bind gives an array or tensor, the kernel gets its address |
+| `ptr(lambda n: n * 4)` | the same, of so many bytes at least: `bind` refuses a smaller one. A parameter is a number the kernel is given, by its name |
 | `u32`, `i32`, `u64`, `f32` | a number |
 | `T.within(lo, hi)` | a number in `lo .. hi`: `bind` refuses others, and the range checks rely on it ([7.5](#75-ranges)) |
 | `k.multiple_of(m)` | of a ranged kind: a multiple of `m` |
@@ -1705,9 +1702,8 @@ error[wrong-scc]: `s_cselect_b32` reads the SCC of `s_add_co_u32`, not of a comp
 
 ## 7.3 Lane regions
 
-A region without a save register must be entered with every lane on: it
-sets EXEC, and sets every lane on at its end ([4.4](#44-lane-regions)). A
-region entered where EXEC may be partial is refused:
+Only the lane regions write EXEC ([4.4](#44-lane-regions)). A region without
+a save register sets every lane on at its end, so it stands in no other:
 
 ```python
 col = V.u32(name="col", at=2)
@@ -1717,14 +1713,13 @@ with b.lanes(col < 9):
 ```
 
 ```error
-error[exec-write]: `s_mov_b32` writes EXEC outside `b.raw_exec`
+error[exec-write]: `s_mov_b32` writes EXEC, which is the lane regions'
  --> kernel.py:2:1
   |
 2 | b.emit(O.op("s_mov_b32", O.EXEC, 0xFF))
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ turns lanes on or off behind the lane regions
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ turns lanes on or off behind them
   |
   = help: narrow the lanes with a region: with b.lanes(condition):
-  = help: or take the mask over: with b.raw_exec(why):
 ```
 
 ## 7.4 Paths
@@ -1758,9 +1753,10 @@ error[unwritten]: `s_add_co_u32` reads `r`, which may hold nothing yet
 With a `max_grid` ([6.5](#65-grids)), compilation bounds every value
 from the arguments' ranges, the grid and the workgroup size, and refuses
 a memory address whose 32-bit offset may wrap, an LDS address outside
-its region, and a 24-bit multiply operand that may pass 24 bits. What
-nothing bounds, such as a loaded index, is not refused; the kernel's
-summary counts it.
+its region, and a 24-bit multiply operand that may pass 24 bits. A loop's
+counter is below what the loop compares it with. What
+nothing bounds, such as a loaded index, is not refused: the kernel's
+summary names the first ten such lines, and the claims it rests on.
 
 ```python
 k = b.entry(Args(out=ptr), wgsize=64)
@@ -1781,10 +1777,11 @@ error[address-wrap]: the address of `global_store_b32` may pass 32 bits
   | ^^^^^^^^^^^^^^^^^^^^^^^^^ `o` is its offset
   |
   = help: bound what it comes from: a smaller max_grid, or a range of an argument
-  = help: say what is known of it: b.assume(i, hi=.., why=..)
+  = help: or keep it in bounds: min(i, ..)
+  = help: or claim it: b.assume(i, hi=.., why=..)
 ```
 
-`b.assume(x, lo=0, hi=, why=)` states a range the check cannot derive.
+`b.assume(x, lo=0, hi=, why=)` claims a range the check cannot derive.
 
 ## 7.6 LDS
 
@@ -1951,13 +1948,13 @@ families split an address into a register and the instruction's
 16-bit offset: the constant part goes into the field. An index is multiplied
 by its stride, with 24-bit factors where that is no power of two: an index
 that nothing bounds is refused there ([7.5](#75-ranges)), so the example,
-whose inputs come from nowhere, says what its row is.
+whose inputs come from nowhere, keeps its row in the tile.
 
 ```python
 L = b.lds()
 Tile = L.region("Tile", (32, 96), "u32", pitch=400)
-r, c = V.u32(name="r", at=3), V.u32(name="c", at=5)
-b.assume(r, hi=29, why="the tile has 32 rows, and cur.at moves by 2")
+row, c = V.u32(name="row", at=3), V.u32(name="c", at=5)
+r = V.u32(min(row, 29), name="r")
 acc = V.u32(n=3, name="acc")
 cur = Tile.pointer(r, c, name="cur")
 b.ds_read(acc[0], cur.at(0, 3))
@@ -1972,23 +1969,25 @@ b.ds_write(cur.at(1, 1), tot)
 ; lds: 12800 B
 ;   offset    size  region
 ;        0   12800  Tile [32, 96] u32, strides 400 x 4
-; assume: v3 in [0, 29] (the tile has 32 rows, and cur.at moves by 2)
-	v_mul_u32_u24 v0, 400, v3                                    // cur = mul24(r, 400) + (c * 4)
+	v_min_u32 v2, 29, v3                                         // r = min(row, 29)
 	s_delay_alu 1                                                // instid0(VALU_DEP_1)
-	v_lshl_add_u32 v4, v5, 2, v0
-	ds_load_b32 v0, v4 offset:12                                 // Tile: cur + 12
-	ds_load_b32 v1, v4 offset:796                                // Tile: cur + 796
-	v_or_b32 v2, 1, v3                                           // adr = mul24(r | 1, 400) + (c * 4)
+	v_mul_u32_u24 v0, 400, v2                                    // cur = mul24(r, 400) + (c * 4)
+	s_delay_alu 1                                                // instid0(VALU_DEP_1)
+	v_lshl_add_u32 v3, v5, 2, v0
+	ds_load_b32 v0, v3 offset:12                                 // Tile: cur + 12
+	ds_load_b32 v1, v3 offset:796                                // Tile: cur + 796
+	s_delay_alu 3                                                // instid0(VALU_DEP_3)
+	v_or_b32 v2, 1, v2                                           // adr = mul24(r | 1, 400) + (c * 4)
 	s_delay_alu 1                                                // instid0(VALU_DEP_1)
 	v_mul_u32_u24 v2, 400, v2
 	s_delay_alu 1                                                // instid0(VALU_DEP_1)
-	v_lshl_add_u32 v3, v5, 2, v2
-	ds_load_b32 v2, v3 offset:8                                  // Tile + (mul24(r | 1, 400) + (c * 4)) + 8
+	v_lshl_add_u32 v4, v5, 2, v2
+	ds_load_b32 v2, v4 offset:8                                  // Tile + (mul24(r | 1, 400) + (c * 4)) + 8
 	s_wait_dscnt 0
 	v_xor_b32 v0, v0, v1                                         // tot = (acc[0] ^ acc[1]) ^ acc[2]
 	s_delay_alu 1                                                // instid0(VALU_DEP_1)
 	v_xor_b32 v0, v0, v2
-	ds_store_b32 v4, v0 offset:404                               // Tile: cur + 404
+	ds_store_b32 v3, v0 offset:404                               // Tile: cur + 404
 ```
 
 In a kernel with a layout, an LDS access by a bare register is refused:
@@ -2086,12 +2085,12 @@ A global family takes `addr, base` (a VGPR offset and an SGPR pointer)
 or one formula, `ptr + u32 terms`: the families put a constant term into
 the 24-bit signed `offset` field, the scalar pointer into the base and
 the rest into a VGPR offset. `mul24` needs factors known to have 24 bits, here
-by a claim, in a whole kernel by the ranges of its arguments.
+by a `min`, in a whole kernel by the ranges of its arguments.
 
 ```python
 src = S.ptr(name="src", at=2)
-i, j = V.u32(name="i", at=4), V.u32(name="j", at=5)
-b.assume(j, hi=4095, why="the matrix has 4096 rows")
+i, row = V.u32(name="i", at=4), V.u32(name="row", at=5)
+j = V.u32(min(row, 4095), name="j")
 x = V.u32(name="x")
 b.global_load(x, src + mul24(j, 768) + i * 8 + 4)
 b.wait(x)
@@ -2099,8 +2098,9 @@ b.global_store(src + i * 8 + 4096, x)
 ```
 
 ```asm
-; assume: v5 in [0, 4095] (the matrix has 4096 rows)
-	v_mul_u32_u24 v0, 768, v5                                    // adr = mul24(j, 768) + (i * 8)
+	v_min_u32 v0, 4095, v5                                       // j = min(row, 4095)
+	s_delay_alu 1                                                // instid0(VALU_DEP_1)
+	v_mul_u32_u24 v0, 768, v0                                    // adr = mul24(j, 768) + (i * 8)
 	s_delay_alu 1                                                // instid0(VALU_DEP_1)
 	v_lshl_add_u32 v0, v4, 3, v0
 	global_load_b32 v1, v0, s[2:3] offset:4                      // src + (mul24(j, 768) + (i * 8)) + 4
@@ -2185,21 +2185,20 @@ checked by the emulator where it runs.
 | Claim | Says |
 |---|---|
 | `b.uniform(*regs, why=)` | these SGPRs hold the same value in every wave |
-| `b.undefined(*regs, why=)` | from here, these registers hold nothing a read uses |
-| `b.assume(x, lo=0, hi=, why=)` | each dword of `x` is in `lo .. hi`, for the range checks |
+| `b.assume(x, lo=0, hi=, why=)` | each dword of `x` is from `lo` to `hi`, for the range checks |
 | `b.discard(reg, why)` | the register's contents are not read: the write before it is no dead write |
 
 ```python
 col, val = V.u32(name="col", at=2), V.u32(name="val", at=3)
 base, flag = S.u32(name="base", at=4), S.u32(name="flag", at=5)
 b.uniform(flag, base, why="the flag is broadcast from one wave")
-b.assume(col, lo=16, hi=63, why="upper lanes only")
+b.assume(col, lo=16, hi=63, why="the upper lanes")
 b.discard(col, "the column index is not reused")
 ```
 
 ```asm
 ; uniform: s5, s4 (the flag is broadcast from one wave)
-; assume: v2 in [16, 63] (upper lanes only)
+; assume: v2 in [16, 63] (the upper lanes)
 ; discard v2: the column index is not reused
 ```
 
@@ -2212,8 +2211,8 @@ b.ablatable(*classes):` block; `b.ablate` is the set of classes the
 build drops, read at each emission. `b.ablated(abl)` says whether an
 instruction of those classes would be dropped. A branch is not
 ablatable: the instructions to drop are marked, not the block around
-them. An ablated kernel skips the checks of dead writes and of values no
-path wrote, whose findings it causes.
+them. In an ablated kernel a write that nothing reads is no finding, as the
+reads may be what was left out; all else is checked.
 
 ```python
 val = V.u32(name="val", at=3)
@@ -2245,7 +2244,8 @@ b.emit(O.op("v_lshlrev_b32", val, 3, val, abl=("tail",)))
 grid=(), build=None)` compiles what a Builder recorded and returns an
 `Artifact`: `asm`, the whole `.s`; `co`, the code object; `manifest`, a dict
 of what a launch must know (registers, arguments, LDS, workgroup size, the
-build parameters, the instruction mix); `summary`, a line of text.
+build parameters, the instruction mix); `summary`, what it takes, what was
+proved, and by line what was not.
 
 `thin.codegen.build(symbol, args, body, wgsize, *, wg=1, preload=0,
 vgprs=None, ...)` calls `body(b, k)` with a fresh Builder and its entry, and

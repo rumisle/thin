@@ -5,12 +5,13 @@
 //! lane of the workgroup as far as it comes from the lane's number, plus one of
 //! a [`Span`] for what is not known. So the waves need no run of their own.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use crate::diag::{Diag, Kind};
 use crate::flow::{visit, Bits, Cfg, Flow, Way};
-use crate::ir::{Arg, Cell, Claim, File, Func, Inst, What, EXEC, M0};
+use crate::ir::{Arg, Cell, Claim, File, Func, Inst, What, EXEC, M0, SCC};
 use crate::live::vectors;
 use crate::span::{compute, Span, ANY, FAR};
 use crate::table::{By, Calc, Flag, Role, Source, Unit, TOP};
@@ -26,18 +27,21 @@ struct Value {
     made: Option<usize>,
     /// How often a loop's trips have widened it.
     trips: u8,
+    /// Where a comparison kept it, moved as it was since: a loop widens it to there.
+    near: [Option<i64>; 2],
 }
 
 const OFF: i64 = i64::MIN;
 
 impl From<Span> for Value {
     fn from(span: Span) -> Value {
-        let (lanes, made, trips) = (None, None, 0);
+        let (lanes, made, trips, near) = (None, None, 0, [None; 2]);
         Value {
             lanes,
             span,
             made,
             trips,
+            near,
         }
     }
 }
@@ -46,18 +50,27 @@ impl Value {
     /// From what each lane holds, none where it is off.
     fn of(spans: impl Iterator<Item = Option<Span>>) -> Value {
         // What is added to the lanes.
-        let mut rest = Span::at(0);
+        let (mut rest, mut ends) = (Span::at(0), None::<(i64, i64)>);
         let lane = |s: Option<Span>| match s {
             Some(s) => {
                 rest = rest.or(s.plus(Span::at(-s.lo)));
+                ends = Some(ends.map_or((s.lo, s.hi), |e| (e.0.min(s.lo), e.1.max(s.hi))));
                 s.lo
             }
             None => OFF,
         };
         let lanes: Rc<[i64]> = spans.map(lane).collect();
-        match lanes.iter().all(|&l| l == lanes[0]) && lanes[0] != OFF {
-            true => Value::from(rest.plus(Span::at(lanes[0]))),
-            false => Value {
+        // (Lanes that end together but do not start so are as good as any of what they hold.)
+        let most = lanes.iter().max().map_or(0, |l| l + rest.hi);
+        let on = lanes.iter().all(|&l| l != OFF);
+        match ends.filter(|e| on && (most > e.1 || lanes.iter().all(|l| *l == e.0))) {
+            Some((lo, hi)) => Value::from(Span {
+                hi,
+                ..lanes
+                    .iter()
+                    .fold(rest.plus(Span::at(lo)), |all, l| all.or(Span::at(*l)))
+            }),
+            None => Value {
                 lanes: Some(lanes),
                 ..Value::from(rest)
             },
@@ -108,28 +121,40 @@ impl Value {
             _ => self.made.filter(|_| self.made == other.made),
         };
         let trips = self.trips.max(other.trips);
+        let [(a, b), (c, d)] = [0, 1].map(|n| (self.near[n], other.near[n]));
+        let near = [a.min(b).or(a).or(b), c.max(d)];
         Value {
             made,
             trips,
+            near,
             ..joined
         }
     }
 
     /// Off in the lanes, of `n`, where it is not from the one to the other.
     fn within(&self, keep: (i64, i64), n: usize) -> Value {
-        let cut = Value::of((0..n).map(|l| self.lane(l)?.within(keep)));
+        let cut = match (&self.lanes, self.span.within(keep)) {
+            (None, Some(span)) => Value::from(span),
+            _ => Value::of((0..n).map(|l| self.lane(l)?.within(keep))),
+        };
         Value {
             made: self.made,
             trips: self.trips,
+            near: [
+                Some(keep.0).filter(|&lo| lo > 0),
+                Some(keep.1).filter(|&hi| hi < TOP),
+            ],
             ..cut
         }
     }
 }
 
-/// `x` is from the one of `keep` to the other in every lane a mask has on.
+/// `x` is from the one of `keep` to the other in every lane a mask has on, or where SCC is as
+/// `set` says.
 #[derive(Clone, Debug, PartialEq)]
 struct Fact {
     mask: Cell,
+    set: bool,
     x: Cell,
     keep: (i64, i64),
 }
@@ -141,8 +166,25 @@ type Values = BTreeMap<Cell, Value>;
 struct Known {
     values: Values,
     facts: Vec<Fact>,
-    /// The values where each open lane region starts.
-    outside: Vec<Rc<Values>>,
+    /// Where each open lane region starts, and the values there.
+    outside: Vec<(usize, Rc<Values>)>,
+}
+
+impl Known {
+    /// Keeps to the facts of `mask`, on or off; whether some lane can.
+    fn heed(&mut self, mask: Cell, set: bool, lanes: usize) -> bool {
+        let mut some = true;
+        for fact in self.facts.iter().filter(|x| (x.mask, x.set) == (mask, set)) {
+            // (That it is not less than something says little of what is not known.)
+            if fact.keep.1 == TOP && !self.values.contains_key(&fact.x) {
+                continue;
+            }
+            let x = self.values.entry(fact.x).or_insert(Value::from(ANY));
+            *x = x.within(fact.keep, lanes);
+            some &= x.hull().is_some();
+        }
+        some
+    }
 }
 
 /// The analysis of a kernel.
@@ -155,6 +197,8 @@ struct Ranges<'a> {
     last: Vec<usize>,
     /// Per cell, whether each lane has its own.
     vectors: Bits,
+    /// Per cell, the first and the last item that write it.
+    writers: Vec<Option<(usize, usize)>>,
 }
 
 impl<'a> Ranges<'a> {
@@ -180,12 +224,23 @@ impl<'a> Ranges<'a> {
         let block = block.filter(|&c| !written(c) && !written(c + 1));
         let vectors = vectors(f);
         let lanes = f.launch.wgsize as usize;
+        let mut writers = vec![None; f.ncells()];
+        for v in f.values.iter().filter(|v| v.pin.is_some()) {
+            writers[v.cell as usize..][..v.n as usize].fill(Some((0, 0)));
+        }
+        for (k, i) in f.insts() {
+            for c in f.defs(i).flat_map(|t| t.cells) {
+                let first = writers[c as usize].map_or(k, |w| w.0);
+                writers[c as usize] = Some((first, k));
+            }
+        }
         Ranges {
             f,
             lanes,
             block,
             last,
             vectors,
+            writers,
         }
     }
 
@@ -239,7 +294,7 @@ impl<'a> Ranges<'a> {
             Source::Just(n) => Some(Value::from(Span::at(n))),
         });
         let bounded = match calc {
-            Calc::AndOr => v[0].is_some() || v[1].is_some(),
+            Calc::AndOr | Calc::Min => v[0].is_some() || v[1].is_some(),
             Calc::Bits | Calc::PackedBits => v[1].is_some() && v[2].is_some(),
             _ => false,
         };
@@ -267,11 +322,53 @@ impl<'a> Ranges<'a> {
         };
         if let Some(lanes) = term {
             let span = compute(calc, [a.span, b.span, c.span])?;
+            // By how much the one of the two moves that a comparison kept somewhere.
+            let by = match calc {
+                Calc::Copy | Calc::Add | Calc::Sub if a.near != [None; 2] => {
+                    compute(calc, [Span::at(0), b.span, c.span])
+                }
+                Calc::Add => a.span.plus(c.span).into(),
+                _ => None,
+            };
+            let by = by.and_then(Span::one);
+            let near = if a.near == [None; 2] { b.near } else { a.near };
             return Some(Value {
                 lanes: lanes.clone(),
                 made,
+                near: near.map(|end| Some(end? + by?)),
                 ..Value::from(span)
             });
+        }
+        // A multiple of one and another: the lanes follow without their spans.
+        let sum = match (
+            calc,
+            a.span.one(),
+            b.span.one(),
+            &a.lanes,
+            &b.lanes,
+            &c.lanes,
+        ) {
+            (Calc::Add, _, _, _, _, None) => Some((&a, 1, &b.lanes)),
+            (Calc::ShlAdd, _, Some(n @ 0..32), _, None, _) => Some((&a, 1 << n, &c.lanes)),
+            (Calc::Mul, _, Some(n), _, None, _) => Some((&a, n, &c.lanes)),
+            (Calc::Mul, Some(n), _, None, _, _) => Some((&b, n, &c.lanes)),
+            _ => None,
+        };
+        if let Some((x, by, y)) = sum {
+            let at = |lanes: &Option<Rc<[i64]>>, l| lanes.as_ref().map_or(0, |all| all[l]);
+            let lane = |l| match (at(&x.lanes, l), at(y, l)) {
+                (OFF, _) | (_, OFF) => OFF,
+                (x, y) => x.saturating_mul(by).saturating_add(y),
+            };
+            let lanes: Rc<[i64]> = (0..self.lanes).map(lane).collect();
+            let span = compute(calc, [a.span, b.span, c.span])?;
+            if lanes.iter().all(|&l| l == OFF || l.abs() <= FAR) {
+                return Some(Value {
+                    lanes: Some(lanes),
+                    made,
+                    ..Value::from(span)
+                });
+            }
         }
         let mut followed = true;
         let value = Value::of((0..self.lanes).map(|l| {
@@ -297,7 +394,7 @@ impl<'a> Ranges<'a> {
         })
     }
 
-    /// What the lanes of the mask that `i` writes have in common.
+    /// What is so in the lanes that are on in the mask that `i` writes, or where SCC says so.
     fn facts(&self, known: &Known, i: &Inst) -> Option<Vec<Fact>> {
         let (calc, from) = i.op.calc?;
         let mask = match i.op.is(Flag::WritesExec) {
@@ -306,33 +403,50 @@ impl<'a> Ranges<'a> {
         };
         let (most, strict) = match calc {
             Calc::Less(most) => (most, 1),
-            Calc::LessEqual(most) | Calc::Equal(most) => (most, 0),
+            Calc::LessEqual(most) | Calc::Equal(most) | Calc::Unequal(most) => (most, 0),
             Calc::Copy | Calc::AndOr | Calc::Masks => {
                 let from: Vec<Cell> = self.f.uses(i).map(|t| t.cells.start).collect();
-                let of = known.facts.iter().filter(|x| from.contains(&x.mask));
+                let of = known
+                    .facts
+                    .iter()
+                    .filter(|x| from.contains(&x.mask) && x.set);
                 return Some(of.map(|x| Fact { mask, ..x.clone() }).collect());
             }
             _ => return None,
         };
+        // An operand, and what is known of it: nothing says more than that it is a u32.
         let side = |from| match from {
-            Source::At(n) => {
-                let span = self.operand(known, i, n)?.hull()?;
-                (span.lo >= 0 && span.hi <= most).then(|| (self.cell(i, n), span))
-            }
+            Source::At(n) => match self.operand(known, i, n) {
+                Some(v) => {
+                    let span = v.hull()?;
+                    (span.lo >= 0 && span.hi <= most).then(|| (self.cell(i, n), Some(span)))
+                }
+                None => (most == TOP).then(|| (self.cell(i, n), None)),
+            },
             Source::Just(_) => None,
         };
         let ((a, of_a), (b, of_b)) = (side(from[0])?, side(from[1])?);
-        let (mut keep_a, mut keep_b) = ((0, of_b.hi - strict), (of_a.lo + strict, TOP));
-        if let Calc::Equal(_) = calc {
-            (keep_a, keep_b) = ((of_b.lo, of_b.hi), (of_a.lo, of_a.hi));
-        }
-        let fact = |x: Option<Cell>, keep| x.map(|x| Fact { mask, x, keep });
-        Some(
-            [fact(a, keep_a), fact(b, keep_b)]
-                .into_iter()
-                .flatten()
-                .collect(),
-        )
+        let fact =
+            |set, x: Option<Cell>, other: Option<Span>, keep: &dyn Fn(Span) -> (i64, i64)| {
+                let (x, keep) = (x?, keep(other?));
+                // (Of a scalar a mask says nothing where no lane is on.)
+                let holds = mask == SCC || set && self.vectors.has(x);
+                holds.then_some(Fact { mask, set, x, keep })
+            };
+        let all = match calc {
+            Calc::Equal(_) | Calc::Unequal(_) => {
+                let set = calc == Calc::Equal(most);
+                let same = |s: Span| (s.lo, s.hi);
+                vec![fact(set, a, of_b, &same), fact(set, b, of_a, &same)]
+            }
+            _ => vec![
+                fact(true, a, of_b, &|b| (0, b.hi - strict)),
+                fact(true, b, of_a, &|a| (a.lo + strict, TOP)),
+                fact(false, a, of_b, &|b| (b.lo + 1 - strict, TOP)),
+                fact(false, b, of_a, &|a| (0, a.hi - 1 + strict)),
+            ],
+        };
+        Some(all.into_iter().flatten().collect())
     }
 }
 
@@ -369,10 +483,20 @@ impl Flow for Ranges<'_> {
         let facts = into.facts.len();
         into.facts.retain(|x| from.facts.contains(x));
         let mut changed = into.facts.len() != facts;
-        for (a, b) in into.outside.iter_mut().zip(&from.outside) {
+        // (A branch past the rest of a region skips where that is narrowed again.)
+        for (n, (enter, b)) in from.outside.iter().enumerate() {
+            if n == into.outside.len() {
+                let here = Rc::new(into.values.clone());
+                into.outside.push((*enter, here));
+                changed = true;
+            }
+            let a = &mut into.outside[n].1;
             if !Rc::ptr_eq(a, b) {
                 changed |= join(Rc::make_mut(a), b, closes);
             }
+        }
+        for (_, a) in into.outside.iter_mut().skip(from.outside.len()) {
+            changed |= join(Rc::make_mut(a), &from.values, closes);
         }
         join(&mut into.values, &from.values, closes) | changed
     }
@@ -385,25 +509,32 @@ impl Flow for Ranges<'_> {
                 for c in regs.iter().flat_map(|&r| f.cells(r)) {
                     let before = known.values.get(&c).filter(|v| !v.wraps());
                     let both = before.map(|v| v.within((*lo, *hi), self.lanes));
-                    known
-                        .values
-                        .insert(c, both.unwrap_or(Value::from(Span::new(*lo, *hi))));
+                    let both = both.filter(|v| v.hull().is_some());
+                    let claimed = || Value::from(Span::new(*lo, *hi));
+                    known.values.insert(c, both.unwrap_or_else(claimed));
                 }
             }
             What::Enter => {
-                known.outside.push(Rc::new(known.values.clone()));
-                for fact in known.facts.iter().filter(|x| x.mask == EXEC) {
-                    if let Some(v) = known.values.get_mut(&fact.x) {
-                        *v = v.within(fact.keep, self.lanes);
-                    }
-                }
+                known.outside.push((k, Rc::new(known.values.clone())));
+                known.heed(EXEC, true, self.lanes);
             }
-            // Where a lane was off, its vector registers are as they were.
+            // Where a lane was off, its vector registers are as they were: not known, unless only
+            // the region writes them.
             What::Leave => {
-                let outside = known.outside.pop().unwrap_or_default();
-                for (c, v) in known.values.iter_mut().filter(|v| self.vectors.has(*v.0)) {
-                    *v = outside.get(c).map_or(v.clone(), |before| v.or(before));
-                }
+                // (None on a path that skipped where the region was narrowed again.)
+                let Some((enter, outside)) = known.outside.pop() else {
+                    return;
+                };
+                let inside = |w: &Option<(usize, usize)>| w.is_some_and(|w| enter < w.0 && w.1 < k);
+                known.values.retain(|c, v| {
+                    match outside.get(c).filter(|_| self.vectors.has(*c)) {
+                        Some(before) => *v = v.or(before),
+                        None => {
+                            return !self.vectors.has(*c) || inside(&self.writers[*c as usize]);
+                        }
+                    }
+                    true
+                });
             }
             What::Inst(i) => {
                 let facts = self.facts(known, i);
@@ -420,10 +551,31 @@ impl Flow for Ranges<'_> {
             _ => {}
         }
     }
+
+    fn along<'s>(
+        &self,
+        g: &Cfg,
+        (from, to): (usize, usize),
+        known: &'s Known,
+    ) -> Option<Cow<'s, Known>> {
+        let last = self.f.inst(g.blocks[from].end - 1);
+        let reads_scc = |i: &&Inst| self.f.uses(i).any(|t| t.cells.contains(&SCC));
+        let branch = last.filter(|i| i.op.is(Flag::Branch) && reads_scc(i));
+        let Some(branch) = branch.filter(|_| g.succ[from] != [from + 1; 2]) else {
+            return Some(Cow::Borrowed(known));
+        };
+        let set = (to != from + 1) != branch.op.is(Flag::IfZero);
+        if !known.facts.iter().any(|x| (x.mask, x.set) == (SCC, set)) {
+            return Some(Cow::Borrowed(known));
+        }
+        let mut known = known.clone();
+        let some = known.heed(SCC, set, self.lanes);
+        some.then_some(Cow::Owned(known))
+    }
 }
 
-/// Keeps what is known on both sides, each value either one. One that changes on
-/// a third trip through a loop is not known.
+/// Keeps what is known on both sides, each value either one. One that still changes on the second trip
+/// through a loop goes as far as comparisons let it, and is not known if it goes on.
 fn join(into: &mut Values, from: &Values, closes: bool) -> bool {
     let mut changed = false;
     into.retain(|c, v| {
@@ -434,9 +586,17 @@ fn join(into: &mut Values, from: &Values, closes: bool) -> bool {
         }
         changed = true;
         let Some(joined) = joined else { return false };
+        let before = v.clone();
         let trips = joined.trips + u8::from(closes);
         *v = Value { trips, ..joined };
-        trips < 3
+        if trips >= 2 {
+            let all = v.hull().zip(before.hull());
+            let Some(span) = all.and_then(|(all, had)| all.widened(had, v.near)) else {
+                return false;
+            };
+            (v.lanes, v.span) = (None, span);
+        }
+        trips < 5
     });
     changed
 }
@@ -471,19 +631,40 @@ pub struct Proof {
     /// The bytes each LDS access may touch, wave by wave and in order, where they
     /// are known. They are in its region.
     pub bytes: HashMap<usize, Vec<Vec<Bytes>>>,
-    /// How many addresses stay in 32 bits, and how many may not for all that is
-    /// known.
-    pub addresses: [usize; 2],
+    /// How many addresses stay in 32 bits.
+    pub bounded: usize,
+    /// The others: nothing says that they do. The item, and what its offset is.
+    pub unknown: Vec<(usize, String)>,
 }
 
 /// Bounds the addresses and the 24-bit factors of `f`.
 pub fn check(f: &Func, g: &Cfg) -> Proof {
     let ranges = Ranges::new(f, g);
     let mut proof = Proof::default();
+    // What no lane comes to touches nothing.
+    let waves = ranges.lanes.div_ceil(f.target.wave as usize);
+    let accesses = f.insts().filter(|(_, i)| i.access.is_some());
+    proof
+        .bytes
+        .extend(accesses.map(|(k, _)| (k, vec![Vec::new(); waves])));
     visit(g, &ranges, |k, known| {
         if let Some(i) = f.inst(k) {
             proof.found.extend(ranges.factors(known, k, i));
             ranges.address(known, k, i, &mut proof);
+            if std::env::var("TR").is_ok() {
+                let ops: Vec<String> = (0..i.args.len())
+                    .map(|n| match ranges.operand(known, i, n) {
+                        Some(v) if n > 0 || i.op.is(Flag::SccCompare) => format!(
+                            "{}={:?}~{:?}",
+                            ranges.name(k, n),
+                            v.hull().map(|s| (s.lo, s.hi, s.step)),
+                            v.near
+                        ),
+                        _ => ranges.name(k, n),
+                    })
+                    .collect();
+                eprintln!("{k} {} {}", i.op.base, ops.join("  "));
+            }
         }
     });
     proof
@@ -514,7 +695,9 @@ impl Ranges<'_> {
         let m0 = dma.then(|| ("m0".into(), known.values.get(&M0).cloned()));
         for (name, value) in offset.into_iter().chain(m0) {
             let Some(value) = value else {
-                proof.addresses[1] += 1;
+                let what = format!("`{}` at `{name}`", i.op.name);
+                proof.unknown.push((k, what));
+                proof.bytes.remove(&k);
                 continue;
             };
             let Some(hull) = value.hull() else {
@@ -526,9 +709,10 @@ impl Ranges<'_> {
                 proof
                     .found
                     .push(self.told(diag.here(format!("`{name}` is its offset")), &value));
+                proof.bytes.remove(&k);
                 continue;
             }
-            proof.addresses[0] += 1;
+            proof.bounded += 1;
             if i.access.is_some() && (!dma || name == "m0") {
                 match self.bytes(i, &value, dma) {
                     Ok(bytes) => _ = proof.bytes.insert(k, bytes),
@@ -609,7 +793,8 @@ impl Ranges<'_> {
         let source = source.map_or(name.clone(), |n| self.name(k, n));
         diag.label(i.loc, format!("`{name}` may come to {most} here"))
             .help("bound what it comes from: a smaller max_grid, or a range of an argument")
-            .help(assume(&source))
+            .help(format!("or keep it in bounds: min({source}, ..)"))
+            .help(format!("or claim it: b.assume({source}, hi=.., why=..)"))
     }
 
     fn name(&self, k: usize, n: usize) -> String {
@@ -617,10 +802,6 @@ impl Ranges<'_> {
         let cells = arg.and_then(|o| self.f.cells_of(&o.arg));
         cells.map_or("...".into(), |c| self.f.name(k, &c))
     }
-}
-
-fn assume(name: &str) -> String {
-    format!("say what is known of it: b.assume({name}, hi=.., why=..)")
 }
 
 /// The operand that is a 32-bit offset in memory.

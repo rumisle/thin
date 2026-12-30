@@ -50,12 +50,14 @@ def launched(kernel, args, launches=5, **how) -> list:
     return outs
 
 
-def words(*names, n=1024):
-    return {name: np.zeros(n, np.uint32) for name in names}
+def words(data, out, **more):
+    """The arrays of a kernel, by how many words they have."""
+    given = {n: np.zeros(size, np.uint32) for n, size in {"data": data, **more}.items()}
+    return given | {"out": kernels.noise(out)}
 
 
-HAND_OVER = words("data", n=4 * 264 * 2) | words("out") | words("round", n=1)
-ARRIVALS = words("data", n=4096) | words("out", n=128)
+HAND_OVER = words(4 * 264 * 2, 1024, round=1)
+ARRIVALS = words(4096, 128)
 
 
 def handed_over(launches=5) -> list:
@@ -67,8 +69,7 @@ def handed_over(launches=5) -> list:
 def arrived(name) -> np.ndarray:
     wave = target(name).wave
     rows = [[np.arange(256) + g + t for g in range(4)] for t in range(2)]
-    sums = np.array(rows).reshape(2, -1, wave).sum(1)
-    return np.resize(np.append(sums, np.zeros(128 - 2 * wave)), 128).astype(np.uint32)
+    return np.array(rows).reshape(2, -1, wave).sum(1).reshape(-1)
 
 
 @ON
@@ -83,7 +84,8 @@ def test_the_last_to_arrive_sees_what_all_stored(name):
     kernel = compiled(name, kernels.arrivals)
     for seed in ORDERS:
         for out in launched(kernel, ARRIVALS, seed=seed):
-            assert np.array_equal(out, arrived(name))
+            sums = arrived(name)
+            assert np.array_equal(out[: sums.size], sums)
 
 
 RACE, STALE, LEFT = "global-race", "stale-read", "kept-changed"
@@ -122,7 +124,7 @@ def test_a_poll_gives_up():
         args = Args(out=ptr, **slots.args())
         return KernelDef("nobody", args, body, wgsize=32, meta={"sizes": slots.sizes()})
 
-    out = words("out", n=32)["out"]
+    out = kernels.noise(32)
     kernel = compiled("gfx1201", nobody)
     kernel.bind(1, {"out": out, **kernel.definition.meta["sizes"]}).emulate()
     assert (out == 1).all()
@@ -133,7 +135,7 @@ def test_a_poll_gives_up():
 def test_laps(name, keep, records, n):
     with targeting(name):
         laps = Laps(["begun", "even"], wgsize=256, keep=keep, records=records)
-    out = words("out")["out"]
+    out = kernels.noise(1024)
     call = compiled(name, kernels.rounds, laps=laps).bind(4, {"n": n, "out": out, **laps.sizes(4)})
     call.emulate()
     t = laps.decode(call.owned["laps"], 4)

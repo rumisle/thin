@@ -185,7 +185,7 @@ class Lowering:
             return d
         to = self.in_file(d)
         two = d[2] == 2 if len(d) == 4 else d in (VCC, EXEC) and self.target.wave == 64
-        if two and (to != "s" or (type(x) is int and not -16 <= x <= 64)):
+        if two and (to != "s" or (type(x) is int and not -16 <= x < 1 << 31)):
             self.mov(half(d, 0), half(x, 0))
             self.mov(half(d, 1), half(x, 1))
             return d

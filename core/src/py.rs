@@ -28,12 +28,12 @@ create_exception!(
 
 type Any<'py> = Bound<'py, PyAny>;
 
-/// The assembly, the code object, its facts, a summary, and what stands where in the code.
+/// The assembly, the code object, its facts, a summary and what it rests on, and what stands where in the code.
 type Compiled<'py> = (
     String,
     Bound<'py, PyBytes>,
     Bound<'py, PyDict>,
-    String,
+    (String, [Vec<(u32, String)>; 2]),
     PyListing,
 );
 
@@ -75,7 +75,7 @@ fn compile_record<'py>(
     facts.set_item("lds_epochs", o.epochs)?;
     let object = PyBytes::new(py, &o.object);
     let listing = PyListing(Arc::new(o.listing));
-    Ok((o.assembly, object, facts, o.summary, listing))
+    Ok((o.assembly, object, facts, (o.summary, o.trusted), listing))
 }
 
 fn known(target: &str) -> PyResult<&'static Target> {
@@ -151,13 +151,14 @@ fn read_item(f: &Func, t: &Bound<'_, PyTuple>, found: &mut Vec<Diag>) -> PyResul
             (t.get_item(6)?.extract()?, What::Wait(t.extract()?))
         }
         "claim" => {
-            let (_, kind, regs, lo, hi, loc, why): (Any, String, _, _, _, _, _) = t.extract()?;
+            let (_, kind, regs, range, loc, why): (Any, String, _, (i64, i64), _, _) =
+                t.extract()?;
             text = why;
             let claim = match kind.as_str() {
                 "uniform" => Claim::Uniform,
-                "undefined" => Claim::Undefined,
+                "assume" => Claim::Assume(range.0, range.1),
                 "discard" => Claim::Discard,
-                _ => Claim::Assume(lo, hi),
+                other => return Err(PyValueError::new_err(format!("a claim {other:?}"))),
             };
             (loc, What::Claim(claim, regs))
         }
@@ -196,7 +197,6 @@ fn inst(f: &Func, t: &Bound<'_, PyTuple>, found: &mut Vec<Diag>) -> PyResult<Opt
         match key.cast::<PyString>()?.to_str()? {
             "auto" => i.auto = true,
             "droppable" => i.droppable = true,
-            "raw" => i.raw = true,
             "tag" => i.tag = v.extract()?,
             "waves" => i.waves = v.extract()?,
             "access" => i.access = v.extract()?,

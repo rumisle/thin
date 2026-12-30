@@ -2,9 +2,8 @@
 //!
 //! A line is an instruction (`v_add_f32 x, y, 1.0 dpp:8`), a label (`.L:`,
 //! `.L: conservative`), `let x y: v[4]`, `enter`, `leave`, `wait x`,
-//! `uniform x`, `undefined x`, `discard x` or `; a comment`. `auto` before an
-//! instruction marks it the Builder's own, `drop` its own move, `raw` one of
-//! `b.raw_exec`. A register is a value `let` gave a name
+//! `uniform x`, `assume x 0 63`, `discard x` or `; a comment`. `auto` before an
+//! instruction marks it the Builder's own, `drop` its own move. A register is a value `let` gave a name
 //! (`x`, `x[1]`, `x[0:1]`) or a hardware register (`v5`, `s[0:1]`, `vcc`).
 //! `lanes 128` is the workgroup, `grid 4` the largest grid, `region R 0 256`
 //! an LDS region by its first byte and its size; `@R` or `@R!` after an
@@ -317,12 +316,12 @@ fn item(f: &mut Func, line: &str, loc: u32) -> (What, String) {
     };
     let what = match head {
         ";" => What::Comment(rest.into()),
-        "auto" | "drop" | "raw" => {
+        "auto" | "drop" => {
             let (what, text) = item(f, rest, loc);
             let What::Inst(mut i) = what else {
                 panic!("{rest}: no instruction")
             };
-            (i.auto, i.droppable, i.raw) = (head == "auto", head == "drop", head == "raw");
+            (i.auto, i.droppable) = (head == "auto", head == "drop");
             return (What::Inst(i), text);
         }
         "skip" => {
@@ -366,9 +365,16 @@ fn item(f: &mut Func, line: &str, loc: u32) -> (What, String) {
             }
             What::Wait(wait)
         }
-        "undefined" => What::Claim(Claim::Undefined, regs(f)),
         "uniform" => What::Claim(Claim::Uniform, regs(f)),
         "discard" => What::Claim(Claim::Discard, regs(f)),
+        "assume" => {
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            let end = |n: usize| words[n].parse().expect("an end of a range");
+            let Arg::Reg(r) = operand(f, words[0]).arg else {
+                panic!("{rest}: no register")
+            };
+            What::Claim(Claim::Assume(end(1), end(2)), vec![r])
+        }
         _ if head.ends_with(':') => What::Label {
             name: head.trim_end_matches(':').into(),
             conservative: rest == "conservative",

@@ -214,7 +214,6 @@ def build_gemm_bf16(
 
         wr_a_loc = V.u32((r8_a << 7) + ((u_a ^ r8_a) << 4), name="wr_a_loc")
         wr_a = V.u32(wr_a_loc + wave * a_wave_bytes, name="wr_a")
-        b.assume(wr_a, lo=0, hi=a_stage_bytes - 16, why="wave slice + 1 KiB block within LDS_A")
 
         i_low3 = V.u32(i_lane & 7, name="i_low3")
         rd_a = [
@@ -467,6 +466,5 @@ def build_gemm_bf16(
         return bind(grid=(num_tiles,), args={"a": a, "b": b, "c": c})
 
     name = f"gemm_bf16_{M}x{N}x{K}_t{BM}x{BN}x{BK}_g{eff_group_m}"
-    return KernelDef(
-        name, Args(a=ptr, b=ptr, c=ptr), body, wgsize=WGSIZE, max_grid=(num_tiles,), host=host
-    )
+    args = Args(a=ptr(lambda: 2 * M * K), b=ptr(lambda: 2 * K * N), c=ptr(lambda: 2 * M * N))
+    return KernelDef(name, args, body, wgsize=WGSIZE, max_grid=(num_tiles,), host=host)

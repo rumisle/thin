@@ -179,6 +179,22 @@ else
 lds_load v2, v1
 end
 
+== All lanes write one word the same
+: waves=1 out[0]=7
+store v10, v3                   ! lane-race -> store v10, v0
+
+== All lanes write one word of the LDS the same
+: waves=1 lds=512 out[1]=7
+lds_store v10, v3               ! lane-race -> lds_store v10, v0
+wait lds
+lds_load v2, v10
+wait lds
+store v1, v2
+
+== Each lane writes a byte of its own
+: waves=1
+store_8 v0, v0                  ! lane-race -> store_16 v0, v0
+
 == Two waves write the two halves of a word
 : lds=512
 v_and_b32 v5, {bytes-1}, v1
@@ -274,7 +290,7 @@ end
 
 == A wide store covers the words after it
 : lds=2048
-v_lshlrev_b32 v5, 4, v0         ! lds-race -> v_lshlrev_b32 v5, 2, v0
+v_lshlrev_b32 v5, 4, v0         ! lane-race -> v_lshlrev_b32 v5, 2, v0
 v_mov_b32 v20, v0
 v_mov_b32 v21, v0
 v_mov_b32 v22, v0

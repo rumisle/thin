@@ -78,7 +78,6 @@ fn a_matrix_op_does_not_write_over_its_inputs() {
         "
         let a b: v[4]
         let c d: v[8]
-        undefined a b c
         v_wmma_f32_16x16x16_f16 d, a, b, c
         global_store_b32 v0, d[0], s[0:1]
         s_endpgm",
