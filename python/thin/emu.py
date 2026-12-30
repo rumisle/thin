@@ -213,7 +213,9 @@ def _asked(rank: int, world: int, call: Call, memory: Memory, seed: int | None) 
     nx, ny, _ = call.grid
     only = None if call.only is None else [x + nx * (y + ny * z) for x, y, z in call.only]
     shape = [call.grid, call.group]
-    return rank, call.kernel._core, call.block(address), shape, call.lds, only
+    # (Of a kernel that somebody else compiled nobody knows.)
+    whole = call.kernel.manifest is None or bool(call.kernel.manifest.needs)
+    return rank, call.kernel._core, call.block(address), shape, call.lds, only, whole
 
 
 def _run(launches: list, memory: Memory, seed: int | None, threads: int | None) -> list[Run]:

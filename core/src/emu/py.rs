@@ -120,7 +120,8 @@ impl PyKernel {
 type There = (String, u64, usize, u64, bool);
 
 /// A launch: its rank, its kernel, its arguments, its workgroups and the lanes of one, the bytes of
-/// LDS that no argument has, and the workgroups that run if not all do.
+/// LDS that no argument has, the workgroups that run if not all do, and whether it may be that all
+/// must be there at once.
 type Asked<'py> = (
     u32,
     PyRef<'py, PyKernel>,
@@ -128,6 +129,7 @@ type Asked<'py> = (
     [[u32; 3]; 2],
     u32,
     Option<Vec<u64>>,
+    bool,
 );
 
 /// Runs launches, those of a rank one after another and the ranks at once.
@@ -154,17 +156,20 @@ pub fn emulate(
         });
     }
     let calls = launches.iter();
-    let calls = calls.map(|(rank, kernel, args, [groups, lanes], lds, only)| Call {
-        rank: *rank,
-        image: &kernel.image,
-        kernel: &kernel.kernel,
-        listing: &kernel.listing,
-        args,
-        groups: *groups,
-        lanes: *lanes,
-        lds: *lds,
-        only: only.as_deref(),
-    });
+    let calls = calls.map(
+        |(rank, kernel, args, [groups, lanes], lds, only, whole)| Call {
+            rank: *rank,
+            image: &kernel.image,
+            kernel: &kernel.kernel,
+            listing: &kernel.listing,
+            args,
+            groups: *groups,
+            lanes: *lanes,
+            lds: *lds,
+            only: only.as_deref(),
+            whole: *whole,
+        },
+    );
     let calls: Vec<Call> = calls.collect();
     let ran = py
         .detach(|| launch::run(&calls, memory, threads, seed))

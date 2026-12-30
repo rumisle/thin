@@ -135,8 +135,10 @@ code object ──image──> kernel ──decode──> instructions ──pro
 - A step looks nothing up and allocates nothing. An instruction runs on a whole wave at once: registers are arrays of 32
   or 64 lanes, and the compiler makes vector code of the loops.
 - An array gets an address of its own, across a 4 GiB boundary, so that arithmetic in 32 bits on it goes wrong.
-- A wave runs until it waits: at a barrier, or in a loop that polls memory nobody changed. No more workgroups are there
-  at once than the chip has room for, so a kernel that waits for one that cannot start is a deadlock here too.
+- A wave runs until it waits: at a barrier, or in a loop that polls memory nobody changed. Other work may hold the
+  chip: there is room for one workgroup at a time, or with `seed=` for some number by chance, so a kernel that waits for
+  one that has not started is a deadlock. One that says `b.need("room", why)` has all the room of an idle chip, and so
+  has a kernel that thin did not compile.
 - Workgroups that have no way to tell each other anything (no atomic, no wide scope, one launch) run on all threads. The
   result and the findings do not depend on how many.
 - On 32 threads a vector add of 2^21 elements takes 10 ms, a GEMM of 1024 x 1024 x 128 25 ms, a small launch 0.4 ms.

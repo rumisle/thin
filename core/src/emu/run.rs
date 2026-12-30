@@ -23,6 +23,8 @@ pub struct Queued<'a> {
     pub entry: Entry<'a>,
     /// The workgroups that run, in the order in which they start; all if it says nothing.
     pub only: Option<&'a [u64]>,
+    /// Whether all its workgroups are there at once, as it says that it needs or as nobody knows.
+    pub whole: bool,
 }
 
 /// A wave that was stopped.
@@ -165,6 +167,8 @@ struct Job<'a, const W: usize> {
     crowds: Vec<Crowd>,
     /// By launch, the workgroups that run, and how many of them some thread took.
     order: Vec<(Vec<u64>, AtomicUsize)>,
+    /// By launch, how many of them there is room for at once.
+    room: Vec<usize>,
     /// How many a thread takes at once: neighbours often touch the same pages.
     share: usize,
     seed: Option<u64>,
@@ -230,6 +234,16 @@ where
         (order, AtomicUsize::new(0))
     });
     let order: Vec<_> = order.collect();
+    // (Others may hold the rest of the chip. Who waits for one that has not started shows it.)
+    let room = launches.iter().map(|launch| {
+        let all = launch.entry.launch.resident();
+        match (apart, launch.whole, &mut chance) {
+            (true, ..) | (_, false, None) => 1,
+            (_, true, _) => all,
+            (_, _, Some(chance)) => 1 + chance.below(all.min(groups(launch) as usize)),
+        }
+    });
+    let room = room.collect();
     let job = Job {
         program,
         launches,
@@ -237,6 +251,7 @@ where
         crowds: arrays.buffers.iter().filter(|_| apart).map(crowd).collect(),
         share: (order[0].0.len() / (16 * threads)).max(1),
         order,
+        room,
         seed,
     };
     let one = || {
@@ -309,13 +324,7 @@ where
         let k = rank.launches.clone().next()?;
         let launch = &self.job.launches[k];
         let alive = groups.iter().filter(|group| group.launch == k).count();
-        if alive
-            == if self.job.apart() {
-                1
-            } else {
-                launch.entry.launch.resident()
-            }
-        {
+        if alive == self.job.room[k] {
             return None;
         }
         let (order, taken) = &self.job.order[k];

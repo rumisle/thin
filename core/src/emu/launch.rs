@@ -34,6 +34,8 @@ pub struct Call<'a> {
     pub lds: u32,
     /// The workgroups that run, in the order in which they start; all if it says nothing.
     pub only: Option<&'a [u64]>,
+    /// Whether all its workgroups are there at once, as it says that it needs or as nobody knows.
+    pub whole: bool,
 }
 
 /// A run.
@@ -121,6 +123,7 @@ where
         rank: call.rank,
         entry: launch.entry(block, seed),
         only: call.only,
+        whole: call.whole,
     });
     let queued: Vec<_> = queued.collect();
     let outcome = run::run(&program, &queued, &memory, threads, seed);

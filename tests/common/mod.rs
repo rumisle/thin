@@ -201,6 +201,7 @@ pub fn ranks(
             lanes: [lanes, 1, 1],
             lds: 0,
             only,
+            whole: true,
         })
         .collect();
     launch::run(&calls, memory, threads, seed).unwrap_or_else(|found| panic!("{}", report(&found)))

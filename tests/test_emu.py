@@ -8,9 +8,10 @@ import struct
 import numpy as np
 import pytest
 
+import thin
 from tests.emu.objects import assemble
 from tests.kernels import noise
-from thin import codegen, emu
+from thin import KernelDef, codegen, emu
 from thin.dsl import Args, O, f32, first_lane, ptr, u32
 from thin.dsl import max as vmax
 from thin.errors import LaunchError, RunError
@@ -242,3 +243,36 @@ def test_a_seed_shows_a_maximum_begun_from_what_nobody_wrote():
     assert (z == 2).all()  # (a NaN, which the maximum drops)
     kernel.launch(z, grid=64, seed=0)
     assert (z[:32] == 2).all() and (z[32:] > 1e6).all()
+
+
+@pytest.mark.parametrize("how", [{}, *({"seed": n} for n in range(8))])
+def test_who_waits_for_a_workgroup_that_has_not_started_says_so(how):
+    """The first waits until the second has been there."""
+
+    def gen(says):
+        def body(b, k):
+            if says:
+                b.need("room", "the first waits for the second")
+            n, far = k.load("n")[0], b.target.reach["agent"]
+            with b.when(k.wgid == 1):
+                b.global_atomic("add", b.v.u32(0), b.v.u32(1), n, **b.target.atomic_reach["agent"])
+            with b.when(k.wgid == 0):
+                for lp in b.loop(name="wait"):
+                    seen = b.v.u32()
+                    b.emit(O.global_load(seen, b.v.u32(0), n, **far))
+                    b.wait(seen)
+                    lp.break_when(first_lane(seen) != 0)
+
+        return KernelDef("waits", Args(n=ptr), body, wgsize=32, grid=(2,))
+
+    def run(says):
+        n = np.zeros(1, np.uint32)
+        thin.compile(gen, says=says).bind(args={"n": n}).emulate(**how)
+        return n[0]
+
+    assert run(True) == 32
+    if not how:
+        with pytest.raises(
+            RunError, match=r"(?s)no wave gets any further.*b\.need\(\"room\", why\)"
+        ):
+            run(False)

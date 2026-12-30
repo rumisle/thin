@@ -192,6 +192,7 @@ impl Saved {
             lanes: self.lanes,
             lds: 0,
             only: None,
+            whole: true,
         };
         let ran =
             launch::run(&[call], memory, threads, None).map_err(|found| common::report(&found))?;

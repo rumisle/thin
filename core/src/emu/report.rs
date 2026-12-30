@@ -217,6 +217,13 @@ impl<const W: usize> Seen<'_, W> {
                         _ => diag.label(self.loc(w.step), text),
                     };
                 }
+                let launch = &self.launches[self.launch(s.step)];
+                if !launch.whole && launch.entry.launch.groups != [1; 3] {
+                    diag = diag.help(
+                        "a workgroup may have to wait until another one ends: if all must be there \
+                         at once, say so: b.need(\"room\", why)",
+                    );
+                }
                 diag
             }
             Fault::False(claim) => {
