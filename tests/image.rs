@@ -109,7 +109,7 @@ fn a_damaged_file_is_refused_or_read() {
                 };
                 let block = launch.arguments(&[0; 256][..next(256)]);
                 if let (true, Ok(block)) = (launch.check().is_empty(), block) {
-                    launch.entry(&block);
+                    launch.entry(&block, None);
                 }
             }
         }

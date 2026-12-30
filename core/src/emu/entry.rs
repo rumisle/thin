@@ -5,7 +5,7 @@
 //! [`crate::table::HIDDEN`] for arguments, [`PACKET`] for the packet. Here is what each is.
 
 use crate::diag::{Diag, Kind};
-use crate::emu::wave::{Mode, Wave, POISON};
+use crate::emu::wave::{unwritten, Mode, Wave, POISON};
 use crate::image::{Kernel, Passed};
 use crate::ir::{Cell, EXEC, M0};
 use crate::table::{Fill, Load, Target, LANE_IDS, PACKET, USER};
@@ -249,8 +249,8 @@ impl Launch<'_> {
         }))
     }
 
-    /// What every wave of it starts with; `block` is the argument block.
-    pub fn entry(&self, block: &[u8]) -> Entry<'_> {
+    /// What every wave of it starts with, with that `seed`; `block` is the argument block.
+    pub fn entry(&self, block: &[u8], seed: Option<u64>) -> Entry<'_> {
         let k = self.kernel;
         // (A target that fills none of the trap handler's registers has them read as 0.)
         let system = self.target.object.system;
@@ -261,7 +261,7 @@ impl Launch<'_> {
         };
         let mut entry = Entry {
             launch: self,
-            scalars: std::array::from_fn(|cell| if free(cell) { POISON } else { 0 }),
+            scalars: std::array::from_fn(|cell| if free(cell) { unwritten(seed) } else { 0 }),
             differs: Vec::new(),
             dimensions: k.says("system_vgpr_workitem_id") as usize + 1,
             mode: Mode(

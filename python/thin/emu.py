@@ -119,11 +119,12 @@ def run(
     """Runs the calls of each rank one after another, and the ranks at once, on one memory.
 
     ``memory`` has the arrays whose addresses the calls were given as numbers. With ``seed``
-    workgroups and waves take turns by chance, the same ones each time.
+    workgroups and waves take turns by chance, the same ones each time, and what nobody wrote is a
+    number and not a NaN.
     """
     memory = memory or Memory()
     asked = [
-        (rank, call, _asked(rank, len(ranks), call, memory))
+        (rank, call, _asked(rank, len(ranks), call, memory, seed))
         for rank, calls in enumerate(ranks)
         for call in calls
     ]
@@ -133,12 +134,12 @@ def run(
     return [[next(done) for _ in calls] for calls in ranks]
 
 
-def _asked(rank: int, world: int, call: Call, memory: Memory) -> tuple:
+def _asked(rank: int, world: int, call: Call, memory: Memory, seed: int | None) -> tuple:
     """A call as the machine is asked for it."""
 
     def make(size: int, first: int | None, _uncached: bool) -> np.ndarray:
         # (What nobody wrote reads as registers that nobody wrote do.)
-        return np.full(size // 4, 0x7FC17FC1 if first is None else first, np.uint32)
+        return np.full(size // 4, _core.unwritten(seed) if first is None else first, np.uint32)
 
     call.owned = call.own(("emulated", rank), make)
 

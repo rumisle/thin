@@ -119,7 +119,7 @@ where
     let queued = calls.iter().zip(&launches);
     let queued = queued.map(|(call, (launch, block))| run::Queued {
         rank: call.rank,
-        entry: launch.entry(block),
+        entry: launch.entry(block, seed),
         only: call.only,
     });
     let queued: Vec<_> = queued.collect();

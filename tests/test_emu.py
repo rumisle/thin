@@ -12,6 +12,7 @@ from tests.emu.objects import assemble
 from tests.kernels import noise
 from thin import codegen, emu
 from thin.dsl import Args, O, f32, first_lane, ptr, u32
+from thin.dsl import max as vmax
 from thin.errors import LaunchError, RunError
 from thin.target import target_names, targeting
 
@@ -206,3 +207,20 @@ def test_parts_of_the_lds_are_arguments():
     x = np.zeros(2, np.uint32)
     kernel.launch(x, 40, 4000, grid=1, group=1)
     assert x.tolist() == [32, 80]  # each at a multiple of 16
+
+
+def test_a_seed_shows_a_maximum_begun_from_what_nobody_wrote():
+    def body(b, k):
+        z = k.load("z")[0]
+        best = b.v.f32(name="best")
+        with b.lanes(k.tid < 32):
+            best[...] = 1.0
+        best[...] = vmax(best, 2.0)
+        b.emit(O.global_store(b.v.u32(k.tid * 4, name="off"), best, z))
+
+    kernel = emu.CodeObject(codegen.build("most", Args(z=ptr), body, 64)).kernel()
+    z = noise(64, np.float32)
+    kernel.launch(z, grid=64)
+    assert (z == 2).all()  # (a NaN, which the maximum drops)
+    kernel.launch(z, grid=64, seed=0)
+    assert (z[:32] == 2).all() and (z[32:] > 1e6).all()

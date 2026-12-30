@@ -135,6 +135,12 @@ impl<const W: usize> Default for Work<W> {
 /// as two f16, and a large integer.
 pub const POISON: u32 = 0x7FC1_7FC1;
 
+/// What nobody wrote holds in a run with that seed: `POISON`, which a maximum drops, or a number
+/// that it keeps, large in every type.
+pub fn unwritten(seed: Option<u64>) -> u32 {
+    seed.map_or(POISON, |_| 0x4B1D_4B1D)
+}
+
 impl<const W: usize> Wave<W> {
     /// A wave with every lane on and so many VGPRs, SGPRs and AGPRs, all 0.
     pub fn new(files: [u32; 3]) -> Wave<W> {

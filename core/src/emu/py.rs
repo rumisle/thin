@@ -7,6 +7,7 @@ use pyo3::prelude::*;
 
 use super::launch::{self, Call};
 use super::memory::{self, Buffer, Held, Memory};
+use super::wave;
 use crate::foreign;
 use crate::image::{Image, Kernel, Passed};
 use crate::listing::Listing;
@@ -182,6 +183,12 @@ fn words<'a>(at: usize, len: u64) -> &'a [AtomicU32] {
     // SAFETY: `emu.py` holds the array these bytes are of while the kernel runs, and a dword that
     // has one of them is in one page with it. Whoever writes them meanwhile races, atomics or not.
     unsafe { std::slice::from_raw_parts((at - at % 4) as *const AtomicU32, dwords) }
+}
+
+/// The dword that nobody wrote, in a run with that seed.
+#[pyfunction]
+pub fn unwritten(seed: Option<u64>) -> u32 {
+    wave::unwritten(seed)
 }
 
 /// Where an array of `len` bytes goes, after what ends at `end`.
