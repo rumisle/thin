@@ -64,6 +64,7 @@ pub static GFX1201: Target = Target {
         atomic: [Reach::Wave, Reach::Group, Reach::Agent, Reach::System],
         near: Reach::Wave,
         shared: Reach::Agent,
+        through: false,
     },
     chip: Chip {
         cus: 32,
@@ -253,6 +254,8 @@ const CDNA: Target = Target {
         atomic: [Reach::Agent, Reach::Agent, Reach::System, Reach::System],
         near: Reach::Group,
         shared: Reach::Group,
+        // "Coherent cache bypass": CDNA 3 ISA guide, table 49, and CDNA 4, table 50.
+        through: true,
     },
     chip: Chip {
         cus: 0,

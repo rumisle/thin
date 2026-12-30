@@ -428,7 +428,8 @@ impl<'a> Waves<'a> {
     #[inline]
     fn covers(&self, known: &Known, a: Id, apart: Reach) -> bool {
         let (kind, clock) = (self.kind(a), known.get(self.owner(a)));
-        let far = kind.store && apart > self.scopes.shared;
+        let through = self.scopes.through && !kind.load && kind.scope >= apart;
+        let far = kind.store && apart > self.scopes.shared && !through;
         clock.is_some_and(|clock| {
             let back = !far || a < clock.written[usize::from(apart == Reach::System)];
             back && clock.has(a, kind.counters) || a == clock.flag

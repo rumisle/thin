@@ -169,7 +169,8 @@ the same for all and come by themselves.
 ## The order model
 
 - Every memory instruction a wave runs is an **access**. It has *landed* when the wave waited for its counter. A store
-  has *got as far* as another wave if the caches between them were written back, or need not be.
+  has *got as far* as another wave if the caches between them were written back, or need not be: on CDNA a plain store
+  whose scope reaches the other wave goes past them itself.
 - A wave **knows** of each other wave how far it is. A barrier tells all of a workgroup what each knew when it
   signalled. A flag tells whoever reads or swaps it what its writer knew when it stored it. A flag is an atomic, or a
   plain access of 4 or 8 bytes whose scope reaches the other wave: compilers write atomic loads and stores as that.

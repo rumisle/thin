@@ -204,19 +204,27 @@ fn flag(wait: &str, release: &str, poll: &str, acquire: &str) -> (u32, Option<Fa
 /// Workgroup 0 stores x and raises a flag. In workgroup 1 wave 0 polls it and clears the caches,
 /// and after a barrier wave 1 does `own` and reads x.
 fn cleared(name: &str, clear: &str, own: &str) -> Option<Fault> {
-    let (raise, poll) = match name {
-        "gfx1201" => (
-            format!("{STORE}{ADD}"),
-            format!("{POLL}\n s_wait_loadcnt 0"),
-        ),
-        _ => (
-            "global_store_dword v1, v2, s[4:5]
-            buffer_wbl2 sc1:1
-            s_waitcnt vmcnt(0)
-            global_atomic_add v1, v4, s[4:5] offset:8 sc1:1"
-                .into(),
-            "global_atomic_add v3, v1, v5, s[4:5] offset:8 sc0:1 sc1:1\n s_waitcnt 0".into(),
-        ),
+    let raise = match name {
+        "gfx1201" => format!("{STORE}{ADD}"),
+        _ => raise("", "buffer_wbl2 sc1:1\n s_waitcnt vmcnt(0)"),
+    };
+    told(name, &raise, clear, own)
+}
+
+/// On CDNA: stores x with the scope `bits`, does `release` and raises a flag.
+fn raise(bits: &str, release: &str) -> String {
+    format!(
+        "global_store_dword v1, v2, s[4:5] {bits}
+        {release}
+        global_atomic_add v1, v4, s[4:5] offset:8 sc1:1"
+    )
+}
+
+/// The same, where workgroup 0 does `raise`.
+fn told(name: &str, raise: &str, clear: &str, own: &str) -> Option<Fault> {
+    let poll = match name {
+        "gfx1201" => format!("{POLL}\n s_wait_loadcnt 0"),
+        _ => "global_atomic_add v3, v1, v5, s[4:5] offset:8 sc0:1 sc1:1\n s_waitcnt 0".into(),
     };
     let (load, wait, barrier, read, group, exec) = match name {
         "gfx1201" => (
@@ -304,6 +312,19 @@ fn a_shared_cache_is_cleared_for_all_who_share_it() {
         assert_eq!(cleared(name, "buffer_inv sc1:1", ""), None);
         assert!(races(cleared(name, "", "")));
         assert!(races(cleared(name, "buffer_inv sc0:1", "")));
+    }
+}
+
+#[test]
+fn a_store_of_wide_scope_needs_no_write_back() {
+    let wait = "s_waitcnt vmcnt(0)";
+    for name in ["gfx942", "gfx950"] {
+        let found = |bits, release| told(name, &raise(bits, release), "buffer_inv sc1:1", "");
+        assert_eq!(found("sc1:1", wait), None);
+        assert_eq!(found("sc0:1 sc1:1", wait), None);
+        assert!(races(found("", wait)));
+        assert!(races(found("sc0:1", wait)));
+        assert!(races(found("sc1:1", "")));
     }
 }
 

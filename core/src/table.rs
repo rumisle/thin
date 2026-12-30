@@ -464,6 +464,8 @@ pub struct Scopes {
     pub near: Reach,
     /// The widest circle whose stores need no write-back.
     pub shared: Reach,
+    /// Whether a store itself goes past the caches that its scope reaches beyond.
+    pub through: bool,
 }
 
 /// A counter by index, and the lowest bit and the width of its count in a wait on several.
