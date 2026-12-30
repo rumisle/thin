@@ -105,7 +105,7 @@ fn waves(
     let block = launch
         .arguments(&address(&theirs[32..]).to_le_bytes())
         .expect("a block");
-    let entry = launch.entry(&block);
+    let entry = launch.entry(&block, None);
     let sgprs = 3
         + kernel.says("user_sgpr_count") as usize
         + usize::from(asks("system_sgpr_workgroup_info"));
@@ -199,7 +199,7 @@ fn arguments_in_registers_are_there_and_their_loads_skipped() {
         group: [2, 3, 0],
         wave: 1,
     };
-    launch.entry(&block).enter(&mut w, at);
+    launch.entry(&block, None).enter(&mut w, at);
     let args = [0x0302_0100, 0x0706_0504, 0x0B0A_0908, 0x0F0E_0D0C];
     let expected = [&[0x2345_6700, 1][..], &args, &[2, 3]].concat();
     assert_eq!(w.scalars[..expected.len()], expected);

@@ -9,7 +9,7 @@ use pyo3::prelude::*;
 use pyo3::types::{IntoPyDict, PyBytes, PyDict, PyString, PyTuple};
 
 use crate::diag::{Diag, Kind, Loc};
-use crate::emu::py::{emulate, place, Object, PyKernel, PyListing};
+use crate::emu::py::{emulate, place, unwritten, Object, PyKernel, PyListing};
 use crate::facts::facts;
 use crate::ir::{
     Arg, Cell, Claim, Field, File, Func, Inst, Item, Launch, Operand, Value, What, VIRTUAL,
@@ -236,6 +236,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(compile_record, m)?)?;
     m.add_function(wrap_pyfunction!(facts, m)?)?;
     m.add_function(wrap_pyfunction!(place, m)?)?;
+    m.add_function(wrap_pyfunction!(unwritten, m)?)?;
     m.add_function(wrap_pyfunction!(emulate, m)?)?;
     m.add_class::<Object>()?;
     m.add_class::<PyKernel>()?;

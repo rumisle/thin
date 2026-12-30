@@ -10,7 +10,7 @@ use super::entry::{Entry, Place};
 use super::memory::{Buffer, Memory};
 use super::order::Order;
 use super::program::{Do, Program};
-use super::wave::{Exec, Mode, Run, Size, Wave, Work, POISON};
+use super::wave::{unwritten, Exec, Mode, Run, Size, Wave, Work};
 use super::{Awaited, Fault, Waiting};
 use crate::ir::{Cell, EXEC};
 use crate::table::Reach;
@@ -433,7 +433,8 @@ where
         group.said.clear();
         let waves = group.waves.len();
         group.first = self.order.enter(*rank, number, waves, group.place);
-        group.lds.iter_mut().for_each(|x| *x.get_mut() = POISON);
+        let fill = unwritten(self.job.seed);
+        group.lds.iter_mut().for_each(|x| *x.get_mut() = fill);
         let [x, y, _] = launch.groups;
         let place = [number % x, number / x % y, number / x / y];
         let start = self
@@ -442,8 +443,8 @@ where
             .step_at(launch.at.image + launch.start() as u64)
             .expect("the image has its first instruction");
         for (n, w) in (0..).zip(&mut group.waves) {
-            w.wave.vectors.fill([POISON; W]);
-            w.scratch.iter_mut().for_each(|x| *x.get_mut() = POISON);
+            w.wave.vectors.fill([fill; W]);
+            w.scratch.iter_mut().for_each(|x| *x.get_mut() = fill);
             let at = Place {
                 group: place,
                 wave: n,
