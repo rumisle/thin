@@ -121,6 +121,14 @@ def test_linear(half, m):
     multiply(rng, m, packed, layout.values(w, half), 1e-2 if half == "f16" else 3e-2, half)
 
 
+def test_linear_goes_on():
+    """More rows of W than the skinny kernel's grid takes at once: the first workgroup takes two."""
+    rng = np.random.default_rng(3)
+    w = layout.codes(rng.standard_normal((2064, K)) / 20, "f16")
+    packed = weight.pack({"B": w, "dtype": "f16"}, 2064, half="f16")
+    multiply(rng, 1, packed, layout.values(w, "f16"))
+
+
 @pytest.mark.parametrize("m", [13, 75, 140])
 @pytest.mark.parametrize("dtype", ["i8", "fp8"])
 def test_linear_8bit(dtype, m):

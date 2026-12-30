@@ -41,7 +41,7 @@ CALLS = {
 }
 """What is called of HIP, and what each takes. Each gives an error, or 0."""
 UNCACHED = 3  # hipDeviceMallocUncached
-NOT_READY, NO_CODE, NO_MEMORY = 600, 209, 2
+NOT_READY, NO_CODE, NO_DEVICE, NO_MEMORY = 600, 209, 100, 2
 
 
 class Gpu:
@@ -80,11 +80,16 @@ class Gpu:
         """An error of HIP's."""
         said = self.library.hipGetErrorString(code).decode()
         self.library.hipGetLastError()  # (or torch would report it as its own)
-        what = {
-            NO_CODE: f"`{of}` is for another GPU than `{self.name()}`",
-            NO_MEMORY: f"the GPU has no memory left for `{of}`",
-        }.get(code, f"the GPU does not run `{of}`")
-        fail(LaunchError, "gpu", what, notes=[f"{name}: {said} ({code})"])
+        notes = [f"{name}: {said} ({code})"]
+        if code == NO_DEVICE:
+            what = "HIP finds no GPU here, which a run on the GPU needs"
+            fail(LaunchError, "no-gpu", what, notes=notes, help=["emulate() needs none"])
+        what = f"the GPU does not run `{of}`"
+        if code == NO_CODE:
+            what = f"`{of}` is for another GPU than `{self.name()}`"
+        elif code == NO_MEMORY:
+            what = f"the GPU has no memory left for `{of}`"
+        fail(LaunchError, "gpu", what, notes=notes)
 
     def made(self, name: str, *args, of: str) -> int:
         """What a call of HIP's makes and gives by its first argument."""

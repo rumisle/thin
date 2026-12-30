@@ -1,5 +1,6 @@
 """`thin.compile`, a kernel's call, and how each wrong use of them ends."""
 
+import collections
 import re
 
 import numpy as np
@@ -191,3 +192,18 @@ def test_without_hip_a_run_says_so(monkeypatch):
     gpu.gpu.cache_clear()
     with pytest.raises(LaunchError, match="there is no HIP library here"):
         thin.compile(vadd).bind(4, given()).run()
+
+
+def test_without_a_gpu_a_run_says_so(monkeypatch):
+    """HIP is there, and every call of it says hipErrorNoDevice."""
+    from thin import gpu
+
+    hip = collections.defaultdict(lambda: lambda *_: 100)
+    hip["hipGetErrorString"] = lambda _: b"no ROCm-capable device is detected"
+    library = type("Hip", (), {"__getattr__": lambda _, name: hip[name]})()
+    monkeypatch.setattr(gpu.ctypes, "CDLL", lambda _: library)
+    gpu.gpu.cache_clear()
+    with pytest.raises(LaunchError, match="HIP finds no GPU here") as e:
+        thin.compile(vadd).bind(4, given()).run()
+    assert "hipGetDevice" in str(e.value)
+    gpu.gpu.cache_clear()
