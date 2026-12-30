@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::decode::Decoded;
 use crate::foreign;
-use crate::ir::{Cells, Claim, Func, What};
+use crate::ir::{Arg, Cells, Claim, Func, Inst, What};
 use crate::print;
 use crate::table::Target;
 
@@ -55,6 +55,23 @@ impl Listing {
             }
         }
         all
+    }
+
+    /// Each instruction: its address, its text, its line, and where it jumps if it is a branch.
+    pub fn code(&self) -> Vec<(u32, String, u32, Option<u32>)> {
+        let label = |k: usize| match &self.f.items[k].what {
+            What::Label { name, .. } => Some((&**name, self.at[k])),
+            _ => None,
+        };
+        let labels: BTreeMap<&str, u32> = (0..self.at.len()).filter_map(label).collect();
+        let row = |(k, i): (usize, &Inst)| {
+            let to = i.args.iter().find_map(|a| match &a.arg {
+                Arg::Label(name) => labels.get(&**name).copied(),
+                _ => None,
+            });
+            (self.at[k], print::inst(&self.f, i), i.loc, to)
+        };
+        self.f.insts().map(row).collect()
     }
 
     /// The instruction at `address` and those around it, as text by address.

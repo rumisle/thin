@@ -104,6 +104,11 @@ impl PyKernel {
         self.listing.around(address)
     }
 
+    /// Its instructions: address, text, line, and where a branch jumps.
+    fn code(&self) -> Vec<(u32, String, u32, Option<u32>)> {
+        self.listing.code()
+    }
+
     /// The waits and wait states its code lacks on some path.
     fn check(&self, py: Python) -> Vec<Row> {
         rows(py.detach(|| foreign::check(&self.image, &self.kernel)))

@@ -54,6 +54,8 @@ print(x[:4])
   workgroups, `lds=` adds LDS, `threads=` limits the threads.
 - What nobody wrote is a NaN, which a maximum drops. With a `seed=` it is a large number, which a maximum keeps.
 - `emu.run` takes a list of launches for each rank: a rank's run one after another, the ranks at once.
+- `emu.missed(kernel, runs)` lists what several runs together left out, at the author's lines: code that never ran and
+  branches that went one way. It does not see which lanes a condition left on.
 - `run.counts` is how often each instruction ran, by address; `run.unverified` what the result rests on that nobody
   checked ([below](#what-an-instruction-computes)).
 

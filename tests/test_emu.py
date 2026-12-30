@@ -209,6 +209,24 @@ def test_parts_of_the_lds_are_arguments():
     assert x.tolist() == [32, 80]  # each at a multiple of 16
 
 
+def test_what_runs_missed_is_at_the_authors_line():
+    def body(b, k):
+        z, n = k.load("z", "n")
+        x = b.v.u32(1, name="x")
+        with b.when(n > 5):
+            x += 1
+        with b.when(n > 1):
+            x += 2
+        b.emit(O.global_store(b.v.u32(k.tid * 4, name="off"), x, z))
+
+    kernel = emu.CodeObject(codegen.build("steps", Args(z=ptr, n=u32), body, 32)).kernel()
+    z, first = noise(32, np.uint32), body.__code__.co_firstlineno
+    few, many = (kernel.launch(z, n, grid=32) for n in (2, 9))
+    said = [(int(m.where.split(":")[-1]) - first, m.what) for m in emu.missed(kernel, [few])]
+    assert said == [(3, "always taken"), (4, "never ran"), (5, "never taken")]
+    assert [m.what for m in emu.missed(kernel, [few, many])] == ["never taken"]
+
+
 def test_a_seed_shows_a_maximum_begun_from_what_nobody_wrote():
     def body(b, k):
         z = k.load("z")[0]

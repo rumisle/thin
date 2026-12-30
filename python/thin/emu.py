@@ -11,15 +11,18 @@ An array is used in place. What a run did wrong is raised, a finding for each ca
 from __future__ import annotations
 
 import os
+from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 
 from thin import _core
-from thin.errors import Finding, LaunchError, RunError, fail, raised, refusing
+from thin.errors import Finding, LaunchError, RunError, fail, raised, refusing, spot
 from thin.kernel import Call, Kernel, is_tensor, three
 
-__all__ = ["CodeObject", "Launch", "Memory", "Run", "run"]
+__all__ = ["CodeObject", "Launch", "Memory", "Missed", "Run", "missed", "run"]
 
 
 @dataclass(frozen=True)
@@ -31,6 +34,54 @@ class Run:
     unverified: dict[str, str]
     """The instructions it ran that were never compared with this chip and no manual describes, and
     what was taken for them."""
+
+
+class Missed(NamedTuple):
+    """A place in a kernel that its runs did not try."""
+
+    where: str
+    """The file and the line, or the address of code that was not compiled here."""
+    source: str
+    what: str
+    """``never ran``, or a branch that was ``never taken`` or ``always taken``."""
+    instructions: int
+    """How many never ran from there on."""
+
+    def __str__(self) -> str:
+        more = f" ({self.instructions} instructions)" if self.instructions else ""
+        return f"{self.where}: {self.what}{more}: {self.source}"
+
+
+def missed(kernel: Kernel, runs: Iterable[Run]) -> list[Missed]:
+    """What none of the runs of a kernel reached: code that never ran, branches that went one way.
+
+    Of a condition on lanes it says nothing: its code runs with the lanes that are on. Nor of a
+    branch right before a place that another jumps to.
+    """
+    counts: Counter = Counter()
+    for r in runs:
+        counts.update(r.counts)
+    code = kernel._core.code()
+    entered = {to for *_, to in code if to is not None}
+    out: list[Missed] = []
+
+    def add(loc: int, what: str, n: int) -> None:
+        at = spot(kernel.sites.place(loc)[0])
+        out.append(Missed(at.where, at.source, what, n))
+
+    idle = False
+    for k, (at, text, loc, to) in enumerate(code):
+        ran, was = counts[at], idle
+        idle = not ran
+        if idle and was:
+            out[-1] = out[-1]._replace(instructions=out[-1].instructions + 1)
+        elif idle:
+            add(loc, "never ran", 1)
+        elif to is not None and "_cbranch" in text and k + 1 < len(code):
+            after = code[k + 1][0]
+            if after not in entered and counts[after] in (0, ran):
+                add(loc, "always taken" if not counts[after] else "never taken", 0)
+    return out
 
 
 class Memory:
