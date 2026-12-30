@@ -297,7 +297,7 @@ def test_gptoss_tokens_at_other_positions():
         numbers |= {"m": 1, "pos": 0, "err": np.zeros(4, np.uint32)}
         args = given | weights | own | arrays | numbers | mk.sizes(len(stages), stages[-1].mails)
         names = kernel.definition.args.names()
-        kernel.bind(mk.WGS, {x: args[x] for x in names}).emulate()
+        kernel.bind(mk.WGS, {x: args[x] for x in names}).emulate(seed=1)
         seen[nb] = {x: a.reshape(nb, -1).astype(np.float32) for x, a in arrays.items()}
     for x, alone in seen[1].items():
         assert np.allclose(seen[4][x][2], alone[0], rtol=2e-2, atol=2e-2 * abs(alone).max()), x

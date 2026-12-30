@@ -101,6 +101,8 @@ struct Past {
     /// Some that read it since, the oldest first; if that one was atomic, of those before it too
     /// that were not.
     loads: [Id; LOADS],
+    /// Whether one that stored the same value since is forgotten.
+    lost: bool,
 }
 
 impl Past {
@@ -385,15 +387,18 @@ impl Access<'_, '_> {
         if !changed {
             let hidden = |a: &Id| self.waves.hides(self.id, *a);
             let loads = was.loads().filter(|a| !hidden(a)).chain([self.id]);
-            let loads = self.few(loads);
-            return Ok((Past { loads, ..was }, None));
+            let (loads, lost) = self.few(loads);
+            let lost = lost || was.lost;
+            return Ok((Past { loads, lost, ..was }, None));
         }
         self.store(at.start, was)?;
         // An atomic need not follow another one, but what that one followed.
         let plain = |a: &Id| self.kind.load && *a != 0 && !self.waves.kind(*a).atomic();
+        let (loads, _) = self.few([was.store].into_iter().chain(was.loads()).filter(plain));
         let now = Past {
             store: self.id,
-            loads: self.few([was.store].into_iter().chain(was.loads()).filter(plain)),
+            loads,
+            lost: false,
         };
         Ok((now, was.outside(self.waves)))
     }
@@ -418,11 +423,10 @@ impl Access<'_, '_> {
                 return Ok(());
             }
         }
-        // It may have stored the same value itself, and that may be forgotten if others did too.
-        let full = was.loads[LOADS - 1] != 0;
-        let me = self.waves.owner(self.id);
-        let mine = |a: Id| self.waves.kind(a).store && (full || self.waves.owner(a) == me);
-        let mine = !self.waves.kind(store).atomic() && was.loads().any(mine);
+        // It, or one that it knows of, may have stored the same value.
+        let known = |a| self.waves.before(a, self.id, lds) && self.waves.sees(self.id, a, lds);
+        let mine = |a: Id| self.waves.kind(a).store && known(a);
+        let mine = !self.waves.kind(store).atomic() && (was.lost || was.loads().any(mine));
         if mine || before && !old {
             return Ok(());
         }
@@ -491,18 +495,21 @@ impl Access<'_, '_> {
     /// As many of `all` as a place remembers. The first to be forgotten is one whose wave told others
     /// that it landed: whoever stores next may know. Else it is the second: the first is of a wave
     /// that told nobody for the longest.
-    fn few(&self, all: impl Iterator<Item = Id>) -> [Id; LOADS] {
-        let (mut few, mut n) = ([0; LOADS], 0);
+    ///
+    /// And whether one that is forgotten stored.
+    fn few(&self, all: impl Iterator<Item = Id>) -> ([Id; LOADS], bool) {
+        let (mut few, mut n, mut lost) = ([0; LOADS], 0, false);
         for id in all {
             if n == LOADS {
                 let told = few.iter().position(|a| self.waves.is_told(*a));
                 few[told.unwrap_or(1)..].rotate_left(1);
                 n -= 1;
+                lost |= self.waves.kind(few[n]).store;
             }
             few[n] = id;
             n += 1;
         }
-        few
+        (few, lost)
     }
 
     fn race(&self, at: usize, other: Id, what: Wrong) -> Race {
