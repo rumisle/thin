@@ -56,10 +56,27 @@ fn two_waves_race_without_a_barrier() {
     accept(&format!(
         "ds_store_b32 a, x @R\n{BARRIER} ds_load_b32 y, b @R"
     ));
-    // Its own bytes; one of the two regions; an order by the author's word.
+    // Its own bytes; one of the two regions.
     accept("ds_store_b32 a, x @R\n ds_load_b32 y, a @R");
     accept("ds_store_b32 a, x @R\n ds_load_b32 y, b offset:256 @S");
-    accept("ds_store_b32 a, x @R\n ds_load_b32 y, b @R!");
+}
+
+#[test]
+fn a_claim_excuses_those_that_make_it_from_each_other() {
+    let race = |text: &str| assert!(found(text).starts_with("lds-race"), "{text}");
+    accept("ds_store_b32 a, x @R!why\n ds_load_b32 y, b @R!why");
+    race("ds_store_b32 a, x @R!why\n ds_load_b32 y, b @R!other");
+    race("ds_store_b32 a, x @R!why\n ds_load_b32 y, b @R");
+    race("ds_store_b32 a, x @R\n ds_load_b32 y, b @R!why");
+    // From itself, in another wave; not from who reads it before a barrier.
+    accept("ds_store_b32 v9, x @R!why");
+    let slots = |between: &str| {
+        format!("ds_store_b32 v9, x @R!a slot each\n {between} ds_load_b32 y, b @R")
+    };
+    accept(&slots(BARRIER));
+    race(&slots(""));
+    let in_flight = found(&slots("s_barrier_signal -1\n s_barrier_wait 0xffff\n"));
+    assert!(in_flight.starts_with("early-barrier"), "{in_flight}");
 }
 
 #[test]
