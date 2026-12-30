@@ -2,7 +2,7 @@
 //!
 //! A line is an instruction (`v_add_f32 x, y, 1.0 dpp:8`), a label (`.L:`,
 //! `.L: conservative`), `let x y: v[4]`, `enter`, `leave`, `wait x`,
-//! `uniform x`, `discard x` or `; a comment`. `auto` before an
+//! `uniform x`, `assume x 0 63`, `discard x` or `; a comment`. `auto` before an
 //! instruction marks it the Builder's own, `drop` its own move. A register is a value `let` gave a name
 //! (`x`, `x[1]`, `x[0:1]`) or a hardware register (`v5`, `s[0:1]`, `vcc`).
 //! `lanes 128` is the workgroup, `grid 4` the largest grid, `region R 0 256`
@@ -367,6 +367,14 @@ fn item(f: &mut Func, line: &str, loc: u32) -> (What, String) {
         }
         "uniform" => What::Claim(Claim::Uniform, regs(f)),
         "discard" => What::Claim(Claim::Discard, regs(f)),
+        "assume" => {
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            let end = |n: usize| words[n].parse().expect("an end of a range");
+            let Arg::Reg(r) = operand(f, words[0]).arg else {
+                panic!("{rest}: no register")
+            };
+            What::Claim(Claim::Assume(end(1), end(2)), vec![r])
+        }
         _ if head.ends_with(':') => What::Label {
             name: head.trim_end_matches(':').into(),
             conservative: rest == "conservative",

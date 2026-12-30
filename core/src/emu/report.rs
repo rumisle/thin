@@ -5,6 +5,7 @@ use std::collections::hash_map::{Entry, HashMap};
 use std::mem::discriminant;
 
 use super::access::Space;
+use super::claims::Untrue;
 use super::crowd::Clash;
 use super::memory::{self, Memory};
 use super::order::Wrong;
@@ -222,10 +223,15 @@ impl<const W: usize> Seen<'_, W> {
                 let f = &self.listing(s.step).f;
                 let item = &f.items[claim.item as usize];
                 let name = f.name(claim.item as usize, &(claim.cell..claim.cell + 1));
-                let (mine, [wave, theirs]) = (claim.value, claim.other);
-                let what = format!(
-                    "`{name}` is {mine} here and {theirs} in wave {wave}, and is claimed to be the same"
-                );
+                let mine = claim.value;
+                let what = match claim.how {
+                    Untrue::Other(wave, theirs) => format!(
+                        "`{name}` is {mine} here and {theirs} in wave {wave}, and is claimed to be the same"
+                    ),
+                    Untrue::Past(lo, hi) => {
+                        format!("`{name}` is {mine}, and is claimed to be in {lo} .. {hi}")
+                    }
+                };
                 let diag = Diag::new(Class::Run, "false-claim", item.loc, what);
                 diag.here(item.text.clone()).note(who(Some(claim.lane)))
             }

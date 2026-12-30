@@ -33,6 +33,9 @@ fn line(f: &Func, item: &Item, out: &mut String) {
             let all = regs.join(", ");
             match claim {
                 Claim::Uniform => writeln!(out, "; uniform: {all} ({why})"),
+                Claim::Assume(lo, hi) => {
+                    writeln!(out, "; assume: {all} in [{lo}, {hi}] ({why})")
+                }
                 Claim::Discard => writeln!(out, "; discard {all}: {why}"),
             }
         }

@@ -98,6 +98,27 @@ def test_the_listing_says_what_is_encoded():
     assert read == ["0.5", "0x3dcccccd", "3.0", "0x3e22f983", "0x7f800000", "0x2e66"]
 
 
+@pytest.mark.parametrize("target", target_names())
+@pytest.mark.parametrize("on", [5, 0xFF, 0xF0F0F0F0, 0xFF00FF00FF, -1 << 8])
+def test_a_constant_says_which_lanes_are_on(target, on):
+    def body(b, k):
+        (x,) = k.load("x")
+        ran = b.v.u32(0)
+        with b.lanes(on):
+            ran[...] = 1
+            with b.lanes(0x3FFFF, on):
+                ran += 2
+        b.global_store(x + k.tid * 4, ran)
+
+    with targeting(target) as t:
+        x = np.zeros(t.wave, np.uint32)
+        art = codegen.build("on", Args(x=ptr), body, t.wave)
+        emu.CodeObject(art).kernel().launch(x, grid=t.wave)
+    lane = np.arange(t.wave)
+    wanted = [on >> n & 1 for n in lane.tolist()]
+    assert (x == np.array(wanted) * np.where(lane < 18, 3, 1)).all()
+
+
 def test_a_wait_may_end_a_lane_region():
     """It stands before the instruction that turns the lanes on again."""
 

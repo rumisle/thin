@@ -157,8 +157,8 @@ def test_a_grid_is_whole_workgroups():
         emu.CodeObject(build()).kernel().launch(0, 0, 1, 1.0, grid=100)
 
 
-def claims(what, target="gfx1201"):
-    """Two waves, and the claim that each wave's first lane, or what an argument makes, is alike."""
+def claims(what, target="gfx1201", most_lanes=127):
+    """Two waves, and a claim: that each wave's first lane, or what an argument makes, is alike."""
 
     def body(b, k):
         x, most = k.load("x", "most")
@@ -166,8 +166,10 @@ def claims(what, target="gfx1201"):
         first = b.s.u32(first_lane(lane), name="first")
         alike = b.s.u32(most * 2, name="alike")
         for _ in b.loop(3):
-            b.uniform({"alike": alike, "first": first}[what], why="it is an argument's")
+            b.uniform(first if what == "first" else alike, why="it is an argument's")
             alike += 1
+        if what == "most":
+            b.assume(lane, hi=most_lanes, why="so many lanes")
         b.emit(O.global_store(lane * 4, b.v.u32(lane + alike), x))
 
     with targeting(target):
@@ -186,6 +188,9 @@ def test_a_claim_is_checked_where_it_stands(target):
         f"error[false-claim]: `first` is {wave} here and 0 in wave 0, and is claimed"
     )
     assert "^ it is an argument's\n" in got
+    claims("most", target).launch(x, 4, grid=128)
+    got = error(claims("most", target, most_lanes=99), x, 4, grid=128)
+    assert got.startswith("error[false-claim]: `lane` is 100, and is claimed to be in 0 .. 99")
 
 
 def test_parts_of_the_lds_are_arguments():

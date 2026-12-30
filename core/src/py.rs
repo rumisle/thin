@@ -151,10 +151,12 @@ fn read_item(f: &Func, t: &Bound<'_, PyTuple>, found: &mut Vec<Diag>) -> PyResul
             (t.get_item(6)?.extract()?, What::Wait(t.extract()?))
         }
         "claim" => {
-            let (_, kind, regs, loc, why): (Any, String, _, _, _) = t.extract()?;
+            let (_, kind, regs, range, loc, why): (Any, String, _, (i64, i64), _, _) =
+                t.extract()?;
             text = why;
             let claim = match kind.as_str() {
                 "uniform" => Claim::Uniform,
+                "assume" => Claim::Assume(range.0, range.1),
                 "discard" => Claim::Discard,
                 other => return Err(PyValueError::new_err(format!("a claim {other:?}"))),
             };

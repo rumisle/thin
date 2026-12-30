@@ -18,8 +18,8 @@ pub struct Listing {
     pub at: Vec<u32>,
 }
 
-/// A claim: its item, and the registers it is about.
-pub type Claimed = (usize, Vec<Cells>);
+/// A claim: its item, what it says, and the registers it is about.
+pub type Claimed = (usize, Claim, Vec<Cells>);
 
 impl Listing {
     /// That of code we did not compile.
@@ -36,15 +36,15 @@ impl Listing {
         here.filter(|k| self.f.inst(*k).is_some())
     }
 
-    /// The author's claims that registers hold the same in every wave, by address. The
+    /// The author's claims about what registers hold, by address. The
     /// first of the two lists is of those that a branch to the address goes past.
     pub fn claims(&self) -> BTreeMap<u32, [Vec<Claimed>; 2]> {
         let mut all: BTreeMap<u32, [Vec<Claimed>; 2]> = BTreeMap::new();
         for (k, (at, item)) in self.at.iter().zip(&self.f.items).enumerate() {
             match &item.what {
-                What::Claim(Claim::Uniform, regs) => {
+                What::Claim(claim @ (Claim::Uniform | Claim::Assume(..)), regs) => {
                     let cells = regs.iter().map(|r| self.f.cells(*r)).collect();
-                    all.entry(*at).or_default()[1].push((k, cells));
+                    all.entry(*at).or_default()[1].push((k, claim.clone(), cells));
                 }
                 What::Label { .. } => {
                     if let Some([past, here]) = all.get_mut(at) {

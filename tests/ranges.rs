@@ -49,7 +49,8 @@ fn an_offset_may_wrap() {
         8: `o` is its offset
         7: `o` may come to 17179869180 here
         help: bound what it comes from: a smaller max_grid, or a range of an argument
-        help: or keep it in bounds: min(i, ..)",
+        help: or keep it in bounds: min(i, ..)
+        help: or claim it: b.assume(i, hi=.., why=..)",
     );
     let small = format!("grid 1024\n{}", text.trim_start());
     assert_eq!(addresses(&small), [1, 0]);
@@ -70,6 +71,7 @@ fn a_factor_may_pass_24_bits() {
         2: `x` may come to 32505856 here
         help: bound what it comes from: a smaller max_grid, or a range of an argument
         help: or keep it in bounds: min(v0, ..)
+        help: or claim it: b.assume(v0, hi=.., why=..)
         help: or multiply in 32 bits: a * b",
     );
 }
@@ -118,7 +120,8 @@ fn the_bytes_of_each_wave() {
         5: lane 63 may touch bytes 504 to 508 of its 500
         4: `a` may come to 504 here
         help: bound what it comes from: a smaller max_grid, or a range of an argument
-        help: or keep it in bounds: min(v0, ..)",
+        help: or keep it in bounds: min(v0, ..)
+        help: or claim it: b.assume(v0, hi=.., why=..)",
     );
 }
 
@@ -145,6 +148,33 @@ fn a_least_is_at_most_what_is_known_of_either() {
         v_min_u32 a, d, 28
         ds_store_b32 a, d @R";
     assert_eq!(bytes("gfx1201", text), [[(0, 32)]]);
+}
+
+#[test]
+fn an_assumption_bounds_what_nothing_else_does() {
+    let loaded = |claim: &str| {
+        format!(
+            "
+            let p: v[1]
+            global_load_b32 p, v0, s[2:3]
+            {claim}
+            v_lshlrev_b32 p, 4, p
+            global_store_b32 p, v0, s[2:3]
+            s_endpgm"
+        )
+    };
+    assert_eq!(addresses(&loaded("")), [1, 1]);
+    assert_eq!(addresses(&loaded("assume p 0 1023")), [2, 0]);
+    refuse(
+        &loaded("assume p 0 268435456"),
+        "
+        address-wrap: the address of `global_store_b32` may pass 32 bits
+        5: `p` is its offset
+        4: `p` may come to 4294967296 here
+        help: bound what it comes from: a smaller max_grid, or a range of an argument
+        help: or keep it in bounds: min(p, ..)
+        help: or claim it: b.assume(p, hi=.., why=..)",
+    );
 }
 
 #[test]

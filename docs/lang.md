@@ -1778,7 +1778,10 @@ error[address-wrap]: the address of `global_store_b32` may pass 32 bits
   |
   = help: bound what it comes from: a smaller max_grid, or a range of an argument
   = help: or keep it in bounds: min(i, ..)
+  = help: or claim it: b.assume(i, hi=.., why=..)
 ```
+
+`b.assume(x, lo=0, hi=, why=)` claims a range the check cannot derive.
 
 ## 7.6 LDS
 
@@ -2182,17 +2185,20 @@ checked by the emulator where it runs.
 | Claim | Says |
 |---|---|
 | `b.uniform(*regs, why=)` | these SGPRs hold the same value in every wave |
+| `b.assume(x, lo=0, hi=, why=)` | each dword of `x` is from `lo` to `hi`, for the range checks |
 | `b.discard(reg, why)` | the register's contents are not read: the write before it is no dead write |
 
 ```python
 col, val = V.u32(name="col", at=2), V.u32(name="val", at=3)
 base, flag = S.u32(name="base", at=4), S.u32(name="flag", at=5)
 b.uniform(flag, base, why="the flag is broadcast from one wave")
+b.assume(col, lo=16, hi=63, why="the upper lanes")
 b.discard(col, "the column index is not reused")
 ```
 
 ```asm
 ; uniform: s5, s4 (the flag is broadcast from one wave)
+; assume: v2 in [16, 63] (the upper lanes)
 ; discard v2: the column index is not reused
 ```
 

@@ -180,14 +180,20 @@ class Builder(Lowering):
         return not self.ablate.isdisjoint((*abl, *(c for cs in self._open_classes for c in cs)))
 
     @_statement
-    def _claim(self, kind: str, regs, why: str) -> None:
+    def _claim(self, kind: str, regs, why: str, range=(0, 0)) -> None:
         if not why:
             fail(ScheduleError, "no-reason", f"{kind}(..) claims what no check can see: say why")
-        self.items.append(("claim", kind, [x.reg[:3] for x in regs], self._loc, why))
+        self.items.append(("claim", kind, [x.reg[:3] for x in regs], range, self._loc, why))
 
     def uniform(self, *regs, why: str) -> None:
         """Claims that every wave holds the same in these registers."""
         self._claim("uniform", regs, why)
+
+    def assume(self, x, *, lo: int = 0, hi: int, why: str) -> None:
+        """Claims that each dword of ``x`` is from ``lo`` to ``hi``."""
+        if not 0 <= lo <= hi < 1 << 32:
+            fail(ScheduleError, "bad-range", f"assume lo={lo}, hi={hi}: a range of u32 values")
+        self._claim("assume", (x,), why, (lo, hi))
 
     def discard(self, reg, why: str) -> None:
         """Claims that the write before is not read on purpose."""
@@ -412,7 +418,8 @@ class Builder(Lowering):
                 return self.mov(to, VCC)
             return self.salu(f"s.cselect.b{self.target.wave}", to, [-1, 0])
         if type(c) is int:
-            return c - (c >> (self.target.wave - 1) << self.target.wave)
+            c -= c >> (self.target.wave - 1) << self.target.wave
+            return self.whole(c, self.mask_type, (1 << 31) - 1)
         if not isinstance(c, Expr) or type_of(c).sort != "lanes":
             how = ["a compare, a mask, or a constant with a bit a lane"]
             fail(ScheduleError, "not-a-condition", f"{c!r} is no lane condition", help=how)
@@ -439,7 +446,12 @@ class Builder(Lowering):
     def lanes(self, *conds, save=None, skip: bool = False, comment: str = ""):
         """Runs the block in the lanes where every condition holds."""
         full = (1 << self.target.wave) - 1
-        conds = [c for c in conds if c is not None and not (type(c) is int and c & full == full)]
+        constant = (
+            functools.reduce(operator.and_, (c for c in conds if type(c) is int), full) & full
+        )
+        conds = [c for c in conds if c is not None and type(c) is not int]
+        if constant != full:
+            conds.insert(0, constant)
         if not conds:
             yield
             return

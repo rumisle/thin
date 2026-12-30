@@ -47,11 +47,12 @@ does the same on the examples.
 
 ## What an author can claim or switch off
 
-The summary names each `uniform` and `ordered` by line, and says when a kernel has no `max_grid`.
+The summary names each `uniform`, `assume` and `ordered` by line, and says when a kernel has no `max_grid`.
 
 | | Used | Without it | Checked |
 |---|---|---|---|
 | `b.uniform` | 4 in examples, 23 in AoC | 2 and 13 are not needed, the rest refused as `uneven-barrier` | emulator |
+| `b.assume` | nowhere | for a number that memory holds | emulator |
 | `ordered=` | 32 in AoC | 12 are not needed, the rest refused as `lds-race` | emulator |
 | `b.discard` | 1, examples | refused as a dead write | harmless |
 | `b.ablate` | `xwg`'s tests | | turns off dead writes, no more |

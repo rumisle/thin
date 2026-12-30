@@ -168,17 +168,22 @@ fn over_budget(k: &Placed) -> Vec<Diag> {
     over.map(diag).collect()
 }
 
-/// What the author claims of the kernel: that registers are alike in every wave, and the order of
-/// accesses to the LDS.
+/// What the author claims of the kernel: that registers are alike in every wave, what they may
+/// hold, and the order of accesses to the LDS.
 fn claims(f: &Func) -> Vec<(u32, String)> {
     let claim = |(k, item): (usize, &Item)| {
         let (what, why) = match &item.what {
-            What::Claim(Claim::Uniform, regs) => {
+            What::Claim(claim @ (Claim::Uniform | Claim::Assume(..)), regs) => {
                 let names = regs
                     .iter()
                     .map(|r| format!("`{}`", f.name(k, &f.cells(*r))));
                 let names: Vec<String> = names.collect();
-                (format!("uniform {}", names.join(", ")), &item.text)
+                let names = names.join(", ");
+                let what = match claim {
+                    Claim::Assume(lo, hi) => format!("assume {names} in {lo} .. {hi}"),
+                    _ => format!("uniform {names}"),
+                };
+                (what, &item.text)
             }
             What::Inst(i) => {
                 let access = i.access.as_ref().filter(|a| !a.ordered.is_empty())?;

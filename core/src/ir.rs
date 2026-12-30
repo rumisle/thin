@@ -225,6 +225,8 @@ impl Wait {
 pub enum Claim {
     /// Every wave holds the same value.
     Uniform,
+    /// Each dword is from the one to the other.
+    Assume(i64, i64),
     /// The write before it is kept though nothing reads it.
     Discard,
 }
