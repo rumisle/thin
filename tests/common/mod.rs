@@ -6,7 +6,7 @@
 //! instruction marks it the Builder's own, `drop` its own move. A register is a value `let` gave a name
 //! (`x`, `x[1]`, `x[0:1]`) or a hardware register (`v5`, `s[0:1]`, `vcc`).
 //! `lanes 128` is the workgroup, `grid 4` the largest grid, `region R 0 256`
-//! an LDS region by its first byte and its size; `@R` or `@R!` after an
+//! an LDS region by its first byte and its size; `@R` or `@R!why` after an
 //! instruction is its access there, `!` one the author orders. `skip 0x2`
 //! before a branch gives the waves that take it, a bit each.
 //! A line's number is its location.
@@ -336,9 +336,7 @@ fn item(f: &mut Func, line: &str, loc: u32) -> (What, String) {
         _ if line.contains(" @") => {
             let (line, region) = line.split_once(" @").expect("a region");
             let (mut what, text) = item(f, line, loc);
-            let (name, ordered) = region
-                .strip_suffix('!')
-                .map_or((region, ""), |r| (r, "why"));
+            let (name, ordered) = region.split_once('!').unwrap_or((region, ""));
             let region = f.launch.regions.iter().position(|r| r.name == name);
             if let What::Inst(i) = &mut what {
                 i.access = Some(Access {

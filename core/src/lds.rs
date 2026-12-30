@@ -235,10 +235,12 @@ impl Op<'_> {
     }
 
     /// Why this and `other` do not race, by a word: the bytes of any two waves are
-    /// `apart`, or each in its own `region`, unless their order is settled. The
-    /// LDS runs two atomics one after the other.
+    /// `apart`, or each in its own `region`, unless their order is settled: the
+    /// author claims it of both in the same words, or both are atomics, which the
+    /// LDS runs one after the other.
     fn order(&self, other: &Op) -> &'static str {
-        let ordered = !self.access.ordered.is_empty() || !other.access.ordered.is_empty();
+        let claim = &self.access.ordered;
+        let ordered = !claim.is_empty() && *claim == other.access.ordered;
         let atomic = self.i.op.is(Flag::Atomic) && other.i.op.is(Flag::Atomic);
         match self.bytes.is_some() && other.bytes.is_some() {
             true if ordered => "ordered",
@@ -330,14 +332,11 @@ impl<'a> Lds<'a> {
         let ds: Vec<usize> = ds.map(|(k, _)| k).collect();
         let place = |op: &Op| ds.binary_search(&op.k).map_or(-1, |n| n as i64);
         let pair = |(a, b): (&Op, &Op)| {
-            let mut claims = [a, b]
-                .into_iter()
-                .filter(|op| !op.access.ordered.is_empty());
-            let claim = claims
-                .next()
-                .map(|op| (op.access.ordered.clone(), op.text()));
+            let order = a.order(b);
+            let claimed = matches!(order, "ordered" | "loaded");
+            let claim = claimed.then(|| (a.access.ordered.clone(), a.text()));
             let (why, what) = claim.unwrap_or_default();
-            (place(a), place(b), a.order(b), why, what)
+            (place(a), place(b), order, why, what)
         };
         let epoch = |(n, ops): (usize, &BTreeSet<usize>)| Epoch {
             name: format!("epoch {n}"),
@@ -393,7 +392,7 @@ impl<'a> Lds<'a> {
                 ))
                 .help(format!("order them: b.wait({name}), then b.barrier()"))
                 .help("or give each wave its own bytes, or the block its waves: b.waves([..])")
-                .help("or say why the order holds: ordered=..");
+                .help("or say why the order holds, at both in the same words: ordered=..");
             found.entry(b.k).or_insert(diag);
         }
     }

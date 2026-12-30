@@ -53,7 +53,7 @@ The summary names each `uniform`, `assume` and `ordered` by line, and says when 
 |---|---|---|---|
 | `b.uniform` | 4 in examples, 23 in AoC | 2 and 13 are not needed, the rest refused as `uneven-barrier` | emulator |
 | `b.assume` | nowhere | for a number that memory holds | emulator |
-| `ordered=` | 32 in AoC | 12 are not needed, the rest refused as `lds-race` | emulator |
+| `ordered=` | 32 in AoC | 12 are not needed, the rest refused as `lds-race`. It excuses only those that say the same words: 10 more accesses there must say them | emulator |
 | `b.discard` | 1, examples | refused as a dead write | harmless |
 | `b.must_read` | `xwg.poll` | | when it compiles, but only that something reads it |
 | `b.ablate` | `xwg`'s tests | | turns off dead writes, no more |

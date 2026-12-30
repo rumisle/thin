@@ -2040,8 +2040,11 @@ workgroup size, the lane regions and the wave blocks) and refuses:
   among them. Where an address cannot be bounded, the whole region counts;
   one known but for a row, such as `R.at(side, 1)` with `side` 0 or 1, is
   still known by its step, so words of different columns are apart.
-  `ordered=why` on a DS family exempts an access whose order the author
-  guarantees. Two atomics never race: the LDS runs one after the other.
+  `ordered=why` on a DS family is the author's word for an order that no
+  check can see. It excuses from each other the accesses that say the same
+  words (one that says them alone, from itself in another wave), and from no
+  others: a barrier between them is still asked for. Two atomics never race:
+  the LDS runs one after the other.
 - **Barriers too early.** An op may be in flight at a barrier, and another
   wave touches its bytes after it (`b.wait(R)` before the barrier).
 - **Barriers not for all.** A barrier in a branch or a loop whose condition
