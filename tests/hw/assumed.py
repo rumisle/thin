@@ -15,7 +15,7 @@ from tests.emu.emulators import Launch
 from tests.emu.objects import assemble
 
 HEAD = "s_load_b128 s[4:7], s[0:1], 0\nv_and_b32_e32 v0, 0x3ff, v0\ns_wait_kmcnt 0\n"
-KEPT = Path.home() / ".cache/thin-next"
+KEPT = Path.home() / ".cache/thin-tests"
 """Where what the chip gave goes: `f64.npz` and `dot2.npz`."""
 
 

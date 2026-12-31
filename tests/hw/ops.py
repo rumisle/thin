@@ -25,7 +25,7 @@ from tests.hw.chip import Chip
 STOPS = r"s_clause|s_buffer_load.*offset:-|s_load.* s11 offset:-"
 """What the chip ends the queue for: a clause that the next instructions do not fit, and offsets
 that are negative before the base is added. What else it does so for is found one by one."""
-OUT = Path.home() / ".cache/thin-next/ops.npz"
+OUT = Path.home() / ".cache/thin-tests/ops.npz"
 """Where they go: to `tests/data/emu/ops.npz`, once all is as it should be."""
 
 
