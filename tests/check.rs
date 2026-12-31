@@ -177,6 +177,50 @@ fn exec_is_the_lane_regions_to_write() {
 }
 
 #[test]
+fn a_branch_stays_in_its_lane_regions() {
+    let kernel = |to: &str, inside: &str| {
+        format!(
+            "
+        let m: s
+        v_cmp_gt_f32_e64 m, v0, 1.0
+        .Lbefore:
+        s_cmp_eq_u32 s4, 0
+        s_mov_b32 exec, m
+        enter
+        {inside} {to}
+        enter
+        v_mov_b32 v1, 2
+        .Lsame:
+        leave
+        leave
+        s_mov_b32 exec, -1
+        .Lafter:
+        global_store_b32 v0, v1, s[0:1]
+        s_endpgm"
+        )
+    };
+    let refused = "
+        region-crossed: `s_cbranch_scc1` goes out of a lane region
+        7: its lanes stay off there
+        6: the region
+        help: branch before the region or after it";
+    for to in [".Lbefore", ".Lafter"] {
+        refuse(&kernel(to, "s_cbranch_scc1"), refused);
+    }
+    let into = refused.replace("out of", "into");
+    let into = into.replace(
+        "its lanes stay off there",
+        "lanes are on there that it turned off",
+    );
+    refuse(
+        &kernel(".Lsame", "s_cbranch_scc1"),
+        &into.replace("6: the", "8: the"),
+    );
+    // With no lane on, a narrower region is as good.
+    accept(&kernel(".Lsame", "s_cbranch_execz"));
+}
+
+#[test]
 fn a_block_no_path_reaches_stops_nothing() {
     accept(
         "

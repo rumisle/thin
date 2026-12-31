@@ -2,7 +2,7 @@
 //! instruction, a mask changed behind the lane regions, a value read before it
 //! is written or written and never read.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::diag::{Diag, Kind};
 use crate::flow::{visit, Bits, Cfg, Last};
@@ -22,6 +22,7 @@ pub fn check(f: &Func, graphs: &[Cfg]) -> Vec<Diag> {
         unwritten(f, g, &effects, &mut found);
     }
     masks(f, &mut found);
+    crossed(f, &mut found);
     saved(f, &effects, &mut found);
     ignored(f, &effects, &mut found);
     if !f.launch.ablated {
@@ -97,6 +98,46 @@ fn masks(f: &Func, found: &mut Found) {
                 .help("narrow the lanes with a region: with b.lanes(condition):");
             found.entry((k, EXEC)).or_insert(diag);
         }
+    }
+}
+
+/// A branch stays in the lane regions it is in: only at its end does one turn its lanes on again.
+fn crossed(f: &Func, found: &mut Found) {
+    let (mut open, mut labels, mut branches) = (Vec::new(), HashMap::new(), Vec::new());
+    for (k, item) in f.items.iter().enumerate() {
+        match &item.what {
+            What::Enter => open.push(k),
+            What::Leave => _ = open.pop(),
+            What::Label { name, .. } => _ = labels.insert(name, open.clone()),
+            What::Inst(i) if i.op.is(Flag::Branch) => branches.push((k, i, open.clone())),
+            _ => {}
+        }
+    }
+    for (k, i, from) in branches {
+        let to = i.args.iter().find_map(|o| match &o.arg {
+            Arg::Label(name) => labels.get(name),
+            _ => None,
+        });
+        // With no lane on, narrowing them does nothing.
+        let none = i.op.is(Flag::IfZero) && reads(f, i, EXEC);
+        let Some(to) = to.filter(|to| **to != from && !(none && to.starts_with(&from))) else {
+            continue;
+        };
+        let left = from.iter().find(|region| !to.contains(region));
+        let (how, why, region) = match left {
+            Some(region) => ("out of", "its lanes stay off there", region),
+            None => {
+                let mut inner = to.iter().filter(|region| !from.contains(region));
+                let region = inner.next().expect("one of the two has a region more");
+                ("into", "lanes are on there that it turned off", region)
+            }
+        };
+        let message = format!("`{}` goes {how} a lane region", i.op.name);
+        let diag = Diag::new(Kind::Schedule, "region-crossed", i.loc, message)
+            .here(why)
+            .label(f.items[*region].loc, "the region")
+            .help("branch before the region or after it");
+        found.entry((k, EXEC)).or_insert(diag);
     }
 }
 
