@@ -20,6 +20,10 @@ __all__ = list(_FROM)
 
 
 def __getattr__(name: str):
+    if name == "__version__":
+        from importlib.metadata import version
+
+        return version("thin")
     if name not in _FROM:
         raise AttributeError(f"module 'thin' has no attribute {name!r}")
     return getattr(importlib.import_module(f"thin.{_FROM[name]}"), name)
