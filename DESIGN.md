@@ -15,7 +15,7 @@ kernel body ──Builder──> record ───compile────> verify ─
 | `core/src/emu/` | the emulator, by [docs/emu.md](docs/emu.md) |
 | `ops/` | what instructions compute, a crate of its own, which only the emulator uses |
 | `tables/` | the hardware: `targets.rs` and `semantics/` by hand, `measured/` from chips, and one file of instructions for each target, written by `tools/tables.py` |
-| `tests/` | the tests; some compare with the thin this replaces, a checkout of it at `THIN_OLD` |
+| `tests/` | the tests; those in `tests/hw/` run on a GPU |
 | `docs/` | the language, the emulator, and notes |
 
 Each step reads the kernel (`ir::Func`) and returns what it found wrong. The first step with findings
@@ -33,9 +33,6 @@ is parsed back, no pass runs twice, no option picks another algorithm.
 - **Python records, Rust decides.** Python lowers expressions and control flow to instructions, and
   refuses only what it cannot record. Whether an instruction exists, takes an operand or needs a wait
   is Rust's to say, once.
-- **No special cases to match the thin this replaces.** Where its output differs, understand why. Where the new one is
-  right and simpler, it stands. Register numbers, wait places and wording may differ; what a kernel computes, what is
-  refused and how many registers it needs may not get worse.
 - No dead options, no wrappers that only forward, no comments that say what the code says. A
   comment gives a fact of the hardware or a reason, in a line or two.
 - **Small.** In lines of code, comments, tables and tests aside, the compiler has about 5,900, the DSL 2,900, the emulator
@@ -95,12 +92,6 @@ take, the barrier.
 Regions nest, so liveness keeps one set of cells per nesting depth: set `d` is the cells
 live in the lanes on at depth `d` and off deeper. Entering a region splits the innermost lanes in two, leaving
 joins them. A write in a region ends a value only in the region's own lanes.
-
-## Running with the old thin
-
-The old repository's tests of its runtime and compiler run on this compiler and this emulator, but for what is done
-otherwise on purpose: `tests/old_suite.py`. `tests/old.py` adds the old `python/thin` to the end of `thin.__path__`:
-`thin.runtime` comes from there. No shipped file knows of it.
 
 ## Diagnostics
 

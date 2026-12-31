@@ -89,7 +89,7 @@ class Chip:
         with alone():
             _look(10)
         self._resets, self._looked = _resets(), time.time()
-        self.first = Emulator("new")
+        self.first = Emulator()
         """The emulator that runs all first."""
         self._chip = Emulator("chip", timeout=seconds)
         self._chip.env["ROCR_VISIBLE_DEVICES"] = str(_chip()[0])

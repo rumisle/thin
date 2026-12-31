@@ -1,9 +1,9 @@
-"""The old emulator and the new one behind one door, each in a process of its own.
+"""The emulator in a process of its own: one that dies takes nothing with it.
 
-    with Emulator("old") as emu:
+    with Emulator() as emu:
         run = emu.launch(Launch(code_object, args=[x, y, z, n], grid=4, group=256))
 
-A process each, as both packages are called ``thin``, and one that dies takes nothing with it.
+A GPU is behind the same door (`tests/hw/chip.py`).
 """
 
 from __future__ import annotations
@@ -25,25 +25,6 @@ import numpy as np
 
 HERE = Path(__file__).resolve()
 ROOT = HERE.parents[2]
-OLD = Path(os.environ.get("THIN_OLD", Path.home() / "work" / "thin-public"))
-PYTHON = {"old": OLD / ".venv/bin/python"} | dict.fromkeys(
-    ("new", "chip"), ROOT / ".venv/bin/python"
-)
-
-# What the old calls what the compiler has a code for, or would.
-CODES = {
-    "missing_wait": "missing-wait",
-    "out_of_bounds": "out-of-bounds",
-    "lds_race": "lds-race",
-    "global_race": "global-race",
-    "uninitialized_read": "uninitialized-read",
-    "deadlock": "deadlock",
-    "scope": "global-race",
-    "hazard": "hazard",
-    "hazard_hw": "hazard",
-}
-# What it says that is about itself, or about the launch.
-QUIET = "launch", "unverified_semantics", "global_race_unverified", "same_address_store"
 
 
 @dataclasses.dataclass
@@ -69,7 +50,7 @@ class Launch:
     ranks: int = 1
     """So many run it at once, each given its number after the other arguments."""
     seed: int | None = None
-    """Turns by chance, or each wave as far as it goes. (Not on the old one.)"""
+    """Turns by chance, or each wave as far as it goes."""
 
 
 @dataclasses.dataclass
@@ -92,21 +73,18 @@ class Run:
     refused: Finding | None = None
     """What the emulator cannot do; the memory is then of no use."""
     places: list[int] = dataclasses.field(default_factory=list)
-    """The arrays' addresses. (Not of the old one.)"""
+    """The arrays' addresses."""
     seconds: float = 0
     added: int = 0
     """Bytes by which the process grew to its most."""
 
 
 class Emulator:
-    """An emulator's process: ``old``, ``new``, or ``chip`` (`tests/hw`). A new one now and then, as
-    the old one grows."""
+    """Its process, or with ``name`` "chip" the GPU's."""
 
-    ASKED = 1000
-
-    def __init__(self, name: str, threads: int | None = None, timeout: float = 600):
-        self.name, self.timeout, self.process, self.left = name, timeout, None, 0
-        self.env = os.environ | {"PYTHONDONTWRITEBYTECODE": "1", "THIN_STORE": "off"}
+    def __init__(self, name: str = "emulator", threads: int | None = None, timeout: float = 600):
+        self.name, self.timeout, self.process = name, timeout, None
+        self.env = os.environ | {"PYTHONDONTWRITEBYTECODE": "1"}
         if threads:
             self.env["RAYON_NUM_THREADS"] = str(threads)
 
@@ -129,13 +107,9 @@ class Emulator:
 
     def ask(self, what: str, given):
         """What ``Server.<what>(given)`` gives in the process."""
-        self.left -= 1
-        if self.left < 0:
-            self.__exit__()
         if not self.process:
-            self.left = self.ASKED
             pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE}
-            command = [PYTHON[self.name], HERE, self.name]
+            command = [sys.executable, HERE, self.name]
             self.process = subprocess.Popen(command, **pipes, env=self.env, cwd="/")
         late = threading.Timer(self.timeout, self.process.kill)
         late.start()
@@ -145,7 +119,7 @@ class Emulator:
             answer = pickle.load(self.process.stdout)
         except (EOFError, BrokenPipeError, pickle.UnpicklingError):
             self.__exit__()
-            raise RuntimeError(f"the {self.name} emulator died, or took {self.timeout} s") from None
+            raise RuntimeError(f"the {self.name} died, or took {self.timeout} s") from None
         finally:
             late.cancel()
         if isinstance(answer, Exception):
@@ -190,63 +164,16 @@ def entry(image: bytes | Path, kernel: str) -> int:
     raise ValueError(f"no symbol {kernel}")
 
 
-def old(launch: Launch) -> Run:
-    """The launch on the old emulator, every check on."""
-    from thin.emu import Deadlock, EmuError, codeobject, hunting
-
-    def refusal(text: str) -> Finding:
-        place = re.search(r"\+0x([0-9a-f]+)", text)
-        return Finding("refused", text, place and int(place[1], 16))
-
-    def finding(f) -> Finding:
-        at = f.site and f.site.offset and f.site.offset - entry(launch.image, kernel.symbol)
-        return Finding(CODES.get(f.kind, f.kind), f.message, at)
-
-    run, before = Run([a for a in launch.args if isinstance(a, np.ndarray)]), forget()
-    start = time.perf_counter()
-    if launch.ranks > 1:
-        run.refused = Finding("refused", "several ranks: not asked of the old one")
-        return run
-    try:
-        co = codeobject.CodeObject.read(launch.image)
-        kernel, args, buffers = co.kernel(launch.kernel), launch.args, []
-        if len(args) > 1 and sum(not a["kind"].startswith("hidden") for a in kernel.args) == 1:
-            for k, a in enumerate(run.memory):
-                buffers.append(co.memory.alloc(f"argument {k}", max(a.nbytes, 16)))
-                buffers[k].write(0, a)
-            bases = iter(b.base for b in buffers)
-            args = [block(next(bases) if isinstance(a, np.ndarray) else a for a in args)]
-        more = {"checks": {"hazards": "off"} if launch.trusted else hunting.CHECKS}
-        more |= {"stall_rounds": 1000, "dynamic_lds": launch.dynamic_lds}
-        done = kernel.launch(launch.grid, launch.group, args, **more)
-        for a, b in zip(run.memory, buffers, strict=False):  # none, or one each
-            a.reshape(-1).view(np.uint8)[:] = np.frombuffer(b.read(0, a.nbytes), np.uint8)
-        run.findings = [finding(f) for f in done.findings if f.kind not in QUIET]
-    except Deadlock as e:
-        run.findings = [Finding("deadlock", str(e))]
-    except EmuError as e:
-        if e.finding and e.finding.kind in CODES:
-            run.findings = [finding(e.finding)]
-        else:
-            run.refused = refusal(str(e))
-            if e.finding and e.finding.site:
-                run.refused.offset = finding(e.finding).offset
-    except ValueError as e:
-        run.refused = refusal(str(e))
-    run.seconds, run.added = time.perf_counter() - start, vm("VmHWM") - before
-    return run
-
-
 @functools.lru_cache(2)
 def read(image: bytes | Path):
-    """The new emulator's code object."""
+    """A code object as the emulator has it."""
     from thin import emu
 
     return emu.CodeObject(image if isinstance(image, bytes) else image.read_bytes())
 
 
-def new(launch: Launch) -> Run:
-    """The launch on the new emulator."""
+def emulate(launch: Launch) -> Run:
+    """The launch on the emulator."""
     from thin import emu
     from thin.errors import Diag
 
@@ -296,7 +223,7 @@ def new(launch: Launch) -> Run:
 def serve(name: str) -> None:
     """Answers what comes in, until nothing does."""
     answers, sys.stdout = sys.stdout.buffer, sys.stderr
-    one = {"old": old, "new": new}.get(name)
+    one = emulate
     if name == "chip":
         from tests.hw.chip import run as one
     does = {"run": lambda launches: [one(x) for x in launches]}

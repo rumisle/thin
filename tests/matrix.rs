@@ -1,5 +1,10 @@
-//! The matrix and dot units against what chips gave (`tests/captures.py`), and the old emulator
-//! where none was asked (`tests/layouts.py`). `THIN_CAPTURES` names another such file to compare.
+//! The matrix and dot units against what chips gave (`matrix.gz`), and against the places that
+//! AMD's `matrix_calculator.py` gives the elements, where no chip was asked (`layouts.gz`: forms of
+//! several blocks, `cbsz`, `abid`, `blgp` and sparse ones, on small whole numbers).
+//!
+//! A capture is a line, `target waves given first rows instruction`, and for each wave the VGPRs from
+//! v0 on that it was given and those from `first` on that it left, a row of u32 a register.
+//! `THIN_CAPTURES` names another such file to compare.
 
 mod common;
 
@@ -86,7 +91,7 @@ fn what_chips_gave() {
 }
 
 #[test]
-fn elements_are_where_the_old_emulator_has_them() {
+fn elements_are_where_amd_says() {
     compare("tests/data/layouts.gz");
 }
 

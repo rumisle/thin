@@ -1,11 +1,10 @@
-"""What AMD's guides say an instruction computes, run: the third opinion, where the old emulator has
-none or is wrong.
+"""What AMD's guides say an instruction computes, run beside the emulator.
 
     uv run python -m tests.emu.manual [targets..] [--only PART] [--show OP]
 
-The guides give each instruction as a little program. They are read from ``GUIDES`` (not ours to put
-here), and each is run on the plain forms of ``ops.py``, lane by lane. That a NaN comes out is
-compared, not which one.
+The guides give each instruction as a little program. They are not ours to put here: ``RDNA4_GUIDE``
+names that of RDNA 4 as a PDF, ``CDNA4_GUIDE`` that of CDNA 4 as Markdown. Each program runs on the
+plain forms of ``ops.py``, lane by lane. That a NaN comes out is compared, not which one.
 """
 
 from __future__ import annotations
@@ -32,16 +31,7 @@ import numpy as np
 from tests.emu import ops
 from tests.emu.emulators import Emulator
 
-GUIDES = {
-    "gfx1201": Path(os.environ.get("RDNA4_GUIDE", Path.home() / "scratch/rdna4-isa.pdf")),
-    "cdna": Path(
-        os.environ.get(
-            "CDNA4_GUIDE",
-            Path.home()
-            / "work/cdna4-isa-markdown/amd-instinct-cdna4-instruction-set-architecture.md",
-        )
-    ),
-}
+GUIDES = {"gfx1201": "RDNA4_GUIDE", "cdna": "CDNA4_GUIDE"}
 
 
 class UnknownError(Exception):
@@ -54,7 +44,7 @@ class UnknownError(Exception):
 @functools.cache
 def programs(guide: str) -> dict[str, str]:
     """Each instruction's program, by its name in capitals."""
-    path, out = GUIDES[guide], {}
+    path, out = Path(os.environ[GUIDES[guide]]), {}
     if path.suffix == ".pdf":
         text = subprocess.run(
             ["pdftotext", "-layout", path, "-"], capture_output=True, text=True, check=True
@@ -999,7 +989,7 @@ APART = {
     "v_cvt_(flr|floor|rpi|nearest)_i32_f32": "a NaN gives the least or the greatest: captures",
     "v_cvt_pk_u8_f32": "it rounds: captures",
     "v_med3_f(16|32)": "of two zeros either",
-    "v_pack_b32_f16": "it quiets a signaling NaN, says the old one: nobody measured it",
+    "v_pack_b32_f16": "whether it quiets a signaling NaN nobody measured",
     "v_lshl_add_u64": "a shift beyond 4 is not supported",
     "v_cvt_off_f32_i4": "the guide's table is a picture",
 }
@@ -1071,7 +1061,7 @@ _mine: list = []
 
 
 def _begin(forms: list[ops.Forms]) -> None:
-    _mine[:] = forms, Emulator("new", threads=1)
+    _mine[:] = forms, Emulator(threads=1)
 
 
 def _judge(work) -> list[Verdict]:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import struct
 import subprocess
 import tempfile
 import zipfile
@@ -117,3 +118,20 @@ def llvm(target: str, text: str, strip: str = "-s") -> bytes:
             raise ValueError(done.stderr)
         subprocess.run(["ld.lld", "-shared", strip, f"{linked}.o", "-o", linked], check=True)
         return linked.read_bytes()
+
+
+def symbols(file: bytes) -> dict:
+    """Where each symbol's bytes are in an ELF file, and how many."""
+    (at,), (n,) = struct.unpack_from("<Q", file, 40), struct.unpack_from("<H", file, 60)
+    parts = [struct.unpack_from("<IIQQQQIIQQ", file, at + 64 * k) for k in range(n)]
+    table = next(s for s in parts if s[1] == 11)
+    names, out = parts[table[6]][4], {}
+    for place in range(table[4], table[4] + table[5], 24):
+        name, _, _, section, value, size = struct.unpack_from("<IBBHQQ", file, place)
+        end = file.index(b"\0", names + name)
+        if section:
+            out[file[names + name : end].decode()] = (
+                value - parts[section][3] + parts[section][4],
+                size,
+            )
+    return out

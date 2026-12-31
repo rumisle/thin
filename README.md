@@ -180,7 +180,6 @@ error[missing-wait]: `v_add_f32` reads `c` while its load is in flight
 
     uv run pytest                 # the DSL, the messages, the emulator, every example of the documents and of this page
     cargo test                    # the compiler's steps and the emulator's
-    uv run tests/old_suite.py     # the kernels of the thin this replaces, on this emulator
 
-The last needs a checkout of that repository, at `THIN_OLD`. `uv run python -m tests.test_lang` writes the
+`uv run python -m tests.test_lang` writes the
 examples' outputs anew.

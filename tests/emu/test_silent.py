@@ -10,7 +10,7 @@ from thin import emu
 
 
 def test_nothing_is_ignored():
-    with Emulator("new") as emulator:
+    with Emulator() as emulator:
         wrong = {str(case): case.wrong(emulator) for case in CASES}
         wrong["gfx950, how often the clock ticks is a guess"] = guessed()
     compare("silent", {name: why for name, why in wrong.items() if why})

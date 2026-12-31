@@ -1,5 +1,6 @@
-//! Lines in, bytes out: what the old assembler and LLVM's say of each.
-//! `tests/lines.py` writes the lines.
+//! Lines in, bytes out: what LLVM's assembler and another one say of each, `-` where they refuse it.
+//! `tests/data/lines.tsv.gz` has each instruction as its operands want it, and of each shape one
+//! with every operand and field changed.
 
 mod common;
 
@@ -54,7 +55,7 @@ const REFUSED: [&str; 11] = [
 const TAKEN: [&str; 5] = ["s_wait_alu", "s_waitcnt", "v_wmma_bf16", "v_s_", "buffer_"];
 
 #[test]
-fn lines_encode_as_llvm_and_the_old_thin_do() {
+fn lines_encode_as_others_do() {
     let path = std::env::var("LINES").unwrap_or("tests/data/lines.tsv.gz".into());
     let mut text = String::new();
     let file = std::fs::File::open(path).expect("the lines");
@@ -67,13 +68,13 @@ fn lines_encode_as_llvm_and_the_old_thin_do() {
     let mut counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();
     for row in text.lines() {
         let cols: Vec<&str> = row.split('\t').collect();
-        let [name, old, llvm, line] = cols[..] else {
+        let [name, other, llvm, line] = cols[..] else {
             panic!("{row}")
         };
         let got = bytes(table::target(name).expect("a target"), line);
         let half = |b: &str| b[..b.len() - 4].to_owned();
         let says = match &got {
-            Ok(b) if b == old || b == llvm => "the same",
+            Ok(b) if b == other || b == llvm => "the same",
             Ok(_) if llvm == "-" && TAKEN.iter().any(|t| line.starts_with(t)) => "harmless",
             // The half of a register is `v24.h` to LLVM, `op_sel` to us.
             Ok(_) if llvm == "-" && name == "gfx1201" && line.contains("_sel:[") => "halves",
@@ -85,8 +86,8 @@ fn lines_encode_as_llvm_and_the_old_thin_do() {
             // LLVM finds more inline constants, for fewer than 32 bits.
             Ok(b) if b.len() == llvm.len() + 8 => "longer than LLVM's",
             Ok(_) => "BAD: other bytes",
-            Err(_) if (old, llvm) == ("-", "-") => "refused by all",
-            Err(_) if old == "-" => "as the old thin refuses",
+            Err(_) if (other, llvm) == ("-", "-") => "refused by all",
+            Err(_) if other == "-" => "as the other refuses",
             Err(_) if llvm == "-" => "as LLVM refuses",
             Err(why)
                 if REFUSED
@@ -100,7 +101,7 @@ fn lines_encode_as_llvm_and_the_old_thin_do() {
         *counts.entry((name, says)).or_default() += 1;
         if says.starts_with("BAD") {
             bad.push(format!(
-                "{name} {line}: {says}: {got:?}, old {old}, LLVM {llvm}"
+                "{name} {line}: {says}: {got:?}, the other {other}, LLVM {llvm}"
             ));
         }
     }

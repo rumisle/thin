@@ -188,13 +188,16 @@ reason; what is right again must be taken out. Each of these is a command too, a
 
 | | |
 |---|---|
-| `captures` | single instructions as the chips ran them; `--all` for all 617,000 cases, for who has them |
+| `captures` | single instructions as the chips ran them; `--all` for all 567,564 of a gfx1201, for who has them |
 | `kernels` | whole kernels as a gfx1201 ran them |
 | `bugs` | small kernels, right as they stand and wrong in each way `bugs.txt` marks |
 | `manual` | the programs AMD's guides give for the instructions, run beside ours |
 | `silent`, `encodings` | what is not modelled and must be refused; every bit of every instruction, for one that does nothing |
-| `ops` | every form of every instruction, beside the emulator of the thin this replaces; `--chip`: as a gfx1201 ran them |
-| `programs`, `real`, `scan` | the fuzzer's kernels and other libraries', beside the same one; `bench` for time and memory |
+| `ops` | every form of every instruction, as a gfx1201 ran them |
+| `bench` | time and memory |
+
+`uv run python -m tests.fuzz` makes programs by chance. LLVM must give their code the same bytes, the emulator find
+nothing, and those that do not ask how wide a wave is store the same on all three targets.
 
 `tests/hw/` runs on a chip: `THIN_GPU=.. tools/gpu.sh`, or `tools/gpu.sh -- python -m tests.hw.ops`, and `programs`,
 `assumed`, `places`, `waits`, `wmma` likewise. What a gfx1201 does otherwise is in `docs/gfx1201.md`.
