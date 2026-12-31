@@ -58,7 +58,7 @@ class Gather:
             art = compiles(b, symbol, wgsize=wgsize, **shape)
             launch = b.record() | {"max_grid": [], "grid": [], "build": {}}
             launch |= {k: list(v) if k != "build" else v or {} for k, v in shape.items()}
-            launch |= dataclasses.asdict(codegen._OPTIONS.get())
+            launch |= dataclasses.asdict(codegen.said() or codegen.Options())
             launch["wgsize"] = wgsize or launch["wgsize"]
             given = b.target.name, symbol, list(b.values), list(b.items), launch
             self.kernels.setdefault(art.co, {"test": self.test, "given": given, "calls": []})

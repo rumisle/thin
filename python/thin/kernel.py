@@ -13,9 +13,10 @@ from typing import NamedTuple
 
 import numpy as np
 
-from thin import _core
-from thin.errors import Disassembly, LaunchError, fail, raised, refusing
-from thin.target import target
+from thin import _core, codegen
+from thin.errors import Disassembly, FormError, LaunchError, fail, raised, refusing
+from thin.target import said, targeting
+from thin.target import target as facts_of
 
 __all__ = ["Call", "Kernel", "KernelDef", "cdiv", "compile", "is_tensor"]
 
@@ -45,19 +46,39 @@ class KernelDef:
     """The grid of a bind that names none."""
     vgprs: int | None = None
     """The VGPRs it may take, if fewer than the target has."""
+    target: str | None = field(default_factory=said)
+    """The target it was made for, if one was said."""
+    options: codegen.Options | None = field(default_factory=codegen.said)
+    """The same of the options."""
 
-    def compile(self, build: dict | None = None) -> Kernel:
-        """Compiles it; ``build`` is kept in its manifest."""
-        from thin.codegen import build as made
+    def compile(self, target: str | None = None, options=None, *, build=None) -> Kernel:
+        """Compiles it for a target, by default the one in force or else its own.
 
+        ``options`` are a `codegen.Options`, and ``build`` is kept in its manifest.
+        """
+        now = target or said()
+        if now and self.target and now != self.target:
+            what = f"`{self.symbol}` was made for {self.target}, and is to be compiled for {now}"
+            fail(FormError, "other-target", what, help=["run its generator for that target"])
+        now, options = now or self.target, options or codegen.said() or self.options
         shape = {"wg": self.wg, "preload": self.preload, "vgprs": self.vgprs}
         kept = {"grid": self.grid, "max_grid": self.max_grid, "build": build}
-        art = made(self.symbol, self.args, self.body, self.wgsize, **shape, **kept)
+        with targeting(now or facts_of().name), codegen.using(options):
+            art = codegen.build(self.symbol, self.args, self.body, self.wgsize, **shape, **kept)
         return Kernel(art.co, artifact=art, definition=self)
 
 
-def compile(generator, **params) -> Kernel:
-    """Runs a generator with these parameters and compiles what it returns."""
+def compile(generator, target: str | None = None, options=None, /, **params) -> Kernel:
+    """Runs a generator with these parameters and compiles what it returns.
+
+    That is for ``target``, by default the one in force, and with ``options``, a
+    `codegen.Options`. (The two are given by place, so that a parameter may have any name.)
+    """
+    with targeting(target or facts_of().name), codegen.using(options):
+        return _compile(generator, params)
+
+
+def _compile(generator, params: dict) -> Kernel:
     definition = generator(**params)
     if not isinstance(definition, KernelDef):
         what = f"`{generator.__qualname__}` returned {type(definition).__name__}, no KernelDef"
@@ -65,7 +86,7 @@ def compile(generator, **params) -> Kernel:
         fail(LaunchError, "bad-generator", what, help=[help_])
     given = inspect.signature(generator).bind(**params)
     given.apply_defaults()
-    return definition.compile({name: repr(v) for name, v in given.arguments.items()})
+    return definition.compile(build={name: repr(v) for name, v in given.arguments.items()})
 
 
 def cdiv(a: int, b: int) -> int:
@@ -254,7 +275,7 @@ class Call:
         self._block = bytearray(b"\xc1\x7f" * cdiv(size, 2))
         needs = [*kernel.manifest.needs.values()] if kernel.manifest else []
         if needs and self.workgroups > (
-            most := kernel.manifest.resident * target(kernel.target).cus
+            most := kernel.manifest.resident * facts_of(kernel.target).cus
         ):
             what = f"`{kernel.name}` runs on {self.workgroups} workgroups, and the GPU has {most}"
             fail(LaunchError, "bad-launch", f"{what} at once", notes=[f"it needs that: {needs[0]}"])

@@ -1,17 +1,22 @@
 """`thin.compile`, a kernel's call, and how each wrong use of them ends."""
 
 import collections
+import multiprocessing
 import re
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from functools import partial
 
 import numpy as np
 import pytest
 
 import thin
 from tests.kernels import count, noise, vadd
-from thin import emu
+from thin import codegen, emu
 from thin.dsl import Args, O, gens, kept, mapped, peers, ptr, scratch, u32
 from thin.errors import FormError, LaunchError, RunError
 from thin.target import target_names
+
+spawned = partial(ProcessPoolExecutor, mp_context=multiprocessing.get_context("spawn"))
 
 
 def ones(n=1000):
@@ -207,3 +212,53 @@ def test_without_a_gpu_a_run_says_so(monkeypatch):
         thin.compile(vadd).bind(4, given()).run()
     assert "hipGetDevice" in str(e.value)
     gpu.gpu.cache_clear()
+
+
+def wave_of_its_target(target: int = 0):
+    """A generator with a parameter called `target`, whose code depends on the one in force."""
+    from thin.target import target as facts
+
+    wave = facts().wave
+
+    def body(b, k):
+        x, a = k.load("x")[0], b.v.u32(wave + target)
+        for _ in range(100):
+            a *= 3
+        b.emit(O.global_store(b.v.u32(k.tid * 4), a, x))
+
+    return thin.KernelDef("wave", Args(x=ptr), body, wgsize=64)
+
+
+def test_a_target_and_options_are_told_outright():
+    told = thin.compile(wave_of_its_target, "gfx950", target=5)
+    with thin.targeting("gfx950"):
+        block, definition = thin.compile(wave_of_its_target, target=5), wave_of_its_target(5)
+    assert told.target == "gfx950" and told.co == block.co == definition.compile().co
+    with thin.targeting("gfx1201"):  # what is told counts more
+        assert thin.compile(wave_of_its_target, "gfx950", target=5).co == told.co
+        with pytest.raises(FormError, match="was made for gfx950, and is to be compiled for gfx1"):
+            definition.compile()
+    options = codegen.Options(inst_prefetch=256)
+    with codegen.using(inst_prefetch=256):
+        want, definition = thin.compile(wave_of_its_target).asm, wave_of_its_target()
+    assert "s_prefetch_inst" in want and want != thin.compile(wave_of_its_target).asm
+    assert thin.compile(wave_of_its_target, None, options).asm == want == definition.compile().asm
+
+
+def refused(does) -> str:
+    try:
+        return does().target
+    except FormError as e:
+        return str(e)
+
+
+@pytest.mark.parametrize("pool", [ThreadPoolExecutor, spawned])
+def test_a_pool_is_told_the_target(pool):
+    with thin.targeting("gfx950"), pool(1) as threads:
+        made = [threads.submit(thin.compile, vadd, name) for name in ("gfx950", "gfx1201")]
+        silent = threads.submit(refused, partial(thin.compile, vadd)).result()
+        assert "nothing says here which target the kernel is for" in silent
+        assert 'thin.compile(generator, "gfx950", ..)' in silent
+        if pool is ThreadPoolExecutor:
+            assert [x.result().target for x in made] == ["gfx950", "gfx1201"]
+            assert threads.submit(vadd().compile).result().target == "gfx950"

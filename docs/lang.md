@@ -19,8 +19,8 @@ reads, and an exit from a lane region that the next region's entry
 overwrites or that nothing follows.
 
 This text describes gfx1201 (RDNA 4), the default target.
-`with thin.target.targeting("gfx942"):` makes the kernels in its block for
-gfx942, `"gfx950"` for gfx950: waves of 64 lanes, masks of two dwords, a
+`thin.compile(generator, "gfx942")` makes a kernel for gfx942, and
+`with thin.targeting("gfx942"):` all those in its block; `"gfx950"` is gfx950: waves of 64 lanes, masks of two dwords, a
 third register file `b.a` (the AGPRs), and other mnemonics under the same
 dotted names. Instruction names, encodings and semantics are AMD's: see the
 *RDNA 4 Instruction Set Architecture* reference guide.
@@ -2293,8 +2293,36 @@ with an `s_prefetch_inst_pc_rel` every `n` bytes of code, which reads ahead
 of the waves: for straight-line code that runs once, and otherwise waits for
 the instruction cache every few hundred bytes. gfx1201 only.
 
-`with thin.target.targeting(name):` makes the kernels of its block for
-another target; `thin.target.target_names()` lists them.
+`with thin.targeting(name):` makes the kernels of its block for another
+target; `thin.target.target_names()` lists them.
+
+`thin.compile(generator, target, options, **params)` is told both outright,
+the options as a `thin.codegen.Options`, and so is `KernelDef.compile`. In a
+thread or a process of a pool there is no default: a `with` block does not
+reach them, and a compilation that is told no target there is refused.
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+
+import thin
+
+
+def store(n: int):
+    def body(b, k):
+        x = k.load("x")[0]
+        b.global_store(b.v.u32(k.tid * 4), b.v.u32(n), x)
+
+    return thin.KernelDef(f"store{n}", Args(x=ptr), body, wgsize=64)
+
+
+with ThreadPoolExecutor() as pool:
+    made = [pool.submit(thin.compile, store, "gfx950", n=n) for n in range(3)]
+print([x.result().target for x in made])
+```
+
+```text
+['gfx950', 'gfx950', 'gfx950']
+```
 
 ## 11.1 Limits
 

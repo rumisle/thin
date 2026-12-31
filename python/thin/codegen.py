@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass, field, replace
 from thin import _core
 from thin.errors import Sites, refusing
 
-__all__ = ["Artifact", "Options", "build", "compile_kernel", "using"]
+__all__ = ["Artifact", "Options", "build", "compile_kernel", "said", "using"]
 
 
 @dataclass(frozen=True)
@@ -21,17 +21,22 @@ class Options:
     """Bytes of code between instruction prefetches, 0 for none."""
 
 
-_OPTIONS = contextvars.ContextVar("thin.options", default=Options())
+_SAID = contextvars.ContextVar("thin.options", default=None)
+
+
+def said() -> Options | None:
+    """The options that a block around this says, if there is one."""
+    return _SAID.get()
 
 
 @contextlib.contextmanager
-def using(**changes):
+def using(options: Options | None = None, **changes):
     """Kernels compiled in the block are built with these options."""
-    token = _OPTIONS.set(replace(_OPTIONS.get(), **changes))
+    token = _SAID.set(replace(options or said() or Options(), **changes))
     try:
-        yield _OPTIONS.get()
+        yield said()
     finally:
-        _OPTIONS.reset(token)
+        _SAID.reset(token)
 
 
 @dataclass(frozen=True)
@@ -69,7 +74,7 @@ def compile_kernel(
         "max_grid": list(max_grid),
         "grid": list(grid),
         "build": build or {},
-        **asdict(_OPTIONS.get()),
+        **asdict(said() or Options()),
     }
     args = b.target.name, symbol, b.values, b.items, launch
     asm, co, facts, told, listing = refusing(_core.compile, *args, sites=b.sites)
