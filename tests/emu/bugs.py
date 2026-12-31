@@ -1,6 +1,6 @@
 """Small kernels with a race, a missing wait and so on, and the right ones they come from.
 
-    uv run python -m tests.emu.bugs [old|new] [part of a title] [--show]
+    uv run python -m tests.emu.bugs [part of a title] [--show]
 
 ``bugs.txt`` holds them.
 """
@@ -278,7 +278,7 @@ class Bug:
         image = assemble(self.target, body, args, lds=self.lds, **fields)
         return Launch(image, [out], self.groups, group, ranks=self.ranks, seed=seed)
 
-    def judge(self, run: Run, old: bool = False) -> str:
+    def judge(self, run: Run) -> str:
         """What is wrong with what an emulator says; nothing if it is right."""
         if run.refused:
             return f"not run: {run.refused.text}"
@@ -287,9 +287,7 @@ class Bug:
         if self.codes == {SPOILED}:
             return "" if wrong and not run.findings else f"it must compute rubbish; found {found}"
         if self.codes:
-            # (The old one calls a stale read a race.)
-            also = {"global-race"} if old and "stale-read" in self.codes else set()
-            right = (self.codes | also) & {f.code for f in run.findings}
+            right = self.codes & {f.code for f in run.findings}
             return "" if right else f"{' or '.join(sorted(self.codes))} is there, found {found}"
         if run.findings:
             return f"it is right, found {found}"
@@ -345,14 +343,14 @@ def _ways(title: str, target: str, lines: list[str], settings: dict) -> list[Bug
     return out
 
 
-def judged(emulator: str, bugs: list[Bug], seeds=(None,)) -> list[tuple[Bug, Run, str]]:
+def judged(bugs: list[Bug], seeds=(None,)) -> list[tuple[Bug, Run, str]]:
     """What is wrong with what is said of each, and with one seed only if so: a seed is another
     order of the waves, which a verdict must not depend on."""
     out = []
-    with Emulator(emulator) as e:
+    with Emulator() as e:
         runs = [e.launches([b.launch(seed) for b in bugs]) for seed in seeds]
     for bug, *some in zip(bugs, *runs, strict=True):
-        whys = [bug.judge(run, emulator == "old") for run in some]
+        whys = [bug.judge(run) for run in some]
         why = next(filter(None, whys), "")
         if why and not all(whys):
             bad = [seed for seed, x in zip(seeds, whys, strict=True) if x]
@@ -362,18 +360,15 @@ def judged(emulator: str, bugs: list[Bug], seeds=(None,)) -> list[tuple[Bug, Run
 
 
 def main() -> int:
-    """Runs them, and says what an emulator gets wrong."""
+    """Runs them, and says what the emulator gets wrong."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("emulator", nargs="?", default="new", choices=["old", "new"])
     parser.add_argument("title", nargs="?", default="")
     parser.add_argument("--seeds", type=int, default=0, help="so many orders of the waves too")
     parser.add_argument("--show", action="store_true", help="the assembly, and what is found")
     given = parser.parse_args()
     bugs = [b for b in read() if given.title.lower() in str(b).lower()]
-    if given.emulator == "old":
-        bugs = [b for b in bugs if b.ranks == 1]
     wrong = 0
-    for bug, run, why in judged(given.emulator, bugs, [None, *range(1, given.seeds + 1)]):
+    for bug, run, why in judged(bugs, [None, *range(1, given.seeds + 1)]):
         wrong += bool(why)
         if why or given.show:
             print(f"{bug}\n    {why or 'as it must be'}")

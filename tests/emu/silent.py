@@ -319,7 +319,7 @@ CASES = [
 def main() -> None:
     """Prints what each does."""
     part = sys.argv[1] if len(sys.argv) > 1 else ""
-    with Emulator("new") as emulator:
+    with Emulator() as emulator:
         for case in CASES:
             if part in str(case):
                 print(f"{case}: {case.wrong(emulator) or 'right'}")

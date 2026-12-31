@@ -10,7 +10,7 @@
 //! bit of the partial sums, and nobody knows why. How `cbsz`, `abid` and `blgp` spread blocks is as
 //! AMD's `matrix_calculator.py` has it. What MODE does is the word of the CDNA 3 guide (6.4, 7.3) and
 //! the CDNA 4 guide (6.4, 7.4). They also say that `v_dot2` takes subnormals for 0: on the MI300X it does
-//! not those of its f16 inputs, and nobody tried the sum. `tests/captures.py` says where all of that is.
+//! not those of its f16 inputs, and nobody tried the sum. All of that is in `tests/data/matrix.gz`.
 
 use crate::sem::dot::{integers, to_i32, to_u32, Adder, Elem::{self, *}, Sum::{self, *}, Target};
 use crate::sem::format::{self, Format};

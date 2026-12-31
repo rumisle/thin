@@ -1,5 +1,5 @@
 //! The instructions that were compared with a chip, bit for bit, on tens of thousands of inputs each: the
-//! captures that the tests replay, and those of the old repository's `tests/hw`.
+//! captures that the tests replay, and those of thin 0.1's `tests/hw`.
 
 /// A target and its instructions.
 pub static MEASURED: &[(&str, &str)] = &[

@@ -16,7 +16,7 @@ def crowd(waves: int) -> Bug:
 
 def test_many_workgroups_with_one_word():
     slow = {}
-    with Emulator("new") as emulator:
+    with Emulator() as emulator:
         for bug in map(crowd, (1, 4)):
             run = emulator.launch(bug.launch())
             assert not bug.judge(run)

@@ -3,7 +3,6 @@
 #[path = "../tests/common/mod.rs"]
 mod common;
 
-use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::Instant;
 
@@ -51,7 +50,6 @@ struct Held {
 }
 
 /// A launch and what its arrays hold after it.
-#[derive(Default)]
 struct Saved {
     name: String,
     file: Vec<u8>,
@@ -61,8 +59,6 @@ struct Saved {
     addresses: Vec<[usize; 3]>,
     groups: [u32; 3],
     lanes: [u32; 3],
-    /// The milliseconds of the old emulator, and the MB it took.
-    old: Option<[f64; 2]>,
 }
 
 /// What a run took, in milliseconds and MB, and how many dwords are not as they were.
@@ -90,7 +86,6 @@ fn vadd(name: &str, place: &str) -> Saved {
         addresses: (0..4).map(|k| [8 * k, k, 0]).collect(),
         groups: [N / 256, 1, 1],
         lanes: [256, 1, 1],
-        old: None,
     }
 }
 
@@ -121,46 +116,7 @@ fn counter(groups: u32) -> Saved {
         addresses: vec![[0, 0, 0], [8, 1, 0]],
         groups: [groups, 1, 1],
         lanes: [256, 1, 1],
-        old: None,
     }
-}
-
-/// The launch that tests/launches.py saved in a directory.
-fn saved(at: &Path) -> Saved {
-    let bytes = |name: &str| std::fs::read(at.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
-    let dwords = |name: String| -> Vec<u32> {
-        let mut bytes = bytes(&name);
-        bytes.resize(bytes.len().next_multiple_of(4), 0);
-        let whole = bytes.chunks_exact(4);
-        whole
-            .map(|x| u32::from_le_bytes(x.try_into().expect("four")))
-            .collect()
-    };
-    let mut saved = Saved {
-        name: at.file_name().expect("a name").to_string_lossy().into(),
-        file: bytes("kernel.o"),
-        ..Saved::default()
-    };
-    for line in String::from_utf8(bytes("call.txt")).expect("text").lines() {
-        let words: Vec<&str> = line.split(' ').collect();
-        let number = |k: usize| words[k].parse::<usize>().expect("a number");
-        match words[0] {
-            "groups" => saved.groups = [1, 2, 3].map(|k| number(k) as u32),
-            "lanes" => saved.lanes = [1, 2, 3].map(|k| number(k) as u32),
-            "old" => saved.old = Some([1, 2].map(|k| words[k].parse().expect("a number"))),
-            "block" => {
-                let byte = |k| u8::from_str_radix(&words[1][k..k + 2], 16).expect("hex");
-                saved.block = (0..words[1].len()).step_by(2).map(byte).collect();
-            }
-            "array" => saved.arrays.push(Held {
-                before: dwords(format!("{}.in", words[1])),
-                after: dwords(format!("{}.out", words[1])),
-            }),
-            "address" => saved.addresses.push([1, 2, 3].map(number)),
-            other => panic!("{other}"),
-        }
-    }
-    saved
 }
 
 impl Saved {
@@ -226,41 +182,36 @@ impl Saved {
             Ok(all) => {
                 let best = all.iter().map(|x| x.time).fold(f64::MAX, f64::min);
                 let (first, wrong) = (&all[0], all.iter().map(|x| x.wrong).max());
-                print!("{name} {:8.2} {best:8.2} {:8.1}", first.time, first.memory);
-                match self.old {
-                    Some([time, memory]) => {
-                        print!(" {time:9.1} {memory:8.1} {:6.0}x", time / best);
-                    }
-                    None => print!("{:26}", ""),
-                }
-                println!(" {:6}", wrong.unwrap_or(0));
+                let wrong = wrong.unwrap_or(0);
+                println!(
+                    "{name} {:8.2} {best:8.2} {:8.1} {wrong:6}",
+                    first.time, first.memory
+                );
             }
         }
     }
 }
 
 /// `cargo bench --bench launch`: the sums on 1, 2, 4, .. threads, or on so many if a number is
-/// given; with directories the launches they hold.
+/// given.
 fn main() {
     let args: Vec<String> = std::env::args()
         .skip(1)
         .filter(|a| a != "--bench")
         .collect();
-    let (numbers, places): (Vec<_>, Vec<_>) = args.iter().partition(|a| a.parse::<usize>().is_ok());
-    let mut threads: Vec<usize> = numbers.iter().flat_map(|n| n.parse()).collect();
+    let mut threads: Vec<usize> = args.iter().flat_map(|n| n.parse()).collect();
     if threads.is_empty() {
         threads = vec![1, 2, 4, 8, 16, 32];
     }
-    let mut launches: Vec<Saved> = places.iter().map(|at| saved(Path::new(at))).collect();
-    if launches.is_empty() {
-        launches.push(vadd("vadd", BESIDE));
-        launches.push(vadd("vadd, spread", SPREAD));
-        launches.push(counter(1000));
-        launches.push(counter(10_000));
-    }
+    let launches = [
+        vadd("vadd", BESIDE),
+        vadd("vadd, spread", SPREAD),
+        counter(1000),
+        counter(10_000),
+    ];
     println!(
-        "{:36} on {:>8} {:>8} {:>8} {:>9} {:>8} {:>7} {:>6}",
-        "", "first ms", "best", "MB", "old ms", "MB", "", "wrong"
+        "{:36} on {:>8} {:>8} {:>8} {:>6}",
+        "", "first ms", "best", "MB", "wrong"
     );
     for launch in launches {
         threads.iter().for_each(|n| launch.show(*n));

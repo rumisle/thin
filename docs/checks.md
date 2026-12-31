@@ -6,7 +6,7 @@ make: compare the output with a reference, on launches that reach every branch.
 
 ## In numbers
 
-4,544 mutants of 107 right kernels (examples, `thin.lib`, Advent of Code), each broken in one place, on
+4,544 mutants of 107 right kernels (examples, `thin.lib`, and 20 that solve puzzles and are not here), each broken in one place, on
 2026-12-30. How many there are of a kind is my choice, so the last row is no forecast. `uv run python -m tests.mutate`
 does the same on the examples.
 
@@ -35,7 +35,7 @@ does the same on the examples.
 
 | Where | What | You are told | It could be |
 |---|---|---|---|
-| `ranges.rs`, `address` | an offset of unknown value: may pass 32 bits, or leave its LDS region. 749 of 9,485 in the examples, 183 of 1,656 in AoC | its line, in the summary | 563 of the 749 are a second counter of a loop that compares another one: some 40 lines |
+| `ranges.rs`, `address` | an offset of unknown value: may pass 32 bits, or leave its LDS region. 749 of 9,485 in the examples, 183 of 1,656 in the puzzles' | its line, in the summary | 563 of the 749 are a second counter of a loop that compares another one: some 40 lines |
 | the whole compiler | an address outside its array; a race in global memory | nothing | below |
 | `emu/order.rs`, `emu/crowd.rs` | a race that writes the value already there | `docs/emu.md` | your part: fill outputs with noise first, as `tests/kernels.py` does |
 | `emu/access.rs`, `run` | a load past a buffer's end, or the LDS's, gives 0: a GEMM with 100 trips for 1 had the right output | `docs/emu.md`, for the LDS | a count in `run`, some 15 lines |
@@ -51,14 +51,14 @@ The summary names each `uniform`, `assume` and `ordered` by line, and says when 
 
 | | Used | Without it | Checked |
 |---|---|---|---|
-| `b.uniform` | 4 in examples, 23 in AoC | 2 and 13 are not needed, the rest refused as `uneven-barrier` | emulator |
+| `b.uniform` | 4 in examples, 23 in the puzzles' | 2 and 13 are not needed, the rest refused as `uneven-barrier` | emulator |
 | `b.assume` | nowhere | for a number that memory holds | emulator |
-| `ordered=` | 32 in AoC | 12 are not needed, the rest refused as `lds-race`. It excuses only those that say the same words: 10 more accesses there must say them | emulator |
+| `ordered=` | 32 in the puzzles' | 12 are not needed, the rest refused as `lds-race`. It excuses only those that say the same words: 10 more accesses there must say them | emulator |
 | `b.discard` | 1, examples | refused as a dead write | harmless |
 | `b.must_read` | `xwg.poll` | | when it compiles, but only that something reads it |
 | `b.ablate` | `xwg`'s tests | | turns off dead writes, no more |
 | `ptr` without a size | most | with one, `bind` refuses a smaller array | emulator |
-| no `max_grid` | AoC | addresses made of `wgid` are not bounded | |
+| no `max_grid` | the puzzles' | addresses made of `wgid` are not bounded | |
 | `b.need` | `xwg` | | `bind`, against the chip's size |
 | `lds=` of a launch | other compilers' kernels | | emulator |
 
@@ -66,8 +66,8 @@ Most `ordered=` that are needed are for a slot that an atomic add gave out. A ru
 write to `min(slot, last)`: once the list is full two lanes share a slot, and the claim is false. The others (the other
 level's list) need you.
 
-**False alarms.** The fuzzer's refusals are missing waits, about 4 in 1,000 programs; those I read are right. AoC 10.2's
-race is real: it loads entries past the list's end while others write them, then drops them. To know that a value goes
+**False alarms.** The fuzzer's refusals are missing waits, about 4 in 1,000 programs; those I read are right. One
+puzzle's race is real: it loads entries past the list's end while others write them, then drops them. To know that a value goes
 nowhere the emulator would have to follow single bits. Put the load in `b.lanes(entry < count)`.
 
 ## Could global memory be proved?

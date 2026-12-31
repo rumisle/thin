@@ -1,24 +1,33 @@
-"""Random programs through the old core and this one: where they part, shrunk, once a cause.
+"""Random programs, compiled and run on the emulator: what cannot be right is shrunk and shown, once
+a cause.
 
-    uv run tests/fuzz.py [seconds] [processes] [first seed]
+    uv run python -m tests.fuzz [seconds] [processes] [first seed]
 
-Both must refuse a program, or accept it, give the same bytes on the emulator with no finding there,
-and take about as many registers.
+A program is right by construction, but for a load used before its wait now and then. So
+
+- the compiler refuses it with a code, or compiles it,
+- LLVM, if ``llvm-mc`` is there, assembles the listing to the same bytes,
+- the emulator finds nothing, and in another order of the waves the same is stored,
+- and one that does not ask how wide a wave is (of two seeds one) stores the same on every target.
 """
+
+from __future__ import annotations
 
 import collections
 import itertools
-import json
-import os
+import multiprocessing
+import queue
 import random
 import re
-import subprocess
+import shutil
+import signal
 import sys
-import threading
 import time
-from pathlib import Path
 
-OLD = Path(os.environ.get("THIN_OLD", Path.home() / "work" / "thin-public"))
+import numpy as np
+
+from tests.emu import objects
+
 TARGETS = "gfx1201", "gfx942", "gfx950"
 INTS = [0, 1, 2, 3, 5, 16, 17, 63, 64, 65, 255, 0xFFFF, 0x10000, 0x7FFFFFFF]
 CONST = {"u32": [*INTS, 1 << 31, 0xFFFFFFFF, 0xFFFFFFF0], "i32": [*INTS, -1, -16, -17, -(1 << 31)]}
@@ -116,13 +125,25 @@ def table(rows: str) -> list:
 
 
 FORMS, STATEMENTS = table(FORMS), table(STATEMENTS)
+OWN = re.compile(r"first_lane|lane_read|shuffle|rank|popcount|\?\(\{\}\)$|w?mma|mfma")
+"""What gives other numbers on another target: it asks for a wave's lanes, or approximates."""
 
 
 class Program(random.Random):
     """Makes a program: statements and expressions, ``[text, parts, block or None, type]``."""
 
-    def __init__(self, seed: int, target: str):
+    def __new__(cls, seed: int, *_, **__):
+        """(Python 3.10's takes no more than the seed.)"""
+        return super().__new__(cls, seed)
+
+    def __init__(self, seed: int, target: str, alike: bool = False):
+        """One for a target, or one that gives the same on all."""
         super().__init__(seed)
+        self.alike = alike
+        self.forms, self.statements = (
+            [r for r in rows if not alike or (r[5] == TARGETS and not OWN.search(r[2]))]
+            for rows in (FORMS, STATEMENTS)
+        )
         self.names, self.vars, self.target = map("a{}".format, itertools.count()), [*VARS], target
         self.depth, self.outer = 0, None  # in a lane region, how many variables every lane has
         body = self.block(self.randint(2, 9))
@@ -154,7 +175,7 @@ class Program(random.Random):
         if names and (depth <= 0 or file == "l" or self.random() < 0.3):
             constant = constant and file != "l" and t in CONST and self.random() < 0.5
             return [repr(self.choice(CONST[t])) if constant else self.choice(names), [], None, t]
-        rows = [r for r in FORMS if t in r[0] and file in r[1] and self.target in r[5]]
+        rows = [r for r in self.forms if t in r[0] and file in r[1] and self.target in r[5]]
         rows = [r for r in rows if not (self.outer and re.match("first|across", r[2]))]
         return self.fill(self.choice(rows), file, t, depth - 1)[0]
 
@@ -174,12 +195,14 @@ class Program(random.Random):
     def statement(self, where, late=()) -> list:
         self.name = next(self.names)
         if self.random() < 0.25 and "else" not in where:
-            v, file, t = self.choice([v for v in self.vars if v[2] in CONST])
+            # (Whether a wave does what is in a region depends on how many lanes it has.)
+            own = self.alike and self.outer
+            v, file, t = self.choice(
+                [v for v in self.vars if v[2] in CONST and not (own and v[1] == "s")]
+            )
             return [[f"{v}[...] = {v} {self.choice('+-')} {{}}", [self.expr(t, file)], None, ""]]
-        rows = [r for r in STATEMENTS if r[1] in where and self.target in r[5]]
-        if self.depth > 4 or (
-            self.outer and self.random() < 0.7
-        ):  # the old refuses a loop in a region
+        rows = [r for r in self.statements if r[1] in where and self.target in r[5]]
+        if self.depth > 4 or (self.outer and self.random() < 0.7):
             rows = [r for r in rows if "loop" not in r[2] and (self.depth < 5 or r[2][-1] != ":")]
         node, gives = self.fill(self.choice(rows))
         file, _, t = gives.lower().partition(".")
@@ -238,10 +261,9 @@ def put(slot, v, t):
 GIVEN = {"w": 0xFFFFFFF0, "n": 154320, "d": 37}
 
 
-def build(target: str, code: str) -> tuple:
-    """What this process's thin compiles a program to, and its code object."""
-    from thin import KernelDef, codegen, dsl
-    from thin.target import targeting
+def define(name: str, code: str):
+    """A program's kernel."""
+    from thin import KernelDef, dsl
 
     def body(b, k):
         names = {n: getattr(dsl, n) for n in dsl.__all__} | {"b": b, "k": k}
@@ -250,149 +272,120 @@ def build(target: str, code: str) -> tuple:
 
     n, d = dsl.u32.within(1, 1 << 20), dsl.u32.within(1, 1000).divisor()
     args = dsl.Args(x=dsl.ptr, out=dsl.ptr, w=dsl.u64, n=n, d=d)
-    with targeting(target):
-        art = KernelDef("k", args, body, wgsize=128, max_grid=(2,)).compile()
-        return args, art, codegen.code_object(art.text)
+    return KernelDef(name, args, body, wgsize=128, max_grid=(2,))
 
 
 def buffers() -> tuple:
     """What the buffers ``x`` and ``out`` hold at the start."""
-    import numpy as np
-
     out = np.zeros(64 * 128, np.uint32)
     return np.arange(128, dtype=np.uint32) * 0x01234567, out
 
 
-def serve() -> None:
-    """Answers programs with what the core of this process makes of them."""
-    from thin.emu import EmuError, codeobject, hunting
-    from thin.runtime.args import pack
+def stored(target: str, code: str) -> np.ndarray:
+    """What a program leaves in ``out``, or an `AssertionError` of what is wrong."""
+    import thin
 
-    def run(target, code) -> dict:
+    with thin.targeting(target):
+        kernel = thin.compile(lambda: define("k", code))
+    if shutil.which("llvm-mc"):
+        theirs = objects.llvm(target, re.sub(r" +//.*", "", kernel.asm))
+        assert code_of(theirs) == code_of(kernel.co), "LLVM gives other bytes"
+    outs = []
+    for seed in (None, 1):
+        x, out = buffers()
+        kernel.bind(2, {"x": x, "out": out, **GIVEN}).emulate(seed=seed)
+        outs.append(out)
+    assert np.array_equal(*outs), "another order of the waves, other output"
+    return outs[0]
+
+
+def code_of(file: bytes) -> bytes:
+    """The code of the one kernel of an ELF file."""
+    at, size = objects.symbols(file)["k"]
+    return file[at : at + size]
+
+
+def judge(targets, code: str) -> str | None:
+    """What is wrong with a program, as a short name of its cause: a code of the compiler's is in
+    parentheses."""
+    from thin.errors import Diag, RunError
+
+    outs = {}
+    for target in targets:
         try:
-            args, art, image = build(target, code)
-            co = codeobject.CodeObject.read(image)
-        except Exception as e:
-            return {
-                "refused": ("" if isinstance(e, ValueError) else f"{type(e).__name__} ") + str(e)
-            }
-        x, out = co.memory.alloc("x", 512), co.memory.alloc("out", 256 * 128)
-        for buffer, holds in zip((x, out), buffers(), strict=True):
-            buffer.write(0, holds)
-        bases = {"x": x.base, "out": out.base}.get
-        blob, why = pack([args[n] for n in args.names()], args.size, GIVEN, bases), ""
+            outs[target] = stored(target, code)
+        except RunError as e:
+            return f"the emulator: {e.findings[0].code}"
+        except Diag as e:
+            return f"({e.findings[0].code})"
+        except AssertionError as e:
+            return str(e).split("\n")[0]
+        except BaseException as e:  # (what a panic is)
+            if isinstance(e, KeyboardInterrupt):
+                raise
+            return f"crash: {type(e).__name__} {re.sub('[0-9]+', '#', str(e))[:80]}"
+    first, *others = outs.values()
+    if all(np.array_equal(first, x) for x in others):
+        return None
+    return "other output on " + " and ".join(t for t, x in outs.items() if not (x == first).all())
+
+
+SECONDS = 60
+"""That a program may take before it counts as one that never ends."""
+
+
+def work(first: int, step: int, end: float, now, told) -> None:
+    """Judges every ``step``th program until it is time."""
+    counts, seen = collections.Counter(), set()
+    for seed in itertools.count(first, step):
+        if time.time() > end:
+            break
+        now.value = seed
+        signal.alarm(SECONDS)
+        targets = TARGETS if seed % 2 else [TARGETS[seed // 2 % 3]]
+        body = Program(seed, targets[0], alike=len(targets) > 1).body
+        cause = judge(targets, text(body))
+        counts[cause] += 1
+        if cause and cause[0] != "(" and cause not in seen:
+            seen.add(cause)
+            while less := next(
+                (b for b in smaller(body) if judge(targets, text(b)) == cause), None
+            ):
+                signal.alarm(SECONDS)
+                body = less
+            told.put((cause, targets, seed, text(body)))
+    told.put(counts)
+
+
+def main(seconds: int = 60, processes: int = 16, first: int = 0) -> int:
+    """Makes programs for so long; prints each cause's first program, and the counts."""
+    fork = multiprocessing.get_context("fork")
+    told, counts, seen = fork.Queue(), collections.Counter(), set()
+    places = [fork.Value("q") for _ in range(processes)]
+    all_ = [
+        fork.Process(target=work, args=(first + k, processes, time.time() + seconds, p, told))
+        for k, p in enumerate(places)
+    ]
+    for p in all_:
+        p.start()
+    while any(p.is_alive() for p in all_) or not told.empty():
         try:
-            spec = co.kernel("k")
-            done = spec.launch(grid=2, block=128, args=[blob], checks=hunting.CHECKS)
-            found = {f.kind for f in [*spec.hazards(), *done.findings]}
-        except (EmuError, ValueError) as e:
-            found, why = {getattr(getattr(e, "finding", None), "kind", "undecoded")}, str(e)
-        made = {"v": art.manifest.vgpr, "s": art.manifest.sgpr, "out": out.read(0, 256 * 128).hex()}
-        return {"found": sorted(found - {"unverified_semantics"}), "why": why, **made}
-
-    for line in sys.stdin:
-        print("\n@" + json.dumps(run(*json.loads(line))), flush=True)
-
-
-class Core:
-    """A process that runs programs with one core: a new one after 2,000, as both cores keep some
-    of each, and when it dies or hangs."""
-
-    def __init__(self, name: str, root: Path):
-        self.command = [root / ".venv/bin/python", Path(__file__).resolve(), name]
-        self.process, self.left = None, 0
-
-    def __call__(self, line: str) -> dict:
-        if not self.left or self.process.poll() is not None:
-            if self.process:
-                self.process.kill()
-                self.process.communicate()
-            quiet = {"PYTHONDONTWRITEBYTECODE": "1", "THIN_STORE": "off", "RAYON_NUM_THREADS": "1"}
-            pipes = {
-                "stdin": subprocess.PIPE,
-                "stdout": subprocess.PIPE,
-                "stderr": subprocess.DEVNULL,
-            }
-            env = os.environ | quiet
-            self.process = subprocess.Popen(self.command, **pipes, text=True, env=env, cwd="/")
-            self.left = 2000
-        self.left -= 1
-        late = threading.Timer(60, self.process.kill)
-        late.start()
-        print(line, file=self.process.stdin, flush=True)
-        answer = next((x[1:] for x in self.process.stdout if x[0] == "@"), None)
-        late.cancel()
-        if answer is None:
-            self.process.wait()
-        return json.loads(answer or '{"refused": "no answer: it died, or ran for a minute"}')
-
-
-# What the old core cannot do and says so.
-KNOWN = (
-    "two constants|not a scalar condition|SCC is no lane mask|leaves the lanes region|a junction of"
-)
-KNOWN += "|64-bit operand|a wave-uniform condition|only an inline constant|modifiers on slot"
-KNOWN += "|may wrap past|past 24 bits|no known bound"
-
-
-def judge(old: dict, new: dict) -> str | None:
-    """What is wrong between two answers, as a short name of its cause."""
-    if "refused" in new:
-        code = re.match(r"error\[([\w-]+)\]", new["refused"])
-        if code and "refused" in old:
-            return None
-        return f"refused by us alone: {code[1]}" if code else "crash: " + new["refused"][:80]
-    bad = [f for f in new["found"] if f not in old.get("found", ["limit"])]
-    if bad:
-        return f"finding: {bad[0]} {re.sub('[0-9]+', '#', new['why'])[-60:]}"
-    if "refused" in old:
-        why = re.sub(r"[vs]:[\w#]+(\[\d\])?(x\d)?|`[^`]*`|0x\w+|\d+", "#", old["refused"])
-        known = re.search(KNOWN, old["refused"])
-        return None if known else f"accepted by us alone: {why[:90]}"
-    if not old["found"] and old["out"] != new["out"]:
-        return "other output"
-    return next((f"{new[f] - old[f]} more {f}gprs" for f in "vs" if new[f] > old[f] + 2), None)
-
-
-def main(seconds=60, processes=16, first=0) -> None:
-    """Makes programs for so long; prints each cause's first program, shrunk, and the counts."""
-    seeds, causes, end = itertools.count(first), collections.Counter(), time.time() + seconds
-
-    def work():
-        cores = Core("old", OLD), Core("new", Path(__file__).resolve().parents[1])
-        for seed in itertools.takewhile(lambda _: time.time() < end, seeds):
-            target = TARGETS[seed % 3]
-            ask = lambda body: judge(*(c(json.dumps([target, text(body)])) for c in cores))  # noqa: B023, E731
-            body = Program(seed, target).body
-            cause = ask(body)
-            causes[cause] += 1
-            if cause and causes[cause] == 1:
-                while (
-                    less := next((b for b in smaller(body) if ask(b) == cause), None)
-                ) is not None:
-                    body = less
-                print(f"== {cause} ({target}, seed {seed})\n{text(body)}", flush=True)
-
-    threads = [threading.Thread(target=work) for _ in range(processes)]
-    for act in threading.Thread.start, threading.Thread.join:
-        for t in threads:
-            act(t)
-    print(
-        f"{causes.total()} programs",
-        *(f"{n:7} {c or 'right'}" for c, n in causes.most_common()),
-        sep="\n",
-    )
+            said = told.get(timeout=1)
+        except queue.Empty:
+            continue
+        if isinstance(said, collections.Counter):
+            counts += said
+        elif said[0] not in seen:
+            seen.add(said[0])
+            print(f"== {said[0]} ({' '.join(said[1])}, seed {said[2]})\n{said[3]}", flush=True)
+    for p, at in zip(all_, places, strict=True):
+        if p.exitcode:
+            counts[why := f"it died, or never ended: seed {at.value}"] += 1
+            seen.add(why)
+    print(f"{counts.total()} programs")
+    print(*(f"{n:7} {c or 'right'}" for c, n in counts.most_common()), sep="\n")
+    return len(seen)
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["new"]:
-        import old
-
-        import thin.emu
-
-        old.install()
-        vars(thin.emu).update(vars(old.EMU))  # (Both cores' kernels run on the old emulator.)
-    if sys.argv[1:2] in (["old"], ["new"]):
-        serve()
-    else:
-        main(*map(int, sys.argv[1:]))
+    sys.exit(bool(main(*map(int, sys.argv[1:]))))

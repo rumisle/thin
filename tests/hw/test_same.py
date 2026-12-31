@@ -31,7 +31,7 @@ def test_vadd(chip):
 
 
 def test_kernels_of_others(chip):
-    """clang's and Triton's, and those whose workgroups just have room."""
+    """other compilers', and those whose workgroups just have room."""
     all_ = [w for w in kernels.kept() if w.gave and not w.name.startswith("abi")]
     why = dict(zip([w.name for w in all_], chip.differ([w.launch for w in all_]), strict=True))
     wrong = {name: x for name, x in why.items() if x}

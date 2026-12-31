@@ -1,32 +1,25 @@
-"""Whole kernels as an RX 9070 XT ran them: clang's and Triton's, and one that stores what a wave
-finds at its start.
+"""Whole kernels as an RX 9070 XT ran them: other compilers', and one that stores what a wave finds
+at its start.
 
-    uv run python -m tests.emu.kernels [old|new] [part of a name] [--all]
+    uv run python -m tests.emu.kernels [part of a name]
 
 64 more launch workgroups that the GPU has room for or not. Their code, inputs and results are in
-``tests/data/emu/kernels.npz``. ``--all`` adds the 256 MODEs under which one kernel runs 47 float
-ops, from ``KERNELS_HW``. Those of `aoc` run too if they are there. ``--pack`` writes the file anew.
+``tests/data/emu/kernels.npz``.
 """
 
 from __future__ import annotations
 
 import argparse
 import dataclasses
-import importlib
 import json
-import os
 import sys
 from pathlib import Path
 
 import numpy as np
 
-from tests.emu import aoc
 from tests.emu.emulators import Emulator, Launch, Run
 
 KEPT = Path(__file__).resolve().parents[1] / "data/emu/kernels.npz"
-SOURCE = Path(
-    os.environ.get("KERNELS_HW", Path.home() / "captures/emu-kernels-hw")
-)
 
 
 @dataclasses.dataclass
@@ -43,9 +36,6 @@ class Whole:
         if not self.gave:
             code = run.refused and run.refused.code
             return "" if code in ("bad-launch", "refused") else "the hardware has no room for it"
-        if self.name in aoc.WRONG:
-            code = aoc.WRONG[self.name]
-            return "" if {f.code for f in run.findings} == {code} else f"{code} is there"
         if run.refused or run.findings:
             return str(run.refused or run.findings[0])
         places = [k for k, a in enumerate(self.launch.args) if a.ndim]
@@ -139,65 +129,13 @@ def kept() -> list[Whole]:
     return out
 
 
-def source(modes: bool) -> list[Whole]:
-    """The kernels where they come from: those of the MODEs, or the others."""
-    sys.path.insert(0, str(SOURCE))
-    cases, out = importlib.import_module("cases"), []
-    gpu, fits = (np.load(SOURCE / f"{name}.npz") for name in ("gpu", "fit"))
-    for k, (name, image, kernel, grid, group, lds, args) in enumerate(cases.CASES):
-        ran = fits if name.startswith("fit") else gpu
-        gave = {j: ran[f"{name}/{j}"] for j in range(len(args)) if f"{name}/{j}" in ran.files}
-        # (Of the hazard's kernels none ever showed it.)
-        if (not gave and ran is gpu) or image.startswith("mode") != modes:
-            continue
-        given = [_words(a) for a in cases.inputs(k, args)]
-        if image.startswith("abi"):
-            given[0][:4] = 0
-        image = (SOURCE / "co" / image).read_bytes()
-        launch = Launch(image, given, grid, group, kernel, dynamic_lds=lds)
-        out.append(Whole(name, launch, {j: _words(a) for j, a in gave.items()}))
-    return out
-
-
-def _words(a: np.ndarray) -> np.ndarray:
-    """An array as numbers that are equal only where the bits are."""
-    return a.view(f"u{a.dtype.itemsize}") if a.ndim else a
-
-
-def pack() -> None:
-    """Writes the kept file."""
-    arrays, about = {}, {}
-    for w in source(modes=False):
-        one = w.launch
-        image = f"image{hash(one.image)}"
-        arrays[image] = np.frombuffer(one.image, np.uint8)
-        arrays |= {f"{w.name}/{k}": a for k, a in enumerate(one.args)}
-        arrays |= {f"{w.name}/gave/{k}": a for k, a in w.gave.items()}
-        about[w.name] = {"image": image, "args": len(one.args), "gave": list(w.gave)}
-        about[w.name] |= {"grid": one.grid, "group": one.group, "kernel": one.kernel}
-        about[w.name] |= {"dynamic_lds": one.dynamic_lds}
-    np.savez_compressed(KEPT, about=json.dumps(about), **arrays)
-    print(f"{KEPT}: {KEPT.stat().st_size:,} bytes")
-
-
 def main() -> int:
     """Runs them, and says what is not as on the hardware."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("emulator", nargs="?", default="new", choices=["old", "new"])
     parser.add_argument("name", nargs="?", default="")
-    parser.add_argument("--all", action="store_true")
-    parser.add_argument("--pack", action="store_true")
     given = parser.parse_args()
-    if given.pack:
-        pack()
-        return 0
-    solvers = [Whole(*x) for x in aoc.kept()]
-    wholes = [
-        w
-        for w in kept() + solvers + (source(modes=True) if given.all else [])
-        if given.name in w.name
-    ]
-    with Emulator(given.emulator) as emulator:
+    wholes = [w for w in kept() if given.name in w.name]
+    with Emulator() as emulator:
         judged = [(w, w.judge(emulator.launch(w.launch))) for w in wholes]
     print(*(f"{w.name}: {why}" for w, why in judged if why), sep="\n")
     print(f"{len(judged)} kernels, {sum(bool(why) for _, why in judged)} wrong")

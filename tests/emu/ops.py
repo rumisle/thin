@@ -1,10 +1,9 @@
-"""Every op, in every form of its operands and fields, on the two emulators.
+"""Every op, in every form of its operands and fields, beside what a gfx1201 gave.
 
-    uv run python -m tests.emu.ops [target ...] [--only PATTERN] [--jobs N]
+    uv run python -m tests.emu.ops [--only PATTERN] [--jobs N]
 
-``forms.rs`` writes the programs from the tables. Every case gives what its instruction wrote and
-the scalar state after it. The report is a table: agrees, differs (with the first case of each op),
-run by the old one only, by the new one only, by neither.
+``forms.rs`` writes the programs from the tables, for each target. Every case gives what its
+instruction wrote and the scalar state after it.
 """
 
 from __future__ import annotations
@@ -15,11 +14,8 @@ import collections
 import concurrent.futures
 import dataclasses
 import functools
-import hashlib
-import json
 import re
 import subprocess
-import sys
 import tempfile
 import threading
 import zlib
@@ -208,75 +204,12 @@ def run(emulator: Emulator, forms: Forms, file: File, given: np.ndarray, no=()) 
 # Telling what came of it.
 
 DEFAULT = 0xF0
-# What the old one made of each file, by what is in it.
-KEPT = Path.home() / ".cache/thin-next/ops"
-HOW = "agrees", "differs", "old only", "new only", "neither"
-
-
-@dataclasses.dataclass
-class Verdict:
-    """What the emulators made of a case."""
-
-    target: str
-    case: Case
-    how: str
-    """One of ``HOW``."""
-    why: str = ""
-    """What differs, or why one does not run it."""
 
 
 def case_results(results: np.ndarray, c: Case) -> np.ndarray:
-    """What an emulator made of a case, without the lanes that are not written."""
+    """What a case gave, without the lanes that are not written."""
     out = results[:, c.row : c.row + 1 + c.rows].copy()
     out[:, 0, c.scalars :] = 0
-    return out
-
-
-def before(emulator: Emulator, forms: Forms, file: File, given: np.ndarray) -> list[str]:
-    """What the old emulator made of a file, case by case: the digest of its results, or why it
-    has none, after a space. It never changes, so it is run once."""
-    kept = KEPT / hashlib.sha256(file.image).hexdigest()
-    if kept.exists():
-        return json.loads(kept.read_text())
-    answer = run(emulator, forms, file, given)
-    digests = [
-        f" {answer.refused[k]}" if k in answer.refused else digest(answer.results, c)
-        for k, c in enumerate(file.cases)
-    ]
-    KEPT.mkdir(parents=True, exist_ok=True)
-    kept.write_text(json.dumps(digests))
-    return digests
-
-
-def digest(results: np.ndarray, c: Case) -> str:
-    return hashlib.blake2b(case_results(results, c), digest_size=8).hexdigest()
-
-
-def judge(forms: Forms, file: File, given: np.ndarray, emulator) -> list[Verdict]:
-    """Compares the two, case by case."""
-    kept, out = before(emulator("old"), forms, file, given), []
-    new, old = run(emulator("new"), forms, file, given), None
-    for k, (c, was) in enumerate(zip(file.cases, kept, strict=True)):
-        no = [was[0] == " " and was[1:], new.refused.get(k)]
-        if any(no):
-            how = "neither" if all(no) else "old only" if no[1] else "new only"
-            out.append(Verdict(forms.target, c, how, no[1] or no[0]))
-            continue
-        if digest(new.results, c) == was:
-            out.append(Verdict(forms.target, c, "agrees"))
-            continue
-        old = old or run(emulator("old"), forms, file, given)
-        a, b = case_results(old.results, c), case_results(new.results, c)
-        differs = a != b
-        wg, row, lane = (int(x[0]) for x in np.nonzero(differs))
-        what = f"dword {row - 1}, lane {lane}"
-        if not row:
-            names = STATE if forms.wave == 64 else STATE[:4]
-            what = names[lane] if lane < len(names) else f"SGPR dword {lane - len(names)}"
-        numbers = f"old {a[wg, row, lane]:#x}, new {b[wg, row, lane]:#x}"
-        why = f"{int(differs.sum())} words; workgroup {wg}, {what}: {numbers}"
-        why = f"{why}; {operands(forms, c, given[wg], lane)}"
-        out.append(Verdict(forms.target, c, "differs", why))
     return out
 
 
@@ -301,39 +234,6 @@ def operands(forms: Forms, case: Case, given: np.ndarray, lane: int) -> str:
     return " ".join([*out, f"exec={exec_:#x} vcc={vcc:#x} m0={state[4]:#x} scc={state[5]}"])
 
 
-def compare(targets, jobs: int, only: str = "", tell=lambda text: None) -> list[Verdict]:
-    """Every form of the targets' ops, on both emulators."""
-    here = threading.local()
-    emulators = []
-
-    def emulator(name):
-        if not hasattr(here, name):
-            setattr(here, name, Emulator(name, threads=1))
-            emulators.append(getattr(here, name))
-        return getattr(here, name)
-
-    def one(work):
-        forms, file = work
-        given = inputs(forms, file.grid)
-        out = judge(forms, file, given, emulator)
-        counts = collections.Counter(v.how for v in out)
-        tell(f"{forms.target}: " + ", ".join(f"{n} {how}" for how, n in counts.items()))
-        return out
-
-    with tempfile.TemporaryDirectory() as directory:
-        work = []
-        for target in targets:
-            (Path(directory) / target).mkdir()
-            all_ = forms(target, Path(directory) / target, only)
-            work += [(all_, file) for file in all_.files]
-        try:
-            with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
-                return [v for some in pool.map(one, work) for v in some]
-        finally:
-            for e in emulators:
-                e.__exit__()
-
-
 CHIP = Path(__file__).resolve().parents[1] / "data/emu/ops.npz"
 """A CRC of what a gfx1201 gave for each form, by op; 0: not asked (`tests/hw/ops.py`)."""
 CAUSES = {
@@ -351,7 +251,7 @@ def beside_chip(only: str = "", jobs: int = 4) -> dict[str, list[str]]:
 
     def one(work):
         file, ours = work[0], getattr(here, "ours", None)
-        here.ours = ours = ours or Emulator("new", threads=1)
+        here.ours = ours = ours or Emulator(threads=1)
         no = {k for k, x in enumerate(work[1]) if not x}
         return run(ours, all_, file, inputs(all_, file.grid), no)
 
@@ -391,62 +291,17 @@ def reason(text: str) -> str:
     return re.sub(r"\b0x[0-9a-f]+\b|\b\d+\b", "#", why)
 
 
-def table(verdicts: list[Verdict]) -> str:
-    """The counts by target, each op that differs, and why the others were not compared."""
-    counts = collections.Counter((v.target, v.how) for v in verdicts)
-    out = [" ".join(f"{x:>9}" for x in ("", *HOW))]
-    for target in sorted({v.target for v in verdicts}):
-        out.append(" ".join(f"{x:>9}" for x in (target, *(counts[target, how] for how in HOW))))
-    differ, refused = collections.defaultdict(list), collections.defaultdict(list)
-    ran = {(v.target, v.case.op) for v in verdicts if v.how in ("agrees", "differs")}
-    for v in verdicts:
-        if v.how == "differs":
-            differ[v.target, v.case.op].append(v)
-        elif v.how != "agrees":
-            refused[v.how, v.target, reason(v.why)].append(v)
-    for (target, op), some in sorted(differ.items()):
-        out.append(f"\n{target} {op} differs in {len(some)} forms:")
-        for v in some[:3]:
-            mode = "" if v.case.mode == DEFAULT else f" under MODE {v.case.mode:#x}"
-            out.append(f"  {v.case.text}{mode}\n    {v.why}")
-    for (how, target, why), some in sorted(refused.items(), key=lambda x: (x[0][:2], -len(x[1]))):
-        ops = sorted({v.case.op for v in some})
-        never = [op for op in ops if (target, op) not in ran]
-        out.append(
-            f"\n{how}, {target}: {why}\n  {len(some)} forms of {len(ops)} ops: {listed(ops)}"
-        )
-        if never:
-            out.append(f"  of them in no form at all, {len(never)}: {listed(never)}")
-        out.append(f"  first `{some[0].case.text}`: {some[0].why}")
-    return "\n".join(out)
-
-
-def listed(names: list[str], most: int = 60) -> str:
-    """Names, the first of them if they are many."""
-    return " ".join(names[:most]) + (" .." if len(names) > most else "")
-
-
 def main() -> None:
-    """Compares them, and prints the table."""
+    """Prints where the emulator is not as the chip, by cause."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("targets", nargs="*", default=TARGETS)
     parser.add_argument("--only", default="", help="ops whose name has this in it")
     parser.add_argument("--jobs", type=int, default=4)
-    parser.add_argument("--keep", type=Path, help="a file for every verdict, one a line")
-    parser.add_argument("--chip", action="store_true", help="beside what a gfx1201 gave")
     given = parser.parse_args()
-    if given.chip:
-        wrong = beside_chip(given.only, given.jobs)
-        for cause, some in sorted(wrong.items()):
-            print(f"{len(some):>5} {cause}: {some[0]}")
-        if not given.only:
-            compare_known("ops", {cause: some[0] for cause, some in wrong.items()})
-        return
-    tell = lambda text: print(text, file=sys.stderr, flush=True)  # noqa: E731
-    verdicts = compare(given.targets or TARGETS, given.jobs, given.only, tell)
-    if given.keep:
-        given.keep.write_text("".join(json.dumps(dataclasses.asdict(v)) + "\n" for v in verdicts))
-    print(table(verdicts))
+    wrong = beside_chip(given.only, given.jobs)
+    for cause, some in sorted(wrong.items()):
+        print(f"{len(some):>5} {cause}: {some[0]}")
+    if not given.only:
+        compare_known("ops", {cause: some[0] for cause, some in wrong.items()})
 
 
 if __name__ == "__main__":

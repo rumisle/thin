@@ -901,7 +901,7 @@ lds_load v2, v4
 wait lds
 store v1, v2
 
-== An LDS copy over what another wave has read (library 9653)
+== An LDS copy over what another wave has read
 : gfx942 gfx950 lds=512 out[0]={lanes}
 lds_store v1, v0
 wait lds
@@ -915,7 +915,7 @@ global_load_lds_dword v5, s[4:5]
 wait load
 store v1, v2
 
-== A count as large as what is in flight (library 9655)
+== A count as large as what is in flight
 : lds=512
 lds_store v1, v0
 wait lds
@@ -925,13 +925,13 @@ wait lds 4                      ! missing-wait -> wait lds 8
 v_add_u32 v20, v20, v23
 store v1, v20
 
-== The oldest of many loads (library 7631)
+== The oldest of many loads
 load v2, v1, 1024
 repeat 18 load v{20+n}, v1, 1024
 wait load 18                    ! missing-wait -> wait load 19
 store v1, v2
 
-== A matrix op reads what a load gives (library 9661)
+== A matrix op reads what a load gives
 : gfx942 gfx950 lds=512
 lds_store v1, v0
 wait lds
@@ -941,7 +941,7 @@ v_mfma_f32_4x4x1_16b_f32 v[24:27], v20, v20, 0
 s_nop 9
 store v1, v24
 
-== A buffer is as long as its descriptor says (library 9647)
+== A buffer is as long as its descriptor says
 : out[0]=0x2e8 out[63]=0
 describe 4096                   ! out-of-bounds -> describe 8192
 v_add_u32 v5, 0xfa0, v1

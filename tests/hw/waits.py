@@ -20,7 +20,7 @@ import numpy as np
 from tests.emu import objects
 from tests.emu.emulators import Launch
 
-KEPT = Path.home() / ".cache/thin-next/hw/waits"
+KEPT = Path.home() / ".cache/thin-tests/hw/waits"
 ALL = "s_wait_alu depctr_va_vdst(0) depctr_va_sdst(0) depctr_va_vcc(0) depctr_sa_sdst(0)"
 ROUNDS = 4000
 

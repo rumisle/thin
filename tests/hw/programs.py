@@ -27,7 +27,7 @@ from tests import fuzz
 from tests.emu import objects
 from tests.emu.emulators import Launch
 
-KEPT = Path.home() / ".cache/thin-next/hw/programs"
+KEPT = Path.home() / ".cache/thin-tests/hw/programs"
 TOGETHER = 250
 POISON = 0x7FC17FC1
 WAVES, LANES = 8, 32
@@ -85,20 +85,6 @@ def after(name: str, p: Program) -> str:
     return "\n".join([*out, "s_endpgm"])
 
 
-def define(name: str, code: str):
-    """A program's kernel."""
-    from thin import KernelDef, dsl
-
-    def body(b, k):
-        names = {n: getattr(dsl, n) for n in dsl.__all__} | {"b": b, "k": k}
-        exec(fuzz.PRELUDE, names)
-        exec(code, names)
-
-    n, d = dsl.u32.within(1, 1 << 20), dsl.u32.within(1, 1000).divisor()
-    args = dsl.Args(x=dsl.ptr, out=dsl.ptr, w=dsl.u64, n=n, d=d)
-    return KernelDef(name, args, body, wgsize=128, max_grid=(2,))
-
-
 def compiled(seed: int):
     """The program of a seed, its assembly and its code; nothing if the compiler refuses it."""
     import thin
@@ -109,7 +95,7 @@ def compiled(seed: int):
     code = fuzz.text(fuzz.Program(seed, "gfx1201").body)
     try:
         with targeting("gfx1201"):
-            kernel = thin.compile(lambda: define(name, code))
+            kernel = thin.compile(lambda: fuzz.define(name, code))
     except Diag:
         return None
     x, out = fuzz.buffers()
@@ -161,8 +147,7 @@ def _bytes(p: Program, co: bytes, image: bytes) -> str:
 
     def words(file, name):
         """A kernel's code up to its end."""
-        symbols = _symbols(file)
-        at, size = symbols[name]
+        at, size = objects.symbols(file)[name]
         return np.frombuffer(file[at : at + size], np.uint32)
 
     ours = words(co, f"k{p.seed}")
@@ -175,25 +160,6 @@ def _bytes(p: Program, co: bytes, image: bytes) -> str:
     return (
         f"dword {wrong[0]}: {ours[wrong[0]]:#x}, LLVM {theirs[wrong[0]]:#x}" if wrong.size else ""
     )
-
-
-def _symbols(file: bytes) -> dict:
-    """Where each symbol's bytes are in an ELF file, and how many."""
-    import struct
-
-    (at,), (n,) = struct.unpack_from("<Q", file, 40), struct.unpack_from("<H", file, 60)
-    parts = [struct.unpack_from("<IIQQQQIIQQ", file, at + 64 * k) for k in range(n)]
-    table = next(s for s in parts if s[1] == 11)
-    names, out = parts[table[6]][4], {}
-    for place in range(table[4], table[4] + table[5], 24):
-        name, _, _, section, value, size = struct.unpack_from("<IBBHQQ", file, place)
-        end = file.index(b"\0", names + name)
-        if section:
-            out[file[names + name : end].decode()] = (
-                value - parts[section][3] + parts[section][4],
-                size,
-            )
-    return out
 
 
 def make(count: int, first: int = 0, *more: int) -> None:

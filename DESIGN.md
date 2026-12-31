@@ -15,7 +15,7 @@ kernel body ──Builder──> record ───compile────> verify ─
 | `core/src/emu/` | the emulator, by [docs/emu.md](docs/emu.md) |
 | `ops/` | what instructions compute, a crate of its own, which only the emulator uses |
 | `tables/` | the hardware: `targets.rs` and `semantics/` by hand, `measured/` from chips, and one file of instructions for each target, written by `tools/tables.py` |
-| `tests/` | the tests; some compare with the thin this replaces, a checkout of it at `THIN_OLD` |
+| `tests/` | the tests; those in `tests/hw/` run on a GPU |
 | `docs/` | the language, the emulator, and notes |
 
 Each step reads the kernel (`ir::Func`) and returns what it found wrong. The first step with findings
@@ -33,9 +33,6 @@ is parsed back, no pass runs twice, no option picks another algorithm.
 - **Python records, Rust decides.** Python lowers expressions and control flow to instructions, and
   refuses only what it cannot record. Whether an instruction exists, takes an operand or needs a wait
   is Rust's to say, once.
-- **No special cases to match the thin this replaces.** Where its output differs, understand why. Where the new one is
-  right and simpler, it stands. Register numbers, wait places and wording may differ; what a kernel computes, what is
-  refused and how many registers it needs may not get worse.
 - No dead options, no wrappers that only forward, no comments that say what the code says. A
   comment gives a fact of the hardware or a reason, in a line or two.
 - **Small.** In lines of code, comments, tables and tests aside, the compiler has about 5,900, the DSL 2,900, the emulator
@@ -56,10 +53,10 @@ dict, str, int or float.
 
 | Item | Fields |
 |---|---|
-| `("i", op, args, fields, loc, comment, extra)` | an instruction. `op` is a mnemonic or a dotted name. `fields` is a dict or None. `extra` is None or a dict with any of `auto`, `droppable`, `raw` (True), `tag` (str), `access` (`(region, what, ordered)`), `waves` (int mask) |
+| `("i", op, args, fields, loc, comment, extra)` | an instruction. `op` is a mnemonic or a dotted name. `fields` is a dict or None. `extra` is None or a dict with any of `auto`, `droppable` (True), `tag` (str), `access` (`(region, what, ordered)`), `waves` (int mask) |
 | `("label", name, loc, conservative)` | a label |
 | `("wait", regs, regions, tags, counters, left, loc, text)` | a wait. `regs` are `(value, lo, n)`, `regions` indices, `counters` names of the target's `groups` (`load`, `vm`, `smem`, ..), `left` None or int. `text` is its comment |
-| `("claim", kind, regs, lo, hi, loc, why)` | `kind`: `uniform undefined assume discard` |
+| `("claim", kind, regs, lo, hi, loc, why)` | `kind`: `uniform assume discard` |
 | `("comment", text)` | a comment line |
 | `("enter", loc)`, `("leave", loc)` | after the instruction that narrows EXEC for a lane region; before the one that restores it |
 
@@ -82,25 +79,18 @@ makes them the exception an author sees.
 `thin._core.facts(target)` is what the DSL lowers by: register counts, the constant bus, the offsets memory ops
 take, the barrier.
 
-### Three marks that replace passes
+### Two marks that replace passes
 
 - `auto`: a load the Builder made itself (kernel arguments, `shuffle`). Where the first instruction needs it, the waits step
   places the wait. For any other load a missing wait is an error.
 - `droppable`: a move the Builder made itself (workgroup ids, a lane region's exit). It is
   deleted when nothing reads what it writes.
-- `raw`: inside `b.raw_exec`: EXEC is unknown.
 
 ### Lane regions
 
 Regions nest, so liveness keeps one set of cells per nesting depth: set `d` is the cells
 live in the lanes on at depth `d` and off deeper. Entering a region splits the innermost lanes in two, leaving
 joins them. A write in a region ends a value only in the region's own lanes.
-
-## Running with the old thin
-
-The old repository's tests of its runtime and compiler run on this compiler and this emulator, but for what is done
-otherwise on purpose: `tests/old_suite.py`. `tests/old.py` adds the old `python/thin` to the end of `thin.__path__`:
-`thin.runtime` comes from there. No shipped file knows of it.
 
 ## Diagnostics
 

@@ -4,12 +4,33 @@ build-backend = "maturin"
 
 [project]
 name = "thin"
-description = "A Python DSL for writing AMD GPU kernels at the instruction level"
+description = "A Python DSL for writing AMD GPU kernels (gfx1201 RDNA 4, gfx942 CDNA 3 / MI300X, gfx950 CDNA 4 / MI350X) at the instruction level, with an emulator"
+readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
 authors = [{ name = "rumisle" }]
-version = "0.1.0"
+dynamic = ["version"]  # Cargo.toml has it
 dependencies = ["numpy>=1.26"]
+classifiers = [
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Rust",
+    "Topic :: Software Development :: Compilers",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Repository = "https://github.com/rumisle/thin"
+Documentation = "https://github.com/rumisle/thin/tree/main/docs"
+Changelog = "https://github.com/rumisle/thin/blob/main/CHANGELOG.md"
+
+[project.optional-dependencies]
+# Users bring their own build of torch, often one for ROCm: it is never pinned.
+torch = ["torch>=2.3"]
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.6", "ml-dtypes>=0.5", "mpmath>=1.3"]

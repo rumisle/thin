@@ -293,7 +293,7 @@ mod tests {
 
     type Unary = fn(f32) -> f32;
 
-    /// One in 4099 of all inputs, by a sum over the results of the old emulator, which agreed with
+    /// One in 4099 of all inputs, by a sum over the results of thin 0.1's emulator, which agreed with
     /// a gfx1201 on every one.
     #[test]
     fn as_the_chip() {

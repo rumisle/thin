@@ -1,0 +1,69 @@
+# Publishes thin to PyPI: an abi3 wheel for Linux x86_64 and the sdist. A tag `v<version>` publishes;
+# run by hand, the same goes to TestPyPI. Both by trusted publishing, without a token. docs/release.md
+# has the steps.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: the tag, the wheel, the sdist, pytest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: the tag is Cargo.toml's version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          test "$GITHUB_REF_NAME" = "v$version" || { echo "Cargo.toml says $version"; exit 1; }
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: x86_64
+          manylinux: "2_28"
+          args: --release --locked --sdist --out dist
+      - run: rustup toolchain install
+      - uses: actions/setup-python@v7
+        with:
+          python-version: |
+            3.10
+            3.13
+      - name: pytest on the installed wheel
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target # (target/ is root's: the wheel was built in a container)
+        run: |
+          pytest() {
+            python$1 -m venv venv-$1
+            venv-$1/bin/pip install --upgrade pip
+            venv-$1/bin/pip install dist/*.whl --group dev
+            venv-$1/bin/python -m pytest $2
+          }
+          pytest 3.10 --ignore=tests/emu
+          pytest 3.13
+      - name: the sdist builds
+        run: pip install dist/*.tar.gz && cd / && python -c "import thin; print(thin.__version__)"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/*
+
+  publish:
+    name: to ${{ github.ref_type == 'tag' && 'PyPI' || 'TestPyPI' }}
+    needs: build
+    runs-on: ubuntu-latest
+    environment: ${{ github.ref_type == 'tag' && 'pypi' || 'testpypi' }}
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: ${{ github.ref_type == 'tag' && 'https://upload.pypi.org/legacy/' || 'https://test.pypi.org/legacy/' }}

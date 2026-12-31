@@ -8,7 +8,7 @@
 set -e
 : "${THIN_GPU:?names the machine, as ssh knows it}"
 cd "$(dirname "$0")/.."
-to=.cache/thin-next
+to=.cache/thin-tests
 # (Each branch has its own: several may be at it.)
 tree=$to/$(git branch --show-current | tr / -)
 [ "$1" = -- ] && shift || set -- pytest -q tests/hw "$@"

@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.test_errors import COLUMNS
 from thin import codegen, dsl
 from thin.errors import Diag
 from thin.target import targeting
@@ -64,7 +65,8 @@ def _examples():
     for file in TEXTS:
         text, before = file.read_text(), ""
         for m in EXAMPLE.finditer(text):
-            marks = pytest.mark.xfail(strict=True) if m[3] == NOT_REFUSED else ()
+            marks = [pytest.mark.xfail(strict=True)] if m[3] == NOT_REFUSED else []
+            marks += [COLUMNS] if m[2] == "error" else []
             line = text[: m.start()].count("\n") + 1
             yield pytest.param(*m.groups(), before, marks=marks, id=f"{file.name}:{line}")
             before = m[1]
