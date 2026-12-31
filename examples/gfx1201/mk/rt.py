@@ -18,21 +18,6 @@ def dev(a):
     return torch.from_numpy(a.view(SIGNED.get(a.dtype, a.dtype))).cuda()
 
 
-def run_numpy(kern, grid, args):
-    """A kernel run on the GPU with numpy arguments.
-
-    Each array is copied there and back (the outputs in place), the rest passed as given.
-    """
-    import torch
-
-    on = {k: dev(v) if isinstance(v, np.ndarray) else v for k, v in args.items()}
-    kern.bind(grid=grid, args=on).run()
-    torch.cuda.synchronize()
-    for k, v in args.items():
-        if isinstance(v, np.ndarray):
-            v[...] = on[k].cpu().numpy().view(v.dtype).reshape(v.shape)
-
-
 def zeros(n, dtype="float16"):
     """Zeros on the GPU (n of them)."""
     import torch

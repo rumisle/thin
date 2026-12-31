@@ -1,323 +1,190 @@
-"""Golden checks of library declarations, generated streams and rendering."""
+"""The library on the emulator, which knows what `xwg` promises: on every target the kernels run
+clean under any order of the waves, and without any one part of a protocol they do not."""
 
-import re
+import dataclasses
+import functools
 
 import numpy as np
 import pytest
 
-from tests import notation
-from tests.golden import cases
+import thin
+from tests import kernels
+from thin import KernelDef
+from thin.dsl import Args, O, ptr
+from thin.errors import FormError, RunError, ScheduleError
+from thin.lib import Laps, xwg
+from thin.target import target, target_names, targeting
 
-PARAMS = ("vector", "case_id", "case", "doc")
-_DEFAULTS = {
-    "lo": None,
-    "hi": None,
-    "divisor": False,
-    "multiple": 1,
-    "owned": None,
-    "library": None,
-    "mem": None,
-    "ranks": None,
-}
+GROUPS = 4
+ORDERS = [None, *range(5)]
+ON = pytest.mark.parametrize("name", target_names())
 
 
-def _message(e) -> str:
-    return getattr(e, "msg", None) if hasattr(e, "msg") else (e.args[0] if e.args else "")
+@functools.cache
+def compiled(name: str, gen, without: str | None = None, **more):
+    """A generator's kernel for a target, without what is of a class."""
+
+    def ablated():
+        d = gen(**more)
+
+        def less(b, k):
+            b.ablate = {without}
+            d.body(b, k)
+
+        return dataclasses.replace(d, body=less)
+
+    with targeting(name):
+        return thin.compile(ablated if without else gen, **({} if without else more))
 
 
-def _records(args: dict) -> list:
-    """An argument block's records with the defaults left out."""
-    from thin.dsl import Args
-
-    block = Args(**args)
-    return [
-        {k: v for k, v in block[n].items() if _DEFAULTS.get(k, ...) != v} for n in block.names()
-    ]
-
-
-def _kw(kw: dict) -> dict:
-    """A declaration's keywords, a JSON list tag back as its tuple."""
-    out = dict(kw)
-    if isinstance(out.get("tag"), list):
-        out["tag"] = tuple(out["tag"])
-    return out
+def launched(kernel, args, launches=5, **how) -> list:
+    """`out` after each of some launches on the same arrays."""
+    args = {n: a.copy() for n, a in args.items()}
+    outs = []
+    for n in range(launches):
+        if "round" in args:
+            args["round"][:] = n + 1
+        call = kernel.bind(GROUPS, args | kernel.definition.meta["sizes"])
+        call.emulate(**how)
+        outs.append(args["out"].copy())
+    return outs
 
 
-def _call(section: str, case: dict):
-    from thin.lib import Laps, laps, xwg
+def words(data, out, **more):
+    """The arrays of a kernel, by how many words they have."""
+    given = {n: np.zeros(size, np.uint32) for n, size in {"data": data, **more}.items()}
+    return given | {"out": kernels.noise(out)}
 
-    call = case["call"]
-    if call.startswith("Laps(['a'], wgsize=64, on=False)"):
-        return Laps(["a"], wgsize=64, on=False).decode(b"", workgroups=1)
-    if "uint8 array of 252" in call:
-        return Laps(["a"], 64, keep="sum").decode(np.zeros(252, np.uint8), workgroups=1)
-    if call == "Counts(wgsize=64).sizes(0)":
-        return xwg.Counts(wgsize=64).sizes(0)
-    make = {"Laps": laps.Laps, "Gens": xwg.Gens, "Slots": xwg.Slots, "Counts": xwg.Counts}[call]
-    return make(**_kw(case["kw"]))
+
+HAND_OVER = words(4 * 264 * 2, 1024, round=1)
+ARRIVALS = words(4096, 128)
+
+
+def handed_over(launches=5) -> list:
+    """What it should leave: the rounds so far, and what the next workgroup said."""
+    near = np.repeat([1, 2, 3, 0], 256)
+    return [n * (n + 1) // 2 + 10 * n + near for n in range(1, launches + 1)]
+
+
+def arrived(name) -> np.ndarray:
+    wave = target(name).wave
+    rows = [[np.arange(256) + g + t for g in range(4)] for t in range(2)]
+    return np.array(rows).reshape(2, -1, wave).sum(1).reshape(-1)
+
+
+@ON
+def test_a_slot_hands_over_what_was_stored(name):
+    for seed in ORDERS:  # (The word that counts the launches goes past 2^32 on the way.)
+        outs = launched(compiled(name, kernels.hand_over), HAND_OVER, seed=seed)
+        assert all(map(np.array_equal, outs, handed_over()))
+
+
+@ON
+def test_the_last_to_arrive_sees_what_all_stored(name):
+    kernel = compiled(name, kernels.arrivals)
+    for seed in ORDERS:
+        for out in launched(kernel, ARRIVALS, seed=seed):
+            sums = arrived(name)
+            assert np.array_equal(out[: sums.size], sums)
+
+
+RACE, STALE, LEFT = "global-race", "stale-read", "kept-changed"
+CASES = [
+    (kernels.hand_over, *x)
+    for x in [("tag", RACE), ("reach", RACE), ("release", RACE), ("acquire", STALE)]
+]
+CASES += [
+    (kernels.arrivals, *x)
+    for x in [("reach", RACE), ("release", RACE), ("acquire", STALE), ("reset", LEFT)]
+]
+
+
+@ON
+@pytest.mark.parametrize("gen, part, code", CASES)
+def test_nothing_can_be_left_out(name, gen, part, code):
+    """The emulator says what is wrong without it."""
+    handing = gen is kernels.hand_over
+    kernel = compiled(name, gen, f"xwg_{part}", **({"spin": 1 << 10} if handing else {}))
+    if part == "reach" and not handing and name != "gfx1201":
+        assert kernel.asm == compiled(name, gen).asm  # (Atomics are seen that far anyway.)
+        return
+    with pytest.raises(RunError) as e:
+        launched(kernel, HAND_OVER if handing else ARRIVALS)
+    assert e.value.findings[0].code == code
+
+
+def test_a_kernel_looks_whether_all_came():
+    slots = xwg.Slots(slots=2)
+
+    def body(b, k):
+        (value,), _ = slots.begin(b, k, 5).poll([(0, k.lane < 1)], spin=7)
+        b.emit(O.global_store(b.v.u32(k.lane * 4), value, k.load("out")[0]))
+
+    args = Args(out=ptr, **slots.args())
+    with pytest.raises(ScheduleError, match=r"(?s)nothing looks at `xwg_in`.*if some did not come"):
+        thin.compile(lambda: KernelDef("trusts", args, body, wgsize=32))
+
+
+def test_a_poll_gives_up():
+    def nobody():
+        slots = xwg.Slots(slots=2)
+
+        def body(b, k):
+            _, there = slots.begin(b, k, 5).poll([(0, k.lane < 3)], spin=7)
+            b.emit(O.global_store(b.v.u32(k.lane * 4), b.v.u32(there + 1), k.load("out")[0]))
+
+        args = Args(out=ptr, **slots.args())
+        return KernelDef("nobody", args, body, wgsize=32, meta={"sizes": slots.sizes()})
+
+    out = kernels.noise(32)
+    kernel = compiled("gfx1201", nobody)
+    kernel.bind(1, {"out": out, **kernel.definition.meta["sizes"]}).emulate()
+    assert (out == 1).all()
+
+
+@ON
+@pytest.mark.parametrize("keep, records, n", [("last", 4, 7), ("first", 4, 7), ("last", None, 3)])
+def test_laps(name, keep, records, n):
+    with targeting(name):
+        laps = Laps(["begun", "even"], wgsize=256, keep=keep, records=records)
+    out = kernels.noise(1024)
+    call = compiled(name, kernels.rounds, laps=laps).bind(4, {"n": n, "out": out, **laps.sizes(4)})
+    call.emulate()
+    t = laps.decode(call.owned["laps"], 4)
+    waves, kept = 256 // target(name).wave, min(records or n, n)
+    assert t.rounds.shape == (4, waves) and (t.rounds == n).all()
+    begun, even = t.laps["begun"], t.laps["even"]
+    assert begun.shape == even.shape == (4, waves, kept)
+    rounds = np.arange(n)[-kept:] if keep == "last" else np.arange(kept)
+    assert ((even != 0) == (rounds % 2 == 0)).all()
+    assert (np.diff(begun) > 0).all()
+    took = t.phases()["even"]
+    assert took.size == 4 * waves * (rounds % 2 == 0).sum() and (took > 0).all()
+    assert t.clock and "begun" in str(t) and "even" in str(t)
+
+
+def test_laps_that_are_off_add_nothing():
+    laps = Laps(["begun", "even"], wgsize=256, on=False)
+    assert not laps.args() and not laps.sizes(4)
+    assert "s_getreg" not in compiled("gfx1201", kernels.rounds, laps=laps).asm
+    with pytest.raises(FormError, match="without its laps"):
+        laps.decode(np.zeros(4), 1)
 
 
 @pytest.mark.parametrize(
-    PARAMS,
-    [p for s in ("laps", "gens", "slots", "counts") for p in cases("lib", "declarations.json", s)],
+    "why, make",
+    [
+        ("whole waves, of 32", lambda: xwg.Gens(words=1, wgsize=48)),
+        ("words is 0", lambda: xwg.Gens(words=0, wgsize=32)),
+        ("slots is 2.0", lambda: xwg.Slots(slots=2.0)),
+        ("counts is None", lambda: xwg.Counts().sizes(None)),
+        ("each once", lambda: Laps(["a", "a"], wgsize=32)),
+        ('"last" or "first"', lambda: Laps(["a"], wgsize=32, keep="sum")),
+        ("records is 40: 1 to 32", lambda: Laps(["a"], wgsize=32, records=40)),
+        ("no lap 'begun'", lambda: kernels.rounds(Laps(["a"], wgsize=32)).compile()),
+    ],
 )
-def test_declaration(vector, case_id, case, doc):
-    section = case_id.split("[")[0]
-    if "error" in case:
-        with pytest.raises(Exception) as caught:
-            _call(section, case)
-        assert type(caught.value).__name__ == case["error"]["class"]
-        assert _message(caught.value) == case["error"]["message"]
-        return
-    decl = _call(section, case)
-    assert _records(decl.args()) == case["args"]
-    if section == "laps":
-        assert (decl.waves, decl.rows) == (case["waves"], case["rows"])
-        assert decl.sizes(case["workgroups"]) == case["sizes"]
-    elif section == "gens":
-        assert decl.waves == case["waves"]
-        assert decl.sizes() == case["sizes"]
-    elif section == "slots":
-        for f in ("kind", "stride", "flags_at", "lane_dwords", "bits", "at"):
-            if f in case:
-                assert getattr(decl, f) == case[f], f
-        assert decl.bytes() == case["bytes"]
-        for f in ("mask", "keep"):
-            if f in case:
-                assert hex(getattr(decl, f)) == case[f]
-        assert decl.sizes() == case["sizes"]
-    else:
-        assert decl.sizes(3) == case["sizes(3)"]
-
-
-@pytest.mark.parametrize(PARAMS, cases("lib", "tags.json", "cases"))
-def test_tags(vector, case_id, case, doc):
-    from thin.lib.xwg import GEN_START, bits_tag, full_tag
-
-    g = (GEN_START + case["launch"]) % 2**32
-    g1 = (g + 1) % 2**32
-    assert (g, g1) == (case["g"], case["g1"])
-    assert full_tag(g1) == case["tag"]
-    assert full_tag(g1, ahead=1) == case["tag_ahead1"]
-    for key, want in case.items():
-        if key.startswith("tag_bits("):
-            k, at = map(int, key[len("tag_bits(") : -1].split(","))
-            assert hex(bits_tag(g1, k, at)) == want, key
-
-
-@pytest.mark.parametrize(PARAMS, cases("lib", "counts.json", "cases"))
-def test_counts(vector, case_id, case, doc):
-    from thin.lib.xwg import arrival_fields, leave_mine, reset_amount
-
-    word, n, saw = 0, case["n"], {}
-    for step in case["trace"]:
-        op, who = step["op"], step["who"]
-        if op == "arrive":
-            old = word
-            word = (word + (1 << 16)) % 2**32
-            last, left = arrival_fields(old, n)
-            saw[who] = old
-            assert step["returns"] == {"old": old, "last": last, "left": left}
-        elif op == "leave":
-            old = word
-            word = (word + 1) % 2**32
-            mine = leave_mine(old, n)
-            assert step["returns"] == {"old": old, "mine": mine}
-            assert step["taken_back"] == bool(mine)
-            if mine:
-                word = (word + 0xFFFF_FFFF) % 2**32
-        else:
-            word = (word + reset_amount(saw[who])) % 2**32
-        assert word == step["word"], step
-    assert word == case["end_word"] == 0
-
-
-@pytest.mark.parametrize(PARAMS, cases("lib", "laps_decode.json", "cases"))
-def test_laps_decode(vector, case_id, case, doc):
-    from thin.lib import Laps
-
-    decl = Laps(**case["kw"])
-    words = np.zeros(case["workgroups"] * decl.waves * decl.rows * 32, np.uint32)
-    for at, v in case["words"].items():
-        words[int(at)] = v
-    t = decl.decode(words.view(np.uint8), case["workgroups"])
-    assert t.rounds == case["rounds"]
-    mhz = [[None if m is None else round(m, 6) for m in row] for row in t.clock_mhz]
-    assert mhz == case["clock_mhz"]
-    assert t.laps == case["laps"]
-    if "phases" in case:
-        assert t.phases() == case["phases"]
-    else:
-        with pytest.raises(ValueError, match="keep sum: the totals are the laps"):
-            t.phases()
-    assert t.summary() == case["summary"]
-
-
-def _render_message(e) -> str:
-    """A render Diag's text with the library's own line as `<module>`."""
-    first = str(e).split("\n")[0]
-    return re.sub(r"^(xwg|comm|laps|folds)\.py:\d+:", r"<\1>:", first)
-
-
-@pytest.mark.parametrize(PARAMS, cases("lib", "gfx1201.json", "cases"))
-def test_gfx1201(vector, case_id, case, doc):
-    from thin import codegen
-
-    if "error" in case:
-        with pytest.raises(Exception) as caught:
-            notation.run_snippet(case["src"], library=True)
-        assert type(caught.value).__name__ == case["error"]["class"]
-        assert _message(caught.value) == case["error"]["message"]
-        return
-    b = notation.run_snippet(case["src"], library=True)
-    assert notation.built(b) == case["built"]
-    assert notation.values(b) == case["values"]
-    assert notation.records(b) == case.get("records", {})
-    if "render" in case:
-        assert codegen.render(b) == case["render"]
-    else:
-        with pytest.raises(Exception) as caught:
-            codegen.render(b)
-        assert type(caught.value).__name__ == case["render_error"]["class"]
-        assert _render_message(caught.value) == case["render_error"]["message"]
-
-
-def test_gfx1201_supplies_the_hooks_target_md_lists():
-    """gfx1201's values, None where it supplies none yet."""
-    from thin.target import targeting
-
-    with targeting("gfx1201") as t:
-        assert t.lib_hooks == {
-            "lane_granule": "32",
-            "core_clock": "halves s_getreg_b32 63517 63518",
-            "real_clock": "pair s_sendmsg_rtn_b64 131",
-            "real_clock_mhz": "100",
-            "coherent": "SCOPE_DEV",
-            "system": "SCOPE_SYS",
-            "returning_atomic_add": "global_atomic_add_u32",
-            "atomic_return": "TH_ATOMIC_RETURN",
-            "scalar_add": "s_add_co_u32",
-            "mask_shr": "s_lshr_b32",
-            "sleep": "s_sleep",
-        }
-
-
-def test_the_library_takes_every_spelling_from_the_target(monkeypatch):
-    """Sizes, spellings and policies are the target's hooks; a missing one is
-    refused where the library first needs it, naming the hook."""
-    from thin.lib import _hooks, xwg
-    from thin.target import target
-
-    hooks = dict(target().lib_hooks)
-    monkeypatch.setattr(target(), "lib_hooks", {**hooks, "lane_granule": "16"})
-    assert xwg.Gens(per="member", words=1, wgsize=64).waves == 4
-    monkeypatch.setattr(target(), "lib_hooks", {**hooks, "coherent": None})
-    with pytest.raises(ValueError, match="gfx1201 supplies no coherent hook"):
-        _hooks.coherent()
-
-
-def test_the_library_uses_only_the_public_language():
-    """every library module imports the language's public names, the
-    package root, the current target's hooks and its own modules only (numpy
-    for the host decode)."""
-    import ast
-    from pathlib import Path
-
-    import thin
-    import thin.dsl
-    import thin.lib
-
-    public = set(thin.dsl.__all__)
-    for path in sorted(Path(thin.lib.__file__).parent.glob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, ast.ImportFrom):
-                mod, names = node.module, {a.name for a in node.names}
-                if mod == "thin.dsl":
-                    assert names <= public, (path.name, names - public)
-                elif mod == "thin":
-                    assert names <= set(thin.__all__), (path.name, names)
-                elif mod == "thin.lib":
-                    assert all(n in thin.lib.__all__ or n == "_hooks" for n in names), path.name
-                elif mod == "thin.target":
-                    assert names == {"target"}, (path.name, names)
-                else:
-                    assert mod == "__future__" or mod.startswith("thin.lib."), (path.name, mod)
-            elif isinstance(node, ast.Import):
-                for a in node.names:
-                    assert a.name == "numpy", (path.name, a.name)
-
-
-def test_decode_reads_the_bytes_of_any_buffer():
-    """A u32 array, its byte view and a bytes object decode the same records."""
-    from thin.lib import Laps
-
-    decl = Laps(["a"], 32, keep="sum")
-    words = np.zeros(32, np.uint32)
-    words[0] = 0x0102_0305
-    for data in (words, words.view(np.uint8), words.tobytes(), bytearray(words.tobytes())):
-        assert decl.decode(data, 1).rounds == [[0x0102_0305]]
-
-
-def test_ki12_count_fields_carry_past_65535_leaves():
-    """the 65536th leave carries into the arrivals' field; nothing checks."""
-    from thin.lib.xwg import arrival_fields
-
-    word = 0xFFFF + 1  # 65536 leaves read as one arrival and no leave
-    assert arrival_fields(word, 2) == (1, 0)
-
-
-def test_a_summed_lap_never_taken_says_so():
-    from thin.lib import Laps
-
-    decl = Laps(["a", "b"], 32, keep="sum")
-    words = np.zeros(decl.waves * decl.rows * 32, np.uint32)
-    words[0], words[1], words[3], words[5], words[7] = 1, 10, 100, 110, 2100
-    words[9] = 500  # a's total; b's stays 0
-    lines = decl.decode(words.view(np.uint8), 1).summary().splitlines()
-    assert lines[0].endswith("clock 2000 MHz (waves 2000-2000)")
-    assert lines[1].split()[:3] == ["a", "500", "clk"]
-    assert lines[2].split() == ["b", "never", "taken"]
-
-
-def test_an_empty_fold_is_refused():
-    from thin.lib import bf16_sum
-
-    with pytest.raises(ValueError, match="bf16_sum: no words to sum"):
-        bf16_sum(None, [])
-
-
-def test_the_off_laps_check_their_names():
-    from thin.lib import Laps
-
-    off = Laps(["a"], 64, on=False).begin(None, None)
-    off.lap("a")
-    off.record()
-    off.end()
-    with pytest.raises(ValueError, match=r"lap 'not declared': not one of \['a'\]"):
-        off.lap("not declared")
-
-
-def test_a_short_span_gives_its_clocks_error():
-    """A span of 8 ticks of the 100 MHz clock is good to 1 in 8."""
-    from thin.lib import Laps
-
-    decl = Laps(["a"], 32, keep="sum")
-    words = np.zeros(decl.waves * decl.rows * 32, np.uint32)
-    words[0], words[1], words[3], words[5], words[7] = 1, 10, 100, 18, 260
-    lines = decl.decode(words.view(np.uint8), 1).summary().splitlines()
-    assert lines[0].endswith("clock 2000 MHz (waves 2000-2000, short spans: ±12%)"), lines[0]
-
-
-def test_the_clock_pools_the_waves_spans():
-    """Waves of 2 and 1000 ticks: the pooled clock weighs each by its span."""
-    from thin.lib import Laps
-
-    decl = Laps(["a"], 64, keep="sum")
-    words = np.zeros(decl.waves * decl.rows * 32, np.uint32)
-    for w, (ticks, cycles) in enumerate([(2, 90), (1000, 20_000)]):
-        row = w * 32
-        words[row], words[row + 5], words[row + 7] = 1, ticks, cycles
-    t = decl.decode(words.view(np.uint8), 1)
-    assert t.clock_mhz == [[4500.0, 2000.0]]
-    assert t.clock == pytest.approx((90 + 20_000) / 1002 * 100)
-    assert "clock 2005 MHz (waves 2000-4500, short spans: ±50%)" in t.summary()
+def test_wrong_use_is_said_at_its_line(why, make):
+    with pytest.raises(FormError, match=why) as e:
+        make()
+    assert "thin/lib" not in str(e.value) and "tests/" in str(e.value)

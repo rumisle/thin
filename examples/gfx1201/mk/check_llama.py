@@ -14,7 +14,6 @@ import numpy as np
 from examples.gfx1201 import mk
 from examples.gfx1201.gemm import convert
 from examples.gfx1201.mk import llama
-from examples.gfx1201.mk.rt import run_numpy
 
 
 def f32(a):
@@ -87,7 +86,7 @@ def main(argv=None):
     ref, g1, g2, cs = reference(ck, x, kcr, vcr, a.pos)
     h = llama.H
     sizes = dict(xn=h, q=2048, k=512, v=512, attn=h, h1=h, hn=h, act=llama.FFN, out=h)
-    buf = {n: np.zeros(sz, np.float16) for n, sz in sizes.items()}
+    buf = {n: np.full(sz, np.nan, np.float16) for n, sz in sizes.items()}
     err = np.zeros(4, np.uint32)
     args = {"x": x, "g1": g1, "g2": g2, "cs": cs, "kc": kc, "vc": vc, "m": 1, "pos": a.pos}
     args |= {"err": err, **buf, **mk.sizes(9)}
@@ -95,10 +94,11 @@ def main(argv=None):
         args |= {f"{pl}_{n}": v for pl, v in p.planes.items()} | {f"n_{n}": p.n}
     t0 = time.time()
     kern = mk.compile(llama.gen_layer, bps=bps)
-    if a.emulate:  # (the checks: races, bounds, waits, hazards; a minute)
-        kern.bind(grid=mk.WGS, args=args).emulate()
+    call = kern.bind(mk.WGS, args)
+    if a.emulate:  # (its checks too: races, bounds, waits)
+        call.emulate()
     else:
-        run_numpy(kern, mk.WGS, args)
+        call.run()
     how = "emulated" if a.emulate else "ran on the GPU"
     print(f"{how} in {time.time() - t0:.0f} s; waits left {err[0]}")
     print("k cache row", np.abs(f32(kc[a.pos]) - f32(kcr[a.pos])).max())

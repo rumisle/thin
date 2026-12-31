@@ -3,6 +3,58 @@
 Notable changes to thin, newest first. Versions follow semantic
 versioning; before 1.0 a breaking release raises the minor version.
 
+## 0.2.0, not yet released
+
+thin written anew: the compiler, the emulator, the language's front end and the runtime. The language is the same, and
+most kernels compile as they are, those of the README and the tutorials among them. What
+is below this entry is of the thin before it, and what it lists as unreleased never was in a release.
+
+**New**
+
+- Errors point at your line, with the lines that explain it and what to write instead.
+- The emulator checks waits, bounds, LDS and global races, stale caches and claims in every run, and names your line. A
+  1024 x 1024 f16 GEMM takes 15 ms, was 2.6 s.
+- A kernel compiles in about 10 ms, was 160. So there is no cache.
+- `call.profile()` says on which of your lines the time goes, on gfx1201.
+- Numpy arrays run on a GPU, without torch.
+- `thin.compile(generator, "gfx942")` names the target. In a thread or a process of a pool it has to: there is no default.
+- Memory and LDS instructions are methods too: `b.global_load(a, off, x)`. `b.emit(O.global_load(a, off, x))` stays.
+- The wheel is for x86-64 CPUs with AVX2, and for Linux alone. There is none for macOS.
+
+**Else than before**
+
+| Before | Now |
+|---|---|
+| `thin.runtime`: `Bound`, `Kernel`, `KernelDef` | `thin.Call`, `thin.Kernel`, `thin.KernelDef` |
+| `kernel.run(grid, args)` | `kernel.bind(grid, args).run()` |
+| `bind(.., co_resident=True)` | `b.need("co_resident", why)` in the kernel, which knows |
+| `emulate(sched=..)` | `emulate(seed=n)`: another order of the waves for each `n` |
+| `thin.runtime.DeviceFault`, `NotEmulated`, `thin.emu.EmuError` | `thin.RunError`, whose `findings` have a code each |
+| `ScheduleError` and others of `thin.ir` | the same names in `thin.errors`, all a `thin.Diag` |
+| `thin.Refused`, raised by a `host` | `thin.LaunchError`, or a `ValueError` |
+| `thin.emu.codeobject`, `hunting`, `cluster` | `thin.emu.CodeObject(file).kernel().launch(..)`, `thin.emu.run(rank0, rank1)` |
+| `b.wait_on_use`, `b.land_arguments` | `b.wait` where the value is needed |
+| a branch out of `b.lanes(..)`, or into one | refused: it left lanes off |
+| `thin.lib.xwg` | the same name, less to say: [docs/lang.md](docs/lang.md), 12 |
+
+**Gone**
+
+| | Instead |
+|---|---|
+| `thin.opspec`: `Spec`, `In`, `Out`, `implements`, `check`, .. | a function of yours that binds a kernel, or `KernelDef(host=..)`; compare the output yourself |
+| `thin.group` | `thin.emu.run` takes a list of calls for each rank; on GPUs nothing |
+| `thin.buffer` | arguments of kind `scratch`, `kept`, `carried`; an array of yours between two kernels |
+| `thin.formats` | `ml_dtypes`; `examples/gfx1201/gemm/formats` packs quantized weights |
+| `thin.lib.comm`, `thin.lib.folds` | nothing |
+| the compile cache: `use_store`, `THIN_STORE`, `StaleEntry` | not needed |
+| `thin.declare`, `thin.overriding` | parameters of `thin.compile(generator, ..)` |
+| `thin.verify`, `Call.hints`, `Call.verify`: the way to an outside prover | nothing; [docs/checks.md](docs/checks.md) says what the checks prove |
+| the lift: a code object back to thin's IR | `thin.emu.CodeObject` runs it and `kernel().check()` checks its waits, no more |
+| `b.alias_ok`, `b.raw_exec`, `b.hold`, `b.undefined`, `b.steady_state_check`, a kernel's own passes | nothing |
+| `metron`, the package that races kernels | it is in the history; `call.time()` times one |
+| the bank model of the LDS, counts by class | nothing |
+| the tutorials and `docs/dev/` | [docs/lang.md](docs/lang.md), [DESIGN.md](DESIGN.md) |
+
 ## Unreleased
 
 - Runtime: `Bound.profile(counters=None, trace=False)` runs the call once on a gfx1201 with
@@ -123,7 +175,6 @@ versioning; before 1.0 a breaking release raises the minor version.
   every op: `s_mov_b64 s[0:1], 0x80000000` (how compiled code writes the pair
   (-0.0, +0.0)) gave s1 = 0xffffffff, a NaN, and everything downstream NaN.
 - Emulator, CDNA: `ds_wrxchg_rtn_b32` (the data written, the old word returned).
-||||||| parent of 8145f31 (fix(emu,cdna): fma_mixlo/hi and pknorm rounding as measured on gfx942; refuse f64 rcp/rsq/sqrt there)
 - Emulator, CDNA: `v_fma_mixlo_f16` / `v_fma_mixhi_f16` round `a * b + c` once to binary16 from the
   exact sum (an addend far below the product still breaks a tie); `v_cvt_pknorm_{i16,u16}_f32` scale
   by 32767 / 65535 exactly before rounding. Both measured on gfx942 hardware.

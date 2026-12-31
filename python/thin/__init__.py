@@ -1,56 +1,49 @@
-"""thin: a GPU kernel compiler and its runtime.
-
-The root's public names are loaded on first use: importing
-``thin`` loads none of the modules behind them.
-"""
-
-from __future__ import annotations
+"""thin: AMD GPU kernels written instruction by instruction in Python."""
 
 import importlib
 
-_LAZY = {
-    "compile": "thin.runtime",
-    "declare": "thin.runtime",
-    "overriding": "thin.runtime",
-    "use_store": "thin.runtime",
-    "StaleEntry": "thin.runtime",
-    "cdiv": "thin.runtime",
-    "KernelDef": "thin.runtime",
-    "Kernel": "thin.runtime",
-    "Bound": "thin.runtime",
-    "buffer": "thin.runtime",
-    "Refused": "thin.runtime",
-    "targeting": "thin.target",
-    "Spec": "thin.opspec",
-    "Int": "thin.opspec",
-    "Choice": "thin.opspec",
-    "Bool": "thin.opspec",
-    "Field": "thin.opspec",
-    "Tensor": "thin.opspec",
-    "In": "thin.opspec",
-    "Out": "thin.opspec",
-    "InOut": "thin.opspec",
-    "implements": "thin.opspec",
-    "implementations": "thin.opspec",
-    "candidates": "thin.opspec",
-    "lower": "thin.opspec",
-    "lowered": "thin.opspec",
-    "check": "thin.opspec",
-    "group": "thin.opspec.group",
+_FROM = {
+    "Call": "kernel",
+    "Diag": "errors",
+    "Kernel": "kernel",
+    "KernelDef": "kernel",
+    "LaunchError": "errors",
+    "RunError": "errors",
+    "cdiv": "kernel",
+    "compile": "kernel",
+    "target": "target",
+    "targeting": "target",
 }
+"""The public names and the module of each, which is loaded when one of them is asked for."""
 
-__all__ = sorted(_LAZY)
+__all__ = list(_FROM)
 
 
-def __getattr__(name: str) -> object:
-    """Loads a public name's module on first use."""
+def __getattr__(name: str):
     if name == "__version__":
         from importlib.metadata import version
 
         return version("thin")
-    module = _LAZY.get(name)
-    if module is None:
-        raise AttributeError(f"module 'thin' has no attribute '{name}'")
-    if name == "group":
-        return importlib.import_module(module)
-    return getattr(importlib.import_module(module), name)
+    if name not in _FROM:
+        raise AttributeError(f"module 'thin' has no attribute {name!r}")
+    return getattr(importlib.import_module(f"thin.{_FROM[name]}"), name)
+
+
+def _lacking(cpuinfo: str) -> list[str]:
+    """What thin's Rust half is compiled for and an x86 CPU lacks, by Linux's description of it."""
+    flags = next((line.split() for line in cpuinfo.splitlines() if line.startswith("flags")), None)
+    return [] if flags is None else [f for f in ("avx2", "fma", "bmi2") if f not in flags]
+
+
+def _check_cpu() -> None:
+    try:
+        with open("/proc/cpuinfo") as f:
+            lacking = _lacking(f.read(8192))  # the first core's
+    except OSError:
+        return
+    if lacking:
+        what = ", ".join(lacking).upper()
+        raise ImportError(f"thin needs an x86-64-v3 CPU, and this one has no {what}")
+
+
+_check_cpu()

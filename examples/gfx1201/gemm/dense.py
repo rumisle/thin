@@ -31,7 +31,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from types import SimpleNamespace
 
-from examples.gfx1201.gemm import model
+from examples.gfx1201.gemm import grid_of, host_of, model
 from examples.gfx1201.gemm.epilogue import (
     QMAX,
     Epilogue,
@@ -46,7 +46,6 @@ from examples.gfx1201.gemm.epilogue import (
 )
 from examples.gfx1201.gemm.formats import BITS, WeightFormat
 from examples.gfx1201.gemm.formats.layout import STRIPED
-from examples.gfx1201.gemm.launch import grid_of, host_of
 from thin import KernelDef
 from thin.dsl import (
     Args,
@@ -63,6 +62,7 @@ from thin.dsl import (
     u32,
 )
 from thin.dsl import min as vmin
+from thin.lib import xwg
 
 BN = 256  # a workgroup's columns of D
 BLOCK = 64  # the bytes of a row a block of K holds: 32 f16 or 64 8-bit elements
@@ -137,11 +137,8 @@ class Tile:
 TILE = Tile()
 
 
-def SK_COUNTS(threads):  # noqa: N802 - a declaration
-    """Stream-K's arrival counts (xwg.Counts; every launch leaves them zero)."""
-    from thin.lib import xwg
-
-    return xwg.Counts("sk_counts", wgsize=threads)
+SK_COUNTS = xwg.Counts("sk_counts")
+"""Stream-K's arrival counts."""
 
 
 # ================================================================================================
@@ -214,7 +211,7 @@ def build_gemm(
         max_grid=_max_grid(lay),
         wg=1 if lay.stream else 2,
         host=host,
-        meta={"grid": contract},  # (launch.check_grid: a launch path's check)
+        meta={"grid": contract},
     )
 
 
@@ -322,7 +319,7 @@ def _layout(wf, m, n, k, tile, half, epilogue, output, scales, oquant, ldb, stre
         dtype=dtype, mnemonic=mnemonic, size=size, mods=mods, tl=tl, kb=kb, m=m, n=n, k=k,
         odd=odd, tail=tail, b128=b128, pair=pair, stream=stream, slots=slots,
         unit_bytes=unit_bytes,
-        contract=(("n", tl.bn, tl.g, 0), ("m", tl.bm * tl.g, 1, 0)),  # launch.grid_of
+        contract=(("n", tl.bn, tl.g, 0), ("m", tl.bm * tl.g, 1, 0)),  # gemm.grid_of
     )  # fmt: skip
 
 
@@ -341,7 +338,7 @@ def _arguments(lay, wf, scales, output, epilogue, side16, ldb):
         fields["sk_tn"] = u32.within(1, 1 << 22).divisor()  # the tiles along N
         fields["sk_i"] = u32.within(1, 1 << 16).divisor()  # a tile's units of 4 blocks
         fields["skp"] = scratch  # the cut tiles' partial sums: 2 slots a workgroup
-        fields |= SK_COUNTS(tl.threads).args()
+        fields |= SK_COUNTS.args()
     args = Args(**fields)
 
     def check(a):
@@ -364,8 +361,6 @@ def _arguments(lay, wf, scales, output, epilogue, side16, ldb):
         units = shared * -(-a["k"] // unit)
         return (tiles - shared + min(lay.slots, units),)
 
-    counts = SK_COUNTS(tl.threads)
-
     def derived(a):
         # (a count a shared tile and wave: a cut piece arrives at its tile's, by its index among
         # the shared tiles -- not by its slot, so 2 slots' worth would not do for few slots)
@@ -373,10 +368,10 @@ def _arguments(lay, wf, scales, output, epilogue, side16, ldb):
             "sk_tn": -(-a["n"] // tl.bn),
             "sk_i": -(-a["k"] // unit),
             "skp": 2 * lay.slots * tl.bm * tl.bn * 4,
-            **counts.sizes(max(1, shared_of(a)[1]) * tl.waves),
+            **SK_COUNTS.sizes(max(1, shared_of(a)[1]) * tl.waves),
         }
 
-    own = ("sk_tn", "sk_i", "skp", *counts.args())
+    own = ("sk_tn", "sk_i", "skp", *SK_COUNTS.args())
     return (
         args,
         host_of(contract, [x for x in args.names() if x not in own], check, derived),
@@ -1172,12 +1167,9 @@ class _StreamK:
             cw = s.u32(trel * (threads // 32) + wave, name="cw")
             # (the lane from fr, fh, live anyway: kern.lane would keep tid live through the loop)
             lane_ = v.u32(fr + 16 * fh, name="sklane")
-            cnt = SK_COUNTS(threads).begin(
-                b, SimpleNamespace(wgsize=kern.wgsize, lane=lane_, load=kern.load)
-            )
-            arr = cnt.arrive(cw, s.u32(shi - slo + 1, name="ncontrib"))
-            last[...] = arr.last
-            with b.when(arr.last == 1):
+            counts = SK_COUNTS.begin(b, SimpleNamespace(lane=lane_, load=kern.load))
+            last[...] = counts.arrive(cw, s.u32(shi - slo + 1, name="ncontrib"))
+            with b.when(last == 1):
                 _clear(acc)
                 s2 = s.u32(slo, name="s2")
                 for _ in b.loop(s.u32(shi - slo + 1, name="nsum"), name="fix"):
@@ -1199,5 +1191,4 @@ class _StreamK:
                                 else:
                                     acc[i][j][4 * h + e] = a + x[e]
                     s2[...] = s2 + 1
-                cnt.reset(cw, arr)
         return s.u32(select(piece.full == 1, 1, last), name="fin")

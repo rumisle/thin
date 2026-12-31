@@ -1,0 +1,13 @@
+[package]
+name = "thin-ops"
+description = "What each instruction of an AMD GPU computes"
+edition = "2021"
+rust-version = "1.86"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "ops"
+
+[lints]
+workspace = true

@@ -26,21 +26,10 @@ leave A; its result is then wrong, not unsafe).
 
 from __future__ import annotations
 
+from examples.gfx1201.gemm import grid_of
 from examples.gfx1201.gemm.epilogue import QMAX, encode, fold, scale_inv
-from examples.gfx1201.gemm.launch import grid_of
 from thin import KernelDef
-from thin.dsl import (
-    Args,
-    O,
-    across,
-    bf16_hi,
-    bf16_lo,
-    first_lane,
-    ptr,
-    rcp,
-    u32,
-    unpack,
-)
+from thin.dsl import Args, O, across, bf16_hi, bf16_lo, first_lane, ptr, rcp, u32, unpack
 from thin.dsl import max as vmax
 from thin.dsl import min as vmin
 
@@ -81,8 +70,11 @@ def build_quant_a(
     nchunk = -(-fixed // (CHUNK * waves)) if fixed else 0  # a lane's chunks (fixed)
     assert static in ("", "sym") and (not static or (qtype == "i8" and not group and not fixed))
     side = {"S": ptr} if static else {}
-    args = Args(A=ptr, AQ=ptr, SA=ptr, **side, m=u32.within(*m), k=u32.within(*k).multiple_of(unit))
-    contract = (("m", 1, 1, 0),)  # plan.grid_of
+    x, codes = ptr(lambda m, k: eb * m * k), ptr(lambda m, k: m * k)
+    scales = ptr(lambda m, k: 4 * m * (k // group if group else 1))
+    sizes = {"m": u32.within(*m), "k": u32.within(*k).multiple_of(unit)}
+    args = Args(A=x, AQ=codes, SA=scales, **side, **sizes)
+    contract = (("m", 1, 1, 0),)  # gemm.grid_of
 
     def host(bind, A, AQ, SA, m, k, **given):  # noqa: N803 - the arguments' names
         args = {"A": A, "AQ": AQ, "SA": SA, **given, "m": m, "k": k}
@@ -291,9 +283,10 @@ WG = 256
 def build_gather(m: tuple = (1, 1 << 14), k: tuple = (8, 1 << 16)) -> KernelDef:
     """Define the gather of A [M][K] by PERM [K] (u32) into D [M][K]: K a multiple of 8."""
     assert m[1] * k[1] * 2 < 1 << 32
-    args = Args(A=ptr, PERM=ptr, D=ptr, m=u32.within(*m), k=u32.within(*k).multiple_of(PER))
+    x, perm = ptr(lambda m, k: 2 * m * k), ptr(lambda k: 4 * k)
+    args = Args(A=x, PERM=perm, D=x, m=u32.within(*m), k=u32.within(*k).multiple_of(PER))
 
-    contract = (("k", PER * WG, 1, 0), ("m", 1, 1, 0))  # plan.grid_of
+    contract = (("k", PER * WG, 1, 0), ("m", 1, 1, 0))  # gemm.grid_of
 
     def host(bind, A, PERM, D, m, k):  # noqa: N803 - the arguments' names
         args = {"A": A, "PERM": PERM, "D": D, "m": m, "k": k}

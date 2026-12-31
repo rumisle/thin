@@ -1,240 +1,192 @@
-"""Hardware perf counters and SQ thread traces of a launch: ``Bound.profile``.
+"""Where the time of a kernel goes, by the lines its author wrote.
 
-``bound.profile(counters=..., trace=True)`` runs the Bound once on the GPU through the
-ROCm runtime, on a queue of thin's own, with PM4 command buffers before and after its
-dispatch that program and read the counters and the thread trace; the GPU is held in the
-peak stable power state meanwhile (thin.profile.drm). It is the same execution path
-as ``Bound.emulate`` (``joint_run``, here with an HsaDevice): the caller's arrays get the
-outputs.
+    print(kernel(x=x, y=y, z=z, n=n).profile())
 
-``profile`` only measures; it never runs the emulator. Two guards catch counters that did
-not count: the power state must read back unchanged after the launch, and when SQ_WAVES is
-read it must be the launch's wave count, with not every SQ_INSTS_* counter read at zero.
+The call runs once on the GPU, between packets that start and read its counters and a trace of when
+the waves of a few SIMDs issued what. The clocks before an instruction are of its line; those of a
+wait are of the line that loaded what it waited for.
 """
 
 from __future__ import annotations
 
-import struct
-from dataclasses import dataclass
-from functools import cached_property
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
 
-from thin.runtime.errors import LaunchError
+import numpy as np
 
-__all__ = ["DEFAULT", "Profile", "Trace", "counter_names", "profile"]
+from thin import _core
+from thin.errors import LaunchError, fail, refusing, spot
+from thin.kernel import Call, Kernel, cdiv
+from thin.profile.drm import Peak
+from thin.profile.hsa import Queue
+from thin.target import target
 
-DEFAULT = (
-    "SQ_WAVES",
-    "SQ_INSTS_VALU",
-    "SQ_INSTS_SALU",
-    "SQ_INSTS_SMEM",
-    "SQ_INSTS_LDS",
-    "SQ_INSTS_TEX_LOAD",
-    "SQ_INSTS_TEX_STORE",
-    "SQ_INSTS_FLAT",
-    "GL2C_HIT",
-    "GL2C_MISS",
-    "GRBM_GUI_ACTIVE",
-    "GRBM_COUNT",
-)
-"""The counters of ``profile(counters=None)``: the waves and the SQ instruction mix, L2 hits
-and misses, and the GPU's busy and total clocks."""
+__all__ = ["STANDARD", "Line", "Profile", "profile"]
+
+STANDARD = "SQ_INSTS_VALU", "GL2C_HIT", "GL2C_MISS", "GL2C_EA_RDREQ"
+"""The counters of a profile that names none."""
+ALWAYS = "SQ_WAVES", "SQ_WAVE_CYCLES"
 
 
-def _arch(name: str):
-    """The module of a target's profiling tables; refuses a target that has none."""
-    import importlib
-
-    from thin.target import target, target_names
-
-    family = target(name).profile
-    if family is None:
-        profiled = ", ".join(n for n in target_names() if target(n).profile)
-        raise LaunchError(f"profile: not supported on {name} (profiled: {profiled})")
-    return importlib.import_module(f"thin.profile.{family}")
+SHOWN = 24
+"""Lines that a printed profile has at most."""
 
 
-def counter_names(name: str | None = None) -> list[str]:
-    """The counters ``profile`` reads on a target (by default the current one)."""
-    from thin.target import target
+@dataclass(frozen=True)
+class Line:
+    """A line of the author's, and what it cost a traced wave."""
 
-    return sorted(_arch(name or target().name).COUNTERS)
-
-
-# The program, as the trace and the listing see it.
-
-
-class Program:
-    """A code object's instructions: addresses, assembly texts, mnemonics, branch targets."""
-
-    def __init__(self, co: bytes, symbol: str):
-        from thin import _native, formats
-
-        obj = formats.read(co)
-        spec = _native.emu_load(co, symbol, None)
-        self.starts = list(spec.starts())
-        self.texts = list(spec.texts())
-        self.mnemonics = [t.split()[0] if t.split() else "" for t in self.texts]
-        text = next(s for s in obj.sections if s.name == ".text")
-        self._code, self._base = obj.text, text.addr
-        self._index = {a: i for i, a in enumerate(self.starts)}
-
-    def branch_target(self, i: int) -> int:
-        """The instruction a taken branch at i goes to (SOPP: simm16 dwords past the next)."""
-        at = self.starts[i] - self._base
-        word = int.from_bytes(self._code[at : at + 4], "little")
-        simm = word & 0xFFFF
-        simm -= (simm & 0x8000) << 1
-        return self._index[self.starts[i] + 4 + 4 * simm]
+    share: float
+    """Of the clocks of the traced waves."""
+    clocks: float
+    times: float
+    """How often a wave ran it."""
+    text: str
+    where: str
+    """Its file and number; none for the time before a wave's first line and after its last."""
+    waited: str
+    """The line that waited longest for what this one loads, if one did."""
 
 
-# The trace.
-
-
-@dataclass
-class Trace:
-    """A launch's thread trace.
-
-    Each shader engine's bytes (with its status and dropped count), and the code object they trace.
-    ``waves`` decodes them.
-    """
-
-    arch: str
-    symbol: str
-    code_object: bytes
-    engines: list
-    """Per shader engine: (trace bytes, SQ_THREAD_TRACE_STATUS, dropped count)."""
-
-    @cached_property
-    def program(self) -> Program:
-        """The traced code object's instructions."""
-        return Program(self.code_object, self.symbol)
-
-    @cached_property
-    def waves(self) -> list:
-        """The traced waves (sqtt.TracedWave), engine by engine, each in the order it ended."""
-        from thin.profile import sqtt
-
-        untraced = _arch(self.arch).UNTRACED
-        out = []
-        for se, (data, _, _) in enumerate(self.engines):
-            out += sqtt.waves(sqtt.decode(data), self.program, se, untraced)
-        return out
-
-    def listing(self, wave: int = 0) -> str:
-        """One traced wave's instructions, a line each.
-
-        Issue clock (from the wave's first), clocks since its previous traced instruction, address,
-        assembly.
-        """
-        ws = self.waves
-        if not ws:
-            raise LaunchError(
-                "profile: no traced wave (the trace follows SIMD 0 of WGP 0 of array 0 of each "
-                "shader engine; a launch of few workgroups may not reach it)"
-            )
-        if not 0 <= wave < len(ws):
-            raise LaunchError(f"profile: wave {wave} of {len(ws)} traced waves")
-        w, p = ws[wave], self.program
-        t0, prev = w.issued[0][0], w.issued[0][0]
-        from thin.profile import gfx12
-
-        data, status, dropped = self.engines[w.se]
-        lost = dropped or status >> 24 & 1 or len(data) >= gfx12.SQTT_WINDOW - 32
-        lines = [
-            f"wave {wave}: SE{w.se} SIMD{w.simd} slot {w.slot}, {len(w.issued)} traced "
-            f"instructions, {w.issued[-1][0] - t0} clocks"
-            + (f" (SE{w.se}'s trace lost data: {dropped} dropped)" if lost else ""),
-            f"{'clock':>8} {'stall':>6} {'pc':>8}  instruction",
-        ]
-        for t, i in w.issued:
-            lines.append(f"{t - t0:8} {t - prev:6} {p.starts[i]:#8x}  {p.texts[i]}")
-            prev = t
-        return "\n".join(lines)
-
-
-# The profile.
-
-
-@dataclass
+@dataclass(frozen=True)
 class Profile:
-    """One profiled launch: its counters (each summed over its instances) and its trace."""
+    """What a run on the GPU cost."""
 
-    kernel: str
-    arch: str
-    grid: tuple
-    block: tuple
-    counters: dict
-    """Counter name → its count, summed over the block's instances."""
-    trace: Trace | None = None
+    kernel: Kernel
+    counters: dict[str, int]
+    """What each counted, all of its blocks added."""
+    waves: int
+    """How many waves the trace has from start to end."""
+    lost: int
+    """How many shader engines' traces lost something, and are left out."""
+    around: tuple[int, int]
+    """The clocks of the traced waves before their first instruction and after their last."""
+    rows: list = field(repr=False)
+    """Each instruction: its place, its address, its text, how often the traced waves issued it, the
+    clocks before it, and of those of a wait the row of what it waited for."""
 
+    @property
+    def clocks(self) -> int:
+        """Those of all traced waves."""
+        return sum(self.around) + sum(row[4] for row in self.rows)
 
-def sums(samples, raw: bytes) -> dict:
-    """Each counter's instances summed (u64 each, low dword only where the counter is 32-bit)."""
-    vals = struct.unpack(f"<{len(raw) // 8}Q", raw)
-    return {s.name: sum(vals[s.slot : s.slot + len(s.instances)]) for s in samples}
-
-
-def guard(counters: dict, waves: int) -> None:
-    """Refuses counts that did not count (the requested counters only).
-
-    SQ_WAVES, when read, must be the launch's wave count; and with it above zero, the SQ_INSTS_*
-    counters read must not all be zero (the signature of gated SQ counters).
-    """
-    if "SQ_WAVES" not in counters:
-        return
-    if counters["SQ_WAVES"] != waves:
-        raise LaunchError(
-            f"profile: SQ_WAVES {counters['SQ_WAVES']}, the launch has {waves} waves: the "
-            "counters did not count the launch"
-        )
-    insts = [n for n in counters if n.startswith("SQ_INSTS_")]
-    if waves and insts and not any(counters[n] for n in insts):
-        raise LaunchError(
-            f"profile: {waves} waves and every SQ_INSTS_* counter read zero: the SQ counters are "
-            "gated (the GPU was not in its peak stable power state while it ran)"
-        )
-
-
-def profile(bound, counters=None, trace=False) -> Profile:
-    """Bound.profile: see the module's docstring."""
-    from thin import formats
-    from thin.profile.device import HsaDevice
-    from thin.profile.drm import PEAK, StablePstate, render_node
-    from thin.runtime import hsa
-    from thin.runtime.bound import HeldTable, joint_run
-    from thin.target import target as target_of
-
-    k = bound.kernel
-    if bound.group is not None:
-        raise LaunchError(f"{k.name}: profile runs one launch; a group's call is not profiled")
-    if bound.co_resident:
-        raise LaunchError(f"{k.name}: profile dispatches no cooperative launch (co_resident)")
-    target = formats.read(k.co).target
-    arch = _arch(target)
-    names = list(DEFAULT if counters is None else counters)
-    if not names and not trace:
-        raise LaunchError(f"{k.name}: profile of no counter and no trace")
-    rt = hsa.runtime(target)
-    topo = arch.Topology.of_node(rt.node)
-    try:
-        samples = arch.plan(names, topo)
-    except ValueError as e:
-        raise LaunchError(f"{k.name}: profile: {e}") from None
-    device = HsaDevice(rt, arch, topo, samples, trace)
-    with StablePstate(render_node(rt.node)) as pstate:
-        try:
-            joint_run([bound], [device], HeldTable(), lambda _: "profiled", ())
-        finally:
-            if not device.closed:
-                device.close()
-        if pstate.state() != PEAK:
-            raise LaunchError(
-                f"{k.name}: profile: the GPU left the peak stable power state during the "
-                "launch (another writer of its power level): the counts are not valid"
+    def lines(self) -> list[Line]:
+        """The author's lines, the costliest first."""
+        clocks, times, waits, texts = Counter(), Counter(), defaultdict(Counter), {}
+        places = [spot(self.kernel.sites.place(row[0])[0]) for row in self.rows]
+        for row, place in zip(self.rows, places, strict=True):
+            here = place.where
+            texts[here] = place.source
+            times[here] = max(times[here], row[3])
+            clocks[here] += row[4]
+            for k, n in row[5]:
+                there = places[k].where
+                clocks[here] -= n
+                clocks[there] += n
+                waits[there][here] += n
+        texts |= {"": "(before its first instruction)", " ": "(after its last)"}
+        clocks[""], clocks[" "] = self.around
+        times[""] = times[" "] = self.waves
+        all_, waves = max(self.clocks, 1), max(self.waves, 1)
+        return [
+            Line(
+                share=n / all_,
+                clocks=n / waves,
+                times=times[x] / waves,
+                text=texts[x],
+                where=x.strip(),
+                waited=next((y for y, _ in waits[x].most_common(1)), ""),
             )
-    launch = device.launches[-1]
-    got = sums(samples, launch.get("counters", b""))
-    t = Trace(target, formats.read(k.co).symbol, bytes(k.co), launch["trace"]) if trace else None
-    (gx, gy, gz), block = launch["grid"], launch["block"]
-    guard(got, gx * gy * gz * -(-block[0] * block[1] // target_of(target).wave))
-    return Profile(k.name, target, launch["grid"], block, got, t)
+            for x, n in clocks.most_common()
+        ]
+
+    def listing(self) -> str:
+        """Its instructions, each with its line and the clocks before it: their share."""
+        out, all_ = [f"{'share':>6} {'clocks':>7} {'times':>6}  address"], max(self.clocks, 1)
+        for place, at, text, times, clocks, _ in self.rows:
+            each, often = clocks / max(times, 1), times / max(self.waves, 1)
+            line = f"{clocks / all_:6.1%} {each:7,.0f} {often:6.4g}  {at:#07x} {text}"
+            out.append(f"{line:<90} {spot(self.kernel.sites.place(place)[0]).where}")
+        return "\n".join(out)
+
+    def __str__(self) -> str:
+        c, waves = self.counters, max(self.waves, 1)
+        out = f"`{self.kernel.name}`: {c['SQ_WAVES']:,} waves"
+        out += f" of {c['SQ_WAVE_CYCLES'] / max(c['SQ_WAVES'], 1):,.0f} clocks"
+        if asked := c.get("GL2C_HIT", 0) + c.get("GL2C_MISS", 0):
+            out += f"; the L2 had {c.get('GL2C_HIT', 0) / asked:.0%} of what they asked it for"
+        out += f"\n{self.waves} of them traced, of {self.clocks / waves:,.0f} clocks"
+        if self.lost:
+            out += f"; the traces of {self.lost} shader engines lost something"
+        if not self.waves:
+            return out + "\nnone ran where the trace looks: give it more workgroups"
+        lines = self.lines()
+        first = [x for x in lines[:SHOWN] if x.share >= 0.001]
+        rows = [f"{x.share:6.1%} {x.clocks:8,.0f} {x.times:6.4g} | {x.text:.52}" for x in first]
+        waits = [x.waited and f", waited for at {x.waited.rpartition(':')[2]}" for x in first]
+        out += f"\n\n{'share':>6} {'clocks':>8} {'times':>6}"
+        for row, x, wait in zip(rows, first, waits, strict=True):
+            out += f"\n{row:<77} {x.where}{wait}".rstrip()
+        if rest := lines[len(first) :]:
+            out += f"\n{sum(x.share for x in rest):6.1%} on {len(rest)} other lines"
+        return out + "\n\nThe clocks are of the GPU's peak power state: compare shares, not times."
+
+
+def profile(call: Call, counters=STANDARD, *, seconds: float = 10) -> Profile:
+    """Runs a call once on the GPU, and says what it cost: see `Call.profile`."""
+    from thin.gpu import Room, place
+
+    kernel, names = call.kernel, list(dict.fromkeys([*ALWAYS, *counters]))
+    plan = refusing(_core.Plan, kernel.target, names)
+    placed, _ = place(call)
+    on, of, pci = placed.on, kernel.name, placed.on.pci()
+    on.call("hipDeviceSynchronize", of=of)
+    placed.there()
+    block = Room(on, len(placed.block), of)
+    block.write(np.frombuffer(placed.block or bytes(4), np.uint8), of)
+    with Peak(pci) as peak:
+        room = Room(on, plan.room(peak.shape), of)
+        before, after = plan.packets(peak.shape, room.address)
+        try:
+            with Queue(on.library, pci, of) as queue:
+                queue.packets(before)
+                queue.launch(kernel.co, of, call.grid, call.group, call.lds, block.address)
+                queue.packets(after)
+                if why := queue.wait(seconds):
+                    on.lose(f"`{of}`: {why}")
+        except BaseException:
+            # (Or the trace would go on into memory that is given back.)
+            with Queue(on.library, pci, of) as queue:
+                queue.packets(plan.stop())
+                queue.wait(1)
+            raise
+        held = peak.held
+
+    def read(start: int, size: int) -> bytes:
+        out = np.empty(size, np.uint8)
+        room.read(out, of, start)
+        return out.tobytes()
+
+    counted, traces = plan.read(peak.shape, read(0, plan.HEAD))
+    counted = dict(counted)
+    _check(call, counted, held)
+    whole = [(wgp, read(at, size)) for wgp, at, size, lost in traces if not lost]
+    waves, around, rows = refusing(_core.costs, kernel._core, whole)
+    placed.back()
+    return Profile(kernel, counted, waves, len(traces) - len(whole), tuple(around), rows)
+
+
+def _check(call: Call, counted: dict, held: bool) -> None:
+    """Refuses what was not counted right."""
+    lanes = call.group[0] * call.group[1] * call.group[2]
+    waves = call.workgroups * cdiv(lanes, target(call.kernel.target).wave)
+    why = None
+    if not held:
+        why = "it left its peak power state while the kernel ran: something else sets it"
+    elif counted["SQ_WAVES"] != waves:
+        why = f"it counted {counted['SQ_WAVES']} waves, and the launch has {waves}"
+    elif waves and counted.get("SQ_INSTS_VALU") == 0:
+        why = "its counters stood still"
+    if why:
+        what = f"what the GPU counted of `{call.kernel.name}` cannot be right"
+        fail(LaunchError, "profile", what, notes=[why], help=["profile it again"])

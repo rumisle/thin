@@ -1,52 +1,56 @@
 # Targets
 
-thin compiles for, and emulates, three AMD GPU architectures. The default
-is `gfx1201`; select another with `thin.target.targeting`:
+The target is gfx1201 unless you ask for another:
 
 ```python
-from thin.target import targeting
-
-with targeting("gfx942"):
-    kernel = compile(vadd)
+with thin.targeting("gfx942"):
+    kernel = thin.compile(vadd)
 ```
 
-| Target | Architecture | GPUs | Status |
+| | gfx1201 | gfx942 | gfx950 |
 |---|---|---|---|
-| `gfx1201` | RDNA 4 | Radeon RX 9070 / 9070 XT | validated on hardware |
-| `gfx942` | CDNA 3 | Instinct MI300X | validated on hardware |
-| `gfx950` | CDNA 4 | Instinct MI350X, MI355X | verified offline, awaiting silicon |
+| Architecture | RDNA 4 | CDNA 3 | CDNA 4 |
+| GPUs | Radeon RX 9070, 9070 XT | Instinct MI300X | Instinct MI350X, MI355X |
+| Lanes a wave | 32 | 64 | 64 |
+| LDS a workgroup may have | 64 KB | 64 KB | 160 KB |
+| Compiler, `emulate()` | yes | yes | yes |
+| `run()`, `time()` | yes, tested | never tried | never tried |
+| `profile()` | yes, tested | no | no |
+| Instructions the emulator runs | 2,001 of 2,063 | 1,795 of 2,018 | 1,908 of 2,129 |
+| Matrix instructions | 22, `v_wmma`, `v_swmmac` | 46, `v_mfma`, `v_smfmac` | 68, those and `v_mfma_scale` |
+| **Kernels of this compiler on a chip** | many | **none** | **none** |
 
-[Hardware validation](dev/hardware.md) has what each hardware suite checks.
+Typed buffers, images and the like are not counted: neither the compiler nor the emulator has them. What an instruction
+computes, how it is encoded and what it must wait for is in `tables/`. Encodings are compared with LLVM's on 39,000
+lines and on random programs.
 
-## gfx1201 (RDNA 4)
+## What was measured on a chip
 
-The [language reference](lang.md) and the [tutorials](tutorials/README.md)
-are written for gfx1201: wave32, WMMA matrix cores, and the RDNA 4 wait
-counters and hazards.
+**gfx1201**, an RX 9070 XT, 29 and 30 December 2026.
 
-## gfx942 (CDNA 3 / MI300X)
+- Every instruction in every form of its operands: the emulator gives the same bits, but for `v_rcp_f64`,
+  `v_rsq_f64` and `v_sqrt_f64`, which the chip approximates.
+- 40,000 random programs, every register compared, and the examples: the same bytes as on the emulator. Five programs
+  differ, for something the chip does around WMMAs. [gfx1201.md](gfx1201.md) has that and all else that surprised us.
+- `tests/hw/` runs on such a GPU.
 
-thin models wave64 execution, AGPR (`b.a`) and VGPR (`b.v`) accumulators,
-all dense `v_mfma_*` and sparse 4:2 `v_smfmac_*` shapes (`b.mfma`,
-`b.smfmac`, `b.read_acc`, `b.write_acc`), pass-count-aware `s_nop` matrix
-hazards, FNUZ FP8/BF8 (`e4m3fnuz` / `e5m2fnuz`), global/buffer to LDS DMA
-(`O.global_load(tile, ...)` / `O.buffer_load(tile, ...)`), GFX9 DPP
-broadcasts and wave shifts, packed `v_pk_*_f32` ops, and the 32-bank LDS
-conflict model.
+**gfx942**, an MI300X.
 
-## gfx950 (CDNA 4 / MI350X and MI355X)
+- November 2026: kernels of thin 0.1, another compiler, ran and gave the right
+  numbers. Its bf16 GEMM is `examples/gfx942/gemm_bf16.py`.
+- Up to December: 15 of the dense matrix instructions, 1.9 million results, one of which differs in its last bit, and
+  about 40 other instructions. The sparse ones were never asked.
 
-On top of gfx942, thin adds 128-bit `ENC_VOP3PX2` encoding and decoding,
-doubled-K dense `v_mfma_*` and sparse `v_smfmac_*` shapes, mixed-precision
-`v_mfma_f32_*_f8f6f4` (`b.mfma(..., fmt_a=..., fmt_b=...)`), MX E8M0
-block-scaled `v_mfma_scale_f32_*_f8f6f4` (`b.mfma_scale`), OCP MX element
-formats (`e4m3fn`, `e5m2`, `e2m3`, `e3m2`, `e2m1`, `e8m0`),
-`v_cvt_scalef32_*` / stochastic-rounding conversions / `v_prng_b32`,
-transpose LDS reads (`O.ds_read_tr`), 96/128-bit direct-to-LDS DMA
-(`bytes=12 | 16`), the 160 KB / 64-bank LDS model, and CDNA 4 wait-state
-hazards.
+**gfx950**, an MI355X, December 2026.
 
-gfx950 is verified offline against AMD's ISA XML, LLVM 22 and the CDNA 4
-ISA manual. New CDNA 4 matrix layouts and numerics are derived from the
-manual and marked `provisional=True` until validated on MI350X/MI355X
-hardware.
+- Single instructions only: the layouts of 26 matrix instructions, and about 40 others. The sums of
+  `v_mfma_f32_16x16x128_f8f6f4` that round differ in the last bit in 27 of 4,096, and nobody knows why.
+- No kernel of thin, old or new, ever ran on one.
+
+What was not measured is from AMD's guides, and the emulator runs it all the same. Where no guide says it either,
+`run.unverified` names the instruction. The tests replay what was measured, without a GPU.
+
+## Before you trust gfx942 or gfx950
+
+The waits between instructions follow the guides and LLVM, and the emulator checks them, but it was written from the
+same guides. Compare the first run of a kernel with `emulate()` on the same input.

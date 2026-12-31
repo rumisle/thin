@@ -9,21 +9,20 @@ boundary the weakest wait that orders the writes the next stage reads:
   group  it reads rows a few workgroups wrote: it polls their flags (attention: its head's q, k, v)
   full   it reads rows of every workgroup: it polls every flag
 
-A flag is a tagged slot (thin.lib.xwg) a workgroup publishes once its stores are acked; polls are
-bounded, and a workgroup that leaves one counts it into err[0]: nonzero means the grid was not
-resident, and the outputs are not to be trusted. The occupancy check (check()) holds the grid on an
-idle GPU; other work on it can take slots: with a display driven by the same GPU, about one
+A flag is a slot (thin.lib.xwg) that a workgroup puts something in once its stores are acked; polls
+are bounded, and a workgroup that leaves one counts it into err[0]: nonzero means the grid was not
+resident, and the outputs are not to be trusted. bind refuses a grid that an idle GPU does not
+hold; other work on it can take slots: with a display driven by the same GPU, about one
 batch-8 gpt-oss step in 3000 had its highest workgroups start ~4 s late (after the others' polls
 left), measured.
 
 A stage's prologue (its loads that wait on nothing: a GEMV's first weights) is issued at the
 boundary before it, ahead of the boundary's poll. The register budget is the grid's: build() gives
-the Builder the VGPRs that let WGS workgroups of W lanes share the GPU's SIMDs, and check() refuses
-a compiled kernel whose occupancy does not hold the grid.
+the Builder the VGPRs that let WGS workgroups of W lanes share the GPU's SIMDs.
 
 Covers. A writer: All() - every workgroup writes the whole buffer (the same bits); Rows(unit,
 first, count) - workgroup first + i writes the units i, i + count, ... of `unit` rows; Mail(n) - n
-values put in mailboxes (a value and its launch's tag in one store), which a reader polls itself
+values put in mailboxes which a reader polls itself
 (no wait at the boundary: one round trip). A reader: Whole() - all of it; Span(a, shift, c,
 length, first, count) - workgroup first + i (i < count) reads rows a (i >> shift) + c .. + length.
 
@@ -34,20 +33,21 @@ Gemv is the GEMM family's skinny body (gemm.skinny.Body) as a stage; a subclass 
 (Gemv.split) takes Body's hooks: map_unit (a virtual matrix's row groups) and store.
 
 Laps (build(laps=True)): each workgroup's wave 0 clocks every stage's work and its boundary's wait
-(thin.lib.laps); lap_report gives them per stage. compile() builds with instruction prefetches and
-checks. The models: mk.llama (Llama 3.2 1B) and
-mk.gptoss (gpt-oss-20b), from their GGUF files (mk.gguf).
+(thin.lib.laps); lap_report gives them per stage. compile() builds with instruction prefetches.
+The models: mk.llama (Llama 3.2 1B) and mk.gptoss (gpt-oss-20b), from their GGUF files (mk.gguf).
 """
 
 from dataclasses import dataclass
 
-from examples.gfx1201.gemm import launch, model, skinny
+import numpy as np
+
+import thin
+from examples.gfx1201.gemm import model, skinny
 from thin import KernelDef
-from thin.dsl import VM, Args, O, ptr, select, u32
+from thin.dsl import Args, Counter, O, ptr, select, u32
 from thin.dsl import max as vmax
 from thin.dsl import min as vmin
-from thin.dsl._maker import Counter
-from thin.lib import xwg
+from thin.lib import Laps, xwg
 
 WGS, W = skinny.WGS, 256  # workgroups (4 a WGP), lanes a workgroup (8 waves)
 SIMDS_A_WGP = 4
@@ -169,26 +169,18 @@ class Lds:
 
 
 class MailBox:
-    """The kernel's mailboxes: a 16-byte piece each (3 payload dwords, the launch's tag)."""
+    """The kernel's mailboxes: a slot each, numbered from 0 in each stage that has some."""
 
-    def __init__(self, xs, base):
-        self.xs, self.base = xs, base  # (base: stage name -> its first mailbox)
+    def __init__(self, slots, base):
+        self.slots, self.base = slots, base  # (base: stage name -> its first mailbox)
 
-    def put(self, owner, i, words, lanes):
-        """Mailbox i of stage `owner`: words (up to 3 u32 values) from the lanes `lanes`."""
-        w = self.xs.piece()
-        for j in range(3):  # (the payload's unused words written too: the piece is stored whole)
-            w[j] = words[j] if j < len(words) else 0
-        self.xs.put(self.base[owner] + i, 0, w, lanes=lanes)
+    def put(self, owner, i, value, lanes):
+        """A value into mailbox i of stage `owner`, from the lanes `lanes`."""
+        self.slots.put(self.base[owner] + i, value, lanes)
 
-    def get(self, owner, idx, lanes, spin=SPIN):
-        """Each lane's mailbox base[owner] + idx (a vector) once its tag is this launch's.
-
-        Returns (words, arrived).
-        """
-        reads = [(idx + self.base[owner], 0, lanes)]
-        vals, arrived = self.xs.poll(reads, spin=spin, on_timeout="leave")
-        return vals[0], arrived
+    def poll(self, owner, reads):
+        """The values in mailboxes of `owner`, (mailbox, lanes) each, and whether all arrived."""
+        return self.slots.poll([(i + self.base[owner], lanes) for i, lanes in reads], SPIN)
 
 
 # ---- the GEMV stage (the GEMM family's skinny body) --------------------------------------------
@@ -283,7 +275,7 @@ class Gemv(Stage):
             rel = b.s.u32(kern.wgid - self.first, name=f"{self.name}_rel")  # (below first: wraps)
             with b.when(rel < self.units, name=f"{self.name}_main"):
                 self.st.main()
-        b.wait(VM, comment=f"{self.name}: its last fetch (past its end), a skipper's first W")
+        b.wait(O.VM, comment=f"{self.name}: its last fetch (past its end), a skipper's first W")
 
 
 class _Entry:
@@ -314,10 +306,13 @@ class _Entry:
 # ---- the kernel --------------------------------------------------------------------------------
 
 
+SIMD_VGPRS, VGPR_GRANULE = 1536, 24  # a SIMD's, for each lane, and how many it allots at once
+
+
 def vgpr_budget(wgs=WGS, w=W):
     """The VGPRs a wave may hold so that wgs workgroups of w lanes are resident at once."""
     per_simd = -(-wgs * (w // 32) // (model.WGPS * SIMDS_A_WGP))
-    return min(256, launch.SIMD_VGPRS // per_simd // launch.VGPR_GRANULE * launch.VGPR_GRANULE)
+    return min(256, SIMD_VGPRS // per_simd // VGPR_GRANULE * VGPR_GRANULE)
 
 
 def plan(stages):
@@ -354,10 +349,8 @@ def plan(stages):
 
 def lap_decl(stages, on=True):
     """Laps of a kernel's stages: c<i> when stage i's work is done, w<i> when its wait is."""
-    from thin.lib import laps
-
     names = ["start", *[f"{k}{i}" for i in range(len(stages)) for k in "cw"][:-1]]
-    return laps.Laps(names, W, records=1, on=on)
+    return Laps(names, W, records=1, on=on)
 
 
 def build(stages, name, buffers, vgprs=None, laps=False):
@@ -369,7 +362,7 @@ def build(stages, name, buffers, vgprs=None, laps=False):
     """
     waits = plan(stages)
     ld = lap_decl(stages, laps)
-    gd, sd, md = decls(stages)
+    gd, sd, md = decls(len(stages), sum(st.mails for st in stages))
     fields = dict(buffers) | {"err": ptr, "m": u32.within(1, 1), "pos": u32.within(0, 1 << 16)}
     for st in stages:
         fields |= st.fields()
@@ -432,14 +425,9 @@ def _boundary(b, kern, xs, missed, lp, i, st, nxt, kind, groups):
         return
     v, lane = b.v, kern.lane
     with b.waves([0]):
-        w_ = xs.piece()
-        for j in range(3):
-            w_[j] = v.u32(i, name="pay")
-        xs.put(i * WGS + kern.wgid, 0, w_, lanes=lane == 0)
+        xs.put(i * WGS + kern.wgid, lanes=lane == 0)
         if kind == "full":
-            reads = [
-                (v.u32(i * WGS + 32 * j + lane, name="src"), 0, lane < 32) for j in range(WGS // 32)
-            ]
+            reads = [(i * WGS + 32 * j + lane, None) for j in range(WGS // 32)]
         else:  # lanes 0 .. n0 - 1: group 0's producers, then group 1's, ...
             reads, at = [], 0
             for lo, n, rfirst, rcount in groups:
@@ -449,9 +437,9 @@ def _boundary(b, kern, xs, missed, lp, i, st, nxt, kind, groups):
                 if rcount < WGS:  # (a workgroup that does not read polls none of its producers)
                     top = b.s.u32(select(rel < rcount, at + n, at), name="gtop")
                 src = v.u32(i * WGS + lo_ + lane - at, name="gsrc")
-                reads.append((src, 0, (lane >= at) & (lane < top)))
+                reads.append((src, (lane >= at) & (lane < top)))
                 at += n
-        _, arrived = xs.poll(reads, spin=SPIN, on_timeout="leave")
+        _, arrived = xs.poll(reads, SPIN)
         missed[...] = missed + (1 - arrived)
     b.barrier(f"{st.name}: the {kind} wait seen")
     lp.lap(f"w{i}")
@@ -459,26 +447,15 @@ def _boundary(b, kern, xs, missed, lp, i, st, nxt, kind, groups):
         nxt.prologue()
 
 
-def decls(stages):
-    """The generations, the boundary slots and the mailboxes (None: no stage mails) of `stages`."""
-    gd = xwg.Gens(per="member", words=WGS, wgsize=W)
-    sd = xwg.Slots(slots=len(stages) * WGS, pieces=1, piece=16, tag="dword", wgsize=W)
-    mails = sum(st.mails for st in stages)
-    md = None
-    if mails:
-        md = xwg.Slots("mk_mail", slots=mails, pieces=1, piece=16, tag="dword", wgsize=W)
-    return gd, sd, md
+def decls(stages, mails):
+    """The generations, the boundaries' slots and the mailboxes (None: no mails)."""
+    mail = xwg.Slots("mk_mail", slots=mails) if mails else None
+    return xwg.Gens(words=WGS, wgsize=W), xwg.Slots(slots=stages * WGS), mail
 
 
 def sizes(stages, mails=0):
     """The xwg memory (argument -> bytes) of a kernel of `stages` stages and `mails` mailboxes."""
-    gd = xwg.Gens(per="member", words=WGS, wgsize=W)
-    sd = xwg.Slots(slots=stages * WGS, pieces=1, piece=16, tag="dword", wgsize=W)
-    out = {**gd.sizes(), **sd.sizes()}
-    if mails:
-        md = xwg.Slots("mk_mail", slots=mails, pieces=1, piece=16, tag="dword", wgsize=W)
-        out["mk_mail"] = md.bytes()
-    return out
+    return {n: x for d in decls(stages, mails) if d for n, x in d.sizes().items()}
 
 
 def lap_report(decl, data, stages, wgs=WGS):
@@ -487,11 +464,9 @@ def lap_report(decl, data, stages, wgs=WGS):
     Returns (rows, span median, span max, clock MHz); a row (name, work median, work max, wait
     median, wait max) in us, over the workgroups (wave 0's clock).
     """
-    import numpy as np
-
     tl = decl.decode(data, wgs)
     mhz = tl.clock
-    at = {n: np.array([tl.laps[n][g][0][0] for g in range(wgs)], np.int64) for n in decl.names}
+    at = {n: tl.laps[n][:, 0, 0] for n in decl.names}
 
     def us(a, z):
         return (a - z) % 2**32 / mhz
@@ -513,19 +488,6 @@ at batch 8: Norm 16.7 -> 6.9 us, the step 6567 -> 5426 us)."""
 
 
 def compile(gen, **params):
-    """thin.compile under codegen.using(inst_prefetch=PREFETCH), then check."""
-    import thin
-
+    """thin.compile under codegen.using(inst_prefetch=PREFETCH)."""
     with thin.codegen.using(inst_prefetch=PREFETCH):
-        return check(thin.compile(gen, **params))
-
-
-def check(kern):
-    """Refuses a compiled kernel whose occupancy does not hold the grid at once."""
-    per_wgp = launch.occupancy(kern)
-    if per_wgp * model.WGPS < WGS:
-        raise ValueError(
-            f"{kern.name}: {per_wgp} workgroups a WGP x {model.WGPS} WGPs < the grid's {WGS}: "
-            "its waits would never end"
-        )
-    return kern
+        return thin.compile(gen, **params)

@@ -49,7 +49,7 @@ from thin.dsl import (
 from thin.dsl import f32 as as_f32
 from thin.dsl import max as vmax
 from thin.dsl import min as vmin
-from thin.lib import _hooks
+from thin.target import target
 
 H, HEADS, KV, HD, NE, TOPK, FF, NLAYER, VOCAB = 2880, 64, 8, 64, 32, 4, 2880, 24, 201088
 SWA = 128  # (the window of the even layers' attention)
@@ -241,7 +241,6 @@ class Attention(mk.Stage):
         b.emit(O.global_load(pv, v.u32(tok * 4, name="apo"), poss))
         b.wait(pv)
         pos = s.u32(first_lane(pv) & (LMAX - 1), name="apos")
-        b.uniform(pos, why="every lane loaded the token's one position")
         if True:
             kvh = s.u32(hh // group, name="kvh")
             pg, dc = v.u32(lane >> 3, name="apg"), v.u32(lane & 7, name="adc")
@@ -280,9 +279,11 @@ class Attention(mk.Stage):
             kw, vw = v.u32(n=4, name="akw"), v.u32(n=4, name="avw")
             j = s.u32(0, name="aj")
 
-            def issue():  # trip j's cache rows (this position's replaced from registers)
+            before = s.u32(pos - start, name="abefore")
+
+            def issue():  # trip j's cache rows (this position's is in registers, and stored below)
                 rel = v.u32(j * span + lw * 4 + pg, name="arel")
-                with b.lanes(rel < npos):
+                with b.lanes(rel < before):
                     off = v.u32(cbase + (start + rel) * row + kvh * HD * 2 + dc * 16, name="aoff")
                     b.emit(O.global_load(kw, off, kc))
                     b.emit(O.global_load(vw, off, vc))
@@ -453,7 +454,7 @@ class Router(mk.Stage):
                     for gt in got:
                         logit += gt
                 bits = v.u32(u32(logit), name="rbits")
-                self.mail.put("router", v.u32(wg * nb + tok, name="rmb"), [bits], lanes=lane < nb)
+                self.mail.put("router", v.u32(wg * nb + tok, name="rmb"), bits, lanes=lane < nb)
             b.barrier("router: the reads of red done")
 
 
@@ -480,15 +481,12 @@ class Routing:
         self.lds = lds
         (err,) = kern.load("err")  # (outside the wave block: the kernel loads it again after)
         with b.waves([0]):
-            reads = [
-                (v.u32(lane * nb + tok + mail.base["router"], name="ridx"), 0, lane < NE)
-                for tok in range(nb)
-            ]
-            vals, arrived = mail.xs.poll(reads, spin=mk.SPIN, on_timeout="leave")
+            reads = [(lane * nb + tok, lane < NE) for tok in range(nb)]
+            vals, arrived = mail.poll("router", reads)
             chose = v.u32(0, name="rchose")  # (bit b: token b chose this lane's expert)
             wts = []
             for tok in range(nb):
-                x = v.f32(select(lane < NE, as_f32(vals[tok][0]), -3.0e38), name="rx")
+                x = v.f32(select(lane < NE, as_f32(vals[tok]), -3.0e38), name="rx")
                 es, ls = [], []
                 for _ in range(TOPK):
                     mx = v.f32(across(x, "max", 32), name="rmx")
@@ -660,7 +658,7 @@ class _DownSplit(_ExpertSplit):
                                 v.u32((row * H + rr + e) * 4, name="dacc"),
                                 val,
                                 acc,
-                                **_hooks.coherent(),
+                                **target().atomic_reach["agent"],
                                 comment="the expert's weighted row into the token's acc",
                             )
                         )

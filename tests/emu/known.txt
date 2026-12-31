@@ -1,0 +1,27 @@
+What the emulator gets wrong: a test, then a name and why a line. `known.py` reads it.
+
+== captures
+probes_scale_r3_gfx1201/V_RCP_F64 # how the chip approximates it
+probes_scale_r3_gfx1201/V_SQRT_F64 # how the chip approximates it
+gfx950/c0r2/c0r2 # the rounding of f8f6f4 sums
+gfx950/c1r0/c1r0 # the rounding of f8f6f4 sums
+gfx950/c2r0/c2r0 # the rounding of f8f6f4 sums
+gfx950/c2r1/c2r1 # the rounding of f8f6f4 sums
+gfx950/c2r2/c2r2 # the rounding of f8f6f4 sums
+gfx950/c2r3/c2r3 # the rounding of f8f6f4 sums
+gfx950/c3r0/c3r0 # the rounding of f8f6f4 sums
+gfx950/c3r1/c3r1 # the rounding of f8f6f4 sums
+gfx950/c3r3/c3r3 # the rounding of f8f6f4 sums
+
+== kernels
+
+== bugs
+
+== time
+
+== silent
+gfx1201, SCC is read first # says nothing
+gfx950, SCC is read first # says nothing
+
+== ops
+f64 rcp, rsq, sqrt # 126 forms, as v_rcp_f64 v[8:9], v[88:89]

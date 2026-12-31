@@ -9,7 +9,7 @@ kernel up to M 64 (skinny_plan), the tiled kernel past it (tile_plan).
     p = plan(pw, 16, "f16", Options(epilogue=(True, "silu", False, False)))   # a SkinnyPlan
     kernel = p.build()
 
-The cost model is model.py's, the launch path launch.py's (re-exported here).
+The cost model is model.py's.
 """
 
 from __future__ import annotations
@@ -21,26 +21,17 @@ import os
 from dataclasses import astuple, dataclass, replace
 
 import thin
-from examples.gfx1201.gemm import model
+from examples.gfx1201.gemm import fits, model
 from examples.gfx1201.gemm.dense import FORMS, Tile, bk, build_gemm, stream_fits
 from examples.gfx1201.gemm.epilogue import Epilogue, Output
 from examples.gfx1201.gemm.formats import BITS, EIGHT, WeightFormat, plumbing
 from examples.gfx1201.gemm.formats.grid import FORMS as GRID_FORMS
 from examples.gfx1201.gemm.formats.grid import IQ1
 from examples.gfx1201.gemm.formats.layout import STRIPED
-from examples.gfx1201.gemm.launch import *  # noqa: F403 - plan's names, as before
-from examples.gfx1201.gemm.launch import fits, occupancy
 from examples.gfx1201.gemm.model import *  # noqa: F403
-from examples.gfx1201.gemm.model import (
-    BW,
-    L_UNIT,
-    WGPS,
-    chain_bound,
-    lockstep_conflict,
-)
+from examples.gfx1201.gemm.model import BW, L_UNIT, WGPS, chain_bound, lockstep_conflict
 from examples.gfx1201.gemm.skinny import PLAIN, WGS, a_bytes, build_skinny, grid_x, kb, lane
 from examples.gfx1201.gemm.weight import PackedWeight, code_bits
-from thin.runtime.kernel import compile as thin_compile
 
 # M buckets: a kernel of a bucket takes any M in it
 BUCKETS = (
@@ -220,7 +211,7 @@ def _skinny_cfg(dtype, k, m, half, n, pairs, ldb, rows, fmt) -> dict:
         flight a wave; streaming W at BW takes BW L_UNIT bytes in flight over the chip. Where the
         plan's waves hold fewer (few row groups: routers, small N), lb grows to the least divisor of
         the wave's blocks that holds enough, within the register estimate (units' 216), else the
-        largest that fits, while a WGP still holds the grid's workgroups at once (launch.occupancy:
+        largest that fits, while a WGP still holds the grid's workgroups at once (`resident`:
         a deeper unit's registers cost the waves that hide the VALU's latency).
         gptoss.router f16 (10 waves): lb 4 -> 18, 0.77 - 0.81; fp8 / w8 / w2 / w1 routers and small
         N 0.85 - 0.98 (a veto on the waves' compute instead kept these shallow).
@@ -242,11 +233,8 @@ def _skinny_cfg(dtype, k, m, half, n, pairs, ldb, rows, fmt) -> dict:
         return p
 
     def resident(q):
-        """The plan's workgroups a WGP holds at once (launch.occupancy of its kernel)."""
-        try:
-            return occupancy(thin_compile(build_skinny, **q, **fmt))
-        except Exception:  # (no kernel to judge: the planner asked without its build parameters)
-            return WGS
+        """The plan's workgroups a WGP holds at once (the manifest's `resident` of its kernel)."""
+        return thin.compile(build_skinny, **q, **fmt).manifest.resident
 
     best = pick()
     if best is not None:

@@ -527,7 +527,10 @@ def gguf_planes(fmt: str, raw: np.ndarray, q=None, **planes) -> PackedWeight:
     if fmt in IQ_FORMS:  # (the codebook: a kernel argument of the weight's)
         from examples.gfx1201.gemm.formats import grid, iq_tables
 
-        out["GRID"] = np.ascontiguousarray(iq_tables.grid(grid.FORMS[fmt][3]))
+        if fmt in grid.IQ1:
+            out["GRID"] = iq_tables.iq1_table("f16")
+        else:
+            out["GRID"] = np.ascontiguousarray(iq_tables.grid(grid.FORMS[fmt][3]))
     if fmt in ("iq4_nl", "iq4_xs"):
         out["table"] = KVALUES_IQ4NL
     if fmt in ("mxfp4", "nvfp4"):
