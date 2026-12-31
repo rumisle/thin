@@ -3,7 +3,7 @@
 Notable changes to thin, newest first. Versions follow semantic
 versioning; before 1.0 a breaking release raises the minor version.
 
-## 0.2.0, not yet released
+## 0.2.0, 31 December 2026
 
 thin written anew: the compiler, the emulator, the language's front end and the runtime. The language is the same, and
 most kernels compile as they are, those of the README and the tutorials among them. What

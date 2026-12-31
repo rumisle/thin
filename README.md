@@ -14,10 +14,11 @@ has run yet: [targets][targets].
 
 ## Install
 
-    pip install git+https://github.com/rumisle/thin
+    pip install thin
 
-It needs a Rust toolchain ([rustup](https://rustup.rs)), and Linux on an x86-64 CPU with AVX2. To run on a GPU it takes
-the HIP of ROCm, or that of your torch.
+It needs Linux on an x86-64 CPU with AVX2. To run on a GPU it takes the HIP of ROCm, or that of your torch.
+`pip install git+https://github.com/rumisle/thin` builds what is in the repository, with a Rust toolchain
+([rustup](https://rustup.rs)).
 
 ## Example
 
