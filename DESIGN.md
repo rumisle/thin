@@ -53,10 +53,10 @@ dict, str, int or float.
 
 | Item | Fields |
 |---|---|
-| `("i", op, args, fields, loc, comment, extra)` | an instruction. `op` is a mnemonic or a dotted name. `fields` is a dict or None. `extra` is None or a dict with any of `auto`, `droppable`, `raw` (True), `tag` (str), `access` (`(region, what, ordered)`), `waves` (int mask) |
+| `("i", op, args, fields, loc, comment, extra)` | an instruction. `op` is a mnemonic or a dotted name. `fields` is a dict or None. `extra` is None or a dict with any of `auto`, `droppable` (True), `tag` (str), `access` (`(region, what, ordered)`), `waves` (int mask) |
 | `("label", name, loc, conservative)` | a label |
 | `("wait", regs, regions, tags, counters, left, loc, text)` | a wait. `regs` are `(value, lo, n)`, `regions` indices, `counters` names of the target's `groups` (`load`, `vm`, `smem`, ..), `left` None or int. `text` is its comment |
-| `("claim", kind, regs, lo, hi, loc, why)` | `kind`: `uniform undefined assume discard` |
+| `("claim", kind, regs, lo, hi, loc, why)` | `kind`: `uniform assume discard` |
 | `("comment", text)` | a comment line |
 | `("enter", loc)`, `("leave", loc)` | after the instruction that narrows EXEC for a lane region; before the one that restores it |
 
@@ -79,13 +79,12 @@ makes them the exception an author sees.
 `thin._core.facts(target)` is what the DSL lowers by: register counts, the constant bus, the offsets memory ops
 take, the barrier.
 
-### Three marks that replace passes
+### Two marks that replace passes
 
 - `auto`: a load the Builder made itself (kernel arguments, `shuffle`). Where the first instruction needs it, the waits step
   places the wait. For any other load a missing wait is an error.
 - `droppable`: a move the Builder made itself (workgroup ids, a lane region's exit). It is
   deleted when nothing reads what it writes.
-- `raw`: inside `b.raw_exec`: EXEC is unknown.
 
 ### Lane regions
 
