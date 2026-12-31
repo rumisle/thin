@@ -17,6 +17,7 @@ is below this entry is of the thin before it, and what it lists as unreleased ne
 - A kernel compiles in about 10 ms, was 160. So there is no cache.
 - `call.profile()` says on which of your lines the time goes, on gfx1201.
 - Numpy arrays run on a GPU, without torch.
+- `thin.compile(generator, "gfx942")` names the target. In a thread or a process of a pool it has to: there is no default.
 - Memory and LDS instructions are methods too: `b.global_load(a, off, x)`. `b.emit(O.global_load(a, off, x))` stays.
 - The wheel is for x86-64 CPUs with AVX2, and for Linux alone. There is none for macOS.
 
@@ -33,6 +34,7 @@ is below this entry is of the thin before it, and what it lists as unreleased ne
 | `thin.Refused`, raised by a `host` | `thin.LaunchError`, or a `ValueError` |
 | `thin.emu.codeobject`, `hunting`, `cluster` | `thin.emu.CodeObject(file).kernel().launch(..)`, `thin.emu.run(rank0, rank1)` |
 | `b.wait_on_use`, `b.land_arguments` | `b.wait` where the value is needed |
+| a branch out of `b.lanes(..)`, or into one | refused: it left lanes off |
 | `thin.lib.xwg` | the same name, less to say: [docs/lang.md](docs/lang.md), 12 |
 
 **Gone**
