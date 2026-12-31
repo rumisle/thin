@@ -11,10 +11,10 @@ use std::ops::Range;
 
 use crate::diag::{Diag, Kind};
 use crate::flow::{solve, visit, walk, Bits, Cfg, Flow};
-use crate::ir::{Cell, Cells, File, Func, Inst, VIRTUAL};
+use crate::ir::{Cell, Cells, File, Func, Inst, What, VIRTUAL};
 use crate::live::{effects, Effect, Live, Written};
 use crate::table::{Flag, Unit};
-use crate::waits::Flight;
+use crate::waits::{each, Flight};
 
 /// Gives each value of `f` its hardware registers, and drops the Builder's
 /// moves nothing reads.
@@ -68,6 +68,7 @@ struct Storage {
 
 fn storages(f: &Func, rows: &Rows) -> Vec<Storage> {
     let mut all: Vec<Storage> = Vec::new();
+    let mut known: HashMap<Cell, usize> = HashMap::new();
     for (value, v) in f.values.iter().enumerate() {
         let hardware = match (v.file, v.n) {
             (_, 1) => 1,
@@ -76,13 +77,14 @@ fn storages(f: &Func, rows: &Rows) -> Vec<Storage> {
             _ => f.target.vector_align,
         };
         let align = v.align.max(hardware);
-        if let Some(s) = all.iter_mut().find(|s| s.cell == v.cell) {
+        if let Some(s) = known.get(&v.cell).map(|&n| &mut all[n]) {
             (s.align, s.pin) = (s.align.max(align), s.pin.or(v.pin));
             continue;
         }
         let (cell, file, n, pin) = (v.cell, v.file, v.n, v.pin);
         let runs = (cell..cell + n).flat_map(|c| rows.of(c));
         let first = runs.map(|r| r.start).min().unwrap_or(rows.len);
+        known.insert(cell, all.len());
         all.push(Storage {
             cell,
             file,
@@ -139,6 +141,8 @@ impl Rows {
             always: false,
         };
         let entered = solve(g, &written);
+        let mut open = Open::new(f.ncells());
+        let all: Vec<usize> = (0..open.now.len()).collect();
         for (b, state) in solve(g, &live).into_iter().enumerate() {
             let (Some(mut state), Some(entry)) = (state, &entered[b]) else {
                 continue;
@@ -152,10 +156,22 @@ impl Rows {
                 fresh.push(cells.filter(|&c| !have.has(c)).collect::<Vec<Cell>>());
                 written.step(k, &mut have);
             }
-            let mut open = Open::new(f.ncells(), from + 2 * items.end as u32);
+            open.row = from + 2 * items.end as u32;
+            // The words of the sets that may have changed since the last look.
+            let mut words = all.clone();
             walk(g, &live, b, &mut state, |k, state| {
                 let row = from + 2 * k as u32 + 1;
-                open.close(self, row, state, &have);
+                open.close(self, row, state, &have, &words);
+                words.clear();
+                match f.items[k].what {
+                    What::Enter | What::Leave => words.extend(&all),
+                    _ => {
+                        let cells = effects[k].reads.iter().chain(&effects[k].writes);
+                        words.extend(
+                            cells.flat_map(|c| c.start as usize / 64..=c.end as usize / 64),
+                        );
+                    }
+                }
                 fresh
                     .pop()
                     .into_iter()
@@ -179,27 +195,26 @@ impl Rows {
                     .chain(reads)
                     .for_each(|c| self.occupy(c, row..row + 1));
             });
-            open.close(self, from + 2 * items.start as u32, &state, &have);
-            open.close(self, 0, &[], &have);
+            open.close(self, from + 2 * items.start as u32, &state, &have, &words);
+            open.close(self, 0, &[], &have, &all);
         }
     }
 
     /// The rows where a load may still write its registers.
     fn flying(&mut self, f: &Func, g: &Cfg, effects: &[Effect], from: u32) {
-        let mut runs: HashMap<usize, Vec<Range<u32>>> = HashMap::new();
         let flight = Flight::new(f);
+        let mut runs: Vec<Vec<Range<u32>>> = vec![Vec::new(); f.items.len()];
         visit(g, &flight, |k, state| {
             let row = from + 2 * k as u32;
-            let ops = state.keys().map(|&op| flight.item(op));
-            for op in ops.filter(|&op| !effects[op].writes.is_empty()) {
-                let runs = runs.entry(op).or_default();
-                match runs.last_mut() {
-                    Some(r) if r.end == row => r.end = row + 2,
-                    _ => runs.push(row..row + 2),
+            for op in each(state).map(|(op, _)| flight.item(op)) {
+                match runs[op].last_mut() {
+                    // (One that counts on two is there twice.)
+                    Some(r) if r.end >= row => r.end = row + 2,
+                    _ => runs[op].push(row..row + 2),
                 }
             }
         });
-        for (op, runs) in runs {
+        for (op, runs) in runs.iter().enumerate() {
             for c in &effects[op].writes {
                 runs.iter().for_each(|r| self.occupy(c, r.clone()));
             }
@@ -217,18 +232,19 @@ struct Open {
 }
 
 impl Open {
-    fn new(ncells: usize, end: u32) -> Open {
+    fn new(ncells: usize) -> Open {
         Open {
             now: vec![0; ncells.div_ceil(64)],
             end: vec![0; ncells],
-            row: end,
+            row: 0,
         }
     }
 
     /// From `row` on, up to what was looked at before, the cells of `state`
-    /// that `have` a value are occupied.
-    fn close(&mut self, rows: &mut Rows, row: u32, state: &[Bits], have: &Bits) {
-        for (w, have) in have.words().iter().enumerate() {
+    /// that `have` a value are occupied. Only `words` of them may have changed.
+    fn close(&mut self, rows: &mut Rows, row: u32, state: &[Bits], have: &Bits, words: &[usize]) {
+        for &w in words.iter().filter(|&&w| w < have.words().len()) {
+            let have = have.words()[w];
             let live = state.iter().fold(0, |m, ring| m | ring.words()[w]) & have;
             let mut changed = live ^ std::mem::replace(&mut self.now[w], live);
             while changed != 0 {

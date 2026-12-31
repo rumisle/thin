@@ -6,7 +6,9 @@
 //! at the end. No code of the compiler asks an instruction's name: what a
 //! pass must know about an op is a column.
 
+use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::LazyLock;
 
 use crate::ir::{Arg, Cell, Field, File, Inst};
 use crate::object::{Directive, Meta};
@@ -685,14 +687,30 @@ impl Target {
 
     /// The offered ops of `name`: a mnemonic, or a dotted name, where `mask` is the wave's `b32` or `b64`.
     pub fn named(&self, name: &str) -> impl Iterator<Item = &'static Op> {
-        let name = name.replace(".mask", if self.wave == 32 { ".b32" } else { ".b64" });
-        let known = self.dotted.binary_search_by_key(&name.as_str(), |d| d.0);
-        let mnemonic = known.map_or_else(|_| name.replace('.', "_"), |k| self.dotted[k].1.into());
-        let from = self.ops.partition_point(|o| o.name < mnemonic.as_str());
-        self.ops[from..]
-            .iter()
-            .take_while(move |o| o.name == mnemonic)
-            .filter(|o| !o.is(Flag::Foreign))
+        type Named = HashMap<String, &'static [Op]>;
+        static ALL: LazyLock<HashMap<&str, Named>> =
+            LazyLock::new(|| TARGETS.map(|t| (t.name, t.names())).into());
+        let all = &ALL[self.name];
+        let ops = all.get(name).or_else(|| {
+            let name = name.replace(".mask", if self.wave == 32 { ".b32" } else { ".b64" });
+            all.get(&name).or_else(|| all.get(&name.replace('.', "_")))
+        });
+        let ops = ops.into_iter().copied().flatten();
+        ops.filter(|o| !o.is(Flag::Foreign))
+    }
+
+    /// The ops by mnemonic, by that with dots, and by dotted name.
+    fn names(&self) -> HashMap<String, &'static [Op]> {
+        let mut all = HashMap::new();
+        for ops in self.ops.chunk_by(|a, b| a.name == b.name) {
+            all.insert(ops[0].name.to_owned(), ops);
+            all.insert(ops[0].name.replace('_', "."), ops);
+        }
+        for (dotted, mnemonic) in self.dotted {
+            let ops = all.get(*mnemonic).copied().unwrap_or_default();
+            all.insert((*dotted).to_owned(), ops);
+        }
+        all
     }
 
     /// The op `name` with `arity` operands. Where the fields tell two apart (an atomic that gives

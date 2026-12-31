@@ -72,7 +72,6 @@ fn compile_record<'py>(
     };
     let o = done.map_err(refused)?;
     let facts = o.facts.into_py_dict(py)?;
-    facts.set_item("lds_epochs", o.epochs)?;
     let object = PyBytes::new(py, &o.object);
     let listing = PyListing(Arc::new(o.listing));
     Ok((o.assembly, object, facts, (o.summary, o.trusted), listing))
@@ -174,7 +173,7 @@ fn read_item(f: &Func, t: &Bound<'_, PyTuple>, found: &mut Vec<Diag>) -> PyResul
 fn inst(f: &Func, t: &Bound<'_, PyTuple>, found: &mut Vec<Diag>) -> PyResult<Option<Inst>> {
     type Row<'py> = (
         Any<'py>,
-        String,
+        Bound<'py, PyString>,
         Vec<Any<'py>>,
         Option<BTreeMap<String, Field>>,
         u32,
@@ -185,8 +184,9 @@ fn inst(f: &Func, t: &Bound<'_, PyTuple>, found: &mut Vec<Diag>) -> PyResult<Opt
     let args = args.iter().map(|a| operand(f, a));
     let args = args.collect::<PyResult<Vec<_>>>()?;
     let fields: Vec<_> = fields.unwrap_or_default().into_iter().collect();
-    let Some(op) = f.target.op(&name, args.len(), &fields) else {
-        found.push(verify::no_op(f.target, &name, args.len(), loc));
+    let name = name.to_str()?;
+    let Some(op) = f.target.op(name, args.len(), &fields) else {
+        found.push(verify::no_op(f.target, name, args.len(), loc));
         return Ok(None);
     };
     let mut i = Inst {

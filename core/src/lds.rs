@@ -5,7 +5,8 @@
 //! Every wave comes to the same barriers, so two ops of two waves run at once
 //! only if some barrier, or the entry, leads to both with no other between.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use pyo3::IntoPyObject;
 
@@ -15,7 +16,7 @@ use crate::ir::{Access, Claim, Func, Inst, Region, What};
 use crate::live::vectors;
 use crate::ranges::{Bytes, Proof};
 use crate::table::{Flag, Unit};
-use crate::waits::Flight;
+use crate::waits::{each, Flight};
 
 /// The findings, by item.
 type Found = BTreeMap<usize, Diag>;
@@ -35,13 +36,75 @@ pub struct Epoch {
     pub pairs: Vec<(i64, i64, &'static str, String, String)>,
 }
 
+/// The kernel's LDS ops and the epochs each is in: what [`Epochs::told`] makes the
+/// pairs of, as many as the square of an epoch's ops, for who asks.
+#[derive(Clone, Debug, Default)]
+pub struct Epochs {
+    ops: Vec<Does>,
+    each: Vec<Vec<usize>>,
+}
+
+/// What an LDS op does, as far as its order with others goes.
+#[derive(Clone, Debug)]
+struct Does {
+    /// Its place among the DS instructions.
+    place: i64,
+    writes: bool,
+    atomic: bool,
+    /// All bytes it may touch are known.
+    known: bool,
+    /// Why its order with those that say the same holds, if its author says so.
+    ordered: String,
+    text: String,
+}
+
+impl Does {
+    /// Why this and `other` do not race, by a word: the bytes of any two waves are
+    /// `apart`, or each in its own `region`, unless their order is settled: the
+    /// author claims it of both in the same words, or both are atomics, which the
+    /// LDS runs one after the other.
+    fn order(&self, other: &Does) -> &'static str {
+        let ordered = !self.ordered.is_empty() && self.ordered == other.ordered;
+        match self.known && other.known {
+            true if ordered => "ordered",
+            false if ordered => "loaded",
+            _ if self.atomic && other.atomic => "commute",
+            true => "apart",
+            false => "region",
+        }
+    }
+}
+
+impl Epochs {
+    /// Every epoch.
+    pub fn told(&self) -> Vec<Epoch> {
+        let pair = |a: &Does, b: &Does| {
+            let order = a.order(b);
+            let claimed = matches!(order, "ordered" | "loaded");
+            let claim = claimed.then(|| (a.ordered.clone(), a.text.clone()));
+            let (why, what) = claim.unwrap_or_default();
+            (a.place, b.place, order, why, what)
+        };
+        let epoch = |(n, ops): (usize, &Vec<usize>)| {
+            let ops: Vec<&Does> = ops.iter().map(|&n| &self.ops[n]).collect();
+            let from = |(k, a): (usize, &&Does)| {
+                let others = ops[k..].iter().filter(|b| a.writes || b.writes);
+                others.map(|b| pair(a, b)).collect::<Vec<_>>()
+            };
+            let pairs = ops.iter().enumerate().flat_map(from);
+            Epoch {
+                name: format!("epoch {n}"),
+                accesses: ops.iter().map(|op| (op.place, op.writes)).collect(),
+                pairs: pairs.filter(|p| p.2 != "apart").collect(),
+            }
+        };
+        self.each.iter().enumerate().map(epoch).collect()
+    }
+}
+
 /// Checks the LDS of the unplaced kernel `f`, whose waits are placed: what is
 /// wrong, and its epochs.
-pub fn check(
-    f: &Func,
-    graphs: &[Cfg],
-    proof: &Proof,
-) -> Result<(Vec<Diag>, Vec<Epoch>), Vec<Diag>> {
+pub fn check(f: &Func, graphs: &[Cfg], proof: &Proof) -> Result<(Vec<Diag>, Epochs), Vec<Diag>> {
     let mut found = Found::new();
     let every = Cfg::new(f, None)?;
     together(f, &every, &mut found);
@@ -51,8 +114,10 @@ pub fn check(
     lds.races(&mut found);
     lds.early(graphs, &mut found);
     let several = f.launch.wgsize > f.target.wave;
-    let epochs = if several { lds.told() } else { Vec::new() };
-    Ok((found.into_values().collect(), epochs))
+    let ops = lds.ops.into_iter().map(|op| op.does).collect();
+    let each = lds.epochs.into_values().filter(|_| several);
+    let each = each.map(|ops| ops.into_iter().collect()).collect();
+    Ok((found.into_values().collect(), Epochs { ops, each }))
 }
 
 /// Finds the barriers that some waves may not come to when the others do. A
@@ -67,46 +132,41 @@ fn together(f: &Func, g: &Cfg, found: &mut Found) {
     if !g.order.iter().any(|b| barrier(b).is_some()) {
         return;
     }
-    let ahead = solve(g, &Ahead { g });
-    let mut varying = Varying::new(f);
-    loop {
-        let before = varying.apart.clone();
-        let mut branches = Vec::new();
-        visit(g, &varying, |k, state| {
-            let i = f.inst(k).filter(|i| i.op.is(Flag::Branch));
-            if i.is_some_and(|i| varying.reads(i, state)) {
-                branches.push(k);
-            }
-        });
-        for k in branches {
-            let from = &g.succ[g.block(k)];
-            let meet = ahead[g.block(k)].as_ref().expect("a block that is reached");
-            let after = g.reach(meet.iter().map(|b| b as usize), &Bits::new(g.blocks.len()));
-            let sides = from.iter().map(|&b| g.reach([b], meet));
-            let sides: Vec<Vec<usize>> = sides.collect();
-            for b in sides.iter().flatten() {
-                let items = &g.blocks[*b];
-                varying.apart.add(items.start as u32..items.end as u32);
-            }
-            let mut on_side = sides.iter().filter_map(|s| s.iter().find_map(barrier));
-            let Some(first) = on_side.next() else {
-                continue;
-            };
-            if on_side.next().is_some() || after.iter().any(|b| barrier(b).is_some()) {
-                let message = "some waves may not come to this barrier when the others do";
-                let at = f.items[first].loc;
-                let diag = Diag::new(Kind::Schedule, "uneven-barrier", at, message)
-                    .here("waits for every wave of the workgroup")
-                    .label(f.items[k].loc, "the waves may part here")
-                    .help("take the barrier out of the branch")
-                    .help(
-                        "or, if every wave has the same condition, say so: b.uniform(.., why=..)",
-                    );
-                found.entry(k).or_insert(diag);
-            }
+    // The blocks that a barrier can come after.
+    let mut leads = Bits::new(g.blocks.len());
+    let mut next: Vec<usize> = Vec::from_iter(g.order.iter().copied());
+    next.retain(|b| barrier(b).is_some());
+    while let Some(b) = next.pop() {
+        if !leads.has(b as u32) {
+            leads.add(b as u32..b as u32 + 1);
+            next.extend(&g.pred[b]);
         }
-        if varying.apart == before {
-            return;
+    }
+    let varying = Varying::new(f, g);
+    // A branch is met before its sides are; only what goes around a loop takes another round.
+    let mut parted = 0;
+    loop {
+        solve(g, &varying);
+        let now = varying.parted.borrow().len();
+        if now == std::mem::replace(&mut parted, now) {
+            break;
+        }
+    }
+    for &k in &*varying.parted.borrow() {
+        let sides = varying.sides(k);
+        let mut on_side = sides.iter().filter_map(|s| s.iter().find_map(barrier));
+        let Some(first) = on_side.next() else {
+            continue;
+        };
+        if on_side.next().is_some() || leads.meets(varying.meet(k)) {
+            let message = "some waves may not come to this barrier when the others do";
+            let at = f.items[first].loc;
+            let diag = Diag::new(Kind::Schedule, "uneven-barrier", at, message)
+                .here("waits for every wave of the workgroup")
+                .label(f.items[k].loc, "the waves may part here")
+                .help("take the barrier out of the branch")
+                .help("or, if every wave has the same condition, say so: b.uniform(.., why=..)");
+            found.entry(k).or_insert(diag);
         }
     }
 }
@@ -137,20 +197,38 @@ impl Flow for Ahead<'_> {
 /// The cells that may differ between waves.
 struct Varying<'a> {
     f: &'a Func,
+    g: &'a Cfg,
+    /// Per block, those that every path from its end comes to.
+    ahead: Vec<Option<Bits>>,
     /// The vector cells, which always may.
     vectors: Bits,
-    /// The items that some waves run while others do not.
-    apart: Bits,
+    /// The branches seen that some waves take while others do not, and the items they run apart.
+    parted: RefCell<BTreeSet<usize>>,
+    apart: RefCell<Bits>,
 }
 
 impl<'a> Varying<'a> {
-    fn new(f: &'a Func) -> Varying<'a> {
-        let apart = Bits::new(f.items.len());
+    fn new(f: &'a Func, g: &'a Cfg) -> Varying<'a> {
         Varying {
             f,
+            g,
+            ahead: solve(g, &Ahead { g }),
             vectors: vectors(f),
-            apart,
+            parted: RefCell::default(),
+            apart: RefCell::new(Bits::new(f.items.len())),
         }
+    }
+
+    /// The blocks where the waves that part at branch `k` are together again.
+    fn meet(&self, k: usize) -> &Bits {
+        let ahead = self.ahead[self.g.block(k)].as_ref();
+        ahead.expect("a block that is reached")
+    }
+
+    /// The blocks before that, each way.
+    fn sides(&self, k: usize) -> Vec<Vec<usize>> {
+        let from = self.g.succ[self.g.block(k)].iter();
+        from.map(|&b| self.g.reach([b], self.meet(k))).collect()
     }
 
     fn reads(&self, i: &Inst, state: &Bits) -> bool {
@@ -175,8 +253,18 @@ impl Flow for Varying<'_> {
     fn step(&self, k: usize, state: &mut Bits) {
         match &self.f.items[k].what {
             What::Inst(i) => {
-                let own = i.op.is(Flag::PerWave) || self.apart.has(k as u32);
+                let own = i.op.is(Flag::PerWave) || self.apart.borrow().has(k as u32);
                 let varies = own || self.reads(i, state);
+                if i.op.is(Flag::Branch)
+                    && self.reads(i, state)
+                    && self.parted.borrow_mut().insert(k)
+                {
+                    for b in self.sides(k).into_iter().flatten() {
+                        let items = &self.g.blocks[b];
+                        let items = items.start as u32..items.end as u32;
+                        self.apart.borrow_mut().add(items);
+                    }
+                }
                 for t in self.f.defs(i) {
                     match varies || self.vectors.any(t.cells.clone()) {
                         true => state.add(t.cells),
@@ -198,6 +286,7 @@ struct Op<'a> {
     i: &'a Inst,
     access: &'a Access,
     region: &'a Region,
+    does: Does,
     /// The waves that run it, a bit each.
     waves: u64,
     /// Its bytes, wave by wave, where they are known.
@@ -207,17 +296,8 @@ struct Op<'a> {
 }
 
 impl Op<'_> {
-    fn writes(&self) -> bool {
-        let flag = |f| self.i.op.is(f);
-        flag(Flag::Store) || flag(Flag::Atomic) || self.i.op.unit == Unit::Vmem
-    }
-
     fn reads(&self) -> bool {
         self.i.op.unit == Unit::Ds && !self.i.op.is(Flag::Store)
-    }
-
-    fn text(&self) -> String {
-        format!("{} {}", self.i.op.name, self.access.what)
     }
 
     fn bytes(&self, wave: u32) -> &[Bytes] {
@@ -234,28 +314,11 @@ impl Op<'_> {
             .filter_map(|(x, y)| Some((x, y, shared(self.bytes(x), other.bytes(y))?)))
     }
 
-    /// Why this and `other` do not race, by a word: the bytes of any two waves are
-    /// `apart`, or each in its own `region`, unless their order is settled: the
-    /// author claims it of both in the same words, or both are atomics, which the
-    /// LDS runs one after the other.
-    fn order(&self, other: &Op) -> &'static str {
-        let claim = &self.access.ordered;
-        let ordered = !claim.is_empty() && *claim == other.access.ordered;
-        let atomic = self.i.op.is(Flag::Atomic) && other.i.op.is(Flag::Atomic);
-        match self.bytes.is_some() && other.bytes.is_some() {
-            true if ordered => "ordered",
-            false if ordered => "loaded",
-            _ if atomic => "commute",
-            true => "apart",
-            false => "region",
-        }
-    }
-
     /// Two waves that may run this and `other` in either order, though it
     /// counts, and the bytes.
     fn clash(&self, other: &Op) -> Option<(u32, u32, (i64, i64))> {
-        let counts =
-            (self.writes() || other.writes()) && matches!(self.order(other), "apart" | "region");
+        let (a, b) = (&self.does, &other.does);
+        let counts = (a.writes || b.writes) && matches!(a.order(b), "apart" | "region");
         let mut both = counts.then(|| self.meets(other)).into_iter().flatten();
         both.find(|(x, y, _)| x != y)
     }
@@ -275,7 +338,10 @@ impl<'a> Lds<'a> {
     fn new(f: &'a Func, proof: &'a Proof) -> Result<Lds<'a>, Vec<Diag>> {
         let mut of = vec![None; f.items.len()];
         let mut ops = Vec::new();
+        let mut places = 0..;
         for (k, i) in f.insts() {
+            let ds = i.op.unit == Unit::Ds;
+            let place = if ds { places.next().unwrap_or(-1) } else { -1 };
             let Some(access) = &i.access else { continue };
             let region = &f.launch.regions[access.region];
             let bytes = proof.bytes.get(&k);
@@ -288,7 +354,17 @@ impl<'a> Lds<'a> {
             let whole = [whole.unwrap_or(Bytes::all(base, base + i64::from(region.size)))];
             let waves = 0;
             of[k] = Some(ops.len());
+            let flag = |f| i.op.is(f);
+            let does = Does {
+                place,
+                writes: flag(Flag::Store) || flag(Flag::Atomic) || i.op.unit == Unit::Vmem,
+                atomic: flag(Flag::Atomic),
+                known: bytes.is_some(),
+                ordered: access.ordered.clone(),
+                text: format!("{} {}", i.op.name, access.what),
+            };
             ops.push(Op {
+                does,
                 k,
                 i,
                 access,
@@ -314,43 +390,40 @@ impl<'a> Lds<'a> {
         Ok(Lds { f, ops, of, epochs })
     }
 
-    /// The pairs of an epoch's ops that may be out of order: with a write.
-    fn pairs<'s>(
-        &'s self,
-        ops: &'s BTreeSet<usize>,
-    ) -> impl Iterator<Item = (&'s Op<'a>, &'s Op<'a>)> {
-        let all = ops
-            .iter()
-            .flat_map(move |&a| ops.range(a..).map(move |&b| (a, b)));
-        let all = all.map(|(a, b)| (&self.ops[a], &self.ops[b]));
-        all.filter(|(a, b)| a.writes() || b.writes())
-    }
-
-    /// The epochs, for a prover.
-    fn told(&self) -> Vec<Epoch> {
-        let ds = self.f.insts().filter(|(_, i)| i.op.unit == Unit::Ds);
-        let ds: Vec<usize> = ds.map(|(k, _)| k).collect();
-        let place = |op: &Op| ds.binary_search(&op.k).map_or(-1, |n| n as i64);
-        let pair = |(a, b): (&Op, &Op)| {
-            let order = a.order(b);
-            let claimed = matches!(order, "ordered" | "loaded");
-            let claim = claimed.then(|| (a.access.ordered.clone(), a.text()));
-            let (why, what) = claim.unwrap_or_default();
-            (place(a), place(b), order, why, what)
-        };
-        let epoch = |(n, ops): (usize, &BTreeSet<usize>)| Epoch {
-            name: format!("epoch {n}"),
-            accesses: ops
-                .iter()
-                .map(|&n| (place(&self.ops[n]), self.ops[n].writes()))
-                .collect(),
-            pairs: self
-                .pairs(ops)
-                .map(pair)
-                .filter(|p| p.2 != "apart")
-                .collect(),
-        };
-        self.epochs.values().enumerate().map(epoch).collect()
+    /// For each of an epoch's ops the first, itself or one before it, that two waves may run
+    /// after it, though it counts.
+    fn clashes(&self, ops: &BTreeSet<usize>) -> Vec<(usize, usize)> {
+        // Those that are alike clash with the same others.
+        let mut alike: HashMap<_, Vec<Vec<usize>>> = HashMap::new();
+        for &n in ops {
+            let op = &self.ops[n];
+            let does = (op.does.writes, op.does.atomic, &op.does.ordered);
+            let near = alike.entry((op.access.region, op.waves, op.whole, does));
+            let near = near.or_default();
+            match near.iter_mut().find(|k| self.ops[k[0]].bytes == op.bytes) {
+                Some(kind) => kind.push(n),
+                None => near.push(vec![n]),
+            }
+        }
+        let mut kinds: Vec<Vec<usize>> = alike.into_values().flatten().collect();
+        let whole = |kind: &[usize]| self.ops[kind[0]].whole[0];
+        kinds.sort_by_key(|kind| (whole(kind).from.lo, kind[0]));
+        let mut first = vec![usize::MAX; kinds.len()];
+        let mut near: Vec<usize> = Vec::new();
+        for (b, kind) in kinds.iter().enumerate() {
+            near.retain(|&a| whole(&kinds[a]).end() > whole(kind).from.lo);
+            near.push(b);
+            for &a in &near {
+                let (one, other) = (kinds[a][0], kind[0]);
+                let earlier = other < first[a] || one < first[b];
+                if earlier && self.ops[one].clash(&self.ops[other]).is_some() {
+                    (first[a], first[b]) = (first[a].min(other), first[b].min(one));
+                }
+            }
+        }
+        let each = kinds.iter().zip(first);
+        let each = each.flat_map(|(kind, a)| kind.iter().map(move |&b| (a, b)));
+        each.filter(|(a, b)| a <= b).collect()
     }
 
     /// The accesses that name no region.
@@ -368,12 +441,13 @@ impl<'a> Lds<'a> {
 
     /// Two ops of an epoch that two waves may run in either order.
     fn races(&self, found: &mut Found) {
-        for (a, b) in self.epochs.values().flat_map(|ops| self.pairs(ops)) {
+        for (a, b) in self.epochs.values().flat_map(|ops| self.clashes(ops)) {
+            let (a, b) = (&self.ops[a], &self.ops[b]);
             let Some((x, y, bytes)) = a.clash(b) else {
                 continue;
             };
             let what = |op: &Op, wave| {
-                let verb = if op.writes() { "writes" } else { "reads" };
+                let verb = if op.does.writes { "writes" } else { "reads" };
                 format!("wave {wave} {verb} `{}`", op.access.what)
             };
             let (name, base) = (&a.region.name, i64::from(a.region.base));
@@ -399,21 +473,24 @@ impl<'a> Lds<'a> {
 
     /// The ops in flight at a barrier that other waves count on after it.
     fn early(&self, graphs: &[Cfg], found: &mut Found) {
+        if self.epochs.keys().all(Option::is_none) {
+            return;
+        }
         let flight = Flight::new(self.f);
         for g in graphs {
             visit(g, &flight, |k, flying| {
-                let after = self
-                    .epochs
-                    .get(&Some(k))
-                    .into_iter()
-                    .flatten()
-                    .map(|&b| &self.ops[b]);
-                let flying = flying
-                    .keys()
-                    .filter_map(|&k| Some(&self.ops[self.of[flight.item(k)]?]));
-                let clash = |a: &&Op| after.clone().find(|b| a.clash(b).is_some());
-                let mut clashes = flying.filter_map(|a| Some((a, clash(&a)?)));
-                let Some((a, b)) = clashes.next() else { return };
+                let Some(after) = self.epochs.get(&Some(k)) else {
+                    return;
+                };
+                let flying = each(flying).filter_map(|(op, _)| self.of[flight.item(op)]);
+                let clash = |a: usize| {
+                    let mut after = after.iter().map(|&b| &self.ops[b]);
+                    Some((a, after.find(|b| self.ops[a].clash(b).is_some())?))
+                };
+                let Some((a, b)) = flying.filter_map(clash).min_by_key(|c| c.0) else {
+                    return;
+                };
+                let a = &self.ops[a];
                 let at = self.f.items[k].loc;
                 let message = format!("`{}` may be in flight at this barrier", a.access.what);
                 let next = format!(
@@ -440,18 +517,19 @@ impl<'a> Lds<'a> {
         if !regions.iter().any(|a| regions.iter().any(|b| a.rivals(b))) {
             return;
         }
-        visit(g, &Holds(self), |k, stores| {
+        let holds = Holds::new(self);
+        visit(g, &holds, |k, stores| {
             let Some(read) = self.of[k].map(|n| &self.ops[n]).filter(|op| op.reads()) else {
                 return;
             };
-            let stores = stores.iter().map(|n| &self.ops[n as usize]);
-            let (rivals, own): (Vec<&Op>, Vec<&Op>) =
-                stores.partition(|s| s.region.rivals(read.region));
             // One of its own that reaches it on some path may be all it reads.
-            if own.iter().any(|s| s.region.meets(read.region)) {
+            let [rivals, own] = &holds.shares[read.access.region];
+            if stores.meets(own) {
                 return;
             }
-            let Some(store) = rivals.iter().find(|s| s.meets(read).next().is_some()) else {
+            let rivals = stores.iter().filter(|&n| rivals.has(n));
+            let mut rivals = rivals.map(|n| &self.ops[n as usize]);
+            let Some(store) = rivals.find(|s| s.meets(read).next().is_some()) else {
                 return;
             };
             let (of, by) = (&read.region.name, &store.region.name);
@@ -474,6 +552,11 @@ impl<'a> Lds<'a> {
 /// The first bytes that two lists may share, each in order by its starts and so
 /// by its ends.
 fn shared(a: &[Bytes], b: &[Bytes]) -> Option<(i64, i64)> {
+    // Most have the one wholly before the other.
+    let past = |a: &[Bytes], b: &[Bytes]| Some(a.last()?.end() <= b.first()?.from.lo);
+    if past(a, b)? || past(b, a)? {
+        return None;
+    }
     let mut from = 0;
     for x in a {
         from += b[from..]
@@ -493,14 +576,35 @@ fn shared(a: &[Bytes], b: &[Bytes]) -> Option<(i64, i64)> {
 
 /// The stores the LDS may still hold something of. One to a region takes the
 /// bytes of its rivals: whether it stores all it later reads is not looked at.
-struct Holds<'a>(&'a Lds<'a>);
+struct Holds<'a> {
+    lds: &'a Lds<'a>,
+    /// Per region, the stores to its rivals, and those to what shares its bytes otherwise.
+    shares: Vec<[Bits; 2]>,
+}
+
+impl<'a> Holds<'a> {
+    fn new(lds: &'a Lds<'a>) -> Holds<'a> {
+        let n = lds.ops.len();
+        let of = |a: &Region| {
+            let mut both = [Bits::new(n), Bits::new(n)];
+            for (at, b) in lds.ops.iter().enumerate().filter(|(_, op)| op.does.writes) {
+                if a.meets(b.region) {
+                    both[usize::from(!a.rivals(b.region))].add(at as u32..at as u32 + 1);
+                }
+            }
+            both
+        };
+        let shares = lds.f.launch.regions.iter().map(of).collect();
+        Holds { lds, shares }
+    }
+}
 
 impl Flow for Holds<'_> {
     type State = Bits;
     const WAY: Way = Way::Forward;
 
     fn boundary(&self) -> Bits {
-        Bits::new(self.0.ops.len())
+        Bits::new(self.lds.ops.len())
     }
 
     fn join(&self, into: &mut Bits, from: &Bits, _: bool) -> bool {
@@ -508,14 +612,10 @@ impl Flow for Holds<'_> {
     }
 
     fn step(&self, k: usize, state: &mut Bits) {
-        let Some(n) = self.0.of[k].filter(|&n| self.0.ops[n].writes()) else {
+        let Some(n) = self.lds.of[k].filter(|&n| self.lds.ops[n].does.writes) else {
             return;
         };
-        for (old, op) in self.0.ops.iter().enumerate() {
-            if op.region.rivals(self.0.ops[n].region) {
-                state.cut(old as u32..old as u32 + 1);
-            }
-        }
+        state.without(&self.shares[self.lds.ops[n].access.region][0]);
         state.add(n as u32..n as u32 + 1);
     }
 }

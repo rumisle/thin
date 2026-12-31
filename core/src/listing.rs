@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use crate::decode::Decoded;
 use crate::foreign;
 use crate::ir::{Arg, Cells, Claim, Func, Inst, What};
+use crate::lds::Epochs;
 use crate::print;
 use crate::table::Target;
 
@@ -16,6 +17,8 @@ pub struct Listing {
     pub f: Func,
     /// Each item's address, never less than the one before.
     pub at: Vec<u32>,
+    /// What each wave does to the LDS between barriers.
+    pub epochs: Epochs,
 }
 
 /// A claim: its item, what it says, and the registers it is about.
@@ -26,7 +29,8 @@ impl Listing {
     pub fn of(target: &'static Target, program: &BTreeMap<usize, Decoded>) -> Listing {
         let f = foreign::stream(target, program, program.keys().copied());
         let at = f.items.iter().map(|i| i.loc).collect();
-        Listing { f, at }
+        let epochs = Epochs::default();
+        Listing { f, at, epochs }
     }
 
     /// The places among the items of the instructions at `address`: two of a pair.

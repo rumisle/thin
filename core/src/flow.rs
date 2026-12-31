@@ -246,7 +246,7 @@ pub fn solve<F: Flow>(g: &Cfg, flow: &F) -> Vec<Option<F::State>> {
         }
         while dirty.contains(&true) {
             for &b in &order {
-                if !std::mem::take(&mut dirty[b]) {
+                if !std::mem::take(&mut dirty[b]) || next[b].is_empty() {
                     continue;
                 }
                 let mut out = states[b].clone().expect("a dirty block has a state");
@@ -292,27 +292,89 @@ pub fn walk<F: Flow>(
 }
 
 /// Solves `flow` and shows `see` the state each item is met in.
-pub fn visit<F: Flow>(g: &Cfg, flow: &F, mut see: impl FnMut(usize, &F::State)) {
-    for (b, state) in solve(g, flow).into_iter().enumerate() {
+pub fn visit<F: Flow>(g: &Cfg, flow: &F, see: impl FnMut(usize, &F::State)) {
+    show(g, flow, solve(g, flow), see);
+}
+
+/// Shows `see` the state each item is met in, by what [`solve`] found.
+pub fn show<F: Flow>(
+    g: &Cfg,
+    flow: &F,
+    states: Vec<Option<F::State>>,
+    mut see: impl FnMut(usize, &F::State),
+) {
+    for (b, state) in states.into_iter().enumerate() {
         if let Some(mut state) = state {
             walk(g, flow, b, &mut state, &mut see);
         }
     }
 }
 
-/// How long ago some items came, on the shortest path from each.
-pub type Since = BTreeMap<usize, u32>;
+/// How long ago some items came, on the shortest path from each: in their order.
+#[derive(Clone, Debug, Default)]
+pub struct Since {
+    now: i64,
+    /// The items, and when each came.
+    came: Vec<(usize, i64)>,
+    /// None came before it.
+    first: i64,
+}
 
-/// Joins `from` into `into`; whether that changed it.
-pub fn sooner(into: &mut Since, from: &Since) -> bool {
-    from.iter()
-        .fold(false, |changed, (&k, &age)| match into.get_mut(&k) {
-            Some(known) if *known <= age => changed,
-            _ => {
-                into.insert(k, age);
-                true
+impl Since {
+    /// The items, and how long ago each came.
+    pub fn iter(&self) -> impl Iterator<Item = (usize, u32)> + '_ {
+        let age = |&(k, at): &(usize, i64)| (k, (self.now - at) as u32);
+        self.came.iter().map(age)
+    }
+
+    /// So much later.
+    pub fn pass(&mut self, time: u32) {
+        self.now += i64::from(time);
+    }
+
+    /// Item `k` came just now.
+    pub fn insert(&mut self, k: usize) {
+        match self.came.binary_search_by_key(&k, |x| x.0) {
+            Ok(at) => self.came[at].1 = self.now,
+            Err(at) => self.came.insert(at, (k, self.now)),
+        }
+    }
+
+    /// Lets go of the items that `keep`, told how long ago each came, does not want.
+    pub fn retain(&mut self, mut keep: impl FnMut(usize, u32) -> bool) {
+        let now = self.now;
+        self.came.retain(|&(k, at)| keep(k, (now - at) as u32));
+        self.first = self.came.iter().map(|x| x.1).min().unwrap_or(now);
+    }
+
+    /// Whether some may have come `age` or longer ago.
+    pub fn reaches(&self, age: u32) -> bool {
+        !self.came.is_empty() && self.now - self.first >= i64::from(age)
+    }
+
+    /// Joins `from` into it; whether that changed it.
+    pub fn sooner(&mut self, from: &Since) -> bool {
+        let (mut changed, mut at) = (false, 0);
+        let mut new = Vec::new();
+        for &(k, when) in &from.came {
+            let when = when - from.now + self.now;
+            at += self.came[at..].iter().take_while(|x| x.0 < k).count();
+            match self.came.get_mut(at) {
+                Some(known) if known.0 == k => {
+                    changed |= known.1 < when;
+                    known.1 = known.1.max(when);
+                }
+                _ => new.push((k, when)),
             }
-        })
+        }
+        if new.is_empty() {
+            return changed;
+        }
+        self.came.append(&mut new);
+        self.came.sort_unstable_by_key(|x| x.0); // (two runs, each in order)
+        self.first = self.came.iter().map(|x| x.1).min().unwrap_or(self.now);
+        true
+    }
 }
 
 /// The items that came last of those `is` picks, none where none came yet.
@@ -390,6 +452,16 @@ impl Bits {
     /// Keeps what `other` has too; whether that changed it.
     pub fn and(&mut self, other: &Bits) -> bool {
         self.merge(other, |a, b| a & b)
+    }
+
+    /// Takes out what `other` has.
+    pub fn without(&mut self, other: &Bits) {
+        self.merge(other, |a, b| a & !b);
+    }
+
+    /// Whether the two have one in common.
+    pub fn meets(&self, other: &Bits) -> bool {
+        self.0.iter().zip(&other.0).any(|(a, b)| a & b != 0)
     }
 
     fn merge(&mut self, other: &Bits, f: impl Fn(u64, u64) -> u64) -> bool {

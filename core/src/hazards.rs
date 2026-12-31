@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::flow::{sooner, visit, Cfg, Flow, Since, Way};
+use crate::flow::{visit, Cfg, Flow, Since, Way};
 use crate::ir::{meet, Arg, Field, File, Func, Inst, Item, Touch, What, EXEC, M0, VCC, VIRTUAL};
 use crate::table::{Flag, Hazards, Op, Role, Unit};
 
@@ -440,7 +440,7 @@ impl Rules {
         let Some(b) = &self.sites[k] else {
             return (0, None);
         };
-        let short = |(&p, &back): (&usize, &u32)| {
+        let short = |(p, back): (usize, u32)| {
             let a = self.sites[p].as_ref().expect("an instruction");
             let both = |n: &usize| (a.from & b.to) >> n & 1 == 1;
             let rules = (0..self.rules.len()).filter(both);
@@ -456,22 +456,22 @@ impl Flow for Rules {
     const WAY: Way = Way::Forward;
 
     fn boundary(&self) -> Since {
-        Since::new()
+        Since::default()
     }
 
     fn join(&self, into: &mut Since, from: &Since, _: bool) -> bool {
-        sooner(into, from)
+        into.sooner(from)
     }
 
     fn step(&self, k: usize, state: &mut Since) {
         let Some(site) = &self.sites[k] else { return };
         let moved = self.need(k, state).0 + site.moves;
-        state.retain(|_, back| {
-            *back += moved;
-            *back < WINDOW
-        });
+        state.pass(moved);
+        if state.reaches(WINDOW) {
+            state.retain(|_, back| back < WINDOW);
+        }
         if site.from != 0 {
-            state.insert(k, 0);
+            state.insert(k);
         }
     }
 }

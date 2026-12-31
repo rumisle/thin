@@ -6,12 +6,12 @@
 //! its age. Counts and states depend on each other around loops, so they are
 //! solved again until the counts stand.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
 use crate::diag::{Diag, Kind};
-use crate::flow::{sooner, visit, Cfg, Flow, Loop, Since, Way};
-use crate::ir::{meet, Arg, Cells, Field, Func, Inst, Item, Reg, Wait, What};
+use crate::flow::{show, solve, visit, Bits, Cfg, Flow, Loop, Since, Way};
+use crate::ir::{meet, Arg, Cell, Cells, Field, Func, Inst, Item, Reg, Wait, What};
 use crate::table::{Flag, Unit, COUNTERS};
 
 /// Per counter, how many operations a wait leaves and the operation that
@@ -37,9 +37,17 @@ struct Issue {
     named: bool,
 }
 
-/// The operations in flight in a kernel, by their place in `issues`, and the
-/// fewest of its counter issued since each, on any path: its age. One that
-/// counts on two is there twice.
+/// Per counter, the operations in flight, by their place in `issues`, and the
+/// fewest of the counter issued since each, on any path: its age.
+type State = [Since; COUNTERS];
+
+/// Its operations and their ages.
+pub fn each(state: &State) -> impl Iterator<Item = (usize, u32)> + '_ {
+    state.iter().flat_map(Since::iter)
+}
+
+/// The operations in flight in a kernel. One that counts on two counters is
+/// there twice.
 pub struct Flight<'a> {
     f: &'a Func,
     issues: Vec<Issue>,
@@ -61,16 +69,16 @@ pub struct Flight<'a> {
 pub fn place(f: &mut Func, graphs: &[Cfg]) -> Vec<Diag> {
     let mut flight = Flight::new(f);
     flight.ask(graphs);
-    flight.settle(graphs);
+    let states = flight.settle(graphs);
     let mut found = Found::new();
-    for g in graphs {
-        visit(g, &flight, |k, state| {
+    for (g, states) in graphs.iter().zip(states) {
+        flight.uneven(g, &states, &mut found);
+        show(g, &flight, states, |k, state| {
             if let Some(i) = flight.f.inst(k) {
                 flight.late(k, i, state, &mut found);
                 flight.ticket(k, i, state, &mut found);
             }
         });
-        flight.uneven(g, &mut found);
     }
     let mut diags = flight.idle();
     diags.extend(found.into_values());
@@ -158,14 +166,14 @@ impl<'a> Flight<'a> {
 
     /// What must be waited for before item `k`: what its wait names, and what the
     /// Builder needs.
-    fn need(&self, k: usize, state: &Since) -> Counts {
+    fn need(&self, k: usize, state: &State) -> Counts {
         let mut counts = FREE;
         let wait = match &self.f.items[k].what {
             What::Wait(w) => Some(w),
             _ if self.asks[k].is_empty() => return counts,
             _ => None,
         };
-        for (&op, &age) in state {
+        for (op, age) in each(state) {
             let issue = &self.issues[op];
             let named = |w: &Wait| {
                 w.regs.iter().any(|&r| self.writes(op, r))
@@ -199,16 +207,15 @@ impl<'a> Flight<'a> {
     }
 
     /// The operations still in flight at item `k`, its waits done.
-    fn flying<'s>(&'s self, k: usize, state: &'s Since) -> impl Iterator<Item = usize> + 's {
-        let left = state
-            .iter()
-            .filter(move |(&op, &age)| !self.lands(op, age, &self.plan[k]));
-        left.map(|(&op, _)| op)
+    fn flying<'s>(&'s self, k: usize, state: &'s State) -> impl Iterator<Item = usize> + 's {
+        let left = each(state).filter(move |&(op, age)| !self.lands(op, age, &self.plan[k]));
+        left.map(|(op, _)| op)
     }
 
     /// Finds the counts that are each just enough under one another. Should
-    /// they swing, from the fourth round on they only fall.
-    fn settle(&mut self, graphs: &[Cfg]) {
+    /// they swing, from the fourth round on they only fall. What is in flight then,
+    /// as [`solve`] tells it, for each graph.
+    fn settle(&mut self, graphs: &[Cfg]) -> Vec<Vec<Option<State>>> {
         let given = self.plan.clone();
         for round in 0.. {
             let mut plan = if round < 4 {
@@ -216,27 +223,32 @@ impl<'a> Flight<'a> {
             } else {
                 self.plan.clone()
             };
-            for g in graphs {
-                visit(g, self, |k, state| {
+            let states: Vec<_> = graphs.iter().map(|g| solve(g, self)).collect();
+            for (g, states) in graphs.iter().zip(&states) {
+                show(g, self, states.clone(), |k, state| {
                     tighten(&mut plan[k], &self.need(k, state))
                 });
             }
             if plan == self.plan {
-                return;
+                return states;
             }
             self.plan = plan;
         }
+        unreachable!("the counts stand at last")
     }
 
     /// Has the Builder's loads land where they are first touched, but before a
     /// loop that touches them, not in it.
     fn ask(&mut self, graphs: &[Cfg]) {
-        let n = self.f.items.len();
-        let all = 0..self.issues.len();
-        let autos: Vec<usize> = all.filter(|&op| self.auto(op)).collect();
-        for k in 0..n {
-            let touched = autos.iter().filter(|&&op| self.touched(k, op).is_some());
-            self.asks[k] = touched.copied().collect();
+        let mut autos: HashMap<Cell, Vec<usize>> = HashMap::new();
+        for op in (0..self.issues.len()).filter(|&op| self.auto(op)) {
+            for c in self.issues[op].writes.iter().cloned().flatten() {
+                autos.entry(c).or_default().push(op);
+            }
+        }
+        for (asks, touches) in self.asks.iter_mut().zip(&self.touches) {
+            let cells = touches.iter().cloned().flatten();
+            asks.extend(cells.filter_map(|c| autos.get(&c)).flatten());
         }
         for l in graphs.iter().flat_map(Cfg::loops) {
             let touched = self.asks[l.items.clone()].iter().flatten();
@@ -261,37 +273,41 @@ fn written(f: &Func, k: usize) -> Counts {
 }
 
 impl Flow for Flight<'_> {
-    type State = Since;
+    type State = State;
     const WAY: Way = Way::Forward;
 
-    fn boundary(&self) -> Since {
-        Since::new()
+    fn boundary(&self) -> State {
+        State::default()
     }
 
-    fn join(&self, into: &mut Since, from: &Since, _: bool) -> bool {
-        sooner(into, from)
+    fn join(&self, into: &mut State, from: &State, _: bool) -> bool {
+        let both = into.iter_mut().zip(from);
+        both.fold(false, |changed, (a, b)| a.sooner(b) | changed)
     }
 
-    fn step(&self, k: usize, state: &mut Since) {
+    fn step(&self, k: usize, state: &mut State) {
         let mut counts = self.need(k, state);
         tighten(&mut counts, &self.plan[k]);
-        // A wait at a loop's label is before it: its trips do not come by.
-        let own = |op| {
-            self.loops
-                .get(&k)
-                .is_some_and(|l| l.contains(&self.item(op)))
-        };
-        state.retain(|&op, age| own(op) || !self.lands(op, *age, &counts));
+        for (n, flying) in state.iter_mut().enumerate() {
+            let left = counts[n]
+                .0
+                .min(self.f.target.counters.get(n).map_or(0, |c| c.max));
+            if flying.reaches(left) || counts[n].0 != u32::MAX {
+                // A wait at a loop's label is before it: its trips do not come by.
+                let own = self.loops.get(&k);
+                let own = |op| own.is_some_and(|l| l.contains(&self.item(op)));
+                flying.retain(|op, age| own(op) || !self.lands(op, age, &counts));
+            }
+        }
         for n in self.of[k].clone() {
             let new = &self.issues[n];
+            let flying = &mut state[new.counter];
+            flying.pass(u32::from(new.ordered));
             // Of those nothing names, the last one stands for all.
-            state.retain(|&op, age| {
-                let old = &self.issues[op];
-                let same = old.counter == new.counter;
-                *age += u32::from(same && new.ordered);
-                new.named || old.named || !same
-            });
-            state.insert(n, 0);
+            if !new.named {
+                flying.retain(|op, _| self.issues[op].named);
+            }
+            flying.insert(n);
         }
     }
 }
@@ -301,7 +317,7 @@ type Found = BTreeMap<(usize, usize), Diag>;
 
 impl Flight<'_> {
     /// The registers item `k` touches while their load may be in flight, and that load's item.
-    fn early<'s>(&'s self, k: usize, state: &'s Since) -> impl Iterator<Item = (usize, &'s Cells)> {
+    fn early<'s>(&'s self, k: usize, state: &'s State) -> impl Iterator<Item = (usize, &'s Cells)> {
         let flying = self.flying(k, state).filter(|&op| !self.auto(op));
         flying.filter_map(move |op| Some((self.issues[op].item, self.touched(k, op)?)))
     }
@@ -329,7 +345,7 @@ impl Flight<'_> {
     }
 
     /// The registers `i`, item `k`, touches while their load may be in flight.
-    fn late(&self, k: usize, i: &Inst, state: &Since, found: &mut Found) {
+    fn late(&self, k: usize, i: &Inst, state: &State, found: &mut Found) {
         let f = self.f;
         for (op, touched) in self.early(k, state) {
             let (name, loaded) = (f.name(k, touched), f.name(op, touched));
@@ -352,14 +368,15 @@ impl Flight<'_> {
 
     /// The float atomics not landed when `i`, an integer one, may tell other
     /// workgroups of them: memory takes the two in any order.
-    fn ticket(&self, k: usize, i: &Inst, state: &Since, found: &mut Found) {
+    fn ticket(&self, k: usize, i: &Inst, state: &State, found: &mut Found) {
         let sums = |i: &Inst| i.op.is(Flag::FloatAtomic);
         if i.op.unit != Unit::Vmem || !i.op.is(Flag::Atomic) || sums(i) {
             return;
         }
-        let mut flying = self.flying(k, state).map(|op| self.inst(op));
-        let sum = flying.find(|i| sums(i));
-        let Some(sum) = sum else { return };
+        let sum = self.flying(k, state).filter(|&op| sums(self.inst(op)));
+        let Some(sum) = sum.min().map(|op| self.inst(op)) else {
+            return;
+        };
         let counter = self.f.target.counters[sum.op.counter.unwrap_or(0)].name;
         let message = format!("`{}` may be seen before the sums it counts", i.op.name);
         let diag = Diag::new(Kind::Schedule, "early-ticket", i.loc, message)
@@ -372,29 +389,40 @@ impl Flight<'_> {
     /// The waits that every trip of a loop makes longer than it needs, for
     /// the sake of the first: for an operation from before the loop, which no
     /// later trip has in flight.
-    fn uneven(&self, g: &Cfg, found: &mut Found) {
+    fn uneven(&self, g: &Cfg, states: &[Option<State>], found: &mut Found) {
         let f = self.f;
         let kept = |l: &Loop| {
             let head = &f.items[l.items.start].what;
             matches!(head, What::Label { conservative, .. } if *conservative)
         };
-        // Each loop, and what its trips leave in flight.
-        let loops = g.loops().into_iter().filter(|l| !kept(l));
-        let mut loops: Vec<(Loop, Vec<usize>)> = loops.map(|l| (l, Vec::new())).collect();
-        visit(g, self, |k, state| {
-            for (_, lasting) in loops.iter_mut().filter(|l| l.0.back.contains(&k)) {
-                lasting.extend(state.keys());
+        let loops: Vec<Loop> = g.loops().into_iter().filter(|l| !kept(l)).collect();
+        if loops.is_empty() {
+            return;
+        }
+        // Per item, the loops it goes back to the head of, and per wait, those it is in.
+        let (mut back, mut within) = (HashMap::new(), HashMap::new());
+        let wait = |k: &usize| matches!(f.items[*k].what, What::Wait(_));
+        for (n, l) in loops.iter().enumerate() {
+            for &k in &l.back {
+                back.entry(k).or_insert_with(Vec::new).push(n);
+            }
+            for k in l.items.clone().filter(wait) {
+                within.entry(k).or_insert_with(Vec::new).push(n);
+            }
+        }
+        // What the trips of each leave in flight.
+        let mut lasting = vec![HashSet::new(); loops.len()];
+        show(g, self, states.to_vec(), |k, state| {
+            for &n in back.get(&k).into_iter().flatten() {
+                lasting[n].extend(each(state).map(|x| x.0));
             }
         });
-        visit(g, self, |k, state| {
-            let What::Wait(_) = f.items[k].what else {
-                return;
-            };
-            for (l, lasting) in loops.iter().filter(|l| l.0.items.contains(&k)) {
+        show(g, self, states.to_vec(), |k, state| {
+            for &n in within.get(&k).into_iter().flatten() {
+                let (l, lasting) = (&loops[n], &lasting[n]);
                 let mut later = state.clone();
-                later.retain(|op, _| {
-                    l.items.contains(&self.issues[*op].item) || lasting.contains(op)
-                });
+                let lasts = |op| l.items.contains(&self.item(op)) || lasting.contains(&op);
+                later.iter_mut().for_each(|s| s.retain(|op, _| lasts(op)));
                 let counts = self.need(k, state).into_iter().zip(self.need(k, &later));
                 let mut counts = counts.zip(f.target.counters);
                 let Some((((count, op), (then, _)), counter)) =
@@ -427,25 +455,24 @@ impl Flight<'_> {
     /// What the waits name that no operation of the kernel is.
     fn idle(&self) -> Vec<Diag> {
         let f = self.f;
-        let ops = 0..self.issues.len();
+        // What the operations are, for all waits at once.
+        let mut written = Bits::new(f.ncells());
+        let (mut touched, mut tagged) = (HashSet::new(), HashSet::new());
+        for (op, issue) in self.issues.iter().enumerate() {
+            issue.writes.iter().for_each(|w| written.add(w.clone()));
+            touched.extend(self.inst(op).access.as_ref().map(|a| a.region));
+            tagged.extend(self.inst(op).tag.as_deref());
+        }
         let mut diags = Vec::new();
         for item in &f.items {
             let What::Wait(w) = &item.what else { continue };
-            let regs = w
-                .regs
-                .iter()
-                .filter(|&&r| !ops.clone().any(|op| self.writes(op, r)));
+            let regs = w.regs.iter().filter(|&&r| !written.any(f.cells(r)));
             let regs = regs.map(|&r| format!("`{}`, which no load writes", f.reg_name(r)));
-            let regions = w
-                .regions
-                .iter()
-                .filter(|&&r| !ops.clone().any(|op| self.on(op, r)));
+            let on = |r: usize| touched.iter().any(|&a| f.within(a, r));
+            let regions = w.regions.iter().filter(|&&r| !on(r));
             let regions = regions.map(|&r| &f.launch.regions[r].name);
             let regions = regions.map(|r| format!("`{r}`, which no LDS operation touches"));
-            let tags = w
-                .tags
-                .iter()
-                .filter(|t| !ops.clone().any(|op| self.tagged(op, t)));
+            let tags = w.tags.iter().filter(|t| !tagged.contains(t.as_str()));
             let tags = tags.map(|t| format!("the tag `{t}`, which no operation has"));
             diags.extend(regs.chain(regions).chain(tags).map(|what| {
                 let message = format!("a wait for {what}");

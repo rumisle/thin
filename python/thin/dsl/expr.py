@@ -52,6 +52,9 @@ class Expr:
 
     __slots__ = ()
 
+    n = 1
+    """Its elements."""
+
     __hash__ = object.__hash__
 
     def __bool__(self):
@@ -108,9 +111,9 @@ class Tree(Expr):
 def text(x, nested: bool = False) -> str:
     """An expression as its author would write it."""
     if not isinstance(x, Tree):
-        if type(x) is int and abs(x) >= 4096:
-            return hex(x)
-        return repr(x) if isinstance(x, (int, float)) else x.name
+        if isinstance(x, Expr):
+            return x.name
+        return hex(x) if type(x) is int and abs(x) >= 4096 else repr(x)
     sign = INFIX.get(x.op)
     if sign:
         s = f"{text(x.args[0], True)} {sign} {text(x.args[1], True)}"
@@ -130,7 +133,7 @@ def text(x, nested: bool = False) -> str:
 def type_of(x) -> DslType | None:
     """An operand's type, or None for a constant."""
     if isinstance(x, Expr):
-        if getattr(x, "n", 1) != 1:
+        if x.n != 1:
             fail(
                 ExprError,
                 "many-elements",
@@ -152,7 +155,7 @@ OPERATORS = {
     "lanes": "and or xor not",
 }
 """What each sort of values can be asked."""
-OPERATORS = {sort: ops.split() for sort, ops in OPERATORS.items()}
+OPERATORS = {sort: dict.fromkeys(ops.split()) for sort, ops in OPERATORS.items()}
 SUMS = {"add", "sub"}
 """How a 64-bit value and a 32-bit one meet."""
 

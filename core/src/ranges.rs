@@ -503,8 +503,11 @@ impl Flow for Ranges<'_> {
 
     fn step(&self, k: usize, known: &mut Known) {
         let f = self.f;
+        // Where all that is known is copied, only what is read again.
+        if let What::Label { .. } | What::Enter = f.items[k].what {
+            known.values.retain(|&c, _| self.last[c as usize] > k);
+        }
         match &f.items[k].what {
-            What::Label { .. } => known.values.retain(|&c, _| self.last[c as usize] > k),
             What::Claim(Claim::Assume(lo, hi), regs) => {
                 for c in regs.iter().flat_map(|&r| f.cells(r)) {
                     let before = known.values.get(&c).filter(|v| !v.wraps());
@@ -602,7 +605,7 @@ fn join(into: &mut Values, from: &Values, closes: bool) -> bool {
 }
 
 /// So many bytes from one of these on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Bytes {
     /// The first.
     pub from: Span,
@@ -651,20 +654,6 @@ pub fn check(f: &Func, g: &Cfg) -> Proof {
         if let Some(i) = f.inst(k) {
             proof.found.extend(ranges.factors(known, k, i));
             ranges.address(known, k, i, &mut proof);
-            if std::env::var("TR").is_ok() {
-                let ops: Vec<String> = (0..i.args.len())
-                    .map(|n| match ranges.operand(known, i, n) {
-                        Some(v) if n > 0 || i.op.is(Flag::SccCompare) => format!(
-                            "{}={:?}~{:?}",
-                            ranges.name(k, n),
-                            v.hull().map(|s| (s.lo, s.hi, s.step)),
-                            v.near
-                        ),
-                        _ => ranges.name(k, n),
-                    })
-                    .collect();
-                eprintln!("{k} {} {}", i.op.base, ops.join("  "));
-            }
         }
     });
     proof
@@ -691,11 +680,12 @@ impl Ranges<'_> {
     /// The offsets of a memory access, and the LDS bytes it comes to.
     fn address(&self, known: &Known, k: usize, i: &Inst, proof: &mut Proof) {
         let dma = i.op.unit == Unit::Vmem && i.op.is(Flag::Lds);
-        let offset = offset(i).map(|n| (self.name(k, n), self.operand(known, i, n)));
-        let m0 = dma.then(|| ("m0".into(), known.values.get(&M0).cloned()));
-        for (name, value) in offset.into_iter().chain(m0) {
+        let offset = offset(i).map(|n| (Some(n), self.operand(known, i, n)));
+        let m0 = dma.then(|| (None, known.values.get(&M0).cloned()));
+        for (from, value) in offset.into_iter().chain(m0) {
+            let name = || from.map_or("m0".into(), |n| self.name(k, n));
             let Some(value) = value else {
-                let what = format!("`{}` at `{name}`", i.op.name);
+                let what = format!("`{}` at `{}`", i.op.name, name());
                 proof.unknown.push((k, what));
                 proof.bytes.remove(&k);
                 continue;
@@ -706,14 +696,13 @@ impl Ranges<'_> {
             if value.wraps() || hull.lo < 0 || hull.hi > TOP {
                 let message = format!("the address of `{}` may pass 32 bits", i.op.name);
                 let diag = Diag::new(Kind::Range, "address-wrap", i.loc, message);
-                proof
-                    .found
-                    .push(self.told(diag.here(format!("`{name}` is its offset")), &value));
+                let diag = diag.here(format!("`{}` is its offset", name()));
+                proof.found.push(self.told(diag, &value));
                 proof.bytes.remove(&k);
                 continue;
             }
             proof.bounded += 1;
-            if i.access.is_some() && (!dma || name == "m0") {
+            if i.access.is_some() && (!dma || from.is_none()) {
                 match self.bytes(i, &value, dma) {
                     Ok(bytes) => _ = proof.bytes.insert(k, bytes),
                     Err(diag) => proof.found.push(self.told(*diag, &value)),

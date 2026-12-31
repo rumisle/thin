@@ -216,9 +216,9 @@ class Lowering:
         srcs, seen = list(srcs), [c[:-1] for c in carry]
         room, one = self.target.constant_bus, False
         for k, x in enumerate(srcs):
+            if self._vector(x):
+                continue
             if type(x) is tuple:
-                if self._vector(x):
-                    continue
                 key, fits = x[:-1], True
             elif literal(x):
                 key = x

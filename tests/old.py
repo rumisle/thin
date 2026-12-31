@@ -106,6 +106,7 @@ def _compiler() -> dict:
             max_grid=d.max_grid,
             build=build,
         )
+        art.manifest["lds_epochs"] = art.listing.epochs()
         for epoch in art.manifest["lds_epochs"]:
             stated = {tuple(p[:2]) for p in epoch["pairs"]}
             pairs = itertools.combinations_with_replacement(epoch["accesses"], 2)

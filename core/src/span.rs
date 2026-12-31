@@ -6,7 +6,7 @@
 use crate::table::{Calc, TOP};
 
 /// `lo`, `lo + step` and so on up to `hi`; a step of 0 for one integer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Span {
     /// The least.
     pub lo: i64,

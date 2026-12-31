@@ -2324,6 +2324,10 @@ print([x.result().target for x in made])
 ['gfx950', 'gfx950', 'gfx950']
 ```
 
+Many kernels compile faster in processes. Recording a kernel is Python, which
+one thread runs at a time, and takes over half of the time: threads gain a
+fifth, however many there are, and sixteen processes make nine times as many.
+
 ## 11.1 Limits
 
 - Instruction support is explicit: a form that cannot be encoded as written

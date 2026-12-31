@@ -10,12 +10,21 @@ use super::memory::{self, Buffer, Held, Memory};
 use super::wave;
 use crate::foreign;
 use crate::image::{Image, Kernel, Passed};
+use crate::lds::Epoch;
 use crate::listing::Listing;
 use crate::py::{refused, row, rows, Row};
 
 /// What stands where in a kernel compiled here.
 #[pyclass(frozen, name = "Listing")]
 pub struct PyListing(pub Arc<Listing>);
+
+#[pymethods]
+impl PyListing {
+    /// What each wave does to the LDS between barriers, for a prover.
+    fn epochs(&self) -> Vec<Epoch> {
+        self.0.epochs.told()
+    }
+}
 
 /// A loaded code object.
 #[pyclass(frozen)]

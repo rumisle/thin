@@ -291,11 +291,15 @@ impl Region {
         self.base < other.base + other.size && other.base < self.base + self.size
     }
 
+    /// The outermost region it is part of, or itself.
+    fn root(&self) -> &str {
+        self.within.first().unwrap_or(&self.name)
+    }
+
     /// Whether the two share bytes for different uses: neither is part of the
     /// other.
     pub fn rivals(&self, other: &Region) -> bool {
-        let root = |r: &Region| r.within.first().unwrap_or(&r.name).clone();
-        self.meets(other) && root(self) != root(other)
+        self.meets(other) && self.root() != other.root()
     }
 }
 
