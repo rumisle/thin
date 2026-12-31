@@ -132,6 +132,10 @@ OWN = re.compile(r"first_lane|lane_read|shuffle|rank|popcount|\?\(\{\}\)$|w?mma|
 class Program(random.Random):
     """Makes a program: statements and expressions, ``[text, parts, block or None, type]``."""
 
+    def __new__(cls, seed: int, *_, **__):
+        """(Python 3.10's takes no more than the seed.)"""
+        return super().__new__(cls, seed)
+
     def __init__(self, seed: int, target: str, alike: bool = False):
         """One for a target, or one that gives the same on all."""
         super().__init__(seed)

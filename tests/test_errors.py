@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import re
+import sys
 import textwrap
 
 import pytest
 
 from thin import dsl
 from thin.errors import Diag, FlowError, raised
+
+COLUMNS = pytest.mark.skipif(sys.version_info < (3, 11), reason="Python 3.10 knows lines only")
+"""For what prints the author's columns."""
 
 
 def refusal(tmp_path, code: str, b=None) -> str:
@@ -23,6 +27,7 @@ def refusal(tmp_path, code: str, b=None) -> str:
     return str(e.value).replace(str(file), "kernel.py")
 
 
+@COLUMNS
 def test_a_formula(tmp_path):
     got = refusal(
         tmp_path,
@@ -42,6 +47,7 @@ def test_a_formula(tmp_path):
           = help: read one as the other's type (no instruction): i32(..) or u32(..)""")
 
 
+@COLUMNS
 def test_the_calls_that_led_to_it(tmp_path):
     got = refusal(
         tmp_path,
@@ -67,6 +73,7 @@ def test_the_calls_that_led_to_it(tmp_path):
           = help: say which lane's: first_lane(x) or lane_read(x, k), of a VGPR value""")
 
 
+@COLUMNS
 def test_a_loop_python_left(tmp_path):
     got = refusal(tmp_path, "for it in b.loop(4):\n    break\n")
     assert got.startswith("error[loop-left]")
