@@ -40,7 +40,7 @@ class Finding(NamedTuple):
     message: str
     labels: list
     """(place, text) pairs, the line it is about first. A place is the author's call and those that
-    led to it, innermost first, each a (code object, instruction offset)."""
+    led to it, innermost first, each a (code object, instruction offset), or its `Spot`."""
     notes: tuple = ()
     help: tuple = ()
 
@@ -56,6 +56,14 @@ class Diag(ValueError):
         paint = _color if sys.stderr is not None and sys.stderr.isatty() else _plain
         text = "\n\n".join(_render(f, paint) for f in self.findings)
         return text if len(self.findings) == 1 else f"{text}\n\n{len(self.findings)} errors"
+
+    def __reduce__(self):
+        # A pool of processes sends its errors pickled, and code objects do not pickle.
+        found = [
+            f._replace(labels=[([spot(call) for call in place], t) for place, t in f.labels])
+            for f in self.findings
+        ]
+        return type(self), tuple(found)
 
 
 class FormError(Diag):
@@ -274,6 +282,8 @@ class Spot(NamedTuple):
 
 def spot(call, text: str = "", main: bool = True) -> Spot:
     """Where a call of the author's is."""
+    if isinstance(call, Spot):
+        return call._replace(text=text, main=main)
     code, at = call
     if isinstance(code, Disassembly):
         near = dict(code.around(at))

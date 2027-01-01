@@ -3,6 +3,13 @@
 Notable changes to thin, newest first. Versions follow semantic
 versioning; before 1.0 a breaking release raises the minor version.
 
+## Unreleased
+
+**Fixed**
+
+- When a kernel did not compile in a process of a pool, you got `TypeError: cannot pickle code objects`. Now you get the
+  error itself, with your lines.
+
 ## 0.2.0, 31 December 2026
 
 thin written anew: the compiler, the emulator, the language's front end and the runtime. The language is the same, and

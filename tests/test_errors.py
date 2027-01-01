@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pickle
 import re
 import sys
 import textwrap
@@ -71,6 +72,19 @@ def test_the_calls_that_led_to_it(tmp_path):
           |     --------- in this call
           |
           = help: say which lane's: first_lane(x) or lane_read(x, k), of a VGPR value""")
+
+
+def test_it_comes_back_from_a_process():
+    def double(b, x):
+        return b.s.u32(x * 2, name="d")
+
+    b = dsl.Builder()
+    with pytest.raises(Diag) as e:
+        double(b, b.v.u32(name="v"))
+    sent = pickle.loads(pickle.dumps(e.value))
+    assert type(sent) is type(e.value)
+    assert str(sent) == str(e.value)
+    assert "in this call" in str(sent)
 
 
 @COLUMNS
