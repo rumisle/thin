@@ -9,8 +9,10 @@ import textwrap
 
 import pytest
 
-from thin import dsl
+from thin import codegen, dsl
+from thin.dsl import Args, ptr
 from thin.errors import Diag, FlowError, raised
+from thin.target import targeting
 
 COLUMNS = pytest.mark.skipif(sys.version_info < (3, 11), reason="Python 3.10 knows lines only")
 """For what prints the author's columns."""
@@ -120,6 +122,48 @@ def test_what_the_compiler_found(tmp_path):
           = help: a way out
 
         2 errors""")
+
+
+@pytest.mark.parametrize("target", ["gfx942", "gfx950"])
+@pytest.mark.parametrize(
+    ("what", "how", "lands"),
+    [
+        (["whole"], {}, True),
+        (["half"], {}, True),
+        (["vm"], {}, True),
+        (["vm"], {"left": 1}, True),
+        (["vm"], {"left": 2}, False),
+        (["lgkm"], {}, False),
+        ([], {"tags": ["copy"]}, True),
+        ([], {"tags": ["other"]}, False),
+        ([], {}, False),
+    ],
+)
+def test_a_wave_waits_for_its_own_copy_into_the_lds(target, what, how, lands):
+    def body(b, k):
+        x, y = k.load()
+        whole = b.lds().region("whole", (2, 64), "u32")
+        half, _ = whole.parts("half", "rest")
+        offset = b.v.u32(k.tid * 4, name="offset")
+        c, more, other = (b.v.u32(name=name) for name in ("c", "more", "other"))
+        b.ds_read(other, whole.at(1, k.tid), tag="other")
+        b.global_load(half, offset, x, tag="copy")
+        b.global_load(more, offset, x)
+        if what or how:
+            b.wait(*[{"whole": whole, "half": half}.get(w, w) for w in what], **how)
+        b.ds_read(c, half.at(k.tid))
+        b.wait(c, more, other)
+        c[...] = c + more + other
+        b.global_store(offset, c, y)
+
+    with targeting(target):
+        if lands:
+            codegen.build("own", Args(x=ptr, y=ptr), body, 64)
+            return
+        with pytest.raises(Diag) as e:
+            codegen.build("own", Args(x=ptr, y=ptr), body, 64)
+    (found,) = e.value.findings
+    assert (found.code, found.help) == ("missing-wait", ["wait before it: b.wait(half)"])
 
 
 def test_an_arm_after_the_chain_ended():

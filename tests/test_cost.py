@@ -56,6 +56,19 @@ def unions(b, i, x, a, n):
         a += y
 
 
+def copies(b, i, x, a, n):
+    """Loads from memory into the LDS, in flight as it is read elsewhere."""
+    table, y = b.lds().region("table", (40, 64), "u32"), b.v.u32(name="y")
+    for k in range(n // 8):
+        if k % 8 == 0:
+            b.wait(table)
+        for row in range(4):
+            b.global_load(table.at(k % 8 * 4 + row, 0), i, x)
+        b.ds_read(y, table.at(32 + k % 8, b.entered.tid))
+        b.wait(y)
+        a += y
+
+
 def lanes(b, i, x, a, n):
     """Lane regions one after another."""
     for k in range(n // 4):
@@ -144,9 +157,10 @@ def compare(small, large, most: float) -> None:
     pytest.fail(f"it takes {least[1] / least[0]:.1f} times as long, and may take {most:.1f} times")
 
 
-@pytest.mark.parametrize("body", [loads, epoch, claimed, unions, lanes, branches, parted])
+@pytest.mark.parametrize("body", [loads, epoch, claimed, unions, copies, lanes, branches, parted])
 def test_an_instruction_costs_no_more_in_a_large_kernel(body, monkeypatch):
-    small, large = (record(body, n, monkeypatch) for n in (500, 4000))
+    with thin.targeting("gfx950" if body is copies else "gfx1201"):
+        small, large = (record(body, n, monkeypatch) for n in (500, 4000))
     compare(small, large, 2 * len(large[3]) / len(small[3]))
 
 

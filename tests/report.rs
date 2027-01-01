@@ -193,6 +193,33 @@ fn one_wave(name: &str, text: &str) -> String {
 }
 
 #[test]
+fn one_wave_that_does_not_wait_for_its_own_copy_is_told_so() {
+    let head = "s_load_dwordx2 s[4:5], s[0:1], 0
+        s_waitcnt lgkmcnt(0)
+        s_mov_b32 m0, 0
+        v_lshlrev_b32 v1, 2, v0";
+    let (copy, read) = ("global_load_lds_dword v1, s[4:5]", "ds_read_b32 v2, v1");
+    let store = "v_mov_b32 v3, 5\n ds_write_b32 v1, v3";
+    let said = |text: String| one_wave("gfx950", &format!("{head}\n{text}"));
+    let what = "lds-race: nothing orders two accesses of one wave at byte 0 of the LDS";
+    for [first, then, counter] in [
+        [copy, read, "vmcnt"],
+        [copy, store, "vmcnt"],
+        [read, copy, "lgkmcnt"],
+        [store, copy, "lgkmcnt"],
+    ] {
+        let wrong = said(format!("{first}\n{then}"));
+        assert!(wrong.contains(what), "{wrong}");
+        let way = "they are on different counters: wait for the first before the second";
+        assert!(wrong.contains(way), "{wrong}");
+        assert_eq!(
+            said(format!("{first}\n s_waitcnt {counter}(0)\n{then}")),
+            ""
+        );
+    }
+}
+
+#[test]
 fn the_bytes_that_are_no_instruction_are_shown() {
     let text = "s_getpc_b64 s[8:9]
         s_add_co_u32 s8, s8, 0x7c

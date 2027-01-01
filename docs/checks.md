@@ -24,6 +24,8 @@ does the same on the examples.
 | a constant or shift by one, two operands swapped | 831 | 8% | 20% | 46% | 26% |
 | all | 4,544 | 29% | 22% | 28% | 21% |
 
+- **No copy from memory into the LDS is among these.** Since then the compiler refuses a wait left out between such a
+  copy and a DS instruction of the same wave on the same bytes, whichever comes first (gfx942 and gfx950).
 - **Other orders of the waves found no more**, with 16 seeds each: the emulator finds a race in any order.
 - **The launch decides.** With the tests' launches of before, nothing was said of 31% of 574 mutants, of 36% with one
   workgroup, and of 66% with arrays of ones.
@@ -43,7 +45,7 @@ does the same on the examples.
 | `live.rs`, `Written` | a register written in some lanes and read in all; LDS read before anything wrote it | nothing (the emulator puts NaNs there) | a finding, but many loads are dropped later |
 | `lds.rs`, `Holds` | a union's member stored in part, then read whole | nothing | rare: leave it |
 | `emu/order.rs`, `few` | the fourth reader of a place is forgotten | `docs/emu.md` | leave it |
-| `foreign.rs` | other compilers' code: only waits, wait states, pairs, clauses and offsets are checked | the docstring | leave it: the emulator does the rest |
+| `foreign.rs` | other compilers' code: only waits for registers, wait states, pairs, clauses and offsets are checked | the docstring | leave it: the emulator does the rest |
 
 ## What an author can claim or switch off
 

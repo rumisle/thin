@@ -1,5 +1,6 @@
 //! What waves do to each other through the LDS: races, barriers that come too
-//! early or not to all, and regions that lose their bytes to others.
+//! early or not to all, and regions that lose their bytes to others. And what one
+//! does to itself: nothing orders its ops on two counters but its waits.
 //!
 //! The code between two barriers is an epoch: nothing orders the waves in it.
 //! Every wave comes to the same barriers, so two ops of two waves run at once
@@ -16,7 +17,7 @@ use crate::ir::{Access, Claim, Func, Inst, Region, What};
 use crate::live::vectors;
 use crate::ranges::{Bytes, Proof};
 use crate::table::{Flag, Unit};
-use crate::waits::{each, Flight};
+use crate::waits::Flight;
 
 /// The findings, by item.
 type Found = BTreeMap<usize, Diag>;
@@ -112,7 +113,7 @@ pub fn check(f: &Func, graphs: &[Cfg], proof: &Proof) -> Result<(Vec<Diag>, Epoc
     lds.bare(&mut found);
     lds.overwritten(&every, &mut found);
     lds.races(&mut found);
-    lds.early(graphs, &mut found);
+    lds.in_flight(graphs, &mut found);
     let several = f.launch.wgsize > f.target.wave;
     let ops = lds.ops.into_iter().map(|op| op.does).collect();
     let each = lds.epochs.into_values().filter(|_| several);
@@ -314,13 +315,30 @@ impl Op<'_> {
             .filter_map(|(x, y)| Some((x, y, shared(self.bytes(x), other.bytes(y))?)))
     }
 
+    /// Whether the order of this and `other` counts where they share bytes.
+    fn counts(&self, other: &Op) -> bool {
+        let (a, b) = (&self.does, &other.does);
+        (a.writes || b.writes) && matches!(a.order(b), "apart" | "region")
+    }
+
     /// Two waves that may run this and `other` in either order, though it
     /// counts, and the bytes.
     fn clash(&self, other: &Op) -> Option<(u32, u32, (i64, i64))> {
-        let (a, b) = (&self.does, &other.does);
-        let counts = (a.writes || b.writes) && matches!(a.order(b), "apart" | "region");
+        let counts = self.counts(other);
         let mut both = counts.then(|| self.meets(other)).into_iter().flatten();
         both.find(|(x, y, _)| x != y)
+    }
+
+    /// The bytes that one wave may touch by this and by `other`, if their order counts and only a
+    /// wait gives it: what is on one counter is done in order, and else nothing is. (CDNA 3 and 4
+    /// guides, 4.4.)
+    fn crosses(&self, other: &Op) -> Option<(i64, i64)> {
+        if self.i.op.counter == other.i.op.counter || !self.counts(other) {
+            return None;
+        }
+        shared(&self.whole, &other.whole)?;
+        let mut both = (0..64).filter(|w| (self.waves & other.waves) >> w & 1 == 1);
+        both.find_map(|w| shared(self.bytes(w), other.bytes(w)))
     }
 }
 
@@ -471,43 +489,103 @@ impl<'a> Lds<'a> {
         }
     }
 
-    /// The ops in flight at a barrier that other waves count on after it.
-    fn early(&self, graphs: &[Cfg], found: &mut Found) {
-        if self.epochs.keys().all(Option::is_none) {
+    /// What comes too early for an op in flight: a barrier that lets other waves at its bytes, or an
+    /// op of its own wave on them.
+    fn in_flight(&self, graphs: &[Cfg], found: &mut Found) {
+        let mut counters = self.ops.iter().map(|op| op.i.op.counter);
+        let first = counters.next();
+        let one = counters.all(|c| Some(c) == first);
+        if one && self.epochs.keys().all(Option::is_none) {
             return;
         }
         let flight = Flight::new(self.f);
+        let mut told = BTreeSet::new();
         for g in graphs {
-            visit(g, &flight, |k, flying| {
-                let Some(after) = self.epochs.get(&Some(k)) else {
-                    return;
+            visit(g, &flight, |k, state| {
+                let flying = || {
+                    let flying = flight.flying(k, state);
+                    flying.filter_map(|op| self.of[flight.item(op)]).collect()
                 };
-                let flying = each(flying).filter_map(|(op, _)| self.of[flight.item(op)]);
-                let clash = |a: usize| {
-                    let mut after = after.iter().map(|&b| &self.ops[b]);
-                    Some((a, after.find(|b| self.ops[a].clash(b).is_some())?))
+                let diag = match (self.of[k], self.epochs.get(&Some(k))) {
+                    (Some(n), _) if !one => self.unlanded(n, flying(), &mut told),
+                    (_, Some(after)) => self.early(k, flying(), after),
+                    _ => None,
                 };
-                let Some((a, b)) = flying.filter_map(clash).min_by_key(|c| c.0) else {
-                    return;
-                };
-                let a = &self.ops[a];
-                let at = self.f.items[k].loc;
-                let message = format!("`{}` may be in flight at this barrier", a.access.what);
-                let next = format!(
-                    "another wave may touch its bytes first, by `{}`",
-                    b.access.what
-                );
-                let diag = Diag::new(Kind::Mem, "early-barrier", at, message)
-                    .here("lets the other waves go on")
-                    .label(a.i.loc, "issued here")
-                    .label(b.i.loc, next)
-                    .help(format!(
-                        "wait before the barrier: b.wait({})",
-                        a.region.name
-                    ));
-                found.entry(k).or_insert(diag);
+                if let Some(diag) = diag {
+                    found.entry(k).or_insert(diag);
+                }
             });
         }
+    }
+
+    /// The first op in `flying` at barrier `k` that other waves count on `after` it.
+    fn early(&self, k: usize, flying: Vec<usize>, after: &BTreeSet<usize>) -> Option<Diag> {
+        let clash = |a: usize| {
+            let mut after = after.iter().map(|&b| &self.ops[b]);
+            Some((a, after.find(|b| self.ops[a].clash(b).is_some())?))
+        };
+        let (a, b) = flying.into_iter().filter_map(clash).min_by_key(|c| c.0)?;
+        let a = &self.ops[a];
+        let at = self.f.items[k].loc;
+        let message = format!("`{}` may be in flight at this barrier", a.access.what);
+        let next = format!(
+            "another wave may touch its bytes first, by `{}`",
+            b.access.what
+        );
+        let diag = Diag::new(Kind::Mem, "early-barrier", at, message)
+            .here("lets the other waves go on")
+            .label(a.i.loc, "issued here")
+            .label(b.i.loc, next);
+        Some(diag.help(format!(
+            "wait before the barrier: b.wait({})",
+            a.region.name
+        )))
+    }
+
+    /// The first op in `flying` that op `n` of the same wave may overtake on bytes that they share.
+    /// One wait lands all those of a region: they are `told` of once.
+    fn unlanded(
+        &self,
+        n: usize,
+        mut flying: Vec<usize>,
+        told: &mut BTreeSet<usize>,
+    ) -> Option<Diag> {
+        let b = &self.ops[n];
+        flying.retain(|a| !told.contains(a));
+        let crosses = |&a: &usize| Some((a, self.ops[a].crosses(b)?));
+        let (a, bytes) = flying.iter().filter_map(crosses).min_by_key(|c| c.0)?;
+        let a = &self.ops[a];
+        let same = |n: &usize| self.f.within(self.ops[*n].access.region, a.access.region);
+        told.extend(flying.into_iter().filter(same));
+
+        let does = |op: &Op| if op.does.writes { "writes" } else { "reads" };
+        let still = if a.does.writes { "writing" } else { "reading" };
+        let (name, base) = (&b.region.name, i64::from(b.region.base));
+        let it = match a.access.region == b.access.region {
+            true => "it".into(),
+            false => format!("`{}`", a.region.name),
+        };
+        let message = format!(
+            "`{}` {} `{name}` while this wave may still be {still} {it}",
+            b.i.op.name,
+            does(b)
+        );
+        let when = if a.k >= b.k { ", a trip earlier" } else { "" };
+        let counter = |op: &Op| self.f.target.counters[op.i.op.counter.unwrap_or(0)].name;
+        let diag = Diag::new(Kind::Schedule, "missing-wait", b.i.loc, message)
+            .here(format!("{} `{}`", does(b), b.access.what))
+            .label(
+                a.i.loc,
+                format!("{} `{}`{when}", does(a), a.access.what),
+            )
+            .note(format!(
+                "bytes {} to {} of `{name}`: one is counted on `{}`, the other on `{}`, and only a wait orders them",
+                bytes.0 - base,
+                bytes.1 - base,
+                counter(a),
+                counter(b)
+            ));
+        Some(diag.help(format!("wait before it: b.wait({})", a.region.name)))
     }
 
     /// The reads of a region whose bytes hold what a store to another left, of

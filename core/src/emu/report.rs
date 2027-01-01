@@ -268,16 +268,23 @@ impl<const W: usize> Seen<'_, W> {
     fn race(&self, m: &Meeting) -> Diag {
         let [first, then] = m.who;
         let group = (self.launch(first.0), first.1) == (self.launch(then.0), then.1);
+        let wave = group && first.2.is_some() && first.2 == then.2;
         let here = |who: Who| format!("{} {} it here", self.who(None, who), self.does(who.0));
         let Meeting { place, .. } = m;
+        let race = |lds| if lds { "lds-race" } else { "global-race" };
         let (code, what, help) = match (m.stale, m.lds, group) {
             (true, ..) => (
                 "stale-read",
                 format!("`{}` may read what {place} held before", self.op(then.0)),
                 "drop what this wave's cache holds after it learns of the write, and before it reads",
             ),
+            (_, lds, _) if wave => (
+                race(lds),
+                format!("nothing orders two accesses of one wave at {place}"),
+                "they are on different counters: wait for the first before the second",
+            ),
             (_, lds, true) => (
-                if lds { "lds-race" } else { "global-race" },
+                race(lds),
                 format!("nothing orders two waves of a workgroup at {place}"),
                 "order them: the first waits for its access to land, then both pass a barrier",
             ),

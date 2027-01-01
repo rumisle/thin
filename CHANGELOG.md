@@ -7,6 +7,11 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 **Fixed**
 
+- On gfx942 and gfx950 a kernel could read the LDS before its own load from memory into it had landed, and compiled
+  without a word. Such a kernel is refused now, with both lines and the wait to write. So is one that reads or writes
+  bytes of the LDS and then loads over them from memory without a wait. A kernel that did this by mistake needs a
+  `b.wait` of the region. Nothing changes on gfx1201.
+- When the two accesses are of one wave, the emulator's `lds-race` says so. It spoke of two waves.
 - When a kernel did not compile in a process of a pool, you got `TypeError: cannot pickle code objects`. Now you get the
   error itself, with your lines.
 - Errors of `profile()` point at your call, no longer at a line of thin.

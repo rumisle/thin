@@ -1437,6 +1437,43 @@ error[missing-wait]: `v_mul_f32` reads `lo` while its load is in flight
   = help: wait before it: b.wait(lo)
 ```
 
+On gfx942 and gfx950 the same goes for bytes of the LDS. A load from
+memory into the LDS is counted on `vm` and a DS op on `lgkm`, and the
+hardware orders no two operations on different counters, not even of one
+wave. So the wave has to wait between the two if both may touch the same
+bytes ([9.4](#94-what-is-proved-about-lds)):
+
+```python
+from thin import codegen, targeting
+
+
+def staged(b, k):
+    x, y = k.load()
+    R = b.lds().region("R", (64,), "u32")
+    i, a = b.v.u32(k.tid * 4, name="i"), b.v.u32(name="a")
+    b.global_load(R, i, x)
+    b.ds_read(a, R.at(63 - k.tid))
+    b.wait(a)
+    b.global_store(i, a, y)
+
+
+with targeting("gfx942"):
+    codegen.build("staged", Args(x=ptr, y=ptr), staged, wgsize=64)
+```
+
+```error
+error[missing-wait]: `ds_read_b32` reads `R` while this wave may still be writing it
+ --> kernel.py:9:5
+  |
+8 |     b.global_load(R, i, x)
+  |     ---------------------- writes `R`
+9 |     b.ds_read(a, R.at(63 - k.tid))
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ reads `R + (63 - tid) * 4`
+  |
+  = note: bytes 0 to 256 of `R`: one is counted on `vm`, the other on `lgkm`, and only a wait orders them
+  = help: wait before it: b.wait(R)
+```
+
 This is a check, not a repair: the wait is the author's, where the
 author wants it, because where a wait goes decides what overlaps.
 
@@ -1787,7 +1824,8 @@ error[address-wrap]: the address of `global_store_b32` may pass 32 bits
 
 The LDS proof ([9.4](#94-what-is-proved-about-lds)) refuses accesses of
 two waves to the same bytes, a write among them, with no barrier
-between, a barrier that some waves may not come to, a read of a region
+between, a wave's own load into the LDS and DS op on the same bytes with no
+wait between, a barrier that some waves may not come to, a read of a region
 whose bytes hold another's, and an LDS op still in flight at a barrier
 though another wave touches its bytes after it:
 
@@ -2045,6 +2083,14 @@ workgroup size, the lane regions and the wave blocks) and refuses:
   words (one that says them alone, from itself in another wave), and from no
   others: a barrier between them is still asked for. Two atomics never race:
   the LDS runs one after the other.
+- **A wave's own ops.** On gfx942 and gfx950 a load from memory into the LDS
+  and a DS op of the same wave may touch the same bytes, a write among them,
+  and the first may still be in flight when the second is issued, on any path:
+  a loop's last trip counts for its next one. It does not matter which of the
+  two comes first. `b.wait(R)`, a wait for the first one's tag, or one for its
+  counter orders them. Two loads into the LDS need no wait, and neither do two
+  DS ops: those on one counter are done in order. On gfx1201 every LDS op is on
+  one counter.
 - **Barriers too early.** An op may be in flight at a barrier, and another
   wave touches its bytes after it (`b.wait(R)` before the barrier).
 - **Barriers not for all.** A barrier in a branch or a loop whose condition

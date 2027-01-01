@@ -36,7 +36,7 @@ print(y[:4], run.unverified)
 
 # As if another compiler's: a path or bytes, and its arguments in one block.
 kernel = emu.CodeObject(swap(True).co).kernel("swap")
-kernel.check()  # raises if a wait or a wait state is missing on any path, run or not
+kernel.check()  # raises if a wait for a register or a wait state is missing on any path, run or not
 memory = emu.Memory()
 block = b"".join(memory.add(a).to_bytes(8, "little") for a in (y, x))
 emu.run([emu.Launch(kernel, block, grid=64, group=64)], memory=memory)
@@ -177,6 +177,8 @@ the same for all and come by themselves.
 - Two accesses to one byte, one of which changes it, are in **order** if the wave of the later one knows that the
   earlier one landed and got as far as it. Two atomics need no order. All else is a race, even if the values are right.
 - To read what another wave wrote, a wave must also have **cleared** the caches between them after it learned of it.
+- A wave's own accesses are in order too, but for two to the LDS on different counters, as a copy from memory into it
+  and a read of it: those are in order once the wave waited for the first.
 - Within a wave a load's registers are **in flight** until its counter was waited for. A full counter waits by itself.
 - Workgroups that cannot talk have no order at all, so for them each byte remembers who wrote and who read it, and the
   races are told at the end.

@@ -207,7 +207,7 @@ impl<'a> Flight<'a> {
     }
 
     /// The operations still in flight at item `k`, its waits done.
-    fn flying<'s>(&'s self, k: usize, state: &'s State) -> impl Iterator<Item = usize> + 's {
+    pub fn flying<'s>(&'s self, k: usize, state: &'s State) -> impl Iterator<Item = usize> + 's {
         let left = each(state).filter(move |&(op, age)| !self.lands(op, age, &self.plan[k]));
         left.map(|(op, _)| op)
     }
