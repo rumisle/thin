@@ -135,6 +135,7 @@ def build_skinny(
     output = Output(half, out, oquant)
     if oquant:
         assert oquant[1] <= lay.rows and not finish.pairs
+    assert not finish.transposed, "a transposed finish: dense only"
     assert not finish.pairs or wr % 2 == 0, "pairs: both blocks in one wave"
 
     # Byte offsets are 32-bit. W is addressed from each row group's 64-bit base, A and D (and R)
@@ -276,7 +277,7 @@ class Body:
 
     def __init__(self, b, kern, parts):
         self.b, self.kern, self.p = b, kern, parts
-        self.lay = parts.lay
+        self.lay, self.made = parts.lay, parts.finish
 
     # ---- the whole kernel --------------------------------------------------------------------
 
@@ -784,7 +785,7 @@ class Body:
         """
         b, lay, p = self.b, self.lay, self.p
         v = b.v
-        glu = p.finish.pairs if glu is None else glu
+        glu = self.made.pairs if glu is None else glu
         outs = [q for q in range(self.parts) if not glu or (q // (lay.a_blocks * 2)) % 2 == 0]
         for q, part in enumerate(outs):
             with b.when(self.wave == q % lay.waves):
@@ -809,7 +810,7 @@ class Body:
 
     def _store(self, n0):
         """Add up a part, scale it, and run the finish."""
-        v, made = self.b.v, self.p.finish
+        v, made = self.b.v, self.made
         for j, c, row, col, tot, up in self.fragments(n0):
             dcol = col
             if made.pairs:  # D's columns: n0 / 2 + 16 (j / 2) + 8 h + 4 c ..
@@ -820,16 +821,17 @@ class Body:
             if made.pairs and not (part.by_w or self.p.wf.native8):
                 self.b.discard(col, "the finish loaded nothing by W's rows")
 
-    def store_d(self, part, y):
-        """Store a part of D, or keep it for its group's quantization."""
-        if self.p.oquant:
+    def store_part(self, part, name, y):
+        """Store a part of D, or keep it for its group's quantization; or of a tensor alike."""
+        if self.p.oquant and name == "D":
             self.values[part.place] = y
             return
-        b = self.b
-        off = b.v.u32((part.row * part.n + part.col) * self.p.output.bytes, name="doff")
+        b, ob = self.b, self.p.output.bytes
+        base = self.d_base if name == "D" else self.kern.load(name)[0]
+        off = part.once("doff", lambda: b.v.u32((part.row * part.n + part.col) * ob, name="doff"))
         value = self._store_value(y.values)
         with b.lanes(part.row < self.m_rows):
-            b.emit(O.global_store(off, value, self.d_base))
+            b.emit(O.global_store(off, value, base))
 
     def _store_quantized(self, n0):
         """Output quantization: each row block's parts to one wave, quantized by groups.
@@ -855,7 +857,7 @@ class Body:
                             b.wait(sa, sb)
                             p.scales.scale(sa, [(tot, sb)])
                         at = Part(self, 4, row, col, col, (j, c))
-                        ended(started(p.finish, at), Row(v, tot))
+                        ended(started(self.made, at), Row(v, tot))
                         cols[j, c] = col
                 per = group // 16  # W blocks a group
                 for g0 in range(0, lay.w_blocks, per):

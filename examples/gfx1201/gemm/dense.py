@@ -22,7 +22,7 @@ The forms: f16 / bf16 (W as A's 16-bit type); fp8, bf8, i8 (A8W8: SA a row, SB a
 128 x 128 block scales); the quantized W of A16 (formats: pairs, records, I-quant grids).
 Optional parts: what becomes of the sums (finish), output quantization, block scales
 (_flush_b128), the paired fetch (_loop_paired: a property of the tile and its grid), stream-K
-(_StreamK).
+(_StreamK), the rows of A divided by their root mean square (norm).
 
 Measured rates (the 256 x 256 tile: 147 TFLOPS f16, 262 / 259 TOP/s fp8 / int8 at M = N = K = 4096
 on an RX 9070 XT; RATE below is that tile's).
@@ -52,14 +52,18 @@ from thin.dsl import (
     Args,
     O,
     Xor,
+    across,
     cvt_f32,
     cvt_u32,
     first_lane,
+    fma,
     mul_wide,
     ptr,
     rcp,
+    rsq,
     scratch,
     select,
+    shuffle,
     u32,
 )
 from thin.dsl import min as vmin
@@ -147,6 +151,9 @@ SK_COUNTS = xwg.Counts("sk_counts")
 # ================================================================================================
 
 
+SUM = 32  # the columns of a sum of squares (Part.store_squares)
+
+
 def build_gemm(
     m: tuple = (1, 1 << 14),
     n: tuple | None = None,
@@ -155,7 +162,7 @@ def build_gemm(
     g: int = 128,
     tile: tuple = (TILE.bm, TILE.g, TILE.split, TILE.depth),
     half: str = "f16",
-    finish: Finish = SUMS,
+    finish: Finish | tuple = SUMS,
     zero: str = "sz",
     table: tuple | None = None,
     kscale: str | None = None,
@@ -166,32 +173,46 @@ def build_gemm(
     ldb: int | None = None,
     stream: bool = False,
     slots: int | None = None,
+    norm: float | None = None,
+    sums: bool = False,
 ):
     """Define the tiled GEMM for M, N and K within the ranges m, n and k.
 
     N a multiple of 8; K a multiple of 2 bk(dtype), at least tile.tail bk(dtype) (with K fixed:
     an odd multiple of bk(dtype) too). dtype, g, zero, table, kscale, side16: W's form
     (formats.WeightFormat); half: the 16-bit type of D, A and the 16-bit forms' W and pairs.
-    tile: a Tile's fields (split 1). finish: what becomes of the sums (finish.py).
+    tile: a Tile's fields (split 1). finish: what becomes of the sums (finish.py), or several
+    for D's columns from left to right: ((end column, Finish), ..), a tile's all in one.
     out "f32": D in f32. scales (fp8): "b128" DeepSeek-style 128 x 128 block scales (SA [M]
     [K / 128], SB [N / 128][K / 128]); each block's sums are added in with its scales. oquant
     (qtype, G): D quantized in the store by groups of G columns (DS f32 [M][N / G] the scales).
     ldb (ldb_max): W's rows ldb k apart (padded rows, model.ldb_of). stream: stream-K over `slots`
     workgroups (one a WGP by default; the plan decides it). Paired fetches follow from the tile,
-    the form, K and the grid (_layout).
+    the form, K and the grid (_layout). norm (eps; 16-bit W): D = (A / rms(A)) W^T, rms(A) =
+    sqrt(mean(row^2) + eps) of each row of A, from the blocks the tile loads anyway; or with sums
+    from SQA f32 [M][K / 32], the sums of squares of each 32 columns that the GEMM which made A
+    stored (Part.store_squares).
     """
     wf = WeightFormat(dtype, half, g, zero, kscale, table, side16)
+    spans = finish if isinstance(finish, tuple) else ((None, finish),)
     output = Output(half, out, oquant)
-    lay = _layout(wf, m, n, k, tile, half, finish, output, scales, oquant, ldb, stream, slots)
+    lay = _layout(wf, m, n, k, tile, half, spans, output, scales, oquant, ldb, stream, slots)
     lay.stripes = lay.dtype in STRIPED  # W's codes in 16-row stripes (layout.stripe)
     if lay.stripes:  # (a block of a row, 32 k, whole units: its k at 16 x its byte)
         assert 32 * BITS.get(lay.dtype, 8) // 8 % STRIPED[lay.dtype] == 0
     scales_ = Scales(wf.native8)  # (SA, SB: b128's block scales too, read in the loop)
-    args, host, contract = _arguments(lay, wf, scales_, output, finish, side16, ldb)
+    args, host, contract = _arguments(lay, wf, scales_, output, spans, side16, ldb, sums)
     parts = SimpleNamespace(
-        wf=wf, lay=lay, finish=finish, output=output, scales=scales_, oquant=oquant, ldb=ldb,
-        half=half,
+        wf=wf, lay=lay, spans=spans, output=output, scales=scales_, oquant=oquant, ldb=ldb,
+        half=half, norm=norm, sums=sums,
     )  # fmt: skip
+    if norm is not None:
+        assert lay.size == 2 and not (stream or wf.decoded), "norm: 16-bit A and W, no stream-K"
+    if sums:
+        assert norm is not None and lay.k[0] == lay.k[1] and lay.k[0] % SUM == 0, "sums: K fixed"
+        assert 128 * (lay.tl.bm + lay.tl.bn) + 4 * lay.tl.bm <= 64 * 1024, (
+            "sums: LDS for the scales"
+        )
 
     def body(b, kern):
         _Dense(b, kern, parts).emit()
@@ -200,9 +221,10 @@ def build_gemm(
     name = ("wmma_gemm" if wf.name == "f16" else f"wmma_gemm_{wf.name}") + (
         "_bf16" if half == "bf16" else ""
     )
-    name += wf.tag() + finish.name + ("_b128" if lay.b128 else "")
+    name += wf.tag() + "".join(f.name for _, f in spans) + ("_b128" if lay.b128 else "")
     name += output.name() + ("_ldb" if ldb else "")
     name += ("_pair" if lay.pair else "") + ("_sk" if lay.stream else "")
+    name += "" if norm is None else "_rmsq" if sums else "_rms"
     return KernelDef(
         name if tl == TILE else f"{name}_{tl.name()}",
         args,
@@ -253,16 +275,20 @@ def stream_fits(wf, size, k, output, oquant) -> bool:
     ) and not (output.type == "f32" or oquant)
 
 
-def _layout(wf, m, n, k, tile, half, finish, output, scales, oquant, ldb, stream, slots):
+def _layout(wf, m, n, k, tile, half, spans, output, scales, oquant, ldb, stream, slots):
     """The kernel's sizes and its schedule's choices (pair, stream-K, odd K), checked."""
     dtype = wf.plumb
     mnemonic, size, mods = FORMS[dtype]
     if size == 2 and half == "bf16":
         mnemonic = "v_wmma_f32_16x16x16_bf16"
     tl = Tile(*tile)
+    pairs = any(f.pairs for _, f in spans)
+    if len(spans) > 1 or spans[0][1].transposed:
+        assert size == 2 and not (stream or oquant or scales or pairs), "a plain 16-bit GEMM"
+        assert all(end % tl.bn == 0 for end, _ in spans[:-1]), "a tile's columns in one finish"
     if oquant:
-        assert tl.split == 1 and not finish.pairs and tl.wn % oquant[1] == 0
-    assert not finish.pairs or tl.wn % 32 == 0, "pairs: both blocks in one wave"
+        assert tl.split == 1 and not pairs and tl.wn % oquant[1] == 0
+    assert not pairs or tl.wn % 32 == 0, "pairs: both blocks in one wave"
     assert half in ("f16", "bf16")
     kb = bk(dtype)
     unit_bytes = _unit_bytes(wf, size)
@@ -286,7 +312,7 @@ def _layout(wf, m, n, k, tile, half, finish, output, scales, oquant, ldb, stream
     assert not ldb or ldb >= k[1], "ldb: ldb_max >= K"
     b_row = row_k * size if dtype not in BITS else row_k // (8 // BITS[dtype])  # a row of B's bytes
     d_col = tl.bm * output.bytes  # a tile's D bytes a column
-    top = ((1 << 32) - 1) // max(d_col, m[1] * 2 if finish.args else 0)
+    top = ((1 << 32) - 1) // max(d_col, m[1] * 2 if any(f.args for _, f in spans) else 0)
     n = n or (8, min(1 << 22, top) // 8 * 8)
     tile_bytes = (tl.bm * k[1] * size, tl.bn * b_row, n[1] * d_col)
     if max(tile_bytes) >= 1 << 32:
@@ -324,12 +350,15 @@ def _layout(wf, m, n, k, tile, half, finish, output, scales, oquant, ldb, stream
     )  # fmt: skip
 
 
-def _arguments(lay, wf, scales, output, finish, side16, ldb):
+def _arguments(lay, wf, scales, output, spans, side16, ldb, sums):
     """The kernel's arguments (in their layout's order), its host function and grid contract."""
     tl, size, kb = lay.tl, lay.size, lay.kb
     span = wf.record[4] if wf.kscale else 0
     fields = {"A": ptr, "B": ptr, "D": ptr}
-    fields |= scales.args() | output.args() | wf.args() | finish.args
+    fields |= scales.args() | output.args() | wf.args()
+    for _, f in spans:
+        fields |= f.args
+    fields |= {"SQA": ptr} if sums else {}
     fields["m"] = u32.within(*lay.m)
     fields["n"] = u32.within(*lay.n).multiple_of(16 if side16 and wf.decoded else 8)
     fields["k"] = u32.within(*lay.k).multiple_of(max((1 if lay.odd else 2) * kb, span))
@@ -390,7 +419,7 @@ class _Dense:
 
     def __init__(self, b, kern, parts):
         self.b, self.kern, self.p, self.lay = b, kern, parts, parts.lay
-        self.parts = {}  # the finish of each row and column block, as far as its `yield`
+        self.made = parts.spans[0][1]
         self.shared = {}  # what both of stream-K's paths share: the LDS layout, fr / fh
 
     def emit(self):
@@ -424,8 +453,19 @@ class _Dense:
             col0 = s.u32((x >> (tl.g.bit_length() - 1)) * tl.bn, name="col0")
             # (the launch refuses another grid than ceil(N / bn) columns; a tile past N exits too)
             b.exit_when(col0 >= self.n_cols, comment="a tile past N")
-            self.tile(row0, col0, None)
+            self._span(self.p.spans, row0, col0)
         b.put_label("L_end", from_branches=True)
+
+    def _span(self, spans, row0, col0):
+        """The tile, with the finish of its columns."""
+        (end, self.made), *rest = spans
+        if not rest:
+            self.tile(row0, col0, None)
+            return
+        with self.b.when(col0 < end, name="span"):
+            self.tile(row0, col0, None)
+        with self.b.otherwise():
+            self._span(rest, row0, col0)
 
     # ---- one tile ------------------------------------------------------------------------------
 
@@ -447,6 +487,8 @@ class _Dense:
             self._loop_paired()
         else:
             self._loop()
+        if self.p.norm is not None and not self.p.sums:
+            self._norms()
         fin = self.stream.finish(piece, self.acc, self.fr, self.fh) if piece is not None else None
         with self.b.when(fin == 1) if fin is not None else nullcontext():
             self._store()
@@ -467,6 +509,9 @@ class _Dense:
                 lds.region("B", (2, tl.bn, 4), "b128", swizzle=swz),
             )
             self.shared["rings"] = rings
+            # (the rows' scales: beside the slots, or where the first held its rows' first chunks)
+            own = self.p.norm is not None and 128 * (tl.bm + tl.bn) + 4 * tl.bm <= 64 * 1024
+            self.shared["rms"] = lds.region("rms", (tl.bm,), "b32") if own else None
             self.shared["slots"] = (rings[0].parts("A0", "A1"), rings[1].parts("B0", "B1"))
         self.a_ring, self.b_ring = self.shared["rings"]
         self.a_slot, self.b_slot = self.shared["slots"]
@@ -495,6 +540,16 @@ class _Dense:
         for i in range(tl.bm // tl.rows):
             row = self._inside(self.lr + tl.rows * i, self.row0, self.m_rows, "ar")
             self.ga.append(v.u32(row * a_row + self.lc * 16 + self.k0, name=f"ga{i}"))
+        if self.p.sums:  # (lane t: the sums of the tile's row t)
+            row = v.u32(self._inside(self.tid & (tl.bm - 1), self.row0, self.m_rows, "nr"))
+            parts = lay.k[0] // SUM
+            base = s.ptr(self.kern.load("SQA")[0] + mul_wide(self.row0, 4 * parts), name="sqa")
+            self.row_sums = v.f32(n=parts, name="sums")
+            for at in range(0, parts, 4):
+                x = self.row_sums[at : min(at + 4, parts)]
+                b.emit(O.global_load(x, v.u32(row * (4 * parts)), base, offset=4 * at))
+        elif self.p.norm is not None:  # (a lane's part of its rows' sums of squares)
+            self.squares = [v.f32(0.0, name=f"sq{i}") for i in range(tl.bm // tl.rows)]
 
     def _setup_b(self):
         """16-bit and 8-bit B: as A's (a row past N reads row N - 1; its column is not stored)."""
@@ -702,6 +757,10 @@ class _Dense:
         for i, x in enumerate(xa):
             b.wait(x)
             b.emit(O.ds_write(self.wa.at(slot, tl.rows * i, 0), x))
+            if self.p.norm is not None and not self.p.sums:
+                dot = "v_dot2_f32_bf16" if self.p.half == "bf16" else "v_dot2_f32_f16"
+                for e in range(4):
+                    b.emit(O.op(dot, self.squares[i], x[e], x[e], self.squares[i]))
         if not wf.decoded:
             for i, x in enumerate(xb):
                 b.wait(x)
@@ -747,7 +806,8 @@ class _Dense:
                 for j, g in enumerate(self.fb[s]):
                     b.wait(f, g)
                     c = target[i][j]
-                    b.emit(O.op(lay.mnemonic, c, g[part], f[part], c, **lay.mods))
+                    x, y = (f, g) if self.made.transposed else (g, f)
+                    b.emit(O.op(lay.mnemonic, c, x[part], y[part], c, **lay.mods))
 
     def _next_stored(self, slot):
         b = self.b
@@ -777,6 +837,17 @@ class _Dense:
     def _first_block(self):
         b = self.b
         self._put(0, 0)
+        if self.p.sums:  # (the rows' scales, by the same barrier)
+            x, place, tl = self.row_sums, self.shared["rms"], self.lay.tl
+            b.wait(x)
+            total = b.v.f32(x[0], name="total")
+            for e in range(1, x.n):
+                total[...] = total + x[e]
+            one = b.v.f32(rsq(total * (1.0 / self.lay.k[0]) + self.p.norm), name="rms")
+            with b.lanes(self.tid < tl.bm):
+                b.emit(O.ds_write(place.at(self.tid & (tl.bm - 1)), one))
+            b.wait(place)
+            self.rms_at = place.at
         b.wait(self.a_slot[0], self.b_slot[0], comment="the first block stored")
         b.barrier("the first block stored")
 
@@ -901,38 +972,89 @@ class _Dense:
                         self.iacc[i][j][e] = 0.0
         self._next_interval(reset)
 
+    # ---- A's rows by their root mean square ----------------------------------------------------
+
+    def _norms(self):
+        """1 / rms(row) of the tile's rows, from each row's four lanes, by the LDS to all waves."""
+        b, v, tl, (k, most) = self.b, self.b.v, self.lay.tl, self.lay.k
+        mean = 1.0 / k if k == most else v.f32(rcp(cvt_f32(v.u32(self.k_cols))), name="mean")
+        place = self.shared["rms"]
+        if place is None:
+            b.wait(self.a_ring, self.b_ring)
+            b.barrier("the last block read")
+        at = (lambda r: self.a_ring.at(0, r, 0)) if place is None else place.at
+        for i, sq in enumerate(self.squares):
+            one = v.f32(rsq(across(sq, "add", 4) * mean + self.p.norm), name="rms")
+            with b.lanes(self.lc == 0):
+                b.emit(O.ds_write(at(self.lr + tl.rows * i), one))
+        b.wait(place if place is not None else self.a_ring)
+        b.barrier("the rows' scales stored")
+        self.rms_at = at
+
+    def _row_scales(self):
+        """Start the loads of 1 / rms of the lane's rows: one a row block, or 8 if transposed."""
+        out = []
+        for i in range(self.lay.tl.wm // 16):
+            x = self.b.v.f32(n=8 if self.made.transposed else 1, name="rs")
+            for e in range(x.n):
+                self.b.emit(O.ds_read(x[e], self.rms_at(self.drel + 16 * i + e)))
+            out.append(x)
+        return out
+
     # ---- D -------------------------------------------------------------------------------------
 
     def _corner(self):
         """Where the lane's sums are: of the tile, and of D."""
         v, tl = self.b.v, self.lay.tl
-        self.drel = v.u32(self.wm * tl.wm + self.fr, name="drel")  # (from the tile's corner)
-        self.dcrel = v.u32(self.wn * tl.wn + self.fh * 8, name="dcrel")
+        r, c = self.fr, self.fh * 8
+        if self.made.transposed:
+            r, c = c, r
+        self.drel = v.u32(self.wm * tl.wm + r, name="drel")  # (from the tile's corner)
+        self.dcrel = v.u32(self.wn * tl.wn + c, name="dcrel")
         self.drow = v.u32(self.row0 + self.drel, name="drow")
         self.dcol = v.u32(self.col0 + self.dcrel, name="dcol")
 
     def _ahead(self, last: bool):
         """Start the finish of each block: before the last blocks, which then hide its loads' wait.
 
-        Where there are no registers yet, all at once after the blocks (last).
+        As many as there are registers for; `_store` starts the others as these end. A wave tile of
+        64 x 64 has none before the blocks are done (last).
         """
-        tl, made = self.lay.tl, self.p.finish
+        tl = self.lay.tl
         early = tl.wm * tl.wn <= 2048 and not self.lay.stream
         if last == early:
             return
         self._corner()
-        for i in range(tl.wm // 16):
-            for j in range(0, tl.wn // 16, 1 + made.pairs):
-                col = self.dcol + 16 * j
-                part = Part(
-                    self,
-                    8,
-                    self.drow + 16 * i,
-                    self._pair_col(j) if made.pairs else col,
-                    col,
-                    (i, j),
-                )
-                self.parts[i, j] = part, started(made, part)
+        step = 1 + self.made.pairs
+        self.todo = [(i, j) for i in range(tl.wm // 16) for j in range(0, tl.wn // 16, step)]
+        self.parts, self.columns, self.held, self.need = {}, {}, 0, 0
+        self._start_some(self._room(early))
+
+    def _room(self, early=False):
+        """The registers for the finishes' loads: while the last blocks run (early), or after them.
+
+        With 16 waves in a workgroup fewer, as a SIMD has room for 8 waves of 192 registers, and
+        for 2 such workgroups on its WGP. Measured: more there cost 2 to 4 %.
+        """
+        tl = self.lay.tl
+        if early:
+            return 32 if tl.waves > 8 else 64
+        return 192 - tl.wm * tl.wn // 32
+
+    def _start_some(self, room):
+        while self.todo and self.held + self.need <= room:
+            self._start(self.todo[0])
+
+    def _start(self, place):
+        """Start the finish of a block: run it up to its `yield`."""
+        self.todo.remove(place)
+        i, j = place
+        col = self.dcol + 16 * j
+        dcol = self._pair_col(j) if self.made.pairs else col
+        part = Part(self, 8, self.drow + 16 * i, dcol, col, place, self.columns)
+        self.parts[place] = part, started(self.made, part)
+        self.need = sum(part.held)  # (the next one's, as far as one can tell)
+        self.held += self.need
 
     def _pair_col(self, j):
         """D's column of the pair of W's blocks j and j + 1."""
@@ -948,14 +1070,15 @@ class _Dense:
         form's i32 made f32 first).
         """
         b, kern, lay, p = self.b, self.kern, self.lay, self.p
-        v, s, tl, pairs = b.v, b.s, lay.tl, p.finish.pairs
+        v, s, tl, pairs = b.v, b.s, lay.tl, self.made.pairs
         mm, nn, ob = self.m_rows, self.n_cols, p.output.bytes
         self._ahead(last=True)
+        self._start_some(self._room())
         # D's row stride: N (N / 2 with pairs), in elements
         self.d_row = nn >> 1 if pairs else nn
-        dcol0 = self.col0 >> 1 if pairs else self.col0
+        self.dcol0 = self.col0 >> 1 if pairs else self.col0
         self.d_tile = s.ptr(
-            self.d_base + mul_wide(self.row0, self.d_row * ob) + dcol0 * ob, name="dbase"
+            self.d_base + mul_wide(self.row0, self.d_row * ob) + self.dcol0 * ob, name="dbase"
         )
         post = p.wf.native8 and not lay.b128  # (b128: the scales are in the sums)
         if post:
@@ -971,6 +1094,8 @@ class _Dense:
                 ds_base + mul_wide(self.row0, self.groups_per_row * 4), name="dsbase"
             )
             self.values = {}  # (stored by group, once its blocks are all in)
+        scales = self._row_scales() if p.norm is not None else None
+        self.row_squares, self.tiles = {}, {"D": self.d_tile}
         for i in range(tl.wm // 16):
             row = self.drow + 16 * i
             if post:
@@ -984,33 +1109,79 @@ class _Dense:
                             b.emit(O.op("v_cvt_f32_i32", c[e], c[e]))
                         b.emit(O.op("v_mul_f32", c[e], c[e], sbs[j][e]))
                         b.emit(O.op("v_mul_f32", c[e], c[e], sa))
+                if scales:
+                    b.wait(scales[i])
+                    for e in range(8):
+                        c[e] = c[e] * scales[i][e if self.made.transposed else 0]
                 if pairs and j % 2 == 0:
                     continue  # (the first of a pair waits for the second)
+                if (i, j - pairs) in self.todo:
+                    self._start((i, j - pairs))
                 part, steps = self.parts.pop((i, j - pairs))
                 _ = part.col  # (a pair's: computed here)
                 ended(steps, (Row(v, self.acc[i][j - 1]), Row(v, c)) if pairs else Row(v, c))
                 if p.oquant and (j + 1) % (group // 16) == 0:
                     self._store_quantized(i, j + 1 - group // 16)
+                self.held -= part.held[0]
+                self._start_some(self._room())
+            self._end_squares(row)
 
-    def store_d(self, part, y):
-        """Store a part of D: 16 bits, or f32, or kept for its group's quantization."""
-        b, tl, out = self.b, self.lay.tl, self.p.output
-        i, j = part.place
-        if self.p.oquant:
+    def store_part(self, part, name, y):
+        """Store a part of D: 16 bits, or f32, or kept for its group's quantization.
+
+        Or of another tensor shaped as D, of its type: by the same offsets.
+        """
+        b, tl, out, (i, j) = self.b, self.lay.tl, self.p.output, part.place
+        assert not self.made.transposed, f"{name}: a transposed finish stores at a place it gives"
+        if self.p.oquant and name == "D":
             self.values[i, j] = y
             return
-        if self.p.finish.pairs:
-            dcr = self.wn * (tl.wn // 2) + 8 * j + self.fh * 8
-        else:
-            dcr = self.dcrel + 16 * j
-        off = b.v.u32(((self.drel + 16 * i) * self.d_row + dcr) * out.bytes, name="doff")
+        if name not in self.tiles:
+            first = mul_wide(self.row0, self.d_row * out.bytes) + self.dcol0 * out.bytes
+            self.tiles[name] = b.s.ptr(self.kern.load(name)[0] + first, name=f"{name.lower()}base")
+
+        def offset():
+            col = (
+                self.wn * (tl.wn // 2) + 8 * j + self.fh * 8
+                if self.made.pairs
+                else self.dcrel + 16 * j
+            )
+            return b.v.u32(((self.drel + 16 * i) * self.d_row + col) * out.bytes, name="doff")
+
+        off = part.once(("doff", part.place), offset)
         h = None if out.type == "f32" else to_half(b, list(y.values), self.p.half, self.lay.stream)
         with b.lanes(part.row < self.m_rows, part.col < part.n):
             if out.type == "f32":
-                b.emit(O.global_store(off, y.values[0:4], self.d_tile))
-                b.emit(O.global_store(off, y.values[4:8], self.d_tile, offset=16))
+                b.emit(O.global_store(off, y.values[0:4], self.tiles[name]))
+                b.emit(O.global_store(off, y.values[4:8], self.tiles[name], offset=16))
             else:
-                b.emit(O.global_store(off, h, self.d_tile))
+                b.emit(O.global_store(off, h, self.tiles[name]))
+
+    def store_squares(self, part, name, y):
+        """Add y's squares to its row's sums of 32 columns; `_end_squares` stores them."""
+        (n, most), tl = self.lay.n, self.lay.tl
+        assert n == most and n % SUM == 0, f"{name}: N fixed, a multiple of {SUM}"
+        assert not (self.made.pairs or self.made.transposed), f"{name}: of a part shaped as D"
+        if name not in self.row_squares:
+            self.row_squares[name] = self.b.v.f32(0.0, n=tl.wn // SUM, name="squares")
+        x = self.row_squares[name]
+        at = 16 * part.place[1] // SUM
+        for e in range(8):
+            x[at] = fma(y[e], y[e], x[at])
+
+    def _end_squares(self, row):
+        """Store the sums of squares of a row block (a row's 16 columns: lanes l and l + 16)."""
+        b, v, s, nn = self.b, self.b.v, self.b.s, self.n_cols
+        for name, x in self.row_squares.items():
+            for e in range(x.n):
+                x[e] = x[e] + shuffle(x[e], self.lane ^ 16)
+            if name not in self.tiles:
+                first = (self.col0 + self.wn * self.lay.tl.wn) // SUM * 4
+                self.tiles[name] = s.ptr(self.kern.load(name)[0] + first, name="sqbase")
+            off = v.u32(row * (nn // SUM * 4), name="sqoff")
+            with b.lanes(row < self.m_rows, self.dcol < nn, self.fh == 0):
+                b.emit(O.global_store(off, x, self.tiles[name]))
+        self.row_squares = {}
 
     def _store_quantized(self, i, j0):
         """Output quantization of row block i's fragments j0 ..: amax, S, codes, stores."""

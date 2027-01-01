@@ -14,8 +14,9 @@ to store it:
     thin.compile(build_gemm, finish=add_residual, ..)
 
 It is a generator with one `yield`. What it loads before, the kernel starts while the multiplies
-still run where it has the registers, so nothing waits for memory at the end. The names given to
-`finish` are the arguments that the kernel gets besides its own.
+still run where it has the registers, so nothing waits for memory at the end. These registers can
+cost a kernel waves, though: for many loads or a small M, time it with the loads after the `yield`
+too. The names given to `finish` are the arguments that the kernel gets besides its own.
 
 `standard` makes the common ones: a bias, an activation, a residual, SwiGLU.
 """
@@ -25,7 +26,7 @@ from __future__ import annotations
 import functools
 import math
 import operator
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 
 from examples.gfx1201.gemm.epilogue import to_half
@@ -44,18 +45,20 @@ class Finish:
     """A function of a Part, and what the kernel has to know of it.
 
     args: the arguments it adds. pairs: W's rows come as blocks of 16 in pairs (gate and up rows,
-    say), `yield` gives the sums of both, and D has N / 2 columns. name: its part of the kernel's.
+    say), `yield` gives the sums of both, and D has N / 2 columns. transposed: a lane's sums stand
+    below each other, 8 rows of a column. name: its part of the kernel's.
     """
 
     run: Callable
     args: dict
     pairs: bool = False
+    transposed: bool = False
     name: str = ""
 
 
-def finish(*, pairs: bool = False, name: str | None = None, **args):
+def finish(*, pairs: bool = False, transposed: bool = False, name: str | None = None, **args):
     """Make a Finish of the function below: @finish(R=ptr)."""
-    return lambda f: Finish(f, args, pairs, f"_{f.__name__}" if name is None else name)
+    return lambda f: Finish(f, args, pairs, transposed, f"_{f.__name__}" if name is None else name)
 
 
 class Row:
@@ -101,9 +104,14 @@ class Row:
 class _Loaded(Row):
     """Values on their way: waited for, and made f32, where they are first used."""
 
-    def __init__(self, b, words, kind: str):
+    def __init__(self, b, words, kind: str, shared: bool):
         super().__init__(b.v, None)
-        self._b, self._words, self._kind = b, words, kind
+        self._b, self._words, self._kind, self._shared = b, words, kind, shared
+
+    def __setitem__(self, e, x) -> None:
+        if self._shared:
+            raise TypeError("what `load_col` gives is every row's: y = x * 2 makes a new one")
+        super().__setitem__(e, x)
 
     @property
     def values(self):
@@ -160,17 +168,29 @@ class Part:
     32 j: `load_col` counts W's rows, all else D's columns. Lanes past M or N load what is at the
     edge, and store nothing.
 
-    The kernel makes it: `store_d` stores D, `place` is its own word for where this is, `col` a
-    function for a column not computed yet.
+    Where a tensor is not shaped as D, `at` says where the values are, in bytes from its start.
+    A transposed finish's part is `count` rows from `row` on, of column `col`, and needs that.
+
+    A kernel's wave holds many parts, in rows and columns. What is the same for those side by side,
+    or below each other, `per_row` and `per_col` compute once.
+
+    The kernel makes it, and its `store_part` stores what is shaped as D. `place` is the part's row
+    and column among the wave's parts, `col` a function for a column not computed yet, `shared`
+    what the parts share.
     """
 
-    def __init__(self, kernel, count: int, row, col, wcol, place):
+    def __init__(self, kernel, count: int, row, col, wcol, place, shared=None):
         self.b, self.kern, self.half = kernel.b, kernel.kern, kernel.p.half
         self.count, self.row, self.wcol, self.place = count, row, wcol, place
         self.m, self.w_rows = kernel.m_rows, kernel.n_cols
-        self.n = self.w_rows >> 1 if kernel.p.finish.pairs else self.w_rows
+        self.n = self.w_rows >> 1 if kernel.made.pairs else self.w_rows
         self._kernel, self._col = kernel, col
+        self._shared = {} if shared is None else shared
         self.by_w = False  # whether `load_col` was called
+        self.held = [
+            0,
+            0,
+        ]  # the registers of its loads: until it ends, and until the last part does
 
     @property
     def col(self):
@@ -179,56 +199,87 @@ class Part:
             self._col = self._col()
         return self._col
 
-    def load(self, name: str, kind: str | None = None) -> Row:
-        """The values at this place of a tensor shaped as D; kind "f32", or the kernel's 16 bits."""
-        v, kind = self.b.v, kind or self.half
-        (base,) = self.kern.load(name)
-        row = v.u32(vmin(self.row, self.m - 1), name="rrow")
-        col = vmin(self.col, self.n - self.count)
-        words = self._words(kind)
-        self._start(words, v.u32((row * self.n + col) * BYTES[kind], name="roff"), base)
-        return _Loaded(self.b, words, kind)
+    def load(self, name: str, kind: str | None = None, *, at=None, count: int = 0) -> Row:
+        """The values at this place of a tensor shaped as D; kind "f32", or the kernel's 16 bits.
 
-    def load_col(self, name: str, kind: str | None = None, block: int = 0) -> Row:
-        """The values for these columns of a tensor of N; block 1: for the second of a pair."""
+        Or `count` values (the part's, by default) from byte `at` of any tensor.
+        """
         kind = kind or self.half
         (base,) = self.kern.load(name)
-        col = self.wcol + 16 * block if block else self.wcol
+        if at is None:
+            row = self.b.v.u32(vmin(self.row, self.m - 1), name="rrow")
+            at = (row * self.n + vmin(self.col, self.n - self.count)) * BYTES[kind]
+        return self._load(base, at, kind, count or self.count, False)
+
+    def load_col(self, name: str, kind: str | None = None, block: int = 0) -> Row:
+        """The values for these columns of a tensor of N; block 1: for the second of a pair.
+
+        They are loaded once for all the rows, so they cannot be changed in place.
+        """
+        kind = kind or self.half
         self.by_w = True
-        off = self.b.v.u32(vmin(col, self.w_rows - self.count) * BYTES[kind], name="boff")
-        words = self._words(kind)
-        self._start(words, off, base)
-        return _Loaded(self.b, words, kind)
 
-    def _words(self, kind):
-        n = self.count * BYTES[kind] // 4
-        return self.b.v.f32(n=n, name="ew") if kind == "f32" else self.b.v.u32(n=n, name="ew")
+        def load():
+            (base,) = self.kern.load(name)
+            at = vmin(self.wcol + 16 * block, self.w_rows - self.count) * BYTES[kind]
+            return self._load(base, at, kind, self.count, True)
 
-    def _start(self, words, off, base):
-        for at in range(0, words.n, 4):
-            more = {"offset": 4 * at} if at else {}
-            self.b.emit(O.global_load(words[at : at + 4], off, base, **more))
+        return self.per_col((name, kind, block), load)
 
-    def store(self, name: str, y: Row, kind: str | None = None) -> None:
-        """Store y at this place of D, or of another tensor shaped as it."""
-        if name == "D":
-            assert kind is None, "D's type is the kernel's `out`"
-            self._kernel.store_d(self, y)
+    def per_row(self, name, make):
+        """What make() gives, for all the parts of these rows: called for the first of them."""
+        return self.once((name, "row", self.place and self.place[0]), make)
+
+    def per_col(self, name, make):
+        """What make() gives, for all the parts of these columns: called for the first of them."""
+        return self.once((name, "col", self.place and self.place[1]), make)
+
+    def once(self, key, make):
+        """What make() gives, called once for a key."""
+        if key not in self._shared:
+            self._shared[key] = make()
+        return self._shared[key]
+
+    def _load(self, base, at, kind, count, shared) -> _Loaded:
+        v, n = self.b.v, count * BYTES[kind] // 4
+        words = (v.f32 if kind == "f32" else v.u32)(n=n, name="ew")
+        off = v.u32(at, name="eoff")
+        for w in range(0, n, 4):
+            more = {"offset": 4 * w} if w else {}
+            self.b.emit(O.global_load(words[w : w + 4], off, base, **more))
+        self.held[shared] += n
+        return _Loaded(self.b, words, kind, shared)
+
+    def store(self, name: str, y: Row, kind: str | None = None, *, at=None) -> None:
+        """Store y at this place of D, or of another tensor shaped as it; or from byte `at` on."""
+        b, v, out = self.b, self.b.v, self._kernel.p.output.type
+        assert name != "D" or kind in (None, out) or at is not None, "D is of the kernel's type"
+        kind = out if name == "D" else kind or self.half
+        if at is None and kind == out:
+            self._kernel.store_part(self, name, y)
             return
-        b, v, kind = self.b, self.b.v, kind or self.half
         (base,) = self.kern.load(name)
         words = y.values if kind == "f32" else to_half(b, list(y.values), kind)
-        off = v.u32((self.row * self.n + self.col) * BYTES[kind], name="soff")
+        at = (self.row * self.n + self.col) * BYTES[kind] if at is None else at
+        off = v.u32(at, name="soff")
         with b.lanes(self.row < self.m, self.col < self.n):
-            for at in range(0, words.n, 4):
-                more = {"offset": 4 * at} if at else {}
-                b.emit(O.global_store(off, words[at : at + 4], base, **more))
+            for w in range(0, words.n, 4):
+                more = {"offset": 4 * w} if w else {}
+                b.emit(O.global_store(off, words[w : w + 4], base, **more))
+
+    def store_squares(self, name: str, y: Row) -> None:
+        """Add y's squares to its row's sums in `name`, f32 [M][N / 32]: one of each 32 columns.
+
+        The GEMM that reads D as its A can take a norm from them (build_gemm's sums).
+        """
+        self._kernel.store_squares(self, name, y)
 
 
 def started(made: Finish, part: Part):
     """The function on its part, run up to its `yield`: its loads are on their way."""
     steps = made.run(part)
-    next(steps)
+    if not isinstance(steps, Generator) or next(steps, steps) is steps:
+        raise TypeError(f"{made.name}: a finish has one `yield`, which gives it the sums")
     return steps
 
 
@@ -238,7 +289,7 @@ def ended(steps, sums) -> None:
         steps.send(sums)
     except StopIteration:
         return
-    raise TypeError("a finish has one `yield`")
+    raise TypeError("a finish has one `yield`, and here is a second")
 
 
 @functools.cache
@@ -270,7 +321,7 @@ def standard(
 
     args = ({"BIAS": ptr} if bias else {}) | ({"R": ptr} if residual else {})
     names = ["b"] * bias + [f"glu_{act}" if glu else act] * bool(act) + ["r"] * residual
-    return Finish(run, args, glu, "".join(f"_{x}" for x in names))
+    return Finish(run, args, glu, name="".join(f"_{x}" for x in names))
 
 
 SUMS = standard()

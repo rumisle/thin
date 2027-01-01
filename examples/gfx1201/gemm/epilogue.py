@@ -1,18 +1,4 @@
-"""The GEMM family's epilogue: what happens to a lane's f32 sums between the accumulators and D.
-
-The stages run in a fixed order, each optional:
-
-    sums (f32, scales applied)  ->  + bias[col]  ->  activation  ->  + residual[row][col]  ->  D
-
-- bias: one value a column of D, of the output's 16-bit type, `BIAS` (N values).
-- activation: "silu" (x sigmoid(x)) or "gelu_tanh" (x sigmoid(2 sqrt(2/pi) (x + 0.044715 x^3)), the
-  tanh form written with a sigmoid). The sigmoid is rcp(1 + exp2(-z log2 e)) on the hardware's
-  transcendentals (about 1 ulp each, not correctly rounded). Special values: f(-inf) = -0,
-  f(+inf) = +inf, NaN stays NaN.
-- residual: a tensor `R` shaped as D (row stride N), of the output's type, added last.
-
-A stage's loads read the columns [col, col + count) of one row; rows past M read row M - 1 and
-columns past N the last count columns (their D is not stored), so no load leaves its tensor.
+"""Around a GEMM's finish (finish.py): the scales before it, D's type and quantization after it.
 
 The output quantizer's arithmetic. One numeric contract for the A8
 activations (quant_a) and the fused output quantization (dense, skinny).
@@ -80,7 +66,7 @@ class Output:
     """The last stage: D's type (`half`, or f32 for a postpass) or its fused quantization.
 
     oquant (qtype, G): D the codes (int8 / fp8 e4m3, a byte each), DS f32 [M][ceil(N / G)] the
-    scales, a group G (32 or 64) columns of a row, from the f32 values after the epilogue
+    scales, a group G (32 or 64) columns of a row, from the f32 values after the finish
     (quant.py's arithmetic; columns past N take no part).
     """
 

@@ -15,13 +15,15 @@ import thin
 from examples.gfx942 import gemm_bf16 as gfx942_gemm
 from examples.gfx950 import gemm_bf16 as gfx950_gemm
 from examples.gfx1201 import decode_transforms
-from examples.gfx1201.gemm import api, convert, weight
+from examples.gfx1201.gemm import api, convert, plan, weight
+from examples.gfx1201.gemm.dense import build_gemm
+from examples.gfx1201.gemm.finish import each, finish, silu, standard
 from examples.gfx1201.gemm.formats import layout
 from examples.gfx1201.gemm.formats.records import TYPES
 from examples.gfx1201.mk import check_llama, gguf, llama
 from examples.vadd import build_vadd
 from tests.kernels import noise
-from thin.dsl import ptr
+from thin.dsl import fma, ptr
 from thin.target import target_names, targeting
 
 
@@ -67,6 +69,136 @@ def test_gemm_bf16(example, target, m, n, k, tile):
         kernel(a=a.view(np.uint16), b=b.view(np.uint16), c=c).emulate()
     want = a.astype(np.float32) @ b.astype(np.float32)
     near(c.view(ml_dtypes.bfloat16).astype(np.float32), want, 2e-2)
+
+
+@finish(R=ptr, GAIN=ptr, SHIFT=ptr, SQD=ptr, D2=ptr)
+def next_norm(part):
+    """D = sums + R, its rows' squares, and D2, the next norm and SiLU of D."""
+    r = part.load("R")
+    gain, shift = part.load_col("GAIN", "f32"), part.load_col("SHIFT", "f32")
+    y = yield
+    y += r
+    part.store("D", y)
+    part.store_squares("SQD", y)
+    part.store("D2", silu(each(fma, y, gain, shift)))
+
+
+@finish(V=ptr, transposed=True)
+def below(part):
+    """The columns from 256 on, transposed: V [N - 256][M]."""
+    y = yield
+    part.store("V", y, at=((part.col - 256) * part.m + part.row) * 2)
+
+
+TILES = [
+    (128, 1, 1, 2, 128, 32, 64),
+    (128, 2, 1, 2, 128, 64, 32),
+    (64, 1, 1, 2, 64, 32, 32),
+    (256, 1, 1, 2, 256, 64, 64),
+]
+
+
+def gemm(tile, made, more, norm=None, sums=False, m=304, n=384, k=256):
+    """Run a GEMM with this finish on random A and W. Gives D, and what D is before the finish."""
+    rng = np.random.default_rng(1)
+    a = (rng.standard_normal((m, k)) * np.exp(rng.standard_normal((m, 1)))).astype(np.float16)
+    w = (rng.standard_normal((n, k)) / 16).astype(np.float16)
+    given = {"A": a.view(np.uint16), "D": noise((m, n), np.uint16), **more}
+    given |= weight.pack({"B": w.view(np.uint16), "dtype": "f16"}, n, half="f16").planes
+    given |= {"SQA": squares(a)} if sums else {}
+    a = a.astype(np.float32)
+    if norm:
+        a /= np.sqrt(np.square(a).mean(1, keepdims=True) + norm)
+    with targeting("gfx1201"):
+        sizes = {"m": (1, 1024), "n": (n, n), "k": (k, k)}
+        kernel = thin.compile(build_gemm, **sizes, tile=tile, finish=made, norm=norm, sums=sums)
+        kernel(**given, m=m, n=n, k=k).emulate()
+    return given["D"].view(np.float16), a @ w.T.astype(np.float32)
+
+
+def squares(x):
+    """Each row's sums of squares of 32 columns."""
+    return np.square(x, dtype=np.float32).reshape(len(x), -1, 32).sum(2)
+
+
+@pytest.mark.parametrize("tile", TILES, ids=str)
+@pytest.mark.parametrize(("norm", "sums"), [(None, False), (1e-6, False), (1e-6, True)])
+def test_gemm_finish(tile, norm, sums):
+    """A finish with two outputs; A's rows by their root mean square."""
+    if sums and tile[0] + tile[4] == 512:
+        pytest.skip("no LDS left for the rows' scales")
+    rng = np.random.default_rng(2)
+    r = rng.standard_normal((304, 384)).astype(np.float16)
+    gain, shift = rng.standard_normal((2, 384), np.float32)
+    more = {"R": r.view(np.uint16), "GAIN": gain, "SHIFT": shift}
+    more |= {"SQD": noise((304, 12), np.float32), "D2": noise((304, 384), np.uint16)}
+    got, want = gemm(tile, next_norm, more, norm, sums)
+    want = want + r
+    near(got, want, 1e-2)
+    near(more["SQD"], squares(want), 1e-2)
+    x = want * gain + shift
+    near(more["D2"].view(np.float16), x / (1 + np.exp(-x.clip(-80))), 2e-2)
+
+
+@pytest.mark.parametrize("tile", TILES[:3], ids=str)
+def test_gemm_spans(tile):
+    """Two finishes for D's columns, the second of sums that stand below each other."""
+    v = noise((128, 304), np.uint16)
+    got, want = gemm(tile, ((256, standard()), (384, below)), {"V": v}, 1e-6)
+    near(got[:, :256], want[:, :256], 1e-2)
+    near(v.view(np.float16), want[:, 256:].T, 1e-2)
+
+
+def test_finish_misused():
+    """A finish without a `yield`, one with two, and one that changes what all rows share."""
+
+    @finish()
+    def none(part):
+        part.b.v.u32(part.row)
+
+    @finish()
+    def two(part):
+        y = yield
+        part.store("D", y)
+        yield
+
+    @finish(GAIN=ptr)
+    def shared(part):
+        gain = part.load_col("GAIN", "f32")
+        y = yield
+        gain += y
+        part.store("D", gain)
+
+    for made, said in ((none, "one `yield`"), (two, "a second"), (shared, "every row's")):
+        with pytest.raises(TypeError, match=said):
+            gemm(TILES[0], made, {})
+
+
+def test_skinny_finish():
+    """The same kind of function in the skinny kernel: of 4 sums a lane, with its loads and D2."""
+
+    @finish(SCALE=ptr, D2=ptr)
+    def twice(part):
+        scale = part.load_col("SCALE", "f32")
+        y = yield
+        part.store("D2", y + y, "f32")
+        y *= scale
+        part.store("D", y)
+
+    rng = np.random.default_rng(3)
+    a, w = (rng.standard_normal((x, 2048)).astype(np.float16) for x in (5, 256))
+    pw = weight.pack({"B": w.view(np.uint16), "dtype": "f16"}, 256, half="f16")
+    scale, d, d2 = (
+        rng.random(256, np.float32),
+        noise((5, 256), np.uint16),
+        noise((5, 256), np.float32),
+    )
+    with targeting("gfx1201"):
+        kernel = plan.skinny_plan(pw, 5, "f16", plan.Options(twice)).build()
+        kernel(A=a.view(np.uint16), D=d, D2=d2, SCALE=scale, **pw.planes, m=5, n=256).emulate()
+    want = a.astype(np.float32) @ w.T.astype(np.float32)
+    near(d.view(np.float16), want * scale, 1e-2)
+    near(d2, 2 * want, 1e-2)
 
 
 @pytest.mark.parametrize(("tokens", "experts", "topk"), [(3, 33, 8), (9, 64, 5)])
@@ -251,7 +383,6 @@ def test_llama_layer(tmp_path, capsys):
 def test_gptoss_layer_compiles(window, batch):
     """(Its weights are too many to run it here: `check_gptoss` does, on the model's file.)"""
     from examples.gfx1201 import mk
-    from examples.gfx1201.gemm import plan
     from examples.gfx1201.mk import gptoss
 
     rng, params = np.random.default_rng(8), []
@@ -270,7 +401,6 @@ def test_gptoss_layer_compiles(window, batch):
 def test_gptoss_tokens_at_other_positions():
     """Up to the router each token of a batch is as it is alone. (16 rows of weights, repeated.)"""
     from examples.gfx1201 import mk
-    from examples.gfx1201.gemm import plan
     from examples.gfx1201.mk import gptoss as g
 
     rng, heads = np.random.default_rng(8), g.HEADS * g.HD
