@@ -53,4 +53,9 @@ any other. A kernel may be a quarter slower or faster in it. To see whether a ch
 **Counters.** `profile(["SQ_INSTS_LDS", "GL2C_EA_RDREQ"])` reads these instead of the standard ones, into
 `profile().counters`. A name that does not exist is refused with a list of those that do, and what each counts.
 
+**If you limit the GPU's clock.** The peak power state lifts a limit that was set through the power level `manual`, and
+afterwards the driver goes to `auto`, without it. So `profile()` refuses a GPU at `manual`, `low` or `high`.
+`profile(drop_limit=True)` goes on, and then you have to set the limit again: that takes root, so thin cannot. A limit on
+the power stays as it is.
+
 It works on gfx1201 alone, as a user who may open the GPU's render node, and one process at a time.

@@ -64,7 +64,7 @@ def counts():
     (ran,) = emu.run([c])[0]
     want = c.arrays()["z"].copy()
     c.arrays()["z"][:] = 0
-    p = c.profile([*KINDS, "GL2C_HIT", "GL2C_MISS"])
+    p = c.profile([*KINDS, "GL2C_HIT", "GL2C_MISS"], drop_limit=True)
     print(p, p.listing(), sep="\n\n")
     assert np.array_equal(c.arrays()["z"], want)
     waves = 512 * LANES // target("gfx1201").wave
@@ -82,20 +82,20 @@ def held():
     from thin.profile.drm import Peak
 
     c = call(1, 8)
-    with Peak(gpu().pci()) as peak:
+    with Peak(gpu().pci(), drop_limit=True) as peak:
         assert peak.held
         with pytest.raises(LaunchError, match="another process holds it"):
-            c.profile()
-    c.profile()
+            c.profile(drop_limit=True)
+    c.profile(drop_limit=True)
 
 
 def late():
     """One that takes too long is given up on, and the next process measures as before."""
     c = call(2_000_000, 8)
     with pytest.raises(LaunchError, match=r"still ran after 0\.05 s"):
-        c.profile(seconds=0.05)
+        c.profile(seconds=0.05, drop_limit=True)
     with pytest.raises(LaunchError, match="can no longer use the GPU"):
-        call(1, 8).profile()
+        call(1, 8).profile(drop_limit=True)
 
 
 @pytest.mark.parametrize("name", ["counts", "held", "late", "counts"])

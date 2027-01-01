@@ -23,14 +23,32 @@ ENGINES, UNITS, L2, L2_MISSING = 20, 56, 252, 360
 bits, how many channels the L2 has, and those that are missing, as bits."""
 
 
+def keeps_level(file: Path) -> None:
+    """Refuses a GPU whose power level, in this file, would not come back after a profile."""
+    level = file.read_text().strip() if file.exists() else "auto"
+    if level == "auto" or level.startswith("profile_"):
+        return
+    fail(
+        LaunchError,
+        "profile",
+        f"this GPU's power level was set by hand, to `{level}`, and a profile would end that",
+        notes=["the driver goes to `auto` after it, without a limit on the clock that was set"],
+        help=["profile(drop_limit=True) does it all the same: set the level again afterwards"],
+    )
+
+
 class Peak:
     """The GPU at the clocks of its peak power state, as long as the ``with`` lasts.
 
     In any other its blocks turn themselves off between two uses, and most counters stay 0. The
-    driver gives the state to one process at a time, and takes it back when that ends.
+    driver gives the state to one process at a time, and takes it back when that ends. It then
+    goes back to where it was only from `auto` and the `profile_*` levels: one that someone set by
+    hand, as to limit the clock, is lost. That is refused, unless ``drop_limit``.
     """
 
-    def __init__(self, pci: str):
+    def __init__(self, pci: str, drop_limit: bool = False):
+        if not drop_limit:
+            keeps_level(Path(f"/sys/bus/pci/devices/{pci}/power_dpm_force_performance_level"))
         node = next(Path(f"/sys/bus/pci/devices/{pci}/drm").glob("renderD*"), None)
         try:
             self._file = os.open(f"/dev/dri/{node and node.name}", os.O_RDWR | os.O_CLOEXEC)

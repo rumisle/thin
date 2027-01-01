@@ -9,6 +9,12 @@ versioning; before 1.0 a breaking release raises the minor version.
 
 - When a kernel did not compile in a process of a pool, you got `TypeError: cannot pickle code objects`. Now you get the
   error itself, with your lines.
+- Errors of `profile()` point at your call, no longer at a line of thin.
+
+**Else than before**
+
+- `profile()` refuses a GPU whose clock was limited by hand, as the limit is gone afterwards. `profile(drop_limit=True)`
+  goes on.
 
 ## 0.2.0, 31 December 2026
 

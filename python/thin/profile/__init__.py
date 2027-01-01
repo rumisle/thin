@@ -132,7 +132,9 @@ class Profile:
         return out + "\n\nThe clocks are of the GPU's peak power state: compare shares, not times."
 
 
-def profile(call: Call, counters=STANDARD, *, seconds: float = 10) -> Profile:
+def profile(
+    call: Call, counters=STANDARD, *, seconds: float = 10, drop_limit: bool = False
+) -> Profile:
     """Runs a call once on the GPU, and says what it cost: see `Call.profile`."""
     from thin.gpu import Room, place
 
@@ -144,7 +146,7 @@ def profile(call: Call, counters=STANDARD, *, seconds: float = 10) -> Profile:
     placed.there()
     block = Room(on, len(placed.block), of)
     block.write(np.frombuffer(placed.block or bytes(4), np.uint8), of)
-    with Peak(pci) as peak:
+    with Peak(pci, drop_limit) as peak:
         room = Room(on, plan.room(peak.shape), of)
         before, after = plan.packets(peak.shape, room.address)
         try:

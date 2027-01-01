@@ -12,6 +12,7 @@ from thin.dsl import Args, ptr, u32
 from thin.errors import LaunchError
 from thin.kernel import Kernel
 from thin.profile import Profile
+from thin.profile.drm import keeps_level
 from thin.profile.hsa import Queue
 from thin.target import targeting
 
@@ -188,3 +189,16 @@ def test_a_queue_ends_before_what_it_runs_is_given_back():
     queue._undo = [(name,) for name in names]
     queue.__exit__()
     assert done == ["hsa_queue_destroy", *reversed([n for n in names if "queue" not in n])]
+
+
+@pytest.mark.parametrize("level", ["auto", "profile_peak", "manual", "low", "high", None])
+def test_a_level_set_by_hand_is_kept(tmp_path, level):
+    file = tmp_path / "power_dpm_force_performance_level"
+    if level:
+        file.write_text(f"{level}\n")
+    if level in ("manual", "low", "high"):
+        with pytest.raises(LaunchError, match=f"set by hand, to `{level}`") as e:
+            keeps_level(file)
+        assert "test_profile.py" in str(e.value).splitlines()[1]  # the author's line, not thin's
+    else:
+        keeps_level(file)

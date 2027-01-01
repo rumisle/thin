@@ -355,14 +355,16 @@ class Call:
 
         return gpu.time(self, iters, seconds)
 
-    def profile(self, counters=None, *, seconds: float = 10):
+    def profile(self, counters=None, *, seconds: float = 10, drop_limit: bool = False):
         """Runs it once on the GPU between counters, and says where its clocks went, by line.
 
-        ``counters`` are read instead of the standard ones: see `profile.Profile`.
+        ``counters`` are read instead of the standard ones: see `profile.Profile`. A GPU whose power
+        level was set by hand loses that, so it is refused without ``drop_limit``.
         """
         from thin import profile
 
-        return profile.profile(self, counters or profile.STANDARD, seconds=seconds)
+        asked = counters or profile.STANDARD
+        return profile.profile(self, asked, seconds=seconds, drop_limit=drop_limit)
 
 
 FIRST = {"kept": 0, "carried": 0, "gens": (1 << 32) - 3, "mapped": 0}
