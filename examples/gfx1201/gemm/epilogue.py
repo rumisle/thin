@@ -98,18 +98,22 @@ class Epilogue:
         parts = ["b"] * self.bias + act + ["r"] * self.residual
         return ("_" + "_".join(parts)) if parts else ""
 
-    def apply(self, b, kern, vals, count: int, row, col, mm, nn, half: str = "f16") -> None:
+    def apply(
+        self, b, kern, vals, count: int, row, col, mm, nn, half: str = "f16", ahead=None
+    ) -> None:
         """Run the stages on vals[0 .. count - 1], the f32 sums of row `row`, columns col ...
 
         `vals` is an f32 value of count (4 or 8) registers, changed in place. row and col are the
-        lane's (vector) indices, mm and nn the M and N arguments.
+        lane's (vector) indices, mm and nn the M and N arguments. ahead: what load_residual gave.
         """
         assert not self.glu
         self._bias(b, kern, vals, count, col, nn, half)
         self._act(b, vals, count)
-        self._residual(b, kern, vals, count, row, col, mm, nn, half)
+        self._residual(b, kern, vals, count, row, col, mm, nn, half, ahead)
 
-    def apply_glu(self, b, kern, gate, up, count, row, col, ocol, mm, nn, half="f16") -> None:
+    def apply_glu(
+        self, b, kern, gate, up, count, row, col, ocol, mm, nn, half="f16", ahead=None
+    ) -> None:
         """Run the stages of a glu epilogue: gate = act(gate + bias) (up + bias) + residual.
 
         gate and up are the f32 sums of row `row` at W rows col .. and col + 16 ..; ocol is their
@@ -121,13 +125,21 @@ class Epilogue:
         self._act(b, gate, count)
         for e in range(count):
             gate[e] = gate[e] * up[e]
-        self._residual(b, kern, gate, count, row, ocol, mm, nn // 2, half)
+        self._residual(b, kern, gate, count, row, ocol, mm, nn // 2, half, ahead)
 
-    def _load_half(self, b, ptr, off, count, half):
-
+    def load_residual(self, b, kern, count, row, col, mm, nn):
+        """Start the load of the residual of row `row`, columns col ..: apply's `ahead`."""
         v = b.v
+        (r_ptr,) = kern.load("R")
+        rrow = v.u32(vmin(row, mm - 1), name="rrow")
+        rcol = vmin(col, nn - count)  # (a lane past N: its D is not stored)
         w = v.u32(n=count // 2, name="ew")
-        b.emit(O.global_load(w, off, ptr))
+        b.emit(O.global_load(w, v.u32((rrow * nn + rcol) * 2, name="roff"), r_ptr))
+        return w
+
+    def _halves(self, b, w, count, half):
+        """The f32 values of count halves in w, once they are there."""
+        v = b.v
         b.wait(w)
         out = []
         for e in range(count):
@@ -145,7 +157,9 @@ class Epilogue:
         assert count in (4, 8)
         (bias_ptr,) = kern.load("BIAS")
         off = b.v.u32(vmin(col, nn - count) * 2, name="boff")
-        bv = self._load_half(b, bias_ptr, off, count, half)
+        w = b.v.u32(n=count // 2, name="ew")
+        b.emit(O.global_load(w, off, bias_ptr))
+        bv = self._halves(b, w, count, half)
         for e in range(count):
             vals[e] = vals[e] + bv[e]
 
@@ -159,15 +173,12 @@ class Epilogue:
             sig = b.v.f32(rcp(1.0 + exp2(z * -LOG2E)), name="sig")
             vals[e] = select(x < -3.4028234e38, -0.0, x * sig)
 
-    def _residual(self, b, kern, vals, count, row, col, mm, nn, half):
+    def _residual(self, b, kern, vals, count, row, col, mm, nn, half, ahead):
 
         if not self.residual:
             return
-        v = b.v
-        (r_ptr,) = kern.load("R")
-        rrow = v.u32(vmin(row, mm - 1), name="rrow")
-        rcol = vmin(col, nn - count)  # (a lane past N: its D is not stored)
-        rv = self._load_half(b, r_ptr, v.u32((rrow * nn + rcol) * 2, name="roff"), count, half)
+        w = self.load_residual(b, kern, count, row, col, mm, nn) if ahead is None else ahead
+        rv = self._halves(b, w, count, half)
         for e in range(count):
             vals[e] = vals[e] + rv[e]
 

@@ -389,6 +389,7 @@ class _Dense:
 
     def __init__(self, b, kern, parts):
         self.b, self.kern, self.p, self.lay = b, kern, parts, parts.lay
+        self.residuals = {}  # _ahead's loads, by row and column block
         self.shared = {}  # what both of stream-K's paths share: the LDS layout, fr / fh
 
     def emit(self):
@@ -801,6 +802,7 @@ class _Dense:
             self._block(1, tail + 1)
             if lay.b128:
                 self._flush_b128(True)
+        self._ahead(last=False)
         for t in range(tail):
             self._block(t, tail - 1 - t)
             if lay.b128 and t % 2:
@@ -834,6 +836,7 @@ class _Dense:
         for _ in b.loop(b.s.u32((self.slice_bytes >> 8) - 1, name="trips"), name="blk"):
             for i in range(4):
                 pblock(i, True, i % 2 == 1)
+        self._ahead(last=False)
         for i in range(4):
             pblock(i, i < 3, False)
 
@@ -899,6 +902,31 @@ class _Dense:
 
     # ---- D -------------------------------------------------------------------------------------
 
+    def _corner(self):
+        """Where the lane's sums are: of the tile, and of D."""
+        v, tl = self.b.v, self.lay.tl
+        self.drel = v.u32(self.wm * tl.wm + self.fr, name="drel")  # (from the tile's corner)
+        self.dcrel = v.u32(self.wn * tl.wn + self.fh * 8, name="dcrel")
+        self.drow = v.u32(self.row0 + self.drel, name="drow")
+        self.dcol = v.u32(self.col0 + self.dcrel, name="dcol")
+
+    def _ahead(self, last: bool):
+        """Start the residual's loads: before the last blocks, which then hide the wait for them.
+
+        Where there are no registers yet, all at once after the blocks (last).
+        """
+        tl, ep = self.lay.tl, self.p.epilogue
+        early = tl.wm * tl.wn <= 2048 and not self.lay.stream
+        if last == early:
+            return
+        self._corner()
+        for i in range(tl.wm // 16) if ep.residual and not ep.glu else ():
+            for j in range(tl.wn // 16):
+                at = self.drow + 16 * i, self.dcol + 16 * j
+                self.residuals[i, j] = ep.load_residual(
+                    self.b, self.kern, 8, *at, self.m_rows, self.n_cols
+                )
+
     def _store(self):
         """Scale, run the epilogue, store D (or its quantization).
 
@@ -909,10 +937,7 @@ class _Dense:
         b, kern, lay, p = self.b, self.kern, self.lay, self.p
         v, s, tl, ep = b.v, b.s, lay.tl, p.epilogue
         mm, nn, ob = self.m_rows, self.n_cols, p.output.bytes
-        self.drel = v.u32(self.wm * tl.wm + self.fr, name="drel")  # (from the tile's corner)
-        self.dcrel = v.u32(self.wn * tl.wn + self.fh * 8, name="dcrel")
-        self.drow = v.u32(self.row0 + self.drel, name="drow")
-        self.dcol = v.u32(self.col0 + self.dcrel, name="dcol")
+        self._ahead(last=True)
         # D's row stride: N (N / 2 with glu), in elements
         self.d_row = nn >> 1 if ep.glu else nn
         dcol0 = self.col0 >> 1 if ep.glu else self.col0
@@ -957,7 +982,8 @@ class _Dense:
                     c, dc, cols = g, ocol, nn >> 1
                     dcr = self.wn * (tl.wn // 2) + 16 * (j // 2) + self.fh * 8
                 else:
-                    ep.apply(b, kern, c, 8, row, self.dcol + 16 * j, mm, nn, p.half)
+                    ahead = self.residuals.get((i, j))
+                    ep.apply(b, kern, c, 8, row, self.dcol + 16 * j, mm, nn, p.half, ahead)
                     dc, cols, dcr = self.dcol + 16 * j, nn, self.dcrel + 16 * j
                 if p.oquant:  # (stored by group, once its fragments are all in)
                     per = group // 16
