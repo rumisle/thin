@@ -20,37 +20,60 @@ use crate::waits::{each, Flight};
 /// moves nothing reads.
 pub fn place(f: &mut Func, graphs: &[Cfg]) -> Result<(), Vec<Diag>> {
     let rows = Rows::new(f, graphs);
-    let mut order = storages(f, &rows);
-    // The wide ones first: single registers fit in the gaps they leave.
-    order.sort_by_key(|s| (s.pin.is_none(), Reverse(s.n), s.first));
-    let mut taken = vec![Bits::new(rows.len as usize); VIRTUAL as usize];
+    let all = storages(f, &rows);
     let mut placed = HashMap::new();
-    for s in &order {
-        let limit = f.limit(s.file);
-        let cells = |at: u32| (s.cell..s.cell + s.n).zip(s.file.base() + at..);
-        let free = |(c, at): (Cell, Cell)| {
-            rows.of(c)
-                .iter()
-                .all(|r| !taken[at as usize].any(r.clone()))
+    for file in [File::V, File::S, File::A] {
+        let mut order: Vec<&Storage> = all.iter().filter(|s| s.file == file).collect();
+        // Neither order is the better one for every kernel: single registers fit in the gaps wide
+        // ones leave, but a wide one placed early may part the room of those after it.
+        order.sort_by_key(|s| (s.pin.is_none(), Reverse(s.n), s.first));
+        let widest = fit(&rows, &order, f.limit(file));
+        order.sort_by_key(|s| (s.pin.is_none(), s.first));
+        let earliest = fit(&rows, &order, f.limit(file));
+        let best = match (widest, earliest) {
+            (Ok(a), Ok(b)) if b.takes < a.takes => b,
+            (Ok(a), _) | (_, Ok(a)) => a,
+            (Err(s), _) => return Err(vec![no_room(f, &rows, &all, s)]),
         };
+        placed.extend(best.at);
+    }
+    f.values.iter_mut().for_each(|v| v.cell = placed[&v.cell]);
+    f.remove(&rows.dropped);
+    Ok(())
+}
+
+/// Where the values of one file are.
+struct Fit {
+    /// How many registers they take.
+    takes: u32,
+    /// The hardware register of each storage's first cell.
+    at: Vec<(Cell, Cell)>,
+}
+
+/// Places each of `order`, of one file, at the lowest registers that are free. An error is the one
+/// that has no room.
+fn fit<'a>(rows: &Rows, order: &[&'a Storage], limit: u32) -> Result<Fit, &'a Storage> {
+    let mut taken = vec![Bits::new(rows.len as usize); limit as usize];
+    let mut fit = Fit {
+        takes: 0,
+        at: Vec::with_capacity(order.len()),
+    };
+    for &s in order {
+        let cells = |at: u32| (s.cell..s.cell + s.n).zip(at as usize..);
+        let free = |(c, at): (Cell, usize)| !rows.of(c).iter().any(|r| taken[at].any(r.clone()));
         let fits = |&at: &u32| at + s.n <= limit && cells(at).all(free);
         let at = match s.pin {
             Some(pin) => Some(pin).filter(fits),
             None => (0..limit).step_by(s.align as usize).find(fits),
         };
-        let Some(at) = at else {
-            return Err(vec![no_room(f, &rows, &order, s)]);
-        };
+        let at = at.ok_or(s)?;
         for (c, at) in cells(at) {
-            rows.of(c)
-                .iter()
-                .for_each(|r| taken[at as usize].add(r.clone()));
+            rows.of(c).iter().for_each(|r| taken[at].add(r.clone()));
         }
-        placed.insert(s.cell, s.file.base() + at);
+        fit.takes = fit.takes.max(at + s.n);
+        fit.at.push((s.cell, s.file.base() + at));
     }
-    f.values.iter_mut().for_each(|v| v.cell = placed[&v.cell]);
-    f.remove(&rows.dropped);
-    Ok(())
+    Ok(fit)
 }
 
 /// The registers one value, or several that share them, need.

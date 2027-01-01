@@ -220,3 +220,23 @@ fn a_single_register_leaves_room_for_a_wide_value() {
     let placed = place([5, 102], text);
     assert!(placed.is_ok(), "{:?}", placed.err());
 }
+
+#[test]
+fn a_wide_value_does_not_part_the_room_of_the_others() {
+    // `q`, were it placed before `a` and `b`, would take the registers that `b` has to go to.
+    let text = "
+        let p q: v[2]
+        let a b: v
+        v_mov_b32 p[0], 1
+        v_mov_b32 p[1], 1
+        v_mov_b32 a, 1
+        global_store_b64 a, p, s[0:1]
+        v_mov_b32 b, 1
+        global_store_b32 a, b, s[0:1]
+        v_mov_b32 q[0], 1
+        v_mov_b32 q[1], 1
+        global_store_b64 b, q, s[0:1]
+        s_endpgm";
+    let placed = place([3, 102], text);
+    assert!(placed.is_ok(), "{:?}", placed.err());
+}
