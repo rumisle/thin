@@ -228,7 +228,7 @@ class Gemv(Stage):
         assert lay.wgs >= min(WGS, n // lay.rows), (name, lay.wgs)
         assert lay.waves * 32 == W, (name, lay.waves)
         self.units = n // lay.rows
-        out_rows = lay.rows // 2 if self.parts.epilogue.glu else lay.rows
+        out_rows = lay.rows // 2 if self.parts.finish.pairs else lay.rows
         self.reads = {a: Whole()} | ({r: Whole()} if r else {})
         self.writes = {d: Rows(out_rows, first, min(self.units, WGS))}
 

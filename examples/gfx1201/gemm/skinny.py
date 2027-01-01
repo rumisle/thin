@@ -17,7 +17,7 @@ The algorithm:
             never stop while the sums below are added up)
         the waves' partial sums meet in the LDS; each wave adds up a share of them
         (in wave order: the same bits every run) and stores those columns of D
-        (scales, epilogue and output quantization applied on the way)
+        (scales, the finish and output quantization applied on the way)
 
 Operands. A lane holds 8 k of one row of W a block, made the WMMA's 16-bit operand in place
 (the weight format's decoder: formats.WeightFormat; 16-bit W is used undecoded, 8-bit W meets
@@ -33,8 +33,8 @@ The build parameters, in words (their short names are the plans' and the table's
     lb   unit_blocks  blocks in a unit (what a wave loads at once)
     stagger           each row group starts its K walk at a different unit (DRAM: see plan)
 
-Optional features enter as small parts: the weight format's decoder (formats), the epilogue and
-output (epilogue), the output quantization (_store_quantized).
+Optional features enter as small parts: the weight format's decoder (formats), what becomes of
+the sums (finish), the output quantization (_store_quantized).
 Measured rates: 16-bit, 8-bit and w8 W at 550 - 620 GB/s, M 1 - 16.
 """
 
@@ -43,7 +43,6 @@ from types import SimpleNamespace
 from examples.gfx1201.gemm import host_of
 from examples.gfx1201.gemm.epilogue import (
     QMAX,
-    Epilogue,
     Output,
     Scales,
     encode,
@@ -53,6 +52,7 @@ from examples.gfx1201.gemm.epilogue import (
     scale_inv,
     to_half,
 )
+from examples.gfx1201.gemm.finish import SUMS, Finish, Part, Row, ended, started
 from examples.gfx1201.gemm.formats import BITS, EIGHT, WeightFormat
 from examples.gfx1201.gemm.formats.grid import IQ1
 from examples.gfx1201.gemm.formats.layout import STRIPED
@@ -104,7 +104,7 @@ def build_skinny(
     half: str = "f16",
     m: tuple = (1, 1 << 11),
     n: tuple | None = None,
-    epilogue: tuple = (),
+    finish: Finish = SUMS,
     zero: str = "sz",
     table: tuple | None = None,
     kscale: str | None = None,
@@ -120,7 +120,7 @@ def build_skinny(
     side16: its quantization (formats.WeightFormat). K a multiple of a unit round (kb(dtype) x
     waves x unit_blocks); M and N within the ranges m and n, N a multiple of the row group (n None:
     the largest range whose byte offsets fit 32 bits).
-    epilogue: Epilogue's tuple (bias, activation, residual, glu). out "f32": D in f32.
+    finish: what becomes of the sums (finish.py). out "f32": D in f32.
     oquant (qtype, G): D quantized in the store, groups of G (32 or 64) columns of a row group
     (D the codes, DS f32 [M][N / G] the scales). An I-quant's tables (f16, not IQ1) are in the
     LDS (formats.grid; every plan chose them: 750 of 750 model-shape plans at M 1 - 64). ldb: W's
@@ -132,11 +132,10 @@ def build_skinny(
     lay.stripes = lay.dtype in STRIPED  # W's codes in 16-row stripes (layout.stripe)
     assert not (lay.ragged and stagger), "a ragged K walks unstaggered (rotations: whole rounds)"
     assert not lay.stripes or STRIPED[lay.dtype] == lay.w_lane
-    epilogue = Epilogue(*epilogue)  # (a build parameter is plain data; this its working form)
     output = Output(half, out, oquant)
     if oquant:
-        assert oquant[1] <= lay.rows and not epilogue.glu
-    assert not epilogue.glu or wr % 2 == 0, "glu: gate and up blocks in one wave"
+        assert oquant[1] <= lay.rows and not finish.pairs
+    assert not finish.pairs or wr % 2 == 0, "pairs: both blocks in one wave"
 
     # Byte offsets are 32-bit. W is addressed from each row group's 64-bit base, A and D (and R)
     # from their buffers': M K and M N bytes must stay below 2^32. By default N ranges as far as
@@ -149,9 +148,9 @@ def build_skinny(
         raise ValueError(f"skinny: M <= {m[1]}, N <= {n[1]}, K = {k}: an offset passes 2^32")
 
     scales = Scales(wf.native8)  # 8-bit W: SA a row, SB a column
-    args, host = _arguments(lay, wf, scales, output, epilogue, m, n)
+    args, host = _arguments(lay, wf, scales, output, finish, m, n)
     parts = SimpleNamespace(
-        wf=wf, lay=lay, epilogue=epilogue, output=output, scales=scales, oquant=oquant,
+        wf=wf, lay=lay, finish=finish, output=output, scales=scales, oquant=oquant,
         stagger=stagger, tables=tables, half=half,
     )  # fmt: skip
 
@@ -166,7 +165,7 @@ def build_skinny(
     return KernelDef(
         f"skinny_{wf.name}_k{k}{name}_mt{mt}_r{wr}_s{sl}_l{lb}"
         + ("_bf16" if half == "bf16" else "")
-        + epilogue.name(),
+        + finish.name,
         args,
         body,
         wgsize=32 * sl,
@@ -180,7 +179,7 @@ def build_skinny(
 def body_parts(**params) -> SimpleNamespace:
     """The parts a Body takes for build_skinny(**params).
 
-    Layout, format, epilogue, output; names: its arguments but m and n (another kernel's stage
+    Layout, format, finish, output; names: its arguments but m and n (another kernel's stage
     renames them).
     """
     return build_skinny(**params).body.parts
@@ -248,11 +247,11 @@ def _layout(wf, k, g, mt, wr, sl, lb, ldb, tables=False) -> SimpleNamespace:
     )
 
 
-def _arguments(lay, wf, scales, output, epilogue, m, n):
+def _arguments(lay, wf, scales, output, finish, m, n):
     """The kernel's arguments and its host side (grid, checks)."""
     # (the order is the kernel arguments' layout)
     fields = {"A": ptr, "B": ptr, "D": ptr}
-    fields |= scales.args() | wf.args() | output.args() | epilogue.args()
+    fields |= scales.args() | wf.args() | output.args() | finish.args
     fields["m"] = u32.within(*m)
     fields["n"] = u32.within(*n).multiple_of(lay.rows)
     args = Args(**fields)
@@ -415,7 +414,7 @@ class Body:
         return None
 
     def store(self, n0):
-        """Row group n0's output (a hook: D, through the epilogue, or quantized)."""
+        """Row group n0's output (a hook: D, through the finish, or quantized)."""
         if self.p.oquant:
             self._store_quantized(n0)
         else:
@@ -758,7 +757,7 @@ class Body:
         col = b.v.u32(n0 + 16 * j + self.h * 8 + 4 * c, name="dcol")
         return j, i, c, row, col
 
-    # ---- finish a row group: scales, epilogue, store --------------------------------------------
+    # ---- a row group's end: scales, finish, store -----------------------------------------------
 
     def _load_scales(self, row, col):
         """8-bit W: the row's SA and the 4 columns' SB (loads in flight)."""
@@ -781,11 +780,11 @@ class Body:
 
         Yields (j, c, row, col, tot, up): W block j, half c; the lane's row of D and its first of
         4 columns (W's, the row group's 16 j + 8 h + 4 c on from n0); tot 4 f32 sums; up the glu
-        up block's (16 columns on), None without glu (default: the epilogue's).
+        up block's (16 columns on), None without glu (default: the finish's pairs).
         """
         b, lay, p = self.b, self.lay, self.p
         v = b.v
-        glu = p.epilogue.glu if glu is None else glu
+        glu = p.finish.pairs if glu is None else glu
         outs = [q for q in range(self.parts) if not glu or (q // (lay.a_blocks * 2)) % 2 == 0]
         for q, part in enumerate(outs):
             with b.when(self.wave == q % lay.waves):
@@ -809,39 +808,43 @@ class Body:
                 yield j, c, row, col, tot, up
 
     def _store(self, n0):
-        """The plain finish: add up a part, scale, epilogue (glu: gate and up), store D."""
-        b, kern, p = self.b, self.kern, self.p
-        v, ob, glu = b.v, p.output.bytes, p.epilogue.glu
+        """Add up a part, scale it, and run the finish."""
+        v, made = self.b.v, self.p.finish
         for j, c, row, col, tot, up in self.fragments(n0):
-            if glu:  # D's columns: n0 / 2 + 16 (j / 2) + 8 h + 4 c ..
-                ocol = v.u32((n0 >> 1) + 16 * (j // 2) + self.h * 8 + 4 * c, name="ocol")
-                if not (p.epilogue.bias or p.wf.native8):
-                    b.discard(col, "glu without a bias: W's column unread")
-                p.epilogue.apply_glu(
-                    b, kern, tot, up, 4, row, col, ocol, self.m_rows, self.n_cols, p.half
-                )
-                off = v.u32((row * (self.n_cols >> 1) + ocol) * ob, name="doff")
-            else:
-                p.epilogue.apply(b, kern, tot, 4, row, col, self.m_rows, self.n_cols, p.half)
-                off = v.u32((row * self.n_cols + col) * ob, name="doff")
-            value = self._store_value(tot)
-            with b.lanes(row < self.m_rows):
-                b.emit(O.global_store(off, value, self.d_base))
+            dcol = col
+            if made.pairs:  # D's columns: n0 / 2 + 16 (j / 2) + 8 h + 4 c ..
+                dcol = v.u32((n0 >> 1) + 16 * (j // 2) + self.h * 8 + 4 * c, name="ocol")
+            part = Part(self, 4, row, dcol, col, None)
+            sums = Row(v, tot)
+            ended(started(made, part), (sums, Row(v, up)) if made.pairs else sums)
+            if made.pairs and not (part.by_w or self.p.wf.native8):
+                self.b.discard(col, "the finish loaded nothing by W's rows")
+
+    def store_d(self, part, y):
+        """Store a part of D, or keep it for its group's quantization."""
+        if self.p.oquant:
+            self.values[part.place] = y
+            return
+        b = self.b
+        off = b.v.u32((part.row * part.n + part.col) * self.p.output.bytes, name="doff")
+        value = self._store_value(y.values)
+        with b.lanes(part.row < self.m_rows):
+            b.emit(O.global_store(off, value, self.d_base))
 
     def _store_quantized(self, n0):
         """Output quantization: each row block's parts to one wave, quantized by groups.
 
         Row block i's parts all go to wave i % waves, which adds them up, scales, runs the
-        epilogue, then quantizes each group of G columns: the group's amax over the lane's parts
+        finish, then quantizes each group of G columns: the group's amax over the lane's parts
         and its partner lane's (lane ^ 16), its scale, the codes.
         """
-        b, kern, lay, p = self.b, self.kern, self.lay, self.p
+        b, lay, p = self.b, self.lay, self.p
         v, s = b.v, b.s
         qtype, group = p.oquant
         for i in range(lay.a_blocks):
             with b.when(self.wave == i % lay.waves):
                 row = v.u32(self.m_first + 16 * i + self.r, name="drow")
-                vals = {}
+                self.values, cols = {}, {}
                 for j in range(lay.w_blocks):
                     for c in range(2):
                         part = (j * lay.a_blocks + i) * 2 + c
@@ -851,18 +854,16 @@ class Body:
                             sa, sb = self._load_scales(row, col)
                             b.wait(sa, sb)
                             p.scales.scale(sa, [(tot, sb)])
-                        p.epilogue.apply(
-                            b, kern, tot, 4, row, col, self.m_rows, self.n_cols, p.half
-                        )
-                        vals[j, c] = (tot, col)
+                        at = Part(self, 4, row, col, col, (j, c))
+                        ended(started(p.finish, at), Row(v, tot))
+                        cols[j, c] = col
                 per = group // 16  # W blocks a group
                 for g0 in range(0, lay.w_blocks, per):
                     keys = [(j, c) for j in range(g0, g0 + per) for c in range(2)]
                     amax, bad = v.f32(0.0, name="oamax"), v.f32(0.0, name="obad")
                     for key in keys:
-                        tot = vals[key][0]
                         for e in range(4):
-                            fold(amax, bad, tot[e])
+                            fold(amax, bad, self.values[key][e])
                     meet_halves(amax, bad, self.lane)
                     scale, inv = scale_inv(v, amax, bad, QMAX[qtype], ("osc", "oinv"))
                     with b.lanes(row < self.m_rows, self.h == 0):
@@ -871,8 +872,7 @@ class Body:
                         soff = v.u32((row * ngr + sg) * 4, name="osoff")
                         b.emit(O.global_store(soff, scale, self.ds_base))
                     for key in keys:
-                        tot, col = vals[key]
-                        q = encode(v, [tot[e] for e in range(4)], inv, qtype)
-                        off = v.u32(row * self.n_cols + col, name="doff")
+                        q = encode(v, list(self.values[key].values), inv, qtype)
+                        off = v.u32(row * self.n_cols + cols[key], name="doff")
                         with b.lanes(row < self.m_rows):
                             b.emit(O.global_store(off, q, self.d_base))

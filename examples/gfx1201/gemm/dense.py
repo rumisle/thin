@@ -9,7 +9,7 @@ family's weight forms. The algorithm:
         a loaded block is stored into one of two XOR-swizzled LDS slots (a quantized W decoded
         to 16 bits on the way) while the WMMAs read the other slot
         each wave multiplies its wm x wn part of the tile from the LDS fragments
-    the accumulators (scaled for 8-bit forms) go through the epilogue into D
+    the accumulators (scaled for 8-bit forms) go through the finish into D
     tiles past whole rounds of the 32 WGPs are shared out along K (stream-K): the workgroups
     sharing a tile write partial sums, and the last to arrive adds them up in k order
 
@@ -20,8 +20,9 @@ w1's; rows of W past N read row N - 1, their columns not stored).
 
 The forms: f16 / bf16 (W as A's 16-bit type); fp8, bf8, i8 (A8W8: SA a row, SB a column; fp8
 128 x 128 block scales); the quantized W of A16 (formats: pairs, records, I-quant grids).
-Optional parts: the epilogue and output quantization (epilogue), block scales (_flush_b128), the
-paired fetch (_loop_paired: a property of the tile and its grid), stream-K (_StreamK).
+Optional parts: what becomes of the sums (finish), output quantization, block scales
+(_flush_b128), the paired fetch (_loop_paired: a property of the tile and its grid), stream-K
+(_StreamK).
 
 Measured rates (the 256 x 256 tile: 147 TFLOPS f16, 262 / 259 TOP/s fp8 / int8 at M = N = K = 4096
 on an RX 9070 XT; RATE below is that tile's).
@@ -34,7 +35,6 @@ from types import SimpleNamespace
 from examples.gfx1201.gemm import grid_of, host_of, model
 from examples.gfx1201.gemm.epilogue import (
     QMAX,
-    Epilogue,
     Output,
     Scales,
     encode,
@@ -44,6 +44,7 @@ from examples.gfx1201.gemm.epilogue import (
     scale_inv,
     to_half,
 )
+from examples.gfx1201.gemm.finish import SUMS, Finish, Part, Row, ended, started
 from examples.gfx1201.gemm.formats import BITS, WeightFormat
 from examples.gfx1201.gemm.formats.layout import STRIPED
 from thin import KernelDef
@@ -154,7 +155,7 @@ def build_gemm(
     g: int = 128,
     tile: tuple = (TILE.bm, TILE.g, TILE.split, TILE.depth),
     half: str = "f16",
-    epilogue: tuple = (),
+    finish: Finish = SUMS,
     zero: str = "sz",
     table: tuple | None = None,
     kscale: str | None = None,
@@ -171,7 +172,7 @@ def build_gemm(
     N a multiple of 8; K a multiple of 2 bk(dtype), at least tile.tail bk(dtype) (with K fixed:
     an odd multiple of bk(dtype) too). dtype, g, zero, table, kscale, side16: W's form
     (formats.WeightFormat); half: the 16-bit type of D, A and the 16-bit forms' W and pairs.
-    tile: a Tile's fields (split 1). epilogue: Epilogue's tuple.
+    tile: a Tile's fields (split 1). finish: what becomes of the sums (finish.py).
     out "f32": D in f32. scales (fp8): "b128" DeepSeek-style 128 x 128 block scales (SA [M]
     [K / 128], SB [N / 128][K / 128]); each block's sums are added in with its scales. oquant
     (qtype, G): D quantized in the store by groups of G columns (DS f32 [M][N / G] the scales).
@@ -180,16 +181,15 @@ def build_gemm(
     the form, K and the grid (_layout).
     """
     wf = WeightFormat(dtype, half, g, zero, kscale, table, side16)
-    epilogue = Epilogue(*epilogue)
     output = Output(half, out, oquant)
-    lay = _layout(wf, m, n, k, tile, half, epilogue, output, scales, oquant, ldb, stream, slots)
+    lay = _layout(wf, m, n, k, tile, half, finish, output, scales, oquant, ldb, stream, slots)
     lay.stripes = lay.dtype in STRIPED  # W's codes in 16-row stripes (layout.stripe)
     if lay.stripes:  # (a block of a row, 32 k, whole units: its k at 16 x its byte)
         assert 32 * BITS.get(lay.dtype, 8) // 8 % STRIPED[lay.dtype] == 0
     scales_ = Scales(wf.native8)  # (SA, SB: b128's block scales too, read in the loop)
-    args, host, contract = _arguments(lay, wf, scales_, output, epilogue, side16, ldb)
+    args, host, contract = _arguments(lay, wf, scales_, output, finish, side16, ldb)
     parts = SimpleNamespace(
-        wf=wf, lay=lay, epilogue=epilogue, output=output, scales=scales_, oquant=oquant, ldb=ldb,
+        wf=wf, lay=lay, finish=finish, output=output, scales=scales_, oquant=oquant, ldb=ldb,
         half=half,
     )  # fmt: skip
 
@@ -200,7 +200,7 @@ def build_gemm(
     name = ("wmma_gemm" if wf.name == "f16" else f"wmma_gemm_{wf.name}") + (
         "_bf16" if half == "bf16" else ""
     )
-    name += wf.tag() + epilogue.name() + ("_b128" if lay.b128 else "")
+    name += wf.tag() + finish.name + ("_b128" if lay.b128 else "")
     name += output.name() + ("_ldb" if ldb else "")
     name += ("_pair" if lay.pair else "") + ("_sk" if lay.stream else "")
     return KernelDef(
@@ -253,7 +253,7 @@ def stream_fits(wf, size, k, output, oquant) -> bool:
     ) and not (output.type == "f32" or oquant)
 
 
-def _layout(wf, m, n, k, tile, half, epilogue, output, scales, oquant, ldb, stream, slots):
+def _layout(wf, m, n, k, tile, half, finish, output, scales, oquant, ldb, stream, slots):
     """The kernel's sizes and its schedule's choices (pair, stream-K, odd K), checked."""
     dtype = wf.plumb
     mnemonic, size, mods = FORMS[dtype]
@@ -261,8 +261,8 @@ def _layout(wf, m, n, k, tile, half, epilogue, output, scales, oquant, ldb, stre
         mnemonic = "v_wmma_f32_16x16x16_bf16"
     tl = Tile(*tile)
     if oquant:
-        assert tl.split == 1 and not epilogue.glu and tl.wn % oquant[1] == 0
-    assert not epilogue.glu or tl.wn % 32 == 0, "glu: gate and up blocks in one wave"
+        assert tl.split == 1 and not finish.pairs and tl.wn % oquant[1] == 0
+    assert not finish.pairs or tl.wn % 32 == 0, "pairs: both blocks in one wave"
     assert half in ("f16", "bf16")
     kb = bk(dtype)
     unit_bytes = _unit_bytes(wf, size)
@@ -279,17 +279,18 @@ def _layout(wf, m, n, k, tile, half, epilogue, output, scales, oquant, ldb, stre
         tail = tl.depth + 1 if tl.depth == 2 else 3
         assert k[0] >= tail * kb and scales != "b128", "odd blocks: K >= tail blocks"
     # Each tile's operands are addressed from 64-bit bases (in scalar registers), a lane's offsets
-    # from them 32-bit: a tile's rows of A, B and D must stay below 2^32 bytes. (The residual's
-    # offsets are whole-tensor: M N 2 bytes.) By default N ranges as far as that allows, to 2^22.
+    # from them 32-bit: a tile's rows of A, B and D must stay below 2^32 bytes. By default N ranges
+    # as far as that allows, to 2^22. (A finish's own tensors have whole offsets, M N 2 bytes: a
+    # larger N is refused where it loads them.)
     row_k = ldb or k[1]
     assert not ldb or ldb >= k[1], "ldb: ldb_max >= K"
     b_row = row_k * size if dtype not in BITS else row_k // (8 // BITS[dtype])  # a row of B's bytes
     d_col = tl.bm * output.bytes  # a tile's D bytes a column
-    top = ((1 << 32) - 1) // max(d_col, m[1] * 2 if epilogue.residual else 0)
+    top = ((1 << 32) - 1) // max(d_col, m[1] * 2 if finish.args else 0)
     n = n or (8, min(1 << 22, top) // 8 * 8)
     tile_bytes = (tl.bm * k[1] * size, tl.bn * b_row, n[1] * d_col)
-    if max(tile_bytes) >= 1 << 32 or (epilogue.residual and m[1] * n[1] * 2 >= 1 << 32):
-        raise ValueError(f"dense: a tile's (A, B, D) bytes {tile_bytes} pass 2^32 (or R's M N)")
+    if max(tile_bytes) >= 1 << 32:
+        raise ValueError(f"dense: a tile's (A, B, D) bytes {tile_bytes} pass 2^32")
     b128 = scales == "b128"
     if stream:
         assert stream_ok, "stream: K known, whole units; no f32 D, oquant"
@@ -323,12 +324,12 @@ def _layout(wf, m, n, k, tile, half, epilogue, output, scales, oquant, ldb, stre
     )  # fmt: skip
 
 
-def _arguments(lay, wf, scales, output, epilogue, side16, ldb):
+def _arguments(lay, wf, scales, output, finish, side16, ldb):
     """The kernel's arguments (in their layout's order), its host function and grid contract."""
     tl, size, kb = lay.tl, lay.size, lay.kb
     span = wf.record[4] if wf.kscale else 0
     fields = {"A": ptr, "B": ptr, "D": ptr}
-    fields |= scales.args() | output.args() | wf.args() | epilogue.args()
+    fields |= scales.args() | output.args() | wf.args() | finish.args
     fields["m"] = u32.within(*lay.m)
     fields["n"] = u32.within(*lay.n).multiple_of(16 if side16 and wf.decoded else 8)
     fields["k"] = u32.within(*lay.k).multiple_of(max((1 if lay.odd else 2) * kb, span))
@@ -389,7 +390,7 @@ class _Dense:
 
     def __init__(self, b, kern, parts):
         self.b, self.kern, self.p, self.lay = b, kern, parts, parts.lay
-        self.residuals = {}  # _ahead's loads, by row and column block
+        self.parts = {}  # the finish of each row and column block, as far as its `yield`
         self.shared = {}  # what both of stream-K's paths share: the LDS layout, fr / fh
 
     def emit(self):
@@ -911,36 +912,48 @@ class _Dense:
         self.dcol = v.u32(self.col0 + self.dcrel, name="dcol")
 
     def _ahead(self, last: bool):
-        """Start the residual's loads: before the last blocks, which then hide the wait for them.
+        """Start the finish of each block: before the last blocks, which then hide its loads' wait.
 
         Where there are no registers yet, all at once after the blocks (last).
         """
-        tl, ep = self.lay.tl, self.p.epilogue
+        tl, made = self.lay.tl, self.p.finish
         early = tl.wm * tl.wn <= 2048 and not self.lay.stream
         if last == early:
             return
         self._corner()
-        for i in range(tl.wm // 16) if ep.residual and not ep.glu else ():
-            for j in range(tl.wn // 16):
-                at = self.drow + 16 * i, self.dcol + 16 * j
-                self.residuals[i, j] = ep.load_residual(
-                    self.b, self.kern, 8, *at, self.m_rows, self.n_cols
+        for i in range(tl.wm // 16):
+            for j in range(0, tl.wn // 16, 1 + made.pairs):
+                col = self.dcol + 16 * j
+                part = Part(
+                    self,
+                    8,
+                    self.drow + 16 * i,
+                    self._pair_col(j) if made.pairs else col,
+                    col,
+                    (i, j),
                 )
+                self.parts[i, j] = part, started(made, part)
+
+    def _pair_col(self, j):
+        """D's column of the pair of W's blocks j and j + 1."""
+        return lambda: self.b.v.u32(
+            (self.col0 >> 1) + self.wn * (self.lay.tl.wn // 2) + 8 * j + self.fh * 8, name="ocol"
+        )
 
     def _store(self):
-        """Scale, run the epilogue, store D (or its quantization).
+        """Scale the sums, and run the finish on each block's.
 
         Block (i, j) of D^T gives lane r + 16 h row 16 i + r of the wave's tile, columns 16 j + 8 h
         .. + 7 (16 B of f16). 8-bit forms are scaled by the row's SA and the columns' SB (an int8
-        form's i32 made f32 first); then the epilogue, and D (or its quantization).
+        form's i32 made f32 first).
         """
         b, kern, lay, p = self.b, self.kern, self.lay, self.p
-        v, s, tl, ep = b.v, b.s, lay.tl, p.epilogue
+        v, s, tl, pairs = b.v, b.s, lay.tl, p.finish.pairs
         mm, nn, ob = self.m_rows, self.n_cols, p.output.bytes
         self._ahead(last=True)
-        # D's row stride: N (N / 2 with glu), in elements
-        self.d_row = nn >> 1 if ep.glu else nn
-        dcol0 = self.col0 >> 1 if ep.glu else self.col0
+        # D's row stride: N (N / 2 with pairs), in elements
+        self.d_row = nn >> 1 if pairs else nn
+        dcol0 = self.col0 >> 1 if pairs else self.col0
         self.d_tile = s.ptr(
             self.d_base + mul_wide(self.row0, self.d_row * ob) + dcol0 * ob, name="dbase"
         )
@@ -957,6 +970,7 @@ class _Dense:
             self.ds_tile = s.ptr(
                 ds_base + mul_wide(self.row0, self.groups_per_row * 4), name="dsbase"
             )
+            self.values = {}  # (stored by group, once its blocks are all in)
         for i in range(tl.wm // 16):
             row = self.drow + 16 * i
             if post:
@@ -970,38 +984,33 @@ class _Dense:
                             b.emit(O.op("v_cvt_f32_i32", c[e], c[e]))
                         b.emit(O.op("v_mul_f32", c[e], c[e], sbs[j][e]))
                         b.emit(O.op("v_mul_f32", c[e], c[e], sa))
-                if ep.glu and j % 2 == 0:
-                    continue  # (the gate block waits for its up block, j + 1)
-                if ep.glu:  # D's columns of W's gate rows dcol + 16 (j - 1) ..
-                    g, wcol = self.acc[i][j - 1], self.dcol + 16 * (j - 1)
-                    ocol = v.u32(
-                        (self.col0 >> 1) + self.wn * (tl.wn // 2) + 16 * (j // 2) + self.fh * 8,
-                        name="ocol",
-                    )
-                    ep.apply_glu(b, kern, g, c, 8, row, wcol, ocol, mm, nn, p.half)
-                    c, dc, cols = g, ocol, nn >> 1
-                    dcr = self.wn * (tl.wn // 2) + 16 * (j // 2) + self.fh * 8
-                else:
-                    ahead = self.residuals.get((i, j))
-                    ep.apply(b, kern, c, 8, row, self.dcol + 16 * j, mm, nn, p.half, ahead)
-                    dc, cols, dcr = self.dcol + 16 * j, nn, self.dcrel + 16 * j
-                if p.oquant:  # (stored by group, once its fragments are all in)
-                    per = group // 16
-                    if (j + 1) % per == 0:
-                        self._store_quantized(i, j + 1 - per)
-                    continue
-                off = v.u32(((self.drel + 16 * i) * self.d_row + dcr) * ob, name="doff")
-                h = (
-                    to_half(b, [c[e] for e in range(8)], p.half, fresh=lay.stream)
-                    if p.output.type != "f32"
-                    else None
-                )
-                with b.lanes(row < mm, dc < cols):
-                    if p.output.type == "f32":
-                        b.emit(O.global_store(off, c[0:4], self.d_tile))
-                        b.emit(O.global_store(off, c[4:8], self.d_tile, offset=16))
-                    else:
-                        b.emit(O.global_store(off, h, self.d_tile))
+                if pairs and j % 2 == 0:
+                    continue  # (the first of a pair waits for the second)
+                part, steps = self.parts.pop((i, j - pairs))
+                _ = part.col  # (a pair's: computed here)
+                ended(steps, (Row(v, self.acc[i][j - 1]), Row(v, c)) if pairs else Row(v, c))
+                if p.oquant and (j + 1) % (group // 16) == 0:
+                    self._store_quantized(i, j + 1 - group // 16)
+
+    def store_d(self, part, y):
+        """Store a part of D: 16 bits, or f32, or kept for its group's quantization."""
+        b, tl, out = self.b, self.lay.tl, self.p.output
+        i, j = part.place
+        if self.p.oquant:
+            self.values[i, j] = y
+            return
+        if self.p.finish.pairs:
+            dcr = self.wn * (tl.wn // 2) + 8 * j + self.fh * 8
+        else:
+            dcr = self.dcrel + 16 * j
+        off = b.v.u32(((self.drel + 16 * i) * self.d_row + dcr) * out.bytes, name="doff")
+        h = None if out.type == "f32" else to_half(b, list(y.values), self.p.half, self.lay.stream)
+        with b.lanes(part.row < self.m_rows, part.col < part.n):
+            if out.type == "f32":
+                b.emit(O.global_store(off, y.values[0:4], self.d_tile))
+                b.emit(O.global_store(off, y.values[4:8], self.d_tile, offset=16))
+            else:
+                b.emit(O.global_store(off, h, self.d_tile))
 
     def _store_quantized(self, i, j0):
         """Output quantization of row block i's fragments j0 ..: amax, S, codes, stores."""
@@ -1011,7 +1020,7 @@ class _Dense:
         js = range(j0, j0 + group // 16)
         amax, bad = v.f32(0.0, name="oamax"), v.f32(0.0, name="obad")
         for j in js:  # (the columns past N: 0, taking no part)
-            c = self.acc[i][j]
+            c = self.values[i, j]
             inn = self.dcol + 16 * j < nn
             for e in range(8):
                 c[e] = select(inn, c[e], 0.0)
@@ -1025,7 +1034,7 @@ class _Dense:
             soff = v.u32(((self.drel + 16 * i) * self.groups_per_row + col_group) * 4, name="osoff")
             b.emit(O.global_store(soff, scale, self.ds_tile))
         for j in js:
-            q = encode(v, [self.acc[i][j][e] for e in range(8)], inv, qtype)
+            q = encode(v, list(self.values[i, j].values), inv, qtype)
             off = v.u32((self.drel + 16 * i) * self.d_row + self.dcrel + 16 * j, name="doff")
             with b.lanes(row < self.m_rows, self.dcol + 16 * j < nn):
                 b.emit(O.global_store(off, q, self.d_tile))

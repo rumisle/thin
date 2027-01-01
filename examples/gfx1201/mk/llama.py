@@ -2,7 +2,7 @@
 
 A layer: norm1 | q k v | attention (rope, this position's k v appended) | o (+ x) | norm2 | gu
 (glu) | down (+ h1). The GEMVs are mk.Gemv in each tensor's own GGUF type; gate and up interleaved
-by 16-row blocks on the host (the glu epilogue's order). The waits between are mk's: local after
+by 16-row blocks on the host (the glu finish's order). The waits between are mk's: local after
 the norms (every workgroup writes the whole normalized vector), none between q, k and v, a group
 wait before the attention (its head's q, k, v rows), full before o, norm2 and down.
 
@@ -15,6 +15,7 @@ import numpy as np
 from examples.gfx1201 import mk
 from examples.gfx1201.gemm import convert, plan
 from examples.gfx1201.gemm.epilogue import to_half
+from examples.gfx1201.gemm.finish import SUMS, standard
 from examples.gfx1201.mk import All, Rows, Span, Whole
 from examples.gfx1201.mk.gguf import Gguf, detokenize
 from thin.dsl import O, across, exp2, ptr, rcp, rsq, select, shuffle, unpack
@@ -281,12 +282,11 @@ def gen_tail(bp=()):
 
 # ---- the checkpoint ----------------------------------------------------------------------------
 
-EPI = {
-    "plain": (False, None, False, False),
-    "res": (False, None, True, False),
-    "glu": (False, "silu", False, True),
+ROLE = {
+    **dict.fromkeys("qkv", SUMS),
+    **dict.fromkeys(("o", "down"), standard(residual=True)),
+    "gu": standard(act="silu", glu=True),
 }
-ROLE = {"q": "plain", "k": "plain", "v": "plain", "o": "res", "gu": "glu", "down": "res"}
 TENSOR = {"q": "attn_q", "k": "attn_k", "v": "attn_v", "o": "attn_output", "down": "ffn_down"}
 
 
@@ -307,7 +307,7 @@ class Checkpoint:
         return convert.to_kquant(fmt, np.asarray(raw))
 
     def gate_up(self, li):
-        """Layer li's gate and up interleaved by 16-row blocks (the glu epilogue's order)."""
+        """Layer li's gate and up interleaved by 16-row blocks (the glu finish's order)."""
         fg, rg = self.tensor(f"blk.{li}.ffn_gate.weight")
         fu, ru = self.tensor(f"blk.{li}.ffn_up.weight")
         assert fg == fu
@@ -321,7 +321,7 @@ class Checkpoint:
         p["gu"] = self.gate_up(li)
         bps = []
         for n in ("q", "k", "v", "o", "gu", "down"):
-            bp = dict(plan.plan(p[n], 1, "f16", plan.Options(EPI[ROLE[n]])).build_params())
+            bp = dict(plan.plan(p[n], 1, "f16", plan.Options(ROLE[n])).build_params())
             if n == "gu":
                 bp["lb"] = gu_lb  # (fewer VGPRs)
             bps.append((n, tuple(sorted(bp.items()))))

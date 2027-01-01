@@ -6,7 +6,7 @@ slower (by over 1 %, M 128 - 4096). A shape the table lacks gets the model's pla
 kernel up to M 64 (skinny_plan), the tiled kernel past it (tile_plan).
 
     p = plan(pw, 128)         # a DensePlan: tile (bm, g, 1, depth, bn, wm, wn), stream
-    p = plan(pw, 16, "f16", Options(epilogue=(True, "silu", False, False)))   # a SkinnyPlan
+    p = plan(pw, 16, "f16", Options(standard(bias=True, act="silu")))   # a SkinnyPlan
     kernel = p.build()
 
 The cost model is model.py's.
@@ -23,7 +23,8 @@ from dataclasses import astuple, dataclass, replace
 import thin
 from examples.gfx1201.gemm import fits, model
 from examples.gfx1201.gemm.dense import FORMS, Tile, bk, build_gemm, stream_fits
-from examples.gfx1201.gemm.epilogue import Epilogue, Output
+from examples.gfx1201.gemm.epilogue import Output
+from examples.gfx1201.gemm.finish import SUMS, Finish
 from examples.gfx1201.gemm.formats import BITS, EIGHT, WeightFormat, plumbing
 from examples.gfx1201.gemm.formats.grid import FORMS as GRID_FORMS
 from examples.gfx1201.gemm.formats.grid import IQ1
@@ -102,7 +103,7 @@ def _skinny_cfg(dtype, k, m, half, n, pairs, ldb, rows, fmt) -> dict:
     estimate does not know a decode's temporaries, so each candidate is compiled with the format's
     build parameters `fmt` (g, zero, kscale, table) and the first that fits is returned.
 
-    If 32-row groups would leave workgroups idle, 16-row groups, unless the epilogue needs whole
+    If 32-row groups would leave workgroups idle, 16-row groups, unless the output needs whole
     32-row groups (pairs: glu, an output quantization of 32 columns); rows: a row group's rows at
     least (an output quantization of 64). ldb: W's padded row stride (the stagger decision).
     """
@@ -245,7 +246,7 @@ def _skinny_cfg(dtype, k, m, half, n, pairs, ldb, rows, fmt) -> dict:
 def skinny_plan(weight: PackedWeight, m: int, half: str = "f16", options=None) -> SkinnyPlan:
     """Return skinny's plan of a weight at M up to m (its bucket's top)."""
     w, o = weight, options or Options()
-    pairs = o.epi.glu or bool(o.oquant)
+    pairs = o.finish.pairs or bool(o.oquant)
     rows = 64 if o.oquant and o.oquant[1] == 64 else 32 if pairs else 16
     cfg = _skinny_cfg(w.dtype, w.k, bucket(m)[1], half, w.n, pairs, w.ldb, rows, w.fmt)
     knobs = {x: cfg[x] for x in ("mt", "wr", "sl", "lb")}
@@ -386,22 +387,17 @@ def _weight_why(w: PackedWeight) -> list:
 class Options:
     """What a GEMM asks for besides its weight and M.
 
-    epilogue: Epilogue's key (bias, act, residual, glu); out "f32": D in f32; oquant (qtype, G): D
-    quantized by groups of G columns.
+    finish: what becomes of the sums (finish.standard, or your own); out "f32": D in f32; oquant
+    (qtype, G): D quantized by groups of G columns.
     """
 
-    epilogue: tuple = ()
+    finish: Finish = SUMS
     out: str | None = None
     oquant: tuple | None = None
 
-    @property
-    def epi(self) -> Epilogue:
-        """The epilogue."""
-        return Epilogue(*self.epilogue)
-
     def build_params(self) -> dict:
         """The builds' parameters these options set."""
-        out = {"epilogue": self.epi.key}
+        out = {"finish": self.finish}
         out |= {"out": self.out} if self.out else {}
         return out | ({"oquant": tuple(self.oquant)} if self.oquant else {})
 
@@ -423,17 +419,17 @@ class SkinnyPlan:
 
     def check(self) -> None:
         """Refuse what skinny does not take, with its reason (PlanError)."""
-        w, o, e = self.weight, self.options, self.options.epi
+        w, o, e = self.weight, self.options, self.options.finish
         rows = 16 * self.wr
         why = _weight_why(w)
         if w.n % rows:
             why.append(f"N {w.n} not in its row groups of {rows}")
         if self.m[1] > SKINNY:
             why.append(f"M up to {self.m[1]}: skinny takes M <= {SKINNY}")
-        if e.glu and (self.wr % 2 or w.n % 32):
-            why.append("glu: gate and up blocks in one wave (wr even, N in 32s)")
-        if o.oquant and (o.oquant[1] > rows or e.glu):
-            why.append(f"an output quantization of {o.oquant[1]}: row groups of it, no glu")
+        if e.pairs and (self.wr % 2 or w.n % 32):
+            why.append("pairs of W's blocks in one wave: wr even, N in 32s")
+        if o.oquant and (o.oquant[1] > rows or e.pairs):
+            why.append(f"an output quantization of {o.oquant[1]}: row groups of it, no pairs")
         if why:
             raise PlanError(f"skinny {w.form} {w.n} x {w.k} M {self.m}: " + "; ".join(why))
 
@@ -470,15 +466,15 @@ class DensePlan:
 
     def check(self) -> None:
         """Refuse what dense does not take, with its reason (PlanError)."""
-        w, o, e, tl = self.weight, self.options, self.options.epi, Tile(*self.tile)
+        w, o, e, tl = self.weight, self.options, self.options.finish, Tile(*self.tile)
         kb_ = bk(plumbing(w.dtype))
         why = _weight_why(w)
         if w.k % kb_ or w.k < tl.tail * kb_:
             why.append(f"K {w.k}: whole blocks of {kb_}, at least its tail of {tl.tail} blocks")
-        if o.oquant and (tl.wn % o.oquant[1] or e.glu):
-            why.append(f"an output quantization of {o.oquant[1]}: wave columns in it, no glu")
-        if e.glu and tl.wn % 32:
-            why.append("glu: gate and up blocks in one wave (wn in 32s)")
+        if o.oquant and (tl.wn % o.oquant[1] or e.pairs):
+            why.append(f"an output quantization of {o.oquant[1]}: wave columns in it, no pairs")
+        if e.pairs and tl.wn % 32:
+            why.append("pairs of W's blocks in one wave: wn in 32s")
         if self.stream and (o.out == "f32" or o.oquant):
             why.append("stream-K: no f32 D, output quantization")
         if why:
@@ -528,7 +524,7 @@ def plan(
     lo, hi = bucket(m)
     group = o.oquant[1] if o.oquant else 0
     form = "bf16" if w.dtype == "f16" and half == "bf16" else w.dtype
-    rows = 64 if group == 64 else 32 if o.epi.glu or o.oquant else 16  # (whole output groups)
+    rows = 64 if group == 64 else 32 if o.finish.pairs or o.oquant else 16  # (whole output groups)
     # the table's entries are measured for their key's format: a plain form's (w4: g 128
     # (s, z)), or a GGUF type's (key: the type). Another format of a plane form (GPTQ g 32, NF4,
     # ...) takes the model's plan: the plain format's tiles for Q4_K / IQ4_XS / MXFP4, over 58

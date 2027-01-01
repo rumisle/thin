@@ -27,6 +27,7 @@ import numpy as np
 from examples.gfx1201 import mk
 from examples.gfx1201.gemm import convert, plan
 from examples.gfx1201.gemm.epilogue import to_half
+from examples.gfx1201.gemm.finish import SUMS, standard
 from examples.gfx1201.mk import All, Mail, Rows, Span, Whole
 from examples.gfx1201.mk.gguf import Gguf, detokenize
 from thin.dsl import (
@@ -827,12 +828,9 @@ def interleave(g, u):
 
 
 ROLE = {
-    "q": (True, None, False, False),
-    "k": (True, None, False, False),
-    "v": (True, None, False, False),
-    "o": (True, None, True, False),
-    "gu": (False, None, False, False),
-    "down": (False, None, False, False),
+    **dict.fromkeys("qkv", standard(bias=True)),
+    "o": standard(bias=True, residual=True),
+    **dict.fromkeys(("gu", "down"), SUMS),
 }
 
 
@@ -883,7 +881,7 @@ class Checkpoint:
         }
         for n, x in (("q", "attn_q"), ("k", "attn_k"), ("v", "attn_v"), ("o", "attn_output")):
             bias = self.f32(f"blk.{li}.{x}.bias")
-            t[f"BIAS_{n}"] = bias.astype(np.float16)  # (the skinny epilogue reads f16)
+            t[f"BIAS_{n}"] = bias.astype(np.float16)  # (the GEMV's bias is f16)
         bps = []
         for n in ("q", "k", "v", "o", "gu", "down"):
             import dataclasses

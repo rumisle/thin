@@ -20,6 +20,7 @@ import numpy as np
 
 import thin
 from examples.gfx1201.gemm import activations, plan
+from examples.gfx1201.gemm.finish import standard
 from examples.gfx1201.gemm.formats import plumbing
 from examples.gfx1201.gemm.weight import PackedWeight
 
@@ -47,8 +48,8 @@ def linear(
     if half is None:
         half = ("bf16" if "bfloat16" in str(x.dtype) else "f16") if torch_x else w.half or "f16"
     m = x.shape[0]
-    epilogue = (bias is not None, act, residual is not None, glu)
-    options = plan.Options(epilogue, out, tuple(oquant) if oquant else None)
+    made = standard(bias is not None, act, residual is not None, glu)
+    options = plan.Options(made, out, tuple(oquant) if oquant else None)
     lo, hi = plan.bucket(m)
     cache = _PLANS.setdefault(w, {})
     if (hi, half, options) not in cache:
