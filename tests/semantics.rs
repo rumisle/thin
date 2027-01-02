@@ -33,7 +33,8 @@ fn a_function_has_the_shape_of_its_instruction() {
         };
         let cells = |cells: &_core::ir::Cells| {
             // (A scalar op on 64 bits of EXEC has them on a wave of 32 lanes too.)
-            let all = op.unit == Unit::Salu && cells.start == EXEC && op.base.ends_with("b64");
+            let all =
+                op.unit == Unit::Salu && cells.start == EXEC && op.base.key().ends_with("b64");
             (if all { 2 } else { cells.len() }, op.unit != Unit::Salu)
         };
         let reads = op
@@ -80,7 +81,12 @@ fn memory_does_not_ask_for_a_mode() {
 #[test]
 fn no_row_is_for_nothing() {
     let named: BTreeSet<_> = ops()
-        .flat_map(|(_, op)| [op.base, op.canon.split_once('.').map_or("", |x| x.1)])
+        .flat_map(|(_, op)| {
+            [
+                op.base.key(),
+                op.canon.key().split_once('.').map_or("", |x| x.1),
+            ]
+        })
         .collect();
     let names = rows().flat_map(|row| row.name.split_whitespace().map(move |name| (name, row)));
     let unknown: Vec<_> = names
@@ -94,7 +100,7 @@ fn no_row_is_for_nothing() {
 fn how_we_know() {
     let under = |mode, t: &str, name: &str| {
         let t = target(t).expect("a target");
-        let op = t.ops.iter().find(|op| op.base == name);
+        let op = t.ops.iter().find(|op| op.base.key() == name);
         known(t.name, op.expect("an op"), mode)
     };
     let of = |t: &str, name: &str| under(Mode::DEFAULT, t, name);
@@ -112,7 +118,7 @@ fn how_we_know() {
 fn missing() {
     for t in TARGETS {
         let without = ops().filter(|(of, op)| of.name == t.name && find(t.name, op).is_none());
-        let names: BTreeSet<_> = without.map(|(_, op)| op.base).collect();
+        let names: BTreeSet<_> = without.map(|(_, op)| op.base.key()).collect();
         println!("{} {}: {names:?}", t.name, names.len());
     }
 }
@@ -122,7 +128,7 @@ fn missing() {
 fn atomics_of_floats() {
     let after = |target, name, mode: u32, old: u32, new: u32| {
         let (_, op) = ops()
-            .find(|(t, op)| t.name == target && op.name == name)
+            .find(|(t, op)| t.name == target && op.name.key() == name)
             .expect("an op");
         let f = find(target, op)
             .and_then(|row| row.sem.compute())

@@ -16,13 +16,13 @@ fn returns(o: &Op) -> bool {
 #[test]
 fn a_returning_op_has_the_name_of_its_other_form() {
     for t in TARGETS {
-        let rtn = t.ops.iter().filter(|o| o.name.contains("_rtn_"));
+        let rtn = t.ops.iter().filter(|o| o.name.key().contains("_rtn_"));
         for o in rtn.filter(memory) {
             assert!(o.is(Flag::Atomic) && returns(o), "{} {}", t.name, o.name);
-            for plain in t.named(&o.name.replace("_rtn_", "_")) {
+            for plain in t.named(&o.name.key().replace("_rtn_", "_")) {
                 assert!(plain.is(Flag::Atomic), "{} {}", t.name, plain.name);
-                let (name, bits) = plain.canon.rsplit_once('.').expect("a type");
-                assert_eq!(o.canon, format!("{name}.rtn.{bits}"), "{}", t.name);
+                let (name, bits) = plain.canon.key().rsplit_once('.').expect("a type");
+                assert_eq!(o.canon.key(), format!("{name}.rtn.{bits}"), "{}", t.name);
             }
         }
     }

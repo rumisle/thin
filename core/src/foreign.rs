@@ -52,24 +52,13 @@ pub fn from(t: &'static Target, program: &BTreeMap<usize, Decoded>, start: usize
     found
 }
 
-/// What may be in any clause, but not first, beside the waits.
-const PASSES: [&str; 5] = [
-    "s_nop",
-    "s_delay_alu",
-    "s_setprio",
-    "s_version",
-    "s_icache_inv",
-];
-
 /// What the instructions of one clause have in common, if `op` can be in one: its unit, and of
 /// vector memory whether it is flat and what it does.
 fn sort(op: &Op) -> Option<(Unit, bool, [bool; 2])> {
-    let name = op.name;
     let vector = op.unit == Unit::Vmem;
     match op.unit {
         Unit::Salu => None,
-        Unit::Smem if name.starts_with("s_dcache") => None,
-        Unit::Valu if name.contains("_f64") => None,
+        _ if op.is(Flag::NoClause) => None,
         Unit::Valu | Unit::Matrix => Some((Unit::Valu, false, [false; 2])),
         unit => {
             let does = [Flag::Load, Flag::Store].map(|flag| vector && op.is(flag));
@@ -86,7 +75,7 @@ pub fn clause(program: &BTreeMap<usize, Decoded>, at: usize) -> Result<(), (usiz
         [Operand {
             arg: Arg::Int(says),
             ..
-        }] if first.op.name == "s_clause" => says,
+        }] if first.op.is(Flag::Clause) => says,
         _ => return Ok(()),
     };
     let count = (says & 0x3F) + 1;
@@ -104,7 +93,7 @@ pub fn clause(program: &BTreeMap<usize, Decoded>, at: usize) -> Result<(), (usiz
             ));
         };
         let op = d.insts[0].op;
-        let passes = PASSES.contains(&op.name) || op.name.starts_with("s_wait_");
+        let passes = op.is(Flag::AnyClause);
         let sort = sort(op);
         if !(passes && n > 1) && (sort.is_none() || all.is_some_and(|all| all != sort)) {
             let of = format!("a clause of {count} instructions of one sort");
@@ -182,7 +171,7 @@ pub fn stream(
 
 /// That item `k` uses `cells` before item `load` has written them.
 pub fn in_flight(f: &Func, k: usize, load: usize, cells: &Cells) -> Diag {
-    let name = |k: usize| f.inst(k).map_or("", |i| i.op.name);
+    let name = |k: usize| f.inst(k).map_or("", |i| i.op.name.key());
     let reads = f.inst(k).into_iter().flat_map(|i| f.uses(i));
     let (verb, done) = match reads.map(|t| t.cells).any(|c| meet(&c, cells)) {
         true => ("reads", "read"),
@@ -210,7 +199,7 @@ pub fn in_flight(f: &Func, k: usize, load: usize, cells: &Cells) -> Diag {
 
 /// The waits and wait states missing in a stream that has its own.
 fn missing(f: &Func, g: &Cfg) -> Vec<Diag> {
-    let name = |k: usize| f.inst(k).map_or("", |i| i.op.name);
+    let name = |k: usize| f.inst(k).map_or("", |i| i.op.name.key());
     let loc = |k: usize| f.items[k].loc;
     let waits = Flight::new(f).missing(g).into_iter();
     let waits = waits.map(|(k, load, cells)| in_flight(f, k, load, &cells));

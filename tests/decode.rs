@@ -43,7 +43,7 @@ fn check(t: &'static Target, hex: &str, text: &str) -> Result<(), String> {
     let mut all = vec![0; at + 32];
     all[at..at + code.len()].copy_from_slice(&code);
     let d = decode(t, &all, at).ok_or("not decoded")?;
-    let names: Vec<&str> = d.insts.iter().map(|i| i.op.name).collect();
+    let names: Vec<&str> = d.insts.iter().map(|i| i.op.name.key()).collect();
     let theirs = text.split(" :: ").filter_map(|half| half.split(' ').next());
     let same = |(ours, theirs): (&&str, &str)| {
         *ours == theirs

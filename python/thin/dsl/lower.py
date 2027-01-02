@@ -42,17 +42,6 @@ for _t in ("u32", "i32", "f32"):
     for _name in ("min3", "max3", "med3"):
         ARITHMETIC[_name, _t] = (None, f"v.{_name}.{_t}", None)
 
-ONLY_LONG = {
-    "v.mul.lo.u32",
-    "v.mul.hi.u32",
-    "v.lshrrev.b64",
-    "v.bcnt.u32.b32",
-    "v.add.co.u32",
-    "v.sub.co.u32",
-    "v.subrev.co.u32",
-}
-"""Two-operand VALU ops with no short encoding on some target."""
-
 UNIT = {"add": 0, "sub": 0, "or": 0, "xor": 0, "shl": 0, "shr": 0, "mul": 1, "and": M32}
 """The right operand that leaves the left one as it is."""
 
@@ -226,8 +215,7 @@ class Lowering:
                     self.target.vop3_literal
                     or (
                         k == 0
-                        and op not in ONLY_LONG
-                        and len(srcs) < 3
+                        and op.replace("_", ".") in self.target.short_literal
                         and not fields
                         and all(self._vector(s) and not s[3] for s in srcs[1:])
                         and (d == VCC or self._vector(d))

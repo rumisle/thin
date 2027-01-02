@@ -86,7 +86,9 @@ class Builder(Lowering):
             fail(FormError, "not-an-instruction", f"{x!r} is no instruction: O.op(..) makes one")
         self._at()
         if (x.abl or abl) and self.ablated((*x.abl, *abl)):
-            return self._flows() if "branch" in x.op else None
+            if x.op.replace(".", "_") in self.target.branches:
+                self._flows()
+            return
         args, fields, note, extra = x.args, x.fields, x.comment, x.extra
         if not ADDRESSES.isdisjoint(map(type, args)):
             args, fields, note, extra = place(self, x)

@@ -7,6 +7,7 @@
 //! pass must know about an op is a column.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -56,6 +57,12 @@ pub enum Flag {
     Wait,
     /// Does nothing but take time.
     Nop,
+    /// Says how many of the instructions after it are one clause.
+    Clause,
+    /// May stand in any clause, but not first.
+    AnyClause,
+    /// May stand in none, though others of its unit may.
+    NoClause,
     /// Reads memory.
     Load,
     /// Writes memory.
@@ -64,6 +71,8 @@ pub enum Flag {
     Atomic,
     /// An atomic on floats, in global memory.
     FloatAtomic,
+    /// A scalar access by a buffer's descriptor.
+    ByDescriptor,
     /// Reads or writes the workgroup's LDS (not the lane permutes).
     Lds,
     /// Counts the offsets of its two places in 64 elements.
@@ -84,6 +93,8 @@ pub enum Flag {
     WritesExec,
     /// A transcendental.
     Trans,
+    /// A transcendental of scalars.
+    ScalarTrans,
     /// Sets SCC to a comparison.
     SccCompare,
     /// Sets SCC to a carry.
@@ -186,16 +197,34 @@ pub enum Source {
     Just(i64),
 }
 
+/// What an op is called. It is printed and compared with another's: what a pass must know of an op
+/// is a flag or a column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Name(&'static str);
+
+impl Name {
+    /// Its text, to look something up by.
+    pub fn key(self) -> &'static str {
+        self.0
+    }
+}
+
+impl fmt::Display for Name {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.pad(self.0)
+    }
+}
+
 /// An instruction the target has: one spelling with one operand count.
 #[derive(Debug)]
 pub struct Op {
     /// Its mnemonic.
-    pub name: &'static str,
+    pub name: Name,
     /// Its name across targets: mnemonics that do the same share it, dotted
     /// (`v.add.u32`).
-    pub canon: &'static str,
+    pub canon: Name,
     /// The instruction it encodes: `v_add_f32` for its `_e64`, `_dpp`, `_sdwa` and `v_dual_` forms.
-    pub base: &'static str,
+    pub base: Name,
     /// Its unit.
     pub unit: Unit,
     /// What passes ask of it.
@@ -703,8 +732,9 @@ impl Target {
     fn names(&self) -> HashMap<String, &'static [Op]> {
         let mut all = HashMap::new();
         for ops in self.ops.chunk_by(|a, b| a.name == b.name) {
-            all.insert(ops[0].name.to_owned(), ops);
-            all.insert(ops[0].name.replace('_', "."), ops);
+            let name = ops[0].name.key();
+            all.insert(name.to_owned(), ops);
+            all.insert(name.replace('_', "."), ops);
         }
         for (dotted, mnemonic) in self.dotted {
             let ops = all.get(*mnemonic).copied().unwrap_or_default();
@@ -750,11 +780,11 @@ impl Target {
                     .any(|f| f.0 == name)
                     .then(|| i.field(name) as u32)
             };
-            *count = Some(c.wait == i.op.name)
+            *count = Some(c.wait == i.op.name.key())
                 .filter(|its| *its)
                 .and_then(|_| c.field.map_or(number, given));
         }
-        for (_, parts) in self.joint.iter().filter(|j| j.0 == i.op.name) {
+        for (_, parts) in self.joint.iter().filter(|j| j.0 == i.op.name.key()) {
             for &(k, at, width) in *parts {
                 counts[k] = Some(number.unwrap_or(0) >> at & ((1 << width) - 1));
             }
@@ -954,9 +984,9 @@ const fn op(
     encodings: &'static [(&'static Class, u32)],
 ) -> Op {
     Op {
-        name,
-        canon,
-        base: name,
+        name: Name(name),
+        canon: Name(canon),
+        base: Name(name),
         unit,
         flags,
         counter: None,
@@ -978,7 +1008,10 @@ impl Op {
     }
 
     const fn of(self, base: &'static str) -> Op {
-        Op { base, ..self }
+        Op {
+            base: Name(base),
+            ..self
+        }
     }
 
     const fn also(self, counter: usize) -> Op {

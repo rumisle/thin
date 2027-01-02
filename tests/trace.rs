@@ -26,7 +26,7 @@ fn a_recorded_trace_fits_its_kernel() {
         0, 364, 44, 40, 52, 46202, 34, 550, 288, 574, 32, 52634, 32, 544, 32, 0,
     ];
     assert!(costs.each.iter().map(|c| c.clocks).eq(clocks));
-    let name = |k: usize| listing.f.inst(costs.each[k].item).unwrap().op.name;
+    let name = |k: usize| listing.f.inst(costs.each[k].item).unwrap().op.name.key();
     let waits = costs.each.iter().flat_map(|c| &c.waits);
     let waits: Vec<_> = waits.map(|(on, n)| (name(*on), *n)).collect();
     assert_eq!(waits, [("s_load_b32", 46202), ("global_load_b32", 52634)]);

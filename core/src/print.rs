@@ -46,7 +46,7 @@ fn line(f: &Func, item: &Item, out: &mut String) {
 
 /// An instruction's line.
 pub fn inst(f: &Func, i: &Inst) -> String {
-    let mut out = i.op.name.to_owned();
+    let mut out = i.op.name.to_string();
     for (k, (o, slot)) in i.args.iter().zip(i.op.slots).enumerate() {
         out += if k == 0 { " " } else { ", " };
         out += &operand(f, o, slot);

@@ -78,7 +78,7 @@ fn main() {
             let like = d.insts.iter().map(|i| {
                 let args = i.args.iter().map(|o| std::mem::discriminant(&o.arg));
                 let fields = i.fields.iter().map(|f| f.0.clone());
-                (i.op.name, args.collect(), fields.collect())
+                (i.op.name.key(), args.collect(), fields.collect())
             });
             let like: Vec<(_, Vec<_>, Vec<_>)> = like.collect();
             if !seen.insert((t.name, like, d.size)) {

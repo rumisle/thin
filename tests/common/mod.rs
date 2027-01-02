@@ -429,7 +429,7 @@ fn inst(f: &mut Func, name: &str, rest: &str, loc: u32) -> Inst {
     let fields: Vec<(String, Field)> = fields.collect();
     let args: Vec<Operand> = args.into_iter().map(|t| operand(f, t)).collect();
     // (One that only other compilers make is no `op`.)
-    let foreign = |o: &&_core::table::Op| o.name == name && o.slots.len() == args.len();
+    let foreign = |o: &&_core::table::Op| o.name.key() == name && o.slots.len() == args.len();
     let op = f.target.op(name, args.len(), &fields);
     let op = op.or_else(|| f.target.ops.iter().find(foreign));
     let op = op.unwrap_or_else(|| panic!("no {name} of {} operands", args.len()));

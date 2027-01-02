@@ -1,6 +1,6 @@
 //! What the DSL must know of a target.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -23,6 +23,10 @@ pub struct Facts {
     constant_bus: usize,
     /// Whether its long form takes a literal.
     vop3_literal: bool,
+    /// The VALU ops, by dotted name, whose short form takes a literal.
+    short_literal: BTreeSet<&'static str>,
+    /// The branches, by mnemonic.
+    branches: BTreeSet<&'static str>,
     wgids: &'static [&'static str],
     barrier: Vec<(&'static str, &'static [i64])>,
     /// The fields of an access that whoever is so far may see, or of work on the caches between, and
@@ -94,6 +98,17 @@ pub fn facts(name: &str) -> PyResult<Facts> {
             .max()
             .unwrap_or(0),
         vop3_literal: valu.any(|c| c.bytes == 8 && c.literal),
+        short_literal: t
+            .offered()
+            .filter(|o| o.unit == Unit::Valu)
+            .filter(|o| o.encodings.iter().any(|e| e.0.bytes == 4 && e.0.literal))
+            .map(|o| o.canon.key())
+            .collect(),
+        branches: t
+            .offered()
+            .filter(|o| o.is(Flag::Branch))
+            .map(|o| o.name.key())
+            .collect(),
         wgids: t.wgids,
         barrier: t.barrier.to_vec(),
         reach: fields_to(t, &t.scopes.plain),

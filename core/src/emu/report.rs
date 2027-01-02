@@ -443,7 +443,7 @@ impl<const W: usize> Seen<'_, W> {
     }
 
     fn op(&self, step: u32) -> &'static str {
-        self.inst(step).map_or("", |i| i.op.name)
+        self.inst(step).map_or("", |i| i.op.name.key())
     }
 
     fn loc(&self, step: u32) -> u32 {

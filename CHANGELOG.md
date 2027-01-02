@@ -18,6 +18,9 @@ versioning; before 1.0 a breaking release raises the minor version.
 - When a kernel did not compile in a process of a pool, you got `TypeError: cannot pickle code objects`. Now you get the
   error itself, with your lines.
 - Errors of `profile()` point at your call, no longer at a line of thin.
+- On gfx942 and gfx950, `op("v.mbcnt.lo.u32.b32", 0xABCDE, a)` was refused, as any VALU op without a short form was when
+  its first operand was a literal. Now the literal goes into a register first.
+- On gfx942 and gfx950, adding a constant to a 64-bit value in VGPRs took an `s_mov_b32` and an SGPR that it did not need.
 
 **Else than before**
 

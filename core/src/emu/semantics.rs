@@ -24,7 +24,7 @@ pub fn known(target: &str, op: &Op, mode: Mode) -> Option<Known> {
         }
     }
     Some(match row.known {
-        _ if MEASURED.contains(&(target, op.base)) => Known::Measured,
+        _ if MEASURED.contains(&(target, op.base.key())) => Known::Measured,
         Known::Copied(chip) if chip == target => Known::Assumed("as others of its kind do here"),
         known => known,
     })
@@ -41,10 +41,10 @@ pub fn find(target: &str, op: &Op) -> Option<&'static Row> {
         all
     });
     let reaches_memory = [Flag::Load, Flag::Store, Flag::Atomic].map(|f| op.is(f));
-    let name = match op.canon.split_once('.') {
+    let name = match op.canon.key().split_once('.') {
         // (`global.load.b32` is `load.b32`.)
         Some((_, name)) if reaches_memory.contains(&true) => name,
-        _ => op.base,
+        _ => op.base.key(),
     };
     let mut found = BY_NAME.get(name).into_iter().flatten();
     found.find(|row| row.targets.contains(&target)).copied()

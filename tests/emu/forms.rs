@@ -139,7 +139,7 @@ fn memory(op: &Op) -> bool {
 }
 
 fn scratch(op: &Op) -> bool {
-    op.name.starts_with("scratch")
+    op.name.key().starts_with("scratch")
 }
 
 fn usage(op: &Op, k: usize) -> Use {
@@ -547,6 +547,7 @@ fn forms(t: &'static Target, op: &'static Op, seen: &mut Seen) -> Option<Vec<For
     }
     let mut random = Random(
         op.name
+            .key()
             .bytes()
             .fold(1, |h, b| h * 31 % 0xFFFF_FFFB + u64::from(b)),
     );
@@ -974,7 +975,7 @@ impl Kernel<'_> {
             "s_cselect_b32 s11, 1, 0\n{mov} {}, exec\n{mov} exec, -1",
             self.mask(12)
         ));
-        if form.mode != DEFAULT || op.name.ends_with("_mode") {
+        if form.mode != DEFAULT || op.name.key().ends_with("_mode") {
             self.line(&format!("s_setreg_imm32_b32 {MODE}, {DEFAULT}"));
         }
         let state = ["s11", "s12", "vcc_lo", "m0", "s13", "vcc_hi"];
@@ -1063,7 +1064,7 @@ fn private(object: &mut [u8]) {
 /// Why no case of `op` can be made here, if none can.
 fn left_out(op: &Op) -> Option<&'static str> {
     let is = |flags: &[Flag]| flags.iter().any(|f| op.is(*f));
-    let named = LEFT_OUT.iter().find(|n| op.name.contains(n.0));
+    let named = LEFT_OUT.iter().find(|n| op.name.key().contains(n.0));
     if let Some((_, why)) = named {
         Some(why)
     } else if is(&[Flag::Branch, Flag::End, Flag::Barrier, Flag::HwReg]) {
@@ -1091,7 +1092,7 @@ fn main() {
     }
     let _ = writeln!(out, "inputs\t{INPUTS}\t{}", 2 + WIDE - FROM);
     let (mut all, mut seen) = (Vec::new(), Seen::new());
-    for op in t.ops.iter().filter(|o| o.name.contains(only)) {
+    for op in t.ops.iter().filter(|o| o.name.key().contains(only)) {
         match left_out(op) {
             Some(why) => {
                 let _ = writeln!(out, "out\t{}\t{why}", op.name);

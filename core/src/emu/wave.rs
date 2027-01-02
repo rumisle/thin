@@ -205,7 +205,7 @@ impl<'a> Asked<'a> {
             let asked = Output {
                 scale: take("omod").unwrap_or(0) as u8,
                 always,
-                nearest: i.op.is(Flag::Trans) || i.op.base.starts_with("v_s_"),
+                nearest: i.op.is(Flag::Trans) || i.op.is(Flag::ScalarTrans),
                 clamp: take("clamp").is_some() && !sem.unclamped,
             };
             (clamps, scales) = (asked.clamp, asked.scale != 0);

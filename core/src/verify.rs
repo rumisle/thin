@@ -38,7 +38,7 @@ pub fn below(t: &Target, i: &Inst) -> bool {
         _ => (i.field("offset"), true),
     };
     let one = i.op.unit == Unit::Smem && t.offsets_apart;
-    one && offset < 0 && (beside || i.op.name.starts_with("s_buffer"))
+    one && offset < 0 && (beside || i.op.is(Flag::ByDescriptor))
 }
 
 /// The finding on `i` if the chip faults at its offset.
@@ -559,7 +559,8 @@ pub fn no_op(t: &Target, name: &str, n: usize, loc: u32) -> Diag {
         let dotted = name.contains('.');
         say.meant(
             name,
-            t.offered().map(|o| if dotted { o.canon } else { o.name }),
+            t.offered()
+                .map(|o| (if dotted { o.canon } else { o.name }).key()),
         );
     }
     say.diag("unknown-op", loc, format!("{} has no `{name}`", t.name))

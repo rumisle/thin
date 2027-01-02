@@ -244,7 +244,7 @@ fn steps(listing: &Listing) -> Vec<Step> {
     let step = |(item, i): &(usize, &Inst)| Step {
         item: *item,
         at: listing.at[*item],
-        silent: SILENT.contains(&i.op.name),
+        silent: SILENT.contains(&i.op.name.key()),
         op: i.op,
         to: i.args.iter().find_map(|o| match &o.arg {
             Arg::Label(name) => labels.get(name).copied(),

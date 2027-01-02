@@ -166,6 +166,19 @@ def test_waves_on_every_path():
     assert instructions(b).count("v_readfirstlane_b32") == 2
 
 
+@pytest.mark.parametrize("target", ["gfx942", "gfx950"])
+def test_a_literal_where_the_short_form_takes_one(target):
+    """`v_add_co_u32` has a short form on these, and `v_mbcnt_lo_u32_b32` has none."""
+    with targeting(target):
+        b = dsl.Builder()
+        x, n = b.v.u64(name="x", at=2), b.v.u32(name="n", at=0)
+        b.v.u64(x + 1000000, name="y")
+        b.v.u32(dsl.op("v.mbcnt.lo.u32.b32", 1000000, n), name="m")
+        asm = instructions(b)
+    assert re.search(r"v_add_co_u32 v\S+ vcc, 1000000, v", asm)
+    assert re.search(r"v_mbcnt_lo_u32_b32 v\S+ s\S+ v", asm)
+
+
 def test_a_literal_like_the_number_of_a_value():
     with targeting("gfx942"):
         b = dsl.Builder()

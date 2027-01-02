@@ -152,7 +152,7 @@ where
                 Some(Known::Assumed(what)) => what.to_owned(),
                 _ => continue,
             };
-            unverified.insert(op.base, why);
+            unverified.insert(op.base.key(), why);
         }
         Did {
             counts,
