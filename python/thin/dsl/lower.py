@@ -1,7 +1,7 @@
 """Formulas to instructions.
 
 An operand here is as the record has it: ``(value, lo, n, mods)``, ``(name, mods)``, an int or a
-float. ``d`` is where a result goes. Whether an instruction exists or takes an operand is the
+float. ``dest`` is where a result goes. Whether an instruction exists or takes an operand is the
 compiler's to say: this only picks instructions and puts constants and scalars where one
 instruction can read them.
 """
@@ -112,11 +112,11 @@ def shifted(x):
     return None
 
 
-def reads(x, d) -> bool:
-    """Whether a formula reads the value ``d`` is in."""
+def reads(x, dest) -> bool:
+    """Whether a formula reads the value ``dest`` is in."""
     if isinstance(x, Tree):
-        return any(reads(a, d) for a in x.args)
-    return isinstance(x, Expr) and x.reg[0] == d[0]
+        return any(reads(a, dest) for a in x.args)
+    return isinstance(x, Expr) and x.reg[0] == dest[0]
 
 
 class Lowering:
@@ -168,16 +168,16 @@ class Lowering:
         n = x[2] if type(x) is tuple and len(x) == 4 else 1
         return self.mov(self.temp(file, n), x)
 
-    def mov(self, d, x):
-        """Writes an operand into ``d``."""
-        if x == d:
-            return d
-        to = self.in_file(d)
-        two = d[2] == 2 if len(d) == 4 else d in (VCC, EXEC) and self.target.wave == 64
+    def mov(self, dest, x):
+        """Writes an operand into ``dest``."""
+        if x == dest:
+            return dest
+        to = self.in_file(dest)
+        two = dest[2] == 2 if len(dest) == 4 else dest in (VCC, EXEC) and self.target.wave == 64
         if two and (to != "s" or (type(x) is int and not -16 <= x < 1 << 31)):
-            self.mov(half(d, 0), half(x, 0))
-            self.mov(half(d, 1), half(x, 1))
-            return d
+            self.mov(half(dest, 0), half(x, 0))
+            self.mov(half(dest, 1), half(x, 1))
+            return dest
         from_ = self.in_file(x) if type(x) is tuple else None
         if to == "s":
             op = "s.mov.b64" if two else "s.mov.b32"
@@ -189,13 +189,13 @@ class Lowering:
             op = "v.accvgpr.write.b32"
             if from_ == "s" or (from_ is None and literal(x)):
                 x = self.copy(x, "v")
-        self.ins(op, (d, x))
-        return d
+        self.ins(op, (dest, x))
+        return dest
 
     # --- Where an instruction can read its sources
 
-    def valu(self, op, d, srcs, swapped=None, *, fields=None, out=(), carry=()):
-        """A VALU instruction: ``d, *out, *srcs, *carry``.
+    def valu(self, op, dest, srcs, swapped=None, *, fields=None, out=(), carry=()):
+        """A VALU instruction: ``dest, *out, *srcs, *carry``.
 
         It reads ``constant_bus`` SGPRs and literals at most, ``carry`` among them, and one literal;
         where long encodings hold none, only as the first source of a short one.
@@ -218,7 +218,7 @@ class Lowering:
                         and op.replace("_", ".") in self.target.short_literal
                         and not fields
                         and all(self._vector(s) and not s[3] for s in srcs[1:])
-                        and (d == VCC or self._vector(d))
+                        and (dest == VCC or self._vector(dest))
                     )
                 )
             else:
@@ -234,58 +234,58 @@ class Lowering:
             else:
                 srcs[k] = self.copy(x, "s" if len(seen) < room else "v")
                 seen.append(srcs[k][:-1])
-        self.ins(op, (d, *out, *srcs, *carry), fields)
-        return d
+        self.ins(op, (dest, *out, *srcs, *carry), fields)
+        return dest
 
-    def salu(self, op, d, srcs):
+    def salu(self, op, dest, srcs):
         """A SALU instruction, a second literal put in a register first."""
         a, b = srcs[0], srcs[-1]
         if type(a) is not tuple and type(b) is not tuple and a != b and literal(a) and literal(b):
             srcs = [*srcs[:-1], self.copy(b, "s")]
-        self.ins(op, (*(() if d is None else (d,)), *srcs))
-        return d
+        self.ins(op, (*(() if dest is None else (dest,)), *srcs))
+        return dest
 
     # --- Formulas
 
-    def lower(self, x, d=None, ty=None):
-        """Computes a formula into ``d``, or a temporary; returns where it is."""
+    def lower(self, x, dest=None, ty=None):
+        """Computes a formula into ``dest``, or a temporary; returns where it is."""
         cast = isinstance(x, Tree) and x.op == "cast"
-        if cast and d and self.in_file(d) == x.file and isinstance(x.args[0], Tree):
-            return self.lower(x.args[0], d)
+        if cast and dest and self.in_file(dest) == x.file and isinstance(x.args[0], Tree):
+            return self.lower(x.args[0], dest)
         if cast or not isinstance(x, Tree):
             r = self.operand(x, ty)
-            return r if d is None else self.mov(d, r)
-        if d is None:
-            d = self.temp(x.file, x.type.dwords or self.mask_type.dwords)
-        elif self.in_file(d) != x.file and x.type.sort != "lanes":
-            return self.mov(d, self.lower(x))
+            return r if dest is None else self.mov(dest, r)
+        if dest is None:
+            dest = self.temp(x.file, x.type.dwords or self.mask_type.dwords)
+        elif self.in_file(dest) != x.file and x.type.sort != "lanes":
+            return self.mov(dest, self.lower(x))
         kept = unchanged(x)
         if kept is not None:
-            return self.lower(kept, d, x.type)
+            return self.lower(kept, dest, x.type)
         if x.type.sort == "lanes":
-            return self.mask(x, d)
+            return self.mask(x, dest)
         special = getattr(self, "_" + x.op, None)
         if special is not None:
-            special(x, d)
+            special(x, dest)
         elif x.type.sort == "wide" and x.op in ("add", "sub"):
-            self._wide(x, d)
+            self._wide(x, dest)
         elif x.type is f32x2:
-            self._packed(x, d)
-        elif x.type.sort != "int" or not self._fused(x, d):
-            self._arithmetic(x, d)
-        return d
+            self._packed(x, dest)
+        elif x.type.sort != "int" or not self._fused(x, dest):
+            self._arithmetic(x, dest)
+        return dest
 
-    def _arithmetic(self, x, d):
+    def _arithmetic(self, x, dest):
         t = x.type
         row = ARITHMETIC.get((x.op, t.name)) or ARITHMETIC[x.op, "int"]
         amount = x.op == "shr" and t is u64
         srcs = [self.operand(a, u32 if amount and k else t) for k, a in enumerate(x.args)]
         if x.file == "s":
-            self.salu(row[0], d, srcs)
+            self.salu(row[0], dest, srcs)
         else:
-            self.valu(row[1], d, srcs, row[2])
+            self.valu(row[1], dest, srcs, row[2])
 
-    def _fused(self, x, d) -> bool:
+    def _fused(self, x, dest) -> bool:
         """The rewrites of integer formulas: one instruction for two, all exact."""
         op, scalar = x.op, x.file == "s"
         a, b = x.args[0], x.args[-1]
@@ -295,34 +295,34 @@ class Lowering:
                 b if op == "add" else -b
             )
             c = (c + (1 << 31)) % (1 << 32) - (1 << 31)
-            self.lower(binary("add" if c >= 0 else "sub", inner.args[0], abs(c)), d)
+            self.lower(binary("add" if c >= 0 else "sub", inner.args[0], abs(c)), dest)
             return True
         if op == "mul" and (s := shifted(x)):
-            self.lower(binary("shl", *s), d)
+            self.lower(binary("shl", *s), dest)
             return True
         if op in ("add", "or"):
             for y, s in ((a, shifted(b)), (b, shifted(a))):
                 if s and not scalar:
                     fused = "v.lshl.add.u32" if op == "add" else "v.lshl.or.b32"
                     srcs = [self.operand(s[0], x.type), self.operand(s[1], u32)]
-                    self.valu(fused, d, [*srcs, self.operand(y, x.type)])
+                    self.valu(fused, dest, [*srcs, self.operand(y, x.type)])
                     return True
                 if s and op == "add" and type(s[1]) is int and 1 <= s[1] <= 4:
                     srcs = [self.operand(s[0], x.type), self.operand(y, x.type)]
-                    self.salu(f"s.lshl{s[1]}.add.u32", d, srcs)
+                    self.salu(f"s.lshl{s[1]}.add.u32", dest, srcs)
                     return True
         if op == "and" and type(b) is int and inner.op == "shr":
             low, width = inner.args[1], b.bit_length()
             if b > 0 and b & (b + 1) == 0 and low >= 0 and low + width <= 32:
                 y = self.operand(inner.args[0], x.type)
                 if scalar:
-                    self.salu("s.bfe.u32", d, [y, low | width << 16])
+                    self.salu("s.bfe.u32", dest, [y, low | width << 16])
                 else:
-                    self.valu("v.bfe.u32", d, [y, low, width])
+                    self.valu("v.bfe.u32", dest, [y, low, width])
                 return True
         return False
 
-    def _wide(self, x, d):
+    def _wide(self, x, dest):
         """A 64-bit add or subtract: the low dwords, then the high ones with the carry."""
         a, b = x.args
         if (type_of(a) or x.type).sort != "wide":
@@ -337,16 +337,16 @@ class Lowering:
         parts = [half(p, 0), low], [half(p, 1), high]
         add = x.op == "add"
         if x.file == "s":
-            self.salu("s.add.u32" if add else "s.sub.u32", half(d, 0), parts[0])
-            self.salu("s.addc.u32" if add else "s.subb.u32", half(d, 1), parts[1])
+            self.salu("s.add.u32" if add else "s.sub.u32", half(dest, 0), parts[0])
+            self.salu("s.addc.u32" if add else "s.subb.u32", half(dest, 1), parts[1])
             return
         ops = ("v.add.co.u32", "v.addc.co.u32") if add else ("v.sub.co.u32", "v.subb.co.u32")
         back = ops if add else ("v.subrev.co.u32", "v.subbrev.co.u32")
-        self.valu(ops[0], half(d, 0), parts[0], back[0], out=(VCC,))
-        self.valu(ops[1], half(d, 1), parts[1], back[1], out=(VCC,), carry=(VCC,))
+        self.valu(ops[0], half(dest, 0), parts[0], back[0], out=(VCC,))
+        self.valu(ops[1], half(dest, 1), parts[1], back[1], out=(VCC,), carry=(VCC,))
 
-    def _mul_wide(self, x, d):
-        to = self.temp(x.file, 2) if any(reads(a, d) for a in x.args) else d
+    def _mul_wide(self, x, dest):
+        to = self.temp(x.file, 2) if any(reads(a, dest) for a in x.args) else dest
         srcs = [self.operand(a, u32) for a in x.args]
         for k, op in enumerate(("mul", "mulhi")):
             scalar, vector, back = ARITHMETIC.get((op, "u32")) or ARITHMETIC[op, "int"]
@@ -354,21 +354,21 @@ class Lowering:
                 self.salu(scalar, half(to, k), srcs)
             else:
                 self.valu(vector, half(to, k), srcs, back)
-        self.mov(d, to)
+        self.mov(dest, to)
 
-    def _div(self, x, d):
+    def _div(self, x, dest):
         n, by = x.args
         if type(by) is int:
             if by & (by - 1) == 0:
-                self.lower(binary("shr", n, by.bit_length() - 1), d)
+                self.lower(binary("shr", n, by.bit_length() - 1), dest)
                 return
             m, s, short = magic(by)
             if short:
-                self.lower(mulhi(n, m) >> s, d)
+                self.lower(mulhi(n, m) >> s, dest)
                 return
             n = self.let(n)
             q = self.let(mulhi(n, m))
-            self.lower((((n - q) >> 1) + q) >> (s - 1), d)
+            self.lower((((n - q) >> 1) + q) >> (s - 1), dest)
             return
         # The multiplier has 33 bits, the top one implied: (n * m >> 32) + n, shifted as 64 bits.
         n = self.let(n)
@@ -376,73 +376,73 @@ class Lowering:
         self.lower(mulhi(n, by.mul), total.lo.reg)
         self.mov(total.hi.reg, 0)
         q = self.let(Tree("shr", u64, x.file, (total + n, by.shr)))
-        self.mov(d, q.lo.reg)
+        self.mov(dest, q.lo.reg)
 
-    def _mod(self, x, d):
+    def _mod(self, x, dest):
         n, by = x.args
         if type(by) is int and by & (by - 1) == 0:
-            self.lower(binary("and", n, by - 1), d)
+            self.lower(binary("and", n, by - 1), dest)
             return
         n = self.let(n)
-        self.lower(n - self.let(n // by) * by, d)
+        self.lower(n - self.let(n // by) * by, dest)
 
-    def _select(self, x, d):
+    def _select(self, x, dest):
         c, a, b = x.args
         srcs = [self.plain(b, x.type), self.plain(a, x.type)]
         two = x.type.dwords == 2
         if x.file == "s":
             srcs = [self.whole(s, x.type, M32 >> 1) for s in srcs]
             self.scc(c)
-            self.salu("s.cselect.b64" if two else "s.cselect.b32", d, srcs[::-1])
+            self.salu("s.cselect.b64" if two else "s.cselect.b32", dest, srcs[::-1])
             return
         m = self.lane_mask(c, VCC)
         for k in range(x.type.dwords):
-            to, parts = (half(d, k), [half(s, k) for s in srcs]) if two else (d, srcs)
+            to, parts = (half(dest, k), [half(s, k) for s in srcs]) if two else (dest, srcs)
             self.valu("v.cndmask.b32", to, parts, carry=(m,))
 
-    def _neg(self, x, d):
+    def _neg(self, x, dest):
         r = self.operand(x)
         if type(r) is not tuple or not r[3]:
-            self.mov(d, r)
+            self.mov(dest, r)
             return
         op, bits = SIGN_BIT[r[3]]
-        for to, y in [(d, r)] if d[2] == 1 else [(half(d, k), half(r, k)) for k in (0, 1)]:
+        for to, y in [(dest, r)] if dest[2] == 1 else [(half(dest, k), half(r, k)) for k in (0, 1)]:
             self.valu(op, to, [bits, (*y[:3], 0)], op)
 
     _abs = _neg
 
-    def _packed(self, x, d):
+    def _packed(self, x, dest):
         srcs = [self.operand(a) for a in x.args]
         flip = [r[3] & 1 for r in srcs]
         if x.op == "sub":
             flip[1] ^= 1
         op = "add" if x.op == "sub" else x.op
         fields = {"neg_lo": flip, "neg_hi": flip} if any(flip) else None
-        self.ins(f"v.pk.{op}.f32", (d, *((*r[:3], 0) for r in srcs)), fields)
+        self.ins(f"v.pk.{op}.f32", (dest, *((*r[:3], 0) for r in srcs)), fields)
 
-    def _pair(self, x, d):
+    def _pair(self, x, dest):
         a, b = x.args
-        late = self.lower(b) if reads(b, d) else None
-        self.lower(a, half(d, 0), f32)
-        self.lower(b, half(d, 1), f32) if late is None else self.mov(half(d, 1), late)
+        late = self.lower(b) if reads(b, dest) else None
+        self.lower(a, half(dest, 0), f32)
+        self.lower(b, half(dest, 1), f32) if late is None else self.mov(half(dest, 1), late)
 
-    def _op(self, x, d):
+    def _op(self, x, dest):
         _, name, fields = x.val
         srcs = [self.operand(a) for a in x.args]
         if x.file == "v" and not fields:
-            self.valu(name, d, srcs)
+            self.valu(name, dest, srcs)
         else:
-            self.ins(name, (d, *srcs), fields or None)
+            self.ins(name, (dest, *srcs), fields or None)
 
-    def _pack2(self, x, d):
+    def _pack2(self, x, dest):
         a, b, into = x.args
-        self._into_itself(into, d, x, "the dword's other half stays")
+        self._into_itself(into, dest, x, "the dword's other half stays")
         op, at = x.val
         fields = {"op_sel": [0, 0, at]} if at else None
-        self.valu(op, d, [self.operand(a, f32), self.operand(b, f32)], fields=fields)
+        self.valu(op, dest, [self.operand(a, f32), self.operand(b, f32)], fields=fields)
 
-    def _into_itself(self, x, d, whole, why):
-        if not isinstance(x, Expr) or isinstance(x, Tree) or x.reg != d:
+    def _into_itself(self, x, dest, whole, why):
+        if not isinstance(x, Expr) or isinstance(x, Tree) or x.reg != dest:
             fail(
                 ExprError,
                 "not-in-place",
@@ -453,59 +453,59 @@ class Lowering:
 
     # --- Lanes
 
-    def _popcount(self, x, d):
+    def _popcount(self, x, dest):
         (a,) = x.args
         if (type_of(a) or u32).sort == "lanes":
-            self.salu(f"s.bcnt1.i32.b{self.target.wave}", d, [self.lane_mask(a, VCC)])
+            self.salu(f"s.bcnt1.i32.b{self.target.wave}", dest, [self.lane_mask(a, VCC)])
         elif x.file == "s":
-            self.salu("s.bcnt1.i32.b32", d, [self.operand(a, u32)])
+            self.salu("s.bcnt1.i32.b32", dest, [self.operand(a, u32)])
         else:
-            self.valu("v.bcnt.u32.b32", d, [self.operand(a, u32), 0])
+            self.valu("v.bcnt.u32.b32", dest, [self.operand(a, u32), 0])
 
-    def _first(self, x, d):
-        self.salu(f"s.ff1.i32.b{self.target.wave}", d, [self.lane_mask(x.args[0], VCC)])
+    def _first(self, x, dest):
+        self.salu(f"s.ff1.i32.b{self.target.wave}", dest, [self.lane_mask(x.args[0], VCC)])
 
-    def _first_lane(self, x, d):
+    def _first_lane(self, x, dest):
         r = self.plain(x.args[0], x.type)
         if self._vector(r):
-            self.ins("v.readfirstlane.b32", (d, r))
+            self.ins("v.readfirstlane.b32", (dest, r))
         else:
-            self.mov(d, r)
+            self.mov(dest, r)
 
-    def _lane_read(self, x, d):
+    def _lane_read(self, x, dest):
         a, k = x.args
-        self.ins("v.readlane.b32", (d, self.plain(a, x.type), self.operand(k, u32)))
+        self.ins("v.readlane.b32", (dest, self.plain(a, x.type), self.operand(k, u32)))
 
-    def _lane_write(self, x, d):
+    def _lane_write(self, x, dest):
         into, k, s = x.args
-        self._into_itself(into, d, x, "the other lanes stay")
+        self._into_itself(into, dest, x, "the other lanes stay")
         k, s = self.operand(k, u32), self.plain(s, x.type)
         spent = type(s) is tuple or literal(s)
         if type(k) is tuple and spent and s != k and self.target.constant_bus < 2:
             k = self.mov(M0, k)
-        self.ins("v.writelane.b32", (d, s, k))
+        self.ins("v.writelane.b32", (dest, s, k))
 
-    def _rank(self, x, d):
-        self._below(d, self.lane_mask(x.args[0]), self.operand(x.args[1], u32))
+    def _rank(self, x, dest):
+        self._below(dest, self.lane_mask(x.args[0]), self.operand(x.args[1], u32))
 
-    def _below(self, d, m, base):
+    def _below(self, dest, m, base):
         """In each lane, ``base`` and the lanes below it in the mask ``m``."""
         if self.target.wave == 64:
             base = self.valu("v.mbcnt.lo.u32.b32", self.temp("v"), [half(m, 0), base])
-            return self.valu("v.mbcnt.hi.u32.b32", d, [half(m, 1), base])
-        return self.valu("v.mbcnt.lo.u32.b32", d, [m, base])
+            return self.valu("v.mbcnt.hi.u32.b32", dest, [half(m, 1), base])
+        return self.valu("v.mbcnt.lo.u32.b32", dest, [m, base])
 
-    def _from_lane(self, d, address, x):
+    def _from_lane(self, dest, address, x):
         """Each lane reads ``x`` of the lane whose number times 4 is ``address``."""
-        self.ins("ds.bpermute.b32", (d, address, x), None, {"auto": True})
-        return d
+        self.ins("ds.bpermute.b32", (dest, address, x), None, {"auto": True})
+        return dest
 
-    def _shuffle(self, x, d):
+    def _shuffle(self, x, dest):
         a = self.plain(x.args[0], x.type)
         a = a if self._vector(a) else self.copy(a, "v")
-        self._from_lane(d, self.lower(x.args[1] << 2, self.temp("v")), a)
+        self._from_lane(dest, self.lower(x.args[1] << 2, self.temp("v")), a)
 
-    def _across(self, x, d):
+    def _across(self, x, dest):
         how, lanes = x.val
         self._fits_wave(x, lanes)
         op = f"v.{how}.{x.type}"
@@ -513,37 +513,37 @@ class Lowering:
         a = a if self._vector(a) else self.copy(a, "v")
         steps = "quad_perm:[1,0,3,2]", "quad_perm:[2,3,0,1]", "row_half_mirror", "row_mirror"
         for step in steps[: lanes.bit_length() - 1]:
-            self.ins(op + ".dpp", (d, a, a), {"dpp": step, "row_mask": 15, "bank_mask": 15})
-            a = d
+            self.ins(op + ".dpp", (dest, a, a), {"dpp": step, "row_mask": 15, "bank_mask": 15})
+            a = dest
         if lanes == 32 == self.target.wave:
             t = self.temp("v")
             low, high = self.copy(0x7654_3210, "s"), self.copy(0xFEDC_BA98, "s")
-            self.ins("v.permlanex16.b32", (t, d, low, high))
-            self.valu(op, d, [d, t], op)
+            self.ins("v.permlanex16.b32", (t, dest, low, high))
+            self.valu(op, dest, [dest, t], op)
         elif lanes >= 32:
             lane = self._below(self.temp("v"), -1, 0)
             here = self.valu("v.lshlrev.b32", self.temp("v"), [2, lane])
             for far in (64, 128)[: lanes // 32]:
                 there = self.valu("v.xor.b32", self.temp("v"), [far, here])
-                self.valu(op, d, [d, self._from_lane(self.temp("v"), there, d)], op)
+                self.valu(op, dest, [dest, self._from_lane(self.temp("v"), there, dest)], op)
 
-    def _scan(self, x, d):
+    def _scan(self, x, dest):
         how, lanes = x.val
         wave = self.target.wave
         self._fits_wave(x, lanes)
         op = f"v.{how}.{x.type}"
-        self.mov(d, self.plain(x.args[0], x.type))
+        self.mov(dest, self.plain(x.args[0], x.type))
         for k in (1, 2, 4, 8):
             fields = {"dpp": f"row_shr:{k}", "row_mask": 15, "bank_mask": 15}
-            self.ins(op + ".dpp", (d, d, d), fields)
+            self.ins(op + ".dpp", (dest, dest, dest), fields)
         # Rows of 16 lanes are done. Each later row of a group adds the last lane of the row before.
         for row in range(1, wave // 16):
             if row % (lanes // 16):
                 last = self.temp("s")
-                self.ins("v.readlane.b32", (last, d, 16 * row - 1))
-                more = self.valu(op, self.temp("v"), [d, last], op)
+                self.ins("v.readlane.b32", (last, dest, 16 * row - 1))
+                more = self.valu(op, self.temp("v"), [dest, last], op)
                 m = self.mov(self.temp("s", self.mask_type.dwords), 0xFFFF << 16 * row)
-                self.valu("v.cndmask.b32", d, [d, more], carry=(m,))
+                self.valu("v.cndmask.b32", dest, [dest, more], carry=(m,))
 
     def _fits_wave(self, x, lanes):
         if lanes > self.target.wave:
@@ -558,19 +558,19 @@ class Lowering:
             return c.reg
         return self.mask(c, scratch or self.temp("s", self.mask_type.dwords))
 
-    def mask(self, c, d):
-        """Writes the lanes where ``c`` holds into ``d``."""
+    def mask(self, c, dest):
+        """Writes the lanes where ``c`` holds into ``dest``."""
         b = f"b{self.target.wave}"
         if not isinstance(c, Tree):
-            return self.mov(d, c.reg)
+            return self.mov(dest, c.reg)
         if c.op == "not":
-            return self.salu(f"s.andn2.{b}", d, [EXEC, self.lane_mask(c.args[0])])
+            return self.salu(f"s.andn2.{b}", dest, [EXEC, self.lane_mask(c.args[0])])
         if c.op in ("and", "or", "xor"):
             x = self.lane_mask(c.args[0])
-            return self.salu(f"s.{c.op}.{b}", d, [x, self.lane_mask(c.args[1], VCC)])
+            return self.salu(f"s.{c.op}.{b}", dest, [x, self.lane_mask(c.args[1], VCC)])
         if not by_lane(c):
             self.scc(c)
-            return self.salu(f"s.cselect.{b}", d, [-1, 0])
+            return self.salu(f"s.cselect.{b}", dest, [-1, 0])
         t, negated = c.val
         a, b = (self.whole(self.operand(x, t), t) for x in c.args)
 
@@ -580,7 +580,7 @@ class Lowering:
                 op = "neq" if op == "ne" else op
             return f"v.cmp.{op}.{t}"
 
-        return self.valu(named(c.op), d, [a, b], named(MIRROR[c.op]))
+        return self.valu(named(c.op), dest, [a, b], named(MIRROR[c.op]))
 
     def scc(self, c):
         """Sets SCC to a condition the whole wave shares."""

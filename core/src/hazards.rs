@@ -157,11 +157,11 @@ fn rdna4(f: &Func, g: &Cfg) -> Vec<(usize, Item)> {
     out
 }
 
-/// The later of two instructions comes `apart` or more behind the earlier.
+/// The later of two instructions comes `distance` or more behind the earlier.
 struct Rule {
     from: fn(&Site) -> bool,
     to: fn(&Site) -> bool,
-    apart: fn(&Site, &Site) -> u32,
+    distance: fn(&Site, &Site) -> u32,
 }
 
 const VALU: &[Unit] = &[Unit::Valu];
@@ -171,11 +171,11 @@ const MEMORY: &[Unit] = &[Unit::Vmem, Unit::Ds];
 
 /// Rows of: the earlier, the later, how they are linked => how far apart.
 macro_rules! rules {
-    ($a:ident $b:ident $($from:expr, $to:expr, $link:expr => $apart:expr;)*) => {
+    ($a:ident $b:ident $($from:expr, $to:expr, $link:expr => $distance:expr;)*) => {
         &[$(Rule {
             from: |$a| $from,
             to: |$b| $to,
-            apart: |$a, $b| if $link { $apart } else { 0 },
+            distance: |$a, $b| if $link { $distance } else { 0 },
         }),*]
     };
 }
@@ -185,7 +185,7 @@ macro_rules! rules {
 #[allow(unused_variables)]
 const RDNA4: &[Rule] = rules! { a b
     a.is(Flag::Cmpx), b.is(Flag::Permlane), true => 1;
-    a.on(MATRIX), b.on(MATRIX), b.reads(a, |b, t| !b.c(t)) => 1;
+    a.on(MATRIX), b.on(MATRIX), b.reads(a, |b, t| !b.adds_into(t)) => 1;
 };
 
 /// Counted in wait states (CDNA 3 and 4 ISA guides, 4.5 and 7.6, and LLVM's
@@ -208,13 +208,13 @@ const CDNA: &[Rule] = rules! { a b
     a.is(Flag::Trans), b.on(VALU), b.reads(a, |_, _| true) => 1;
     a.half, b.on(VALU), b.touches(a) => 1;
     a.on(VALU) && !a.is(Flag::Dot), b.on(MATRIX), b.reads(a, |_, _| true) => 2;
-    a.is(Flag::Dot), b.on(VALU), b.same(a) && b.reads(a, |b, t| !b.c(t)) => 3;
+    a.is(Flag::Dot), b.on(VALU), b.same(a) && b.reads(a, |b, t| !b.adds_into(t)) => 3;
     a.is(Flag::Dot), b.on(VALU) || b.on(MEMORY), !b.same(a) && b.touches(a) => 3;
     // What a matrix op writes, by its passes.
     a.on(MATRIX), b.on(VALU), b.touches(a) => a.lands(6, a.latencies.dgemm8);
     a.on(MATRIX), b.on(MEMORY), b.reads(a, |_, _| true) => a.lands(9, 18);
-    a.on(MATRIX), b.on(MATRIX), b.reads(a, |b, t| !b.c(t)) => a.lands(6, a.latencies.dgemm8);
-    a.on(MATRIX), b.on(MATRIX), b.reads(a, Site::c) => a.lands_in_c(b);
+    a.on(MATRIX), b.on(MATRIX), b.reads(a, |b, t| !b.adds_into(t)) => a.lands(6, a.latencies.dgemm8);
+    a.on(MATRIX), b.on(MATRIX), b.reads(a, Site::adds_into) => a.lands_in_c(b);
     a.on(MATRIX) && a.is(Flag::Double), b.on(VALU) && b.is(Flag::Double), true => 2;
     // What the earlier still reads: a matrix op its C, a store wide data.
     a.reads_c_late(), b.on(VALU) || b.on(MEMORY), b.spoils(a, 3, 1) => a.passes - 1;
@@ -340,7 +340,8 @@ impl Site {
         self.op.name == b.op.name && self.passes == b.passes
     }
 
-    fn c(&self, t: &Touch) -> bool {
+    /// Whether `t` is the operand it adds into, a matrix op's C.
+    fn adds_into(&self, t: &Touch) -> bool {
         t.arg == Some(self.accumulator)
     }
 
@@ -404,7 +405,7 @@ impl Site {
     /// at once, but for the shortest.
     fn lands_in_c(&self, b: &Site) -> u32 {
         let whole = |t: &&Touch| self.writes.iter().any(|w| w.cells == t.cells);
-        let whole = b.reads.iter().filter(|t| b.c(t)).any(|t| whole(&t));
+        let whole = b.reads.iter().filter(|t| b.adds_into(t)).any(|t| whole(&t));
         let forwarded = match self.passes {
             2 => 2,
             4 if self.pipe() == Pipe::Dgemm && b.pipe() == Pipe::Dgemm && b.passes == 4 => 4,
@@ -454,8 +455,8 @@ impl Rules {
             let a = self.sites[p].as_ref().expect("an instruction");
             let both = |n: &usize| (a.from & b.to) >> n & 1 == 1;
             let rules = (0..self.rules.len()).filter(both);
-            let apart = rules.map(|n| (self.rules[n].apart)(a, b)).max();
-            (apart.unwrap_or(0).saturating_sub(back), Some(p))
+            let distance = rules.map(|n| (self.rules[n].distance)(a, b)).max();
+            (distance.unwrap_or(0).saturating_sub(back), Some(p))
         };
         state.iter().map(short).max().unwrap_or((0, None))
     }
