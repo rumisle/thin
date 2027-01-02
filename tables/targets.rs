@@ -200,9 +200,11 @@ pub static GFX1201: Target = Target {
     dotted: gfx1201::DOTTED,
 };
 
+const CDNA3_LATENCIES: Latencies = Latencies { xdl_extra: 0, dgemm8: 11, dgemm8_in_c: 9, permlane: false };
+
 pub static GFX942: Target = Target {
     name: "gfx942",
-    hazards: Hazards::Cdna3,
+    hazards: Hazards::Cdna(CDNA3_LATENCIES),
     lds_max: 65536,
     chip: Chip { cus: 304, lds: 65536, ..CDNA.chip },
     object: Object { e_flags: 0x54C, ..CDNA.object },
@@ -213,7 +215,7 @@ pub static GFX942: Target = Target {
 
 pub static GFX950: Target = Target {
     name: "gfx950",
-    hazards: Hazards::Cdna4,
+    hazards: Hazards::Cdna(Latencies { xdl_extra: 1, dgemm8: 19, dgemm8_in_c: 17, permlane: true }),
     lds_max: 163840,
     chip: Chip { cus: 256, lds: 163840, ..CDNA.chip },
     object: Object { e_flags: 0x54F, ..CDNA.object },
@@ -266,7 +268,7 @@ const CDNA: Target = Target {
         wave_slots: 8,
         vgpr_granule: 8,
     },
-    hazards: Hazards::Cdna3,
+    hazards: Hazards::Cdna(CDNA3_LATENCIES),
     buffers: &CDNA_BUFFERS,
     registers: &[
         ("off", 0, 0),

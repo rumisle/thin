@@ -554,10 +554,21 @@ pub struct Chip {
 pub enum Hazards {
     /// RDNA 4: `s_wait_alu`, `s_delay_alu`, a few single rules.
     Rdna4,
-    /// CDNA 3: wait states.
-    Cdna3,
-    /// CDNA 4: wait states.
-    Cdna4,
+    /// CDNA: wait states.
+    Cdna(Latencies),
+}
+
+/// The wait states in which one CDNA differs from another.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Latencies {
+    /// How much longer than its passes say an XDL op's result takes.
+    pub xdl_extra: u32,
+    /// When the result of a DGEMM of 8 passes is there for a VALU op, or as A or B of a matrix op.
+    pub dgemm8: u32,
+    /// The same, for a matrix op that adds into it.
+    pub dgemm8_in_c: u32,
+    /// Whether the VALU hazards single out the lane permutes.
+    pub permlane: bool,
 }
 
 /// How a target's code objects are.

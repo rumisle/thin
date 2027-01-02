@@ -9,14 +9,14 @@ use std::collections::BTreeMap;
 
 use crate::flow::{visit, Cfg, Flow, Since, Way};
 use crate::ir::{meet, Arg, Field, File, Func, Inst, Item, Touch, What, EXEC, M0, VCC, VIRTUAL};
-use crate::table::{FieldName, Flag, Hazards, Op, Role, Unit};
+use crate::table::{FieldName, Flag, Hazards, Latencies, Op, Role, Unit};
 
 /// The instructions to insert, each before the item at its place. `f` is
 /// placed: its cells are hardware registers.
 pub fn place(f: &Func, g: &Cfg) -> Vec<(usize, Item)> {
     match f.target.hazards {
         Hazards::Rdna4 => rdna4(f, g),
-        Hazards::Cdna3 | Hazards::Cdna4 => cdna(f, g),
+        Hazards::Cdna(_) => cdna(f, g),
     }
 }
 
@@ -211,9 +211,9 @@ const CDNA: &[Rule] = rules! { a b
     a.is(Flag::Dot), b.on(VALU), b.same(a) && b.reads(a, |b, t| !b.c(t)) => 3;
     a.is(Flag::Dot), b.on(VALU) || b.on(MEMORY), !b.same(a) && b.touches(a) => 3;
     // What a matrix op writes, by its passes.
-    a.on(MATRIX), b.on(VALU), b.touches(a) => a.lands(6, 11, 19);
-    a.on(MATRIX), b.on(MEMORY), b.reads(a, |_, _| true) => a.lands(9, 18, 18);
-    a.on(MATRIX), b.on(MATRIX), b.reads(a, |b, t| !b.c(t)) => a.lands(6, 11, 19);
+    a.on(MATRIX), b.on(VALU), b.touches(a) => a.lands(6, a.latencies.dgemm8);
+    a.on(MATRIX), b.on(MEMORY), b.reads(a, |_, _| true) => a.lands(9, 18);
+    a.on(MATRIX), b.on(MATRIX), b.reads(a, |b, t| !b.c(t)) => a.lands(6, a.latencies.dgemm8);
     a.on(MATRIX), b.on(MATRIX), b.reads(a, Site::c) => a.lands_in_c(b);
     a.on(MATRIX) && a.is(Flag::Double), b.on(VALU) && b.is(Flag::Double), true => 2;
     // What the earlier still reads: a matrix op its C, a store wide data.
@@ -249,7 +249,8 @@ struct Site {
     op: &'static Op,
     reads: Vec<Touch>,
     writes: Vec<Touch>,
-    hazards: Hazards,
+    /// Of no meaning on RDNA 4, where no rule asks for them.
+    latencies: Latencies,
     /// It writes half of a dword.
     half: bool,
     /// A matrix op's passes through its pipe.
@@ -282,6 +283,10 @@ impl Site {
         let in_place = i.op.slots.first().is_some_and(|s| s.role == Role::RW);
         let accumulator = if in_place { 0 } else { 3 };
         let nop = i.op.is(Flag::Nop);
+        let latencies = match f.target.hazards {
+            Hazards::Rdna4 => Latencies::default(),
+            Hazards::Cdna(latencies) => latencies,
+        };
         let moves = match i.args.first().map(|a| &a.arg) {
             _ if f.target.hazards == Hazards::Rdna4 => {
                 u32::from(VECTOR.contains(&i.op.unit) && !nop)
@@ -298,7 +303,7 @@ impl Site {
                 .chain(f.defs(i).filter(|_| keeps))
                 .collect(),
             writes: f.defs(i).collect(),
-            hazards: f.target.hazards,
+            latencies,
             half: i.op.unit == Unit::Valu && (i.op.is(Flag::Half) || high || part),
             passes: if halved { i.op.passes / 2 } else { i.op.passes },
             accumulator,
@@ -322,7 +327,7 @@ impl Site {
     }
 
     fn permlane(&self) -> bool {
-        self.is(Flag::Permlane) && self.hazards == Hazards::Cdna4
+        self.is(Flag::Permlane) && self.latencies.permlane
     }
 
     /// A store at an offset that is no SGPR's.
@@ -376,20 +381,22 @@ impl Site {
         }
     }
 
-    /// CDNA 4's XDL pipe is a state later, but for its shortest ops.
+    /// How much later an XDL op's result is there than its passes say: the shortest ops are on time.
     fn late(&self) -> u32 {
-        u32::from(self.hazards == Hazards::Cdna4 && self.passes != 2)
+        match self.passes {
+            2 => 0,
+            _ => self.latencies.xdl_extra,
+        }
     }
 
-    /// When a matrix op's result is in the registers: a DGEMM's of 4 passes, of
-    /// 8 on CDNA 3 and on CDNA 4 as given.
-    fn lands(&self, four: u32, eight: u32, eight4: u32) -> u32 {
-        match (self.pipe(), self.hazards) {
-            (Pipe::Xdl, _) => self.passes + 3 + self.late(),
-            (Pipe::Sgemm, _) => self.passes + 2,
-            _ if self.passes == 4 => four,
-            (_, Hazards::Cdna4) => eight4,
-            _ => eight,
+    /// When a matrix op's result is in the registers. A DGEMM has 4 passes or 8, and its time for each
+    /// is given.
+    fn lands(&self, dgemm4: u32, dgemm8: u32) -> u32 {
+        match self.pipe() {
+            Pipe::Xdl => self.passes + 3 + self.late(),
+            Pipe::Sgemm => self.passes + 2,
+            Pipe::Dgemm if self.passes == 4 => dgemm4,
+            Pipe::Dgemm => dgemm8,
         }
     }
 
@@ -403,14 +410,14 @@ impl Site {
             4 if self.pipe() == Pipe::Dgemm && b.pipe() == Pipe::Dgemm && b.passes == 4 => 4,
             _ => 0,
         };
-        let cdna4 = u32::from(self.hazards == Hazards::Cdna4);
         let part = match (self.pipe(), b.pipe()) {
-            (Pipe::Xdl, Pipe::Xdl) => self.passes + 1 + cdna4,
+            // (Here the shortest are late too.)
+            (Pipe::Xdl, Pipe::Xdl) => self.passes + 1 + self.latencies.xdl_extra,
             (Pipe::Xdl, _) => self.passes + 1 + self.late(),
             (_, Pipe::Xdl) => 0,
             (Pipe::Sgemm, _) => self.passes,
             (Pipe::Dgemm, _) if self.passes == 4 => 4,
-            (Pipe::Dgemm, _) => 9 + 8 * cdna4,
+            (Pipe::Dgemm, _) => self.latencies.dgemm8_in_c,
         };
         match whole {
             true if self.same(b) => forwarded,

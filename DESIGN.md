@@ -27,7 +27,8 @@ is parsed back, no pass runs twice, no option picks another algorithm.
 - **One place for each fact: `tables/`.** What a pass must know about an op is a column of `tables/<target>.rs`, what
   it computes a row of `tables/semantics/`. No Rust or Python code tests a mnemonic by name or prefix; the one that does
   is `tools/tables.py`. An instruction's fields are `FieldName`s, which `py.rs` makes of an author's text. A target
-  difference is table data, not an `if target`.
+  difference is table data, not an `if target`. The one exception is `hazards.rs`: RDNA 4 waits by `s_wait_alu` and CDNA
+  by `s_nop`, so each has code of its own.
 - **One solver.** An analysis implements `flow::Flow`. None walks the graph by itself.
 - **One register space.** `ir::Cell` numbers a dword of state: SCC, VCC, EXEC and M0 are cells like any
   other, so no pass treats them apart.
