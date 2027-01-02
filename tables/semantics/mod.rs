@@ -36,6 +36,7 @@ use crate::sem::format::{Format, E2M1, E2M3, E3M2, E4M3, E4M3_FNUZ, E5M2, E5M2_F
 use crate::sem::int::{add_with, below, by_table, clipped, distance, distances, doubled, field, leading, leading_signs, low24, means, nonzero, pair, permuted, quads, shift_add, signed_field, sub_with, trailing, two, zip, zip3};
 use crate::sem::trans::{exp2, half, log2, log2_legacy, rcp, rough, rsq, sqrt};
 use crate::across::{self, Into6};
+use crate::field::FieldName as F;
 use crate::wave::{Exec, Step, Wave, Work};
 use codes::Mode;
 use super::{row, Cache, Row, Sem};

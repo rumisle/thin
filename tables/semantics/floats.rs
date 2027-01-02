@@ -29,9 +29,9 @@ pub static ROWS: &[&[Row]] = &[
     op!("v_pk_mul_f16" F16, "v_pk_mul_f32" f32 => |m, a: [T; 2], b: [T; 2]| zip(a, b, |a, b| mul(m, a, b))),
     op!("v_pk_fma_f16" F16, "v_pk_fma_f32" f32 => |m, a: [T; 2], b: [T; 2], c: [T; 2]| zip3(a, b, c, |a, b, c| fma(m, a, b, c))),
     op!("v_pk_fmac_f16" => |m, d: [F16; 2], a: [F16; 2], b: [F16; 2]| zip3(a, b, d, |a, b, d| fma(m, a, b, d))),
-    op!("v_fma_mix_f32" => |m, a: [u16; 2], b: [u16; 2], c: [u16; 2], halves: u32| mixed!(m, fma, a, b, c, halves); fields(&["op_sel_hi"]).copied("gfx1201")),
-    op!("v_fma_mixlo_f16" => |m, a: [u16; 2], b: [u16; 2], c: [u16; 2], halves: u32| mixed!(m, fma_half, a, b, c, halves); fields(&["op_sel_hi"]).copied("gfx1201")),
-    op!("v_fma_mixhi_f16" => |m, a: [u16; 2], b: [u16; 2], c: [u16; 2], halves: u32| mixed!(m, fma_half, a, b, c, halves); fields(&["op_sel_hi"]).high().copied("gfx1201")),
+    op!("v_fma_mix_f32" => |m, a: [u16; 2], b: [u16; 2], c: [u16; 2], halves: u32| mixed!(m, fma, a, b, c, halves); fields(&[F::OpSelHi]).copied("gfx1201")),
+    op!("v_fma_mixlo_f16" => |m, a: [u16; 2], b: [u16; 2], c: [u16; 2], halves: u32| mixed!(m, fma_half, a, b, c, halves); fields(&[F::OpSelHi]).copied("gfx1201")),
+    op!("v_fma_mixhi_f16" => |m, a: [u16; 2], b: [u16; 2], c: [u16; 2], halves: u32| mixed!(m, fma_half, a, b, c, halves); fields(&[F::OpSelHi]).high().copied("gfx1201")),
 
     // The greater and the lesser, by what becomes of a NaN. `Number`: the other operand comes out.
     op!("v_max_num_f32" f32, "v_max_num_f16" F16, "v_max_num_f64" f64, "s_max_num_f32" f32, "s_max_num_f16" F16 => |m, a: T, b: T| max(m, Number, a, b)),

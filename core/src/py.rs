@@ -15,7 +15,7 @@ use crate::ir::{
     Arg, Cell, Claim, Field, File, Func, Inst, Item, Launch, Operand, Value, What, VIRTUAL,
 };
 use crate::profile::Plan;
-use crate::table::{self, Target};
+use crate::table::{self, FieldName, Target};
 use crate::trace::costs;
 use crate::{compile, verify};
 
@@ -183,15 +183,25 @@ fn inst(f: &Func, t: &Bound<'_, PyTuple>, found: &mut Vec<Diag>) -> PyResult<Opt
     let (_, name, args, fields, loc, comment, extra): Row = t.extract()?;
     let args = args.iter().map(|a| operand(f, a));
     let args = args.collect::<PyResult<Vec<_>>>()?;
-    let fields: Vec<_> = fields.unwrap_or_default().into_iter().collect();
+    let (mut known, mut unknown) = (Vec::new(), Vec::new());
+    for (name, value) in fields.unwrap_or_default() {
+        match FieldName::of(&name) {
+            Some(field) => known.push((field, value)),
+            None => unknown.push(name),
+        }
+    }
     let name = name.to_str()?;
-    let Some(op) = f.target.op(name, args.len(), &fields) else {
+    let Some(op) = f.target.op(name, args.len(), &known) else {
         found.push(verify::no_op(f.target, name, args.len(), loc));
         return Ok(None);
     };
+    if !unknown.is_empty() {
+        found.extend(unknown.iter().map(|field| verify::no_field(op, field, loc)));
+        return Ok(None);
+    }
     let mut i = Inst {
         args,
-        fields,
+        fields: known,
         ..Inst::new(op, Vec::new(), loc, &comment)
     };
     for (key, v) in extra.iter().flatten() {

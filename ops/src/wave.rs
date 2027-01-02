@@ -16,6 +16,7 @@
 use std::marker::PhantomData;
 
 use crate::across;
+use crate::field::FieldName;
 pub use crate::sem::float::Mode;
 use crate::sem::float::{self, Bf16, Float, F16};
 use crate::sem::format::Format;
@@ -302,7 +303,7 @@ pub struct Compute {
     /// What it is instead if the field `clamp` is set.
     pub clamped: Option<&'static Compute>,
     /// The fields it takes as numbers, after its other operands.
-    pub fields: &'static [&'static str],
+    pub fields: &'static [FieldName],
     /// Which values of those it does not know, and what to say of them.
     pub refuses: Option<Refusal>,
     /// Whether it knows what the instruction's immediate stands for, if that is not a number.
@@ -417,7 +418,7 @@ impl Compute {
 
     /// This, for one that takes the values of these fields too, as `u32` after its operands; a
     /// list's first is the lowest bit.
-    pub const fn fields(self, fields: &'static [&'static str]) -> Compute {
+    pub const fn fields(self, fields: &'static [FieldName]) -> Compute {
         Compute { fields, ..self }
     }
 

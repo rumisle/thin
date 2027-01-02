@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use crate::table::{self, Clock, Flag, Holds, Op, Reach, Target, Unit};
+use crate::table::{self, Clock, FieldName, Flag, Holds, Op, Reach, Target, Unit};
 
 /// A target's facts.
 #[derive(IntoPyObject)]
@@ -55,10 +55,10 @@ fn fields_to(t: &Target, codes: &[Reach; 4]) -> Fields {
     let fields = |far: Reach| {
         let code = codes.iter().position(|r| *r >= far).expect("one is all") as u32;
         let mut at = 0;
-        let mut one = |(name, bits): &(&'static str, u32)| {
+        let mut one = |(name, bits): &(FieldName, u32)| {
             let x = code >> at & ((1 << bits) - 1);
             at += bits;
-            (*name, x)
+            (name.text(), x)
         };
         let all: Vec<_> = t.scopes.fields.iter().map(&mut one).collect();
         all.into_iter().filter(|(_, x)| *x != 0).collect()
@@ -79,7 +79,8 @@ pub fn facts(name: &str) -> PyResult<Facts> {
     };
     let reach = |of: fn(&Op) -> bool| {
         let fields = classes(of).flat_map(|c| c.operands.iter().chain(c.modifiers));
-        let offsets = fields.filter(|f| f.name == "offset" || f.holds == Holds::Signed);
+        let offsets =
+            fields.filter(|f| f.name == Some(FieldName::Offset) || f.holds == Holds::Signed);
         let both = |a: (i64, i64), b: (i64, i64)| (a.0.min(b.0), a.1.max(b.1));
         offsets.map(|f| f.range()).fold((0, 0), both)
     };

@@ -49,7 +49,7 @@ fn field(class: &Class, n: u32) -> String {
     let modifier = class.modifiers.iter().find(|f| has(f));
     match (modifier, operand) {
         _ if n >= 8 * class.bytes as u32 => "literal".into(),
-        (Some(f), _) => f.name.into(),
+        (Some(f), _) => f.name.expect("a modifier").text().into(),
         (_, Some(k)) => format!("operand {k}"),
         _ => "no field".into(),
     }
@@ -77,7 +77,7 @@ fn main() {
         for (at, d) in image.program(&kernel) {
             let like = d.insts.iter().map(|i| {
                 let args = i.args.iter().map(|o| std::mem::discriminant(&o.arg));
-                let fields = i.fields.iter().map(|f| f.0.clone());
+                let fields = i.fields.iter().map(|f| f.0.text());
                 (i.op.name.key(), args.collect(), fields.collect())
             });
             let like: Vec<(_, Vec<_>, Vec<_>)> = like.collect();

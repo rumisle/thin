@@ -12,6 +12,7 @@
 //! the CDNA 4 guide (6.4, 7.4). They also say that `v_dot2` takes subnormals for 0: on the MI300X it does
 //! not those of its f16 inputs, and nobody tried the sum. All of that is in `tests/data/matrix.gz`.
 
+use crate::field::FieldName as F;
 use crate::sem::dot::{integers, to_i32, to_u32, Adder, Elem::{self, *}, Sum::{self, *}, Target};
 use crate::sem::format::{self, Format};
 use crate::sem::matrix::{Form, Unit};
@@ -101,12 +102,12 @@ unit!(Integers16, 32, false, Integer, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
 
 /// `v_wmma`: rows of D eight to a lane; A and B two dwords at a time.
 const fn wmma(k: usize, a: &'static [Elem], b: &'static [Elem]) -> Form {
-    Form { shape: [16, 16, k], blocks: 1, a, b, quarters: &[[0, 1, 2, 3]], sparse: false, turns: [2, 2], rows: 8, scaled: false, fields: &["neg_lo", "neg_hi", "clamp"] }
+    Form { shape: [16, 16, k], blocks: 1, a, b, quarters: &[[0, 1, 2, 3]], sparse: false, turns: [2, 2], rows: 8, scaled: false, fields: &[F::NegLo, F::NegHi, F::Clamp] }
 }
 
 /// `v_swmmac`: `k` counts what A holds, half of what its name says.
 const fn swmmac(k: usize, a: &'static [Elem], b: &'static [Elem]) -> Form {
-    Form { sparse: true, turns: [2, 4], fields: &["neg_lo", "neg_hi", "clamp", "index_key"], ..wmma(k, a, b) }
+    Form { sparse: true, turns: [2, 4], fields: &[F::NegLo, F::NegHi, F::Clamp, F::IndexKey], ..wmma(k, a, b) }
 }
 
 /// What `blgp` makes of B.
@@ -114,27 +115,27 @@ const QUARTERS: &[[usize; 4]] = &[[0, 1, 2, 3], [0, 1, 0, 1], [2, 3, 2, 3], [1, 
 
 /// `v_mfma`: rows of D four to a lane; A and B four dwords at a time.
 const fn mfma(shape: [usize; 3], blocks: usize, a: &'static [Elem], b: &'static [Elem]) -> Form {
-    Form { shape, blocks, a, b, quarters: QUARTERS, sparse: false, turns: [4, 4], rows: 4, scaled: false, fields: &["cbsz", "abid", "blgp"] }
+    Form { shape, blocks, a, b, quarters: QUARTERS, sparse: false, turns: [4, 4], rows: 4, scaled: false, fields: &[F::Cbsz, F::Abid, F::Blgp] }
 }
 
 /// Its `f8f6f4` forms, where `cbsz` and `blgp` say what A and B hold.
 const fn small(m: usize, k: usize) -> Form {
-    Form { quarters: &[[0, 1, 2, 3]], fields: &["cbsz", "blgp"], ..mfma([m, m, k], 1, SMALL, SMALL) }
+    Form { quarters: &[[0, 1, 2, 3]], fields: &[F::Cbsz, F::Blgp], ..mfma([m, m, k], 1, SMALL, SMALL) }
 }
 
 /// `v_mfma_scale`: `op_sel` and `op_sel_hi` are the bytes that hold the scales.
 const fn scaled(m: usize, k: usize) -> Form {
-    Form { scaled: true, fields: &["cbsz", "blgp", "op_sel", "op_sel_hi"], ..small(m, k) }
+    Form { scaled: true, fields: &[F::Cbsz, F::Blgp, F::OpSel, F::OpSelHi], ..small(m, k) }
 }
 
 /// Its f64 forms: one row to a lane.
 const fn dgemm(m: usize, blocks: usize) -> Form {
-    Form { rows: 1, fields: &["neg"], ..mfma([m, m, 4], blocks, &[F64], &[F64]) }
+    Form { rows: 1, fields: &[F::Neg], ..mfma([m, m, 4], blocks, &[F64], &[F64]) }
 }
 
 /// `v_smfmac`: `k` as `swmmac`'s.
 const fn smfmac(m: usize, k: usize, a: &'static [Elem], b: &'static [Elem]) -> Form {
-    Form { sparse: true, fields: &["cbsz", "abid"], ..mfma([m, m, k], 1, a, b) }
+    Form { sparse: true, fields: &[F::Cbsz, F::Abid], ..mfma([m, m, k], 1, a, b) }
 }
 
 pub static ROWS: &[Row] = &[
@@ -294,15 +295,15 @@ pub static ROWS: &[Row] = &[
     row("v_dot2_f32_bf16", GFX950, dot!(Words, BF16, BF16, [0, 1, 2]), Copied("gfx942, of f16")),
     row("v_dot2c_f32_bf16", GFX950, dot!(Words, BF16, BF16, [1, 2, 0]), Copied("gfx942, of f16")),
 
-    row("v_dot4_i32_iu8", GFX1201, lanes!(|a: u32, b: u32, c: i32, signed: u32, clamp: u32| to_i32(integers::<8>(a, b, c.into(), signed), clamp)).fields(&["neg_lo", "clamp"]), Manual),
-    row("v_dot8_i32_iu4", GFX1201, lanes!(|a: u32, b: u32, c: i32, signed: u32, clamp: u32| to_i32(integers::<4>(a, b, c.into(), signed), clamp)).fields(&["neg_lo", "clamp"]), Manual),
-    row("v_dot4_u32_u8", ALL, lanes!(|a: u32, b: u32, c: u32, clamp: u32| to_u32(integers::<8>(a, b, c.into(), 0), clamp)).fields(&["clamp"]), Manual),
-    row("v_dot8_u32_u4", ALL, lanes!(|a: u32, b: u32, c: u32, clamp: u32| to_u32(integers::<4>(a, b, c.into(), 0), clamp)).fields(&["clamp"]), Manual),
-    row("v_dot2_u32_u16", CDNA, lanes!(|a: u32, b: u32, c: u32, clamp: u32| to_u32(integers::<16>(a, b, c.into(), 0), clamp)).fields(&["clamp"]), Manual),
-    row("v_dot2_i32_i16", CDNA, lanes!(|a: u32, b: u32, c: i32, clamp: u32| to_i32(integers::<16>(a, b, c.into(), 3), clamp)).fields(&["clamp"]), Manual),
-    row("v_dot4_i32_i8", CDNA, lanes!(|a: u32, b: u32, c: i32, clamp: u32| to_i32(integers::<8>(a, b, c.into(), 3), clamp)).fields(&["clamp"]), Manual),
-    row("v_dot8_i32_i4", CDNA, lanes!(|a: u32, b: u32, c: i32, clamp: u32| to_i32(integers::<4>(a, b, c.into(), 3), clamp)).fields(&["clamp"]), Manual),
-    row("v_dot2c_i32_i16", CDNA, lanes!(|c: i32, a: u32, b: u32, clamp: u32| to_i32(integers::<16>(a, b, c.into(), 3), clamp)).fields(&["clamp"]), Manual),
-    row("v_dot4c_i32_i8", CDNA, lanes!(|c: i32, a: u32, b: u32, clamp: u32| to_i32(integers::<8>(a, b, c.into(), 3), clamp)).fields(&["clamp"]), Manual),
-    row("v_dot8c_i32_i4", CDNA, lanes!(|c: i32, a: u32, b: u32, clamp: u32| to_i32(integers::<4>(a, b, c.into(), 3), clamp)).fields(&["clamp"]), Manual),
+    row("v_dot4_i32_iu8", GFX1201, lanes!(|a: u32, b: u32, c: i32, signed: u32, clamp: u32| to_i32(integers::<8>(a, b, c.into(), signed), clamp)).fields(&[F::NegLo, F::Clamp]), Manual),
+    row("v_dot8_i32_iu4", GFX1201, lanes!(|a: u32, b: u32, c: i32, signed: u32, clamp: u32| to_i32(integers::<4>(a, b, c.into(), signed), clamp)).fields(&[F::NegLo, F::Clamp]), Manual),
+    row("v_dot4_u32_u8", ALL, lanes!(|a: u32, b: u32, c: u32, clamp: u32| to_u32(integers::<8>(a, b, c.into(), 0), clamp)).fields(&[F::Clamp]), Manual),
+    row("v_dot8_u32_u4", ALL, lanes!(|a: u32, b: u32, c: u32, clamp: u32| to_u32(integers::<4>(a, b, c.into(), 0), clamp)).fields(&[F::Clamp]), Manual),
+    row("v_dot2_u32_u16", CDNA, lanes!(|a: u32, b: u32, c: u32, clamp: u32| to_u32(integers::<16>(a, b, c.into(), 0), clamp)).fields(&[F::Clamp]), Manual),
+    row("v_dot2_i32_i16", CDNA, lanes!(|a: u32, b: u32, c: i32, clamp: u32| to_i32(integers::<16>(a, b, c.into(), 3), clamp)).fields(&[F::Clamp]), Manual),
+    row("v_dot4_i32_i8", CDNA, lanes!(|a: u32, b: u32, c: i32, clamp: u32| to_i32(integers::<8>(a, b, c.into(), 3), clamp)).fields(&[F::Clamp]), Manual),
+    row("v_dot8_i32_i4", CDNA, lanes!(|a: u32, b: u32, c: i32, clamp: u32| to_i32(integers::<4>(a, b, c.into(), 3), clamp)).fields(&[F::Clamp]), Manual),
+    row("v_dot2c_i32_i16", CDNA, lanes!(|c: i32, a: u32, b: u32, clamp: u32| to_i32(integers::<16>(a, b, c.into(), 3), clamp)).fields(&[F::Clamp]), Manual),
+    row("v_dot4c_i32_i8", CDNA, lanes!(|c: i32, a: u32, b: u32, clamp: u32| to_i32(integers::<8>(a, b, c.into(), 3), clamp)).fields(&[F::Clamp]), Manual),
+    row("v_dot8c_i32_i4", CDNA, lanes!(|c: i32, a: u32, b: u32, clamp: u32| to_i32(integers::<4>(a, b, c.into(), 3), clamp)).fields(&[F::Clamp]), Manual),
 ];

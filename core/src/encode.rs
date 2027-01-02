@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use crate::diag::{Diag, Kind};
 use crate::ir::{Arg, Cell, Field, File, Func, Inst, Operand, What, M0, NULL, VCC, VIRTUAL};
-use crate::table::{BitField, By, Class, Holds, Mark, Num, Role, Slot, Take};
+use crate::table::{BitField, By, Class, FieldName, Holds, Mark, Num, Role, Slot, Take};
 use crate::verify;
 
 /// `s_nop 0`, on every target.
@@ -56,11 +56,11 @@ pub enum Fault {
     /// It reads more scalars and literals than it may: how many it may, and these operands.
     Bus(usize, Vec<usize>),
     /// There is no such field.
-    Field(String),
+    Field(FieldName),
     /// The field does not hold this value.
-    Value(String),
+    Value(FieldName),
     /// The field must be given.
-    Missing(&'static str),
+    Missing(FieldName),
 }
 
 /// Why an encoding does not take an operand.
@@ -319,11 +319,11 @@ impl<'a> Fit<'a> {
 
     fn fields(&mut self) {
         for (name, value) in &self.i.fields {
-            match self.class.modifiers.iter().find(|f| f.name == name) {
-                None => self.faults.push(Fault::Field(name.clone())),
+            match self.class.modifiers.iter().find(|f| f.name == Some(*name)) {
+                None => self.faults.push(Fault::Field(*name)),
                 Some(field) => match field.code(value) {
                     Some(v) => field.put(&mut self.word.bits, v),
-                    None => self.faults.push(Fault::Value(name.clone())),
+                    None => self.faults.push(Fault::Value(*name)),
                 },
             }
         }
@@ -333,10 +333,11 @@ impl<'a> Fit<'a> {
         };
         let given = |f: &&BitField| {
             let mut fields = self.i.fields.iter();
-            fields.any(|(name, v)| name == f.name && !zero(f, v))
+            fields.any(|(name, v)| Some(*name) == f.name && !zero(f, v))
         };
         let missing = (self.class.modifiers.iter()).filter(|f| f.required && !given(f));
-        self.faults.extend(missing.map(|f| Fault::Missing(f.name)));
+        self.faults
+            .extend(missing.filter_map(|f| Some(Fault::Missing(f.name?))));
     }
 }
 
@@ -349,7 +350,7 @@ pub fn dwords(class: &Class, i: &Inst, slot: &Slot) -> Option<u32> {
         By::Fields(names, bits) => {
             let mut index = 0;
             for name in names {
-                let field = class.modifiers.iter().find(|f| f.name == *name)?;
+                let field = class.modifiers.iter().find(|f| f.name == Some(*name))?;
                 let given = i.fields.iter().find(|(n, _)| n == name);
                 let v = given.map_or(Some(0), |(_, v)| field.code(v))?;
                 index = index << field.width() | v as usize;

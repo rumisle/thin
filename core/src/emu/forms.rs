@@ -4,7 +4,7 @@
 
 use super::wave::{From, Place, Run, Size, Step, Wave, EXEC_BEFORE};
 use crate::ir::{Inst, EXEC};
-use crate::table::{Flag, Role, Slot};
+use crate::table::{FieldName, Flag, Role, Slot};
 use ops::WIDE_DPP;
 
 use super::semantics::{lane_of, part_of};
@@ -144,25 +144,25 @@ pub enum Form {
 }
 
 /// The fields of a form.
-const FIELDS: [&str; 11] = [
-    "dpp",
-    "dpp8",
-    "row_mask",
-    "bank_mask",
-    "bound_ctrl",
-    "fi",
-    "src0_sel",
-    "src1_sel",
-    "sext",
-    "dst_sel",
-    "dst_unused",
+const FIELDS: [FieldName; 11] = [
+    FieldName::Dpp,
+    FieldName::Dpp8,
+    FieldName::RowMask,
+    FieldName::BankMask,
+    FieldName::BoundCtrl,
+    FieldName::Fi,
+    FieldName::Src0Sel,
+    FieldName::Src1Sel,
+    FieldName::Sext,
+    FieldName::DstSel,
+    FieldName::DstUnused,
 ];
 
 /// Instruction `i` without what makes it a form, but for the fields that its row asks for.
-pub fn plain(i: &Inst, asked: &[&str]) -> Inst {
+pub fn plain(i: &Inst, asked: &[FieldName]) -> Inst {
     let mut plain = i.clone();
-    let stays = |name: &str| asked.contains(&name) || !FIELDS.contains(&name);
-    plain.fields.retain(|f| stays(&f.0));
+    let stays = |name: FieldName| asked.contains(&name) || !FIELDS.contains(&name);
+    plain.fields.retain(|f| stays(f.0));
     plain
 }
 
@@ -177,7 +177,7 @@ where
     Wave<W>: Size<Run = Run<W>>,
 {
     let spare = spare as u16;
-    let bits = |name: &str| i.bits(name).unwrap_or(0);
+    let bits = |name: FieldName| i.bits(name).unwrap_or(0);
     // Its sources but for a result that it reads too.
     let sources = i.op.slots.iter().filter(|s| s.role != Role::W).enumerate();
     let sources: Vec<(usize, &Slot)> = sources.filter(|(_, s)| s.role == Role::R).collect();
@@ -186,9 +186,9 @@ where
         from.rows = from.rows.map(|_| [to, to + rows - 1]);
     };
     let eights = i
-        .bits("dpp8")
-        .filter(|_| i.fields.iter().any(|f| f.0 == "dpp8"));
-    if let Some(control) = eights.or(i.bits("dpp")) {
+        .bits(FieldName::Dpp8)
+        .filter(|_| i.fields.iter().any(|f| f.0 == FieldName::Dpp8));
+    if let Some(control) = eights.or(i.bits(FieldName::Dpp)) {
         // (What reads EXEC as a number does not see which lanes the form leaves out.)
         for from in &mut step.from {
             if let Place::Scalar(cell @ 126..=127) = &mut from.place {
@@ -217,7 +217,7 @@ where
             0 => from.place = Place::Constant(0),
             _ => through(from, spare, rows),
         }
-        let (rows_on, banks_on) = (bits("row_mask"), bits("bank_mask"));
+        let (rows_on, banks_on) = (bits(FieldName::RowMask), bits(FieldName::BankMask));
         let on = |l: &usize| {
             eights.is_some() || rows_on >> (l / 16) & 1 == 1 && banks_on >> (l % 16 / 4) & 1 == 1
         };
@@ -227,17 +227,17 @@ where
             rows,
             source,
             on: (0..W).filter(on).fold(0, |all, l| all | 1 << l),
-            bound: eights.is_some() || bits("bound_ctrl") == 1,
-            inactive: bits("fi") == 1,
+            bound: eights.is_some() || bits(FieldName::BoundCtrl) == 1,
+            inactive: bits(FieldName::Fi) == 1,
         })));
     }
-    if i.bits("src0_sel").is_none() {
+    if i.bits(FieldName::Src0Sel).is_none() {
         return Ok(None);
     }
     let mut parts = Vec::new();
     for (n, &(k, _)) in sources.iter().enumerate().take(2) {
-        let part = part_of(bits(["src0_sel", "src1_sel"][n]));
-        let signed = bits("sext") >> n & 1 == 1;
+        let part = part_of(bits([FieldName::Src0Sel, FieldName::Src1Sel][n]));
+        let signed = bits(FieldName::Sext) >> n & 1 == 1;
         if part == (0, 32) {
             continue;
         }
@@ -253,7 +253,7 @@ where
         });
         through(from, to, 1);
     }
-    let part = i.bits("dst_sel").map_or((0, 32), part_of);
+    let part = i.bits(FieldName::DstSel).map_or((0, 32), part_of);
     let mut put = None;
     if let (true, Place::Row(to)) = (part != (0, 32), step.to[0].place) {
         let from = spare + 2;
@@ -263,7 +263,7 @@ where
             from,
             to,
             part,
-            rest: match bits("dst_unused") {
+            rest: match bits(FieldName::DstUnused) {
                 0 => Rest::Zero,
                 1 => Rest::Sign,
                 _ => Rest::Kept,

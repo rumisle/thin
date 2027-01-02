@@ -1,6 +1,7 @@
 //! The matrix and dot instructions on a wave: where their operands are.
 
 use super::wave::{Place, Shape, Step, Wave};
+use crate::field::FieldName;
 use crate::sem::dot::{Elem, Factor, Four};
 use crate::sem::format::F32;
 use crate::sem::matrix::{Form, Unit};
@@ -61,7 +62,7 @@ pub fn multiply<U: Unit, const W: usize>(form: &Form, wave: &mut Wave<W>, step: 
         } else {
             usize::from(form.sparse)
         };
-    let field = |name: &str| {
+    let field = |name: FieldName| {
         let k = form.fields.iter().position(|f| *f == name);
         match k.map(|k| from(fields + k)) {
             Some(Place::Constant(x)) => x as usize,
@@ -97,7 +98,8 @@ pub fn multiply<U: Unit, const W: usize>(form: &Form, wave: &mut Wave<W>, step: 
     }
 
     // Which byte holds a scale is two bits, one of each field.
-    let byte = |n: usize| field("op_sel") >> n & 1 | (field("op_sel_hi") >> n & 1) << 1;
+    let byte =
+        |n: usize| field(FieldName::OpSel) >> n & 1 | (field(FieldName::OpSelHi) >> n & 1) << 1;
     let codes = |n: usize| [wave.vectors[row(from(more + n))].map(|x| x >> (8 * byte(n)) & 0xFF)];
     let scales = form.scaled.then(|| [codes(0), codes(1)]);
     let scales = scales.as_ref().map(|s| [&s[0][..], &s[1][..]]);

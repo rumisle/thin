@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use crate::encode::{constant, round};
 use crate::ir::{Arg, Claim, Field, Func, Inst, Item, Operand, Reg, What};
-use crate::table::{BitField, Holds, Slot, Take};
+use crate::table::{FieldName, Holds, Slot, Take};
 
 /// The column comments start at.
 const COMMENT: usize = 60;
@@ -52,8 +52,8 @@ pub fn inst(f: &Func, i: &Inst) -> String {
         out += &operand(f, o, slot);
     }
     for field in i.op.modifiers() {
-        if let Some((_, v)) = i.fields.iter().find(|(name, _)| name == field.name) {
-            out += &modifier(field, v);
+        if let Some((name, v)) = i.fields.iter().find(|(name, _)| Some(*name) == field.name) {
+            out += &modifier(*name, field.holds, v);
         }
     }
     out
@@ -104,9 +104,8 @@ fn register(f: &Func, r: Reg) -> String {
     }
 }
 
-fn modifier(field: &BitField, value: &Field) -> String {
-    let name = field.name;
-    match (field.holds, value) {
+fn modifier(name: FieldName, holds: Holds, value: &Field) -> String {
+    match (holds, value) {
         (Holds::Flag | Holds::On, Field::Int(0)) => String::new(),
         (Holds::Flag, _) => format!(" {name}"),
         (Holds::Hex, Field::Int(v)) => format!(" {name}:{v:#x}"),

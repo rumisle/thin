@@ -13,7 +13,7 @@ kernel body ──Builder──> record ───compile────> verify ─
 | `python/thin/` | the DSL, the errors and their rendering; `kernel.py`, a kernel and a call of it, which `emu.py` and `gpu.py` run |
 | `core/src/` | the compiler; `py.rs` is its door from Python |
 | `core/src/emu/` | the emulator, by [docs/emu.md](docs/emu.md) |
-| `ops/` | what instructions compute, a crate of its own, which only the emulator uses |
+| `ops/` | what instructions compute, a crate of its own for the emulator; the compiler takes the names of fields from it |
 | `tables/` | the hardware: `targets.rs` and `semantics/` by hand, `measured/` from chips, and one file of instructions for each target, written by `tools/tables.py` |
 | `tests/` | the tests; those in `tests/hw/` run on a GPU |
 | `docs/` | the language, the emulator, and notes |
@@ -26,7 +26,8 @@ is parsed back, no pass runs twice, no option picks another algorithm.
 
 - **One place for each fact: `tables/`.** What a pass must know about an op is a column of `tables/<target>.rs`, what
   it computes a row of `tables/semantics/`. No Rust or Python code tests a mnemonic by name or prefix; the one that does
-  is `tools/tables.py`. A target difference is table data, not an `if target`.
+  is `tools/tables.py`. An instruction's fields are `FieldName`s, which `py.rs` makes of an author's text. A target
+  difference is table data, not an `if target`.
 - **One solver.** An analysis implements `flow::Flow`. None walks the graph by itself.
 - **One register space.** `ir::Cell` numbers a dword of state: SCC, VCC, EXEC and M0 are cells like any
   other, so no pass treats them apart.

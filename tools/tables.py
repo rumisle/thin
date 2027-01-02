@@ -320,6 +320,7 @@ def passes(name: str) -> int:
 HEAD = """//! Written by tools/tables.py.
 
 use super::super::{{Calc::*, Flag::*, Holds::*, Mark::*, Num::*, Source::*, Unit::*, TOP}};
+use super::super::FieldName as F;
 use super::*;
 
 const EXEC: Range<Cell> = 126..{exec};
@@ -442,7 +443,7 @@ class Table:
         kind = {"vgpr": "Vector", "src": "Source"}.get(f["kind"], "Scalar")
         out = f"at({kind}, {f['lo']}, {f['hi'] - f['lo'] + 1})"
         if cls.startswith("VOPD_Y") and field == "vdst":  # one is even, the other odd
-            out = 'pieces("", Vector, &[(NOT | 56, 1), (49, 7)])'
+            out = "operand(Vector, &[(NOT | 56, 1), (49, 7)])"
         out += {"sbase": ".unit(2)", "srsrc": ".unit(4)"}.get(f["kind"], "")
         n = re.fullmatch(r"v?src([012])", field)
         if n:
@@ -693,7 +694,15 @@ class Table:
         out += ["pub static DOTTED: &[(&str, &str)] = &["]
         out += [f'    ("{d}", "{n}"),' for d, n in sorted(dotted.items())] + ["];", ""]
         assert all(a != b for a, b in pairwise(ops))
-        return "\n".join(out)
+        text = "\n".join(out)
+        for had in (r'(?<=bits\()"\w+"', r'(?<=pieces\()"\w+"', r"(?<=Fields\(&\[)[^]]+"):
+            text = re.sub(had, lambda m: re.sub(r'"(\w+)"', field_name, m[0]), text)
+        return text
+
+
+def field_name(name: re.Match) -> str:
+    """A field's name in quotes as `ops::FieldName` has it."""
+    return "F::" + "".join(part.capitalize() for part in name[1].split("_"))
 
 
 if __name__ == "__main__":

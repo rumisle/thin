@@ -13,7 +13,8 @@ use std::sync::LazyLock;
 use crate::encode::{dwords, FLOATS, LITERAL};
 use crate::ir::{Arg, Cell, Field, File, Inst, Operand, M0, NULL, VCC};
 use crate::table::{
-    BitField, By, Class, Dual, Flag, Holds, Mark, Num, Op, Role, Slot, Take, Target, TARGETS,
+    BitField, By, Class, Dual, FieldName, Flag, Holds, Mark, Num, Op, Role, Slot, Take, Target,
+    TARGETS,
 };
 
 /// What stands at an address of a kernel's code.
@@ -162,7 +163,7 @@ impl Word {
             if f.required || v != f.get(self.class.base) {
                 let value = f.value(v);
                 f.code(&value)?;
-                i.fields.push((f.name.to_owned(), value));
+                i.fields.push((f.name?, value));
             }
         }
         let sources = |n: usize| op.slots[..n].iter().filter(|s| s.role == Role::R).count();
@@ -186,7 +187,7 @@ impl Word {
             }
         }
         if halves.contains(&1) {
-            i.fields.push(("op_sel".to_owned(), Field::Bits(halves)));
+            i.fields.push((FieldName::OpSel, Field::Bits(halves)));
         }
         Some(Decoded {
             size: self.size,

@@ -139,7 +139,7 @@ fn a_row_can_refuse_what_its_fields_say() {
         t,
         "v_mfma_f32_16x16x16_f16 a[0:3], v[0:1], v[2:3], a[0:3] cbsz:3",
     );
-    let sem = ops::wave!(nothing).fields(&["cbsz"]);
+    let sem = ops::wave!(nothing).fields(&[ops::FieldName::Cbsz]);
     let sem = sem.refuses(|f| f[0] > 2, "its `cbsz` is reserved");
     let one = step::<64>(t, &code[&0].insts[0], &sem, 256);
     assert_eq!(one.unwrap_err(), "its `cbsz` is reserved");

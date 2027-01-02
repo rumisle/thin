@@ -33,7 +33,7 @@ use _core::ir::{
 };
 use _core::listing::Listing;
 use _core::object::{self, Placed};
-use _core::table::{self, Target};
+use _core::table::{self, FieldName, Target};
 
 /// The code objects below a directory.
 pub fn files(dir: &Path) -> Vec<PathBuf> {
@@ -403,6 +403,7 @@ fn inst(f: &mut Func, name: &str, rest: &str, loc: u32) -> Inst {
             .split_whitespace()
             .skip(1),
     );
+    let named = |key| FieldName::of(key).unwrap_or_else(|| panic!("no field {key}"));
     let fields = words.iter().map(|w| {
         let (key, value) = w.split_once([':', '(']).unwrap_or((w, "1"));
         let value = value.trim_end_matches(')');
@@ -416,7 +417,7 @@ fn inst(f: &mut Func, name: &str, rest: &str, loc: u32) -> Inst {
             ("omod", "mul div"),
         ] {
             if w != &"row_mask" && names.split(' ').any(|n| w.starts_with(n)) {
-                return (key.to_owned(), Field::Name((*w).to_owned()));
+                return (named(key), Field::Name((*w).to_owned()));
             }
         }
         let field = match (bits, number(value)) {
@@ -424,9 +425,9 @@ fn inst(f: &mut Func, name: &str, rest: &str, loc: u32) -> Inst {
             (_, Some(Arg::Int(n))) => Field::Int(n),
             _ => Field::Name(value.into()),
         };
-        (key.to_owned(), field)
+        (named(key), field)
     });
-    let fields: Vec<(String, Field)> = fields.collect();
+    let fields: Vec<(FieldName, Field)> = fields.collect();
     let args: Vec<Operand> = args.into_iter().map(|t| operand(f, t)).collect();
     // (One that only other compilers make is no `op`.)
     let foreign = |o: &&_core::table::Op| o.name.key() == name && o.slots.len() == args.len();

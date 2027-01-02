@@ -258,9 +258,14 @@ fn bytes(t: &'static Target, form: &Form) -> Result<Vec<u8>, Vec<Fault>> {
     Ok(out)
 }
 
+/// A modifier's name.
+fn name(field: &table::BitField) -> &'static str {
+    field.name.expect("a modifier").text()
+}
+
 /// Every way to write a field.
 fn values(field: &table::BitField) -> Vec<String> {
-    let name = field.name;
+    let name = name(field);
     let (lo, hi) = field.range();
     match field.holds {
         Holds::Flag | Holds::On if field.required => vec![format!("{name}:1")],
@@ -410,12 +415,16 @@ fn legal(t: &'static Target, mut form: Form) -> Option<(Form, Vec<u8>)> {
                 let all = choices(t, form.op, k, dwords(form.op.slots[k].bits));
                 form.args[k] = all.into_iter().find(|c| c.starts_with(file))?;
             }
-            Fault::Missing(name) => {
-                let field = form.op.modifiers().into_iter().find(|f| f.name == name)?;
+            Fault::Missing(missing) => {
+                let field = form
+                    .op
+                    .modifiers()
+                    .into_iter()
+                    .find(|f| f.name == Some(missing))?;
                 let all = values(field);
                 // (A control that some lanes have no source for.)
                 let first = all.iter().find(|v| v.starts_with("row_shr")).or(all.last());
-                form.fields.insert(name, first?.clone());
+                form.fields.insert(missing.text(), first?.clone());
             }
             _ => return None,
         }
@@ -520,7 +529,7 @@ fn forms(t: &'static Target, op: &'static Op, seen: &mut Seen) -> Option<Vec<For
     for field in op.modifiers() {
         for v in values(field) {
             let mut form = plain.clone();
-            form.fields.insert(field.name, v);
+            form.fields.insert(name(field), v);
             add(form);
         }
     }
@@ -565,7 +574,7 @@ fn forms(t: &'static Target, op: &'static Op, seen: &mut Seen) -> Option<Vec<For
         for field in op.modifiers() {
             if random.below(3) == 0 {
                 form.fields
-                    .insert(field.name, random.pick(&values(field)).clone());
+                    .insert(name(field), random.pick(&values(field)).clone());
             }
         }
         if modal && random.below(4) == 0 {

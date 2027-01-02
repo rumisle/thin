@@ -14,7 +14,7 @@ use crate::flow::{visit, Bits, Cfg, Flow, Way};
 use crate::ir::{Arg, Cell, Claim, File, Func, Inst, What, EXEC, M0, SCC};
 use crate::live::vectors;
 use crate::span::{compute, Span, ANY, FAR};
-use crate::table::{By, Calc, Flag, Role, Source, Unit, TOP};
+use crate::table::{By, Calc, FieldName, Flag, Role, Source, Unit, TOP};
 
 /// What a dword holds in each lane: `lanes`, if they differ, plus something in
 /// `span`.
@@ -288,7 +288,7 @@ impl<'a> Ranges<'a> {
 
     /// What item `k` makes in its first destination.
     fn result(&self, known: &Known, k: usize, i: &Inst) -> Option<Value> {
-        let (calc, from) = i.op.calc.filter(|_| i.field("clamp") == 0)?;
+        let (calc, from) = i.op.calc.filter(|_| i.field(FieldName::Clamp) == 0)?;
         let mut v = from.map(|from| match from {
             Source::At(n) => self.operand(known, i, n),
             Source::Just(n) => Some(Value::from(Span::at(n))),
@@ -724,7 +724,7 @@ impl Ranges<'_> {
         };
         // The op's second place, if it has two, and each lane's after the lane
         // before it, where one offset serves them all.
-        let second = (i.field("offset1") - i.field("offset0")) * apart;
+        let second = (i.field(FieldName::Offset1) - i.field(FieldName::Offset0)) * apart;
         let each = if !dma {
             0
         } else if size > 4 {
@@ -732,7 +732,7 @@ impl Ranges<'_> {
         } else {
             4
         };
-        let shift = i.field("offset") + i.field("offset0") * apart;
+        let shift = i.field(FieldName::Offset) + i.field(FieldName::Offset0) * apart;
         let wave = self.f.target.wave as usize;
         let mut waves = vec![Vec::new(); self.lanes.div_ceil(wave)];
         for l in 0..self.lanes {
@@ -798,7 +798,7 @@ fn offset(i: &Inst) -> Option<usize> {
     let of = |s: &crate::table::Slot| match (i.op.unit, s.by) {
         (Unit::Ds, _) => i.op.is(Flag::Lds) && s.role != Role::W,
         (Unit::Vmem, By::Base(k)) => !i.args[k].arg.is_off(),
-        (Unit::Vmem, By::Fields(..)) => i.field("offen") != 0,
+        (Unit::Vmem, By::Fields(..)) => i.field(FieldName::Offen) != 0,
         _ => false,
     };
     i.op.slots.iter().position(of)

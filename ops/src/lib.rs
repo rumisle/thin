@@ -1,15 +1,18 @@
 //! What each instruction computes: a row a function, on typed values.
 //!
 //! A crate of its own because the rows are a thousand loops, most of what there is to compile, and
-//! seldom change. The compiler does not need it; the emulator finds an instruction's row by name.
+//! seldom change. The emulator finds an instruction's row by name. The compiler needs only
+//! [`FieldName`] and the buffers' descriptors.
 
 #[macro_use]
 pub mod wave;
 #[macro_use]
 pub mod matrix;
 pub mod across;
+mod field;
 pub mod sem;
 
+pub use field::FieldName;
 use wave::Compute;
 
 #[path = "../../tables/semantics/mod.rs"]
@@ -157,7 +160,7 @@ told!(
     constants(format: sem::format::Format, twice: bool),
     high(),
     exec(exec: wave::Exec),
-    fields(names: &'static [&'static str])
+    fields(names: &'static [FieldName])
 );
 
 /// The instructions of a target that were compared with the chip.

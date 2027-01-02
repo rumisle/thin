@@ -13,6 +13,7 @@ use std::sync::LazyLock;
 
 use crate::ir::{Arg, Cell, Field, File, Inst};
 use crate::object::{Directive, Meta};
+pub use ops::FieldName;
 use ops::{Buffers, CDNA_BUFFERS, RDNA4_BUFFERS};
 
 #[path = "../../tables/targets.rs"]
@@ -281,7 +282,7 @@ pub enum By {
     /// Nothing.
     Nothing,
     /// The values of these fields, the first highest: the bits for each.
-    Fields(&'static [&'static str], &'static [u32]),
+    Fields(&'static [FieldName], &'static [u32]),
     /// An address of 64 bits, or 32 where this operand is given.
     Base(usize),
 }
@@ -367,8 +368,8 @@ pub enum Dual {
 /// A field of a class.
 #[derive(Clone, Copy, Debug)]
 pub struct BitField {
-    /// Its name; empty for an operand's.
-    pub name: &'static str,
+    /// Its name; an operand's has none.
+    pub name: Option<FieldName>,
     /// What it holds.
     pub holds: Holds,
     /// Its bits from the lowest up: position and width, at [`ZERO`] for a bit
@@ -449,7 +450,7 @@ pub struct Counter {
     /// The op that waits on it.
     pub wait: &'static str,
     /// The field of that op, for a wait that packs several counters.
-    pub field: Option<&'static str>,
+    pub field: Option<FieldName>,
     /// The largest count it holds.
     pub max: u32,
 }
@@ -486,7 +487,7 @@ pub enum Reach {
 #[derive(Clone, Copy, Debug)]
 pub struct Scopes {
     /// The fields that make the code of a scope, the lowest bits first.
-    pub fields: &'static [(&'static str, u32)],
+    pub fields: &'static [(FieldName, u32)],
     /// By code, how far a load, a store or work on a cache goes.
     pub plain: [Reach; 4],
     /// The same for an atomic.
@@ -745,9 +746,14 @@ impl Target {
 
     /// The op `name` with `arity` operands. Where the fields tell two apart (an atomic that gives
     /// the old value back), the one they fit.
-    pub fn op(&self, name: &str, arity: usize, fields: &[(String, Field)]) -> Option<&'static Op> {
+    pub fn op(
+        &self,
+        name: &str,
+        arity: usize,
+        fields: &[(FieldName, Field)],
+    ) -> Option<&'static Op> {
         let given = |f: &BitField| {
-            let holds = |(n, v): &(String, Field)| n == f.name && f.code(v).is_some();
+            let holds = |(n, v): &(FieldName, Field)| Some(*n) == f.name && f.code(v).is_some();
             fields.iter().any(holds)
         };
         self.named(name)
@@ -1122,18 +1128,25 @@ impl Class {
 }
 
 /// A field in one piece.
-const fn bits(name: &'static str, holds: Holds, lo: u8, width: u8) -> BitField {
+const fn bits(name: FieldName, holds: Holds, lo: u8, width: u8) -> BitField {
     pieces(name, holds, &[(lo, width)])
 }
 
-const fn pieces(name: &'static str, holds: Holds, at: &[(u8, u8)]) -> BitField {
+const fn pieces(name: FieldName, holds: Holds, at: &[(u8, u8)]) -> BitField {
+    BitField {
+        name: Some(name),
+        ..operand(holds, at)
+    }
+}
+
+const fn operand(holds: Holds, at: &[(u8, u8)]) -> BitField {
     let (mut bits, mut i) = ([(0, 0); 4], 0);
     while i < at.len() {
         bits[i] = at[i];
         i += 1;
     }
     BitField {
-        name,
+        name: None,
         holds,
         bits,
         required: false,
@@ -1144,11 +1157,11 @@ const fn pieces(name: &'static str, holds: Holds, at: &[(u8, u8)]) -> BitField {
 
 /// An operand's field.
 const fn at(holds: Holds, lo: u8, width: u8) -> BitField {
-    bits("", holds, lo, width)
+    operand(holds, &[(lo, width)])
 }
 
 /// The operand is VCC, and goes nowhere.
-const VCC: BitField = pieces("", Holds::Vcc, &[]);
+const VCC: BitField = operand(Holds::Vcc, &[]);
 
 impl BitField {
     const fn must(mut self) -> BitField {

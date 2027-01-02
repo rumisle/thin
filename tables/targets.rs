@@ -3,6 +3,7 @@
 
 use super::*;
 use super::Fill::*;
+use super::FieldName as F;
 use crate::object::Fact;
 
 #[path = "gfx1201.rs"]
@@ -59,7 +60,7 @@ pub static GFX1201: Target = Target {
     measured: true,
     // (Two waves of a workgroup may sit on the two units of a WGP, a cache each.)
     scopes: Scopes {
-        fields: &[("scope", 2)],
+        fields: &[(F::Scope, 2)],
         plain: [Reach::Wave, Reach::Group, Reach::Agent, Reach::System],
         atomic: [Reach::Wave, Reach::Group, Reach::Agent, Reach::System],
         near: Reach::Wave,
@@ -234,8 +235,8 @@ const CDNA: Target = Target {
     scales_always: false,
     lds_max: 0,
     counters: &[
-        counter("vm", "s_waitcnt", Some("vmcnt"), 63),
-        counter("lgkm", "s_waitcnt", Some("lgkmcnt"), 15),
+        counter("vm", "s_waitcnt", Some(F::Vmcnt), 63),
+        counter("lgkm", "s_waitcnt", Some(F::Lgkmcnt), 15),
     ],
     joint: &[],
     groups: &[("vm", &[0]), ("lgkm", &[1]), ("smem", &[1])],
@@ -249,7 +250,7 @@ const CDNA: Target = Target {
     measured: false,
     // (`sc0` on an atomic gives the old value back.)
     scopes: Scopes {
-        fields: &[("sc0", 1), ("sc1", 1)],
+        fields: &[(F::Sc0, 1), (F::Sc1, 1)],
         plain: [Reach::Wave, Reach::Group, Reach::Agent, Reach::System],
         atomic: [Reach::Agent, Reach::Agent, Reach::System, Reach::System],
         near: Reach::Group,
@@ -478,7 +479,7 @@ const fn always(cell: Cell, parts: &'static [(Fill, u32, u32)]) -> Load {
 const fn counter(
     name: &'static str,
     wait: &'static str,
-    field: Option<&'static str>,
+    field: Option<F>,
     max: u32,
 ) -> Counter {
     Counter { name, wait, field, max }

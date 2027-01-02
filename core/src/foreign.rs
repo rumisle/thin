@@ -184,9 +184,10 @@ pub fn in_flight(f: &Func, k: usize, load: usize, cells: &Cells) -> Diag {
     );
     let load_op = f.inst(load).into_iter().map(|i| i.op);
     let counters = load_op.flat_map(|op| op.counter.into_iter().chain(op.also));
-    let waits = counters.map(|c| match &f.target.counters[c] {
-        c if c.field.is_some() => format!("`{} {}(0)`", c.wait, c.field.unwrap_or_default()),
-        c => format!("`{} 0`", c.wait),
+    let waits = counters.map(|c| &f.target.counters[c]);
+    let waits = waits.map(|c| match c.field {
+        Some(field) => format!("`{} {field}(0)`", c.wait),
+        None => format!("`{} 0`", c.wait),
     });
     Diag::new(Kind::Schedule, "missing-wait", f.items[k].loc, what)
         .here(format!("{done} here"))

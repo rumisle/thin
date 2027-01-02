@@ -18,7 +18,8 @@ use crate::foreign;
 use crate::ir::{Arg, Cell, File, Func, Inst, Operand, EXEC, M0, NULL};
 use crate::listing::{Claimed, Listing};
 use crate::table::{
-    lds_load_apart, By, Flag, Op, Reach, Role, Target, Unit, APERTURES, COUNTERS, LDS_LOAD_FROM,
+    lds_load_apart, By, FieldName, Flag, Op, Reach, Role, Target, Unit, APERTURES, COUNTERS,
+    LDS_LOAD_FROM,
 };
 use crate::verify;
 
@@ -282,7 +283,7 @@ fn kind<const W: usize>(t: &Target, step: &Do<W>, i: &Inst) -> Kind {
     let (op, scopes) = (i.op, &t.scopes);
     let (mut code, mut shift) = (0, 0);
     for (field, width) in scopes.fields {
-        code |= i.bits(field).unwrap_or(0) << shift;
+        code |= i.bits(*field).unwrap_or(0) << shift;
         shift += width;
     }
     let (load, store) = match step {
@@ -553,7 +554,7 @@ where
         let (to, from) = match (sem, i.args.len(), first) {
             (Sem::Copy | Sem::Load(_), 3, _) if i.op.is(Flag::Load) => (first, None),
             (Sem::Copy, 3, Some(cell)) if i.op.is(Flag::Store) => (None, Some((None, cell))),
-            (Sem::Atomic(f), 3, Some(cell)) if i.bits("glc") != Some(1) => {
+            (Sem::Atomic(f), 3, Some(cell)) if i.bits(FieldName::Glc) != Some(1) => {
                 (None, Some((Some(f), cell)))
             }
             _ => return Err("its operands are not modelled".into()),
@@ -564,7 +565,7 @@ where
         Ok(vec![Do::Scalar(Scalar {
             address: Address {
                 scalar: base.filter(|_| !table).map(|cell| (cell, true)),
-                offset: i.field("offset") + constant(i, 2),
+                offset: i.field(FieldName::Offset) + constant(i, 2),
                 ..Address::default()
             },
             more: of.scalar(i, 2),
@@ -592,7 +593,7 @@ where
         let at = wide.or(reads().next()).ok_or("it has no address")?;
         let mut data: Vec<usize> = reads().filter(|k| *k != at).collect();
         let mut address = Address {
-            offset: i.field("offset"),
+            offset: i.field(FieldName::Offset),
             ..Address::default()
         };
         let mut descriptor = None;
@@ -604,7 +605,8 @@ where
                 Space::Global
             }
             (Unit::Vmem, By::Fields(..)) => {
-                let [index, offset] = ["idxen", "offen"].map(|f| i.bits(f) == Some(1));
+                let [index, offset] =
+                    [FieldName::Idxen, FieldName::Offen].map(|f| i.bits(f) == Some(1));
                 let first = if index || offset { row(at)? } else { 0 };
                 let (table, base) = (at + 1, at + 2);
                 data.retain(|k| ![table, base].contains(k));
@@ -675,9 +677,14 @@ where
             })
         };
         let mut twin = None;
-        if op.modifiers().iter().any(|f| f.name == "offset1") {
+        if op
+            .modifiers()
+            .iter()
+            .any(|f| f.name == Some(FieldName::Offset1))
+        {
             let each = i64::from(op.bytes) * if op.is(Flag::Stride64) { 64 } else { 1 };
-            let [first, second] = ["offset0", "offset1"].map(|name| i.field(name) * each);
+            let [first, second] =
+                [FieldName::Offset0, FieldName::Offset1].map(|name| i.field(name) * each);
             address.offset += first;
             twin = Some((second - first, does(1)?.0));
         }
@@ -707,7 +714,7 @@ where
                 scalar: Some((M0 as u8, false)),
                 mask: Some(LDS_LOAD_FROM[usize::from(descriptor.is_some())]),
                 apart: lds_load_apart(op.bytes),
-                offset: i.field("offset"),
+                offset: i.field(FieldName::Offset),
             },
             descriptor: None,
             does: Does::Store(through),
@@ -734,12 +741,11 @@ fn of_mode(i: &Inst) -> Option<u32> {
 
 /// Whether every field of an instruction that reaches memory is known.
 fn fields(i: &Inst) -> Result<(), String> {
-    let known = "offset offset0 offset1 offen idxen lds scope th sc0 sc1 nt glc";
-    match i
-        .fields
-        .iter()
-        .find(|x| !known.split(' ').any(|name| name == x.0))
-    {
+    use FieldName::*;
+    let known = [
+        Offset, Offset0, Offset1, Offen, Idxen, Lds, Scope, Th, Sc0, Sc1, Nt, Glc,
+    ];
+    match i.fields.iter().find(|x| !known.contains(&x.0)) {
         Some(x) => Err(format!("its field `{}` is not modelled", x.0)),
         None => Ok(()),
     }

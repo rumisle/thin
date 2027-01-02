@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use crate::diag::{Diag, Kind};
 use crate::encode::{constant, round, word, Fault, Why};
 use crate::ir::{Arg, Field, File, Func, Inst, Reg, What, NULL, VCC, VIRTUAL};
-use crate::table::{self, By, Flag, Holds, Num, Op, Role, Slot, Take, Target, Unit};
+use crate::table::{self, By, FieldName, Flag, Holds, Num, Op, Role, Slot, Take, Target, Unit};
 
 /// The instructions no encoding takes, and the waits on counters there are not.
 pub fn check(f: &Func) -> Vec<Diag> {
@@ -34,8 +34,8 @@ pub fn below(t: &Target, i: &Inst) -> bool {
     let Some(o) = i.args.last() else { return false };
     let (offset, beside) = match o.arg {
         Arg::Int(x) => (x, false),
-        Arg::Named(NULL, _) => (i.field("offset"), false),
-        _ => (i.field("offset"), true),
+        Arg::Named(NULL, _) => (i.field(FieldName::Offset), false),
+        _ => (i.field(FieldName::Offset), true),
     };
     let one = i.op.unit == Unit::Smem && t.offsets_apart;
     one && offset < 0 && (beside || i.op.is(Flag::ByDescriptor))
@@ -114,6 +114,16 @@ impl Say {
         self.help = near.map_or_else(String::new, |near| format!("did you mean `{near}`?"));
         near.is_some()
     }
+
+    /// That `op` has no field `name`.
+    fn no_field(&mut self, op: &Op, name: &str) -> String {
+        let fields = op.modifiers().into_iter();
+        let names: Vec<_> = fields.filter_map(|f| Some(f.name?.text())).collect();
+        if !self.meant(name, names.iter().copied()) {
+            self.note = format!("it has {}", quoted(&names));
+        }
+        format!("`{}` has no field `{name}`", op.name)
+    }
 }
 
 /// An instruction as its author wrote it.
@@ -142,7 +152,14 @@ impl Written<'_> {
                 };
                 say.note = match slot.by {
                     By::Nothing => String::new(),
-                    By::Fields(names, _) => format!("that follows from `{}`", names.join("`, `")),
+                    By::Fields(names, _) => format!(
+                        "that follows from `{}`",
+                        names
+                            .iter()
+                            .map(|n| n.text())
+                            .collect::<Vec<_>>()
+                            .join("`, `")
+                    ),
                     By::Base(_) => "an address is 2, beside a pointer in SGPRs 1".into(),
                 };
                 let dwords = if r.n == 1 { "dword" } else { "dwords" };
@@ -259,15 +276,9 @@ impl Written<'_> {
     fn explain(&self, fault: &Fault, say: &mut Say) -> String {
         let (op, fields) = (self.op.name, self.op.modifiers());
         match fault {
-            Fault::Field(name) => {
-                let names: Vec<_> = fields.iter().map(|f| f.name).collect();
-                if !say.meant(name, names.iter().copied()) {
-                    say.note = format!("it has {}", quoted(&names));
-                }
-                format!("`{op}` has no field `{name}`")
-            }
+            Fault::Field(name) => say.no_field(self.op, name.text()),
             Fault::Missing(name) => {
-                let field = fields.iter().find(|f| f.name == *name);
+                let field = fields.iter().find(|f| f.name == Some(*name));
                 let example = match field.expect("one of the op's").holds {
                     Holds::Name(all) => format!("\"{}\"", all[0].0),
                     Holds::Control(all) => format!("\"{}\"", control(&all[1]).0),
@@ -276,7 +287,7 @@ impl Written<'_> {
                 say.help = format!("give it, as `{name}={example}`");
                 format!("`{op}` needs the field `{name}`")
             }
-            Fault::Value(name) => self.value(name, say),
+            Fault::Value(name) => self.value(*name, say),
             Fault::Bus(most, operands) => {
                 if operands.iter().any(|k| self.literal(*k)) {
                     say.note = "a literal counts as one".into();
@@ -295,9 +306,13 @@ impl Written<'_> {
     }
 
     /// Why a field does not hold its value.
-    fn value(&self, name: &str, say: &mut Say) -> String {
-        let field = self.op.modifiers().into_iter().find(|f| f.name == name);
-        let given = self.i.fields.iter().find(|(n, _)| n == name);
+    fn value(&self, name: FieldName, say: &mut Say) -> String {
+        let field = self
+            .op
+            .modifiers()
+            .into_iter()
+            .find(|f| f.name == Some(name));
+        let given = self.i.fields.iter().find(|(n, _)| *n == name);
         let (field, given) = field.zip(given).expect("both have it");
         let text = match &given.1 {
             Field::Int(v) => v.to_string(),
@@ -323,7 +338,10 @@ impl Written<'_> {
             }
             Holds::Eights => "a list of 8 lanes, each 0 to 7".into(),
             _ => {
-                if name.starts_with("offset") {
+                if matches!(
+                    name,
+                    FieldName::Offset | FieldName::Offset0 | FieldName::Offset1
+                ) {
                     say.help = "add the rest to the address".into();
                 }
                 let (lo, hi) = field.range();
@@ -564,6 +582,13 @@ pub fn no_op(t: &Target, name: &str, n: usize, loc: u32) -> Diag {
         );
     }
     say.diag("unknown-op", loc, format!("{} has no `{name}`", t.name))
+}
+
+/// That `op` has no field `name`, which no other op has either.
+pub fn no_field(op: &Op, name: &str, loc: u32) -> Diag {
+    let mut say = Say::default();
+    let what = say.no_field(op, name);
+    say.diag("unknown-field", loc, what)
 }
 
 /// Why a wait has no counter `name`.

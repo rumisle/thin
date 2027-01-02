@@ -4,7 +4,7 @@ pub use ops::wave::*;
 
 use crate::encode;
 use crate::ir::{Arg, Cell, Field, File, Inst, NULL, SCC};
-use crate::table::{Flag, Num, Role, Slot, Target, Unit, APERTURES};
+use crate::table::{FieldName, Flag, Num, Role, Slot, Target, Unit, APERTURES};
 use ops::sem::float::{Bf16, Float, F16};
 use ops::sem::format::Format;
 use ops::TTMPS;
@@ -168,12 +168,12 @@ impl<'a> Asked<'a> {
     /// `always`: see [`Output`].
     fn new(i: &Inst, sem: &'a Compute, always: bool) -> Result<Asked<'a>, String> {
         // A field that the row asks for is its own.
-        let mut left: Vec<&(String, Field)> = i.fields.iter().collect();
-        let mut take = |name: &str| {
+        let mut left: Vec<&(FieldName, Field)> = i.fields.iter().collect();
+        let mut take = |name: FieldName| {
             left.remove(left.iter().position(|x| x.0 == name)?);
             i.bits(name)
         };
-        let given = sem.fields.iter().map(|name| take(name).unwrap_or(0));
+        let given = sem.fields.iter().map(|name| take(*name).unwrap_or(0));
         let given: Vec<u64> = given.collect();
         if let Some((_, why)) = sem.refuses.filter(|(when, _)| when(&given)) {
             return Err(why.into());
@@ -186,34 +186,34 @@ impl<'a> Asked<'a> {
             return Err(format!("what {x:#x} stands for in it"));
         }
         let sem = match sem.clamped {
-            Some(clamped) if take("clamp").is_some() => clamped,
+            Some(clamped) if take(FieldName::Clamp).is_some() => clamped,
             _ => sem,
         };
-        let op_sel = take("op_sel").unwrap_or(0);
-        take("op_sel_hi");
-        let has = |name: &str| i.op.modifiers().iter().any(|f| f.name == name);
+        let op_sel = take(FieldName::OpSel).unwrap_or(0);
+        take(FieldName::OpSelHi);
+        let has = |name: FieldName| i.op.modifiers().iter().any(|f| f.name == Some(name));
         let parts = Parts {
-            packed: has("op_sel_hi"),
-            mixed: has("op_sel_hi") && !has("neg_lo"),
+            packed: has(FieldName::OpSelHi),
+            mixed: has(FieldName::OpSelHi) && !has(FieldName::NegLo),
             op_sel,
-            high: i.bits("op_sel_hi").unwrap_or(!0),
-            byte: take("byte_sel").unwrap_or(op_sel & 3) as u8,
-            neg: ["neg_lo", "neg_hi"].map(|name| take(name).unwrap_or(0)),
+            high: i.bits(FieldName::OpSelHi).unwrap_or(!0),
+            byte: take(FieldName::ByteSel).unwrap_or(op_sel & 3) as u8,
+            neg: [FieldName::NegLo, FieldName::NegHi].map(|name| take(name).unwrap_or(0)),
         };
         let (mut output, mut clamps, mut scales) = (None, false, false);
         if let Some(modify) = sem.output {
             let asked = Output {
-                scale: take("omod").unwrap_or(0) as u8,
+                scale: take(FieldName::Omod).unwrap_or(0) as u8,
                 always,
                 nearest: i.op.is(Flag::Trans) || i.op.is(Flag::ScalarTrans),
-                clamp: take("clamp").is_some() && !sem.unclamped,
+                clamp: take(FieldName::Clamp).is_some() && !sem.unclamped,
             };
             (clamps, scales) = (asked.clamp, asked.scale != 0);
             output = (scales || clamps).then_some((modify, asked));
         }
         if sem.gives.iter().all(|shape| shape.mask) {
             // It asks a comparison for exceptions.
-            take("clamp");
+            take(FieldName::Clamp);
         }
         match left.first() {
             Some((name, _)) => Err(format!("its field `{name}` is not modelled")),

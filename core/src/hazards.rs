@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use crate::flow::{visit, Cfg, Flow, Since, Way};
 use crate::ir::{meet, Arg, Field, File, Func, Inst, Item, Touch, What, EXEC, M0, VCC, VIRTUAL};
-use crate::table::{Flag, Hazards, Op, Role, Unit};
+use crate::table::{FieldName, Flag, Hazards, Op, Role, Unit};
 
 /// The instructions to insert, each before the item at its place. `f` is
 /// placed: its cells are hardware registers.
@@ -85,11 +85,11 @@ pub fn missing(f: &Func, g: &Cfg) -> Vec<Early> {
 }
 
 /// The fields of `s_wait_alu` that wait for these writes of the SALU and the VALU.
-fn depctr((salu, valu): (u128, u128)) -> impl Iterator<Item = &'static str> {
+fn depctr((salu, valu): (u128, u128)) -> impl Iterator<Item = FieldName> {
     let all = [
-        ("depctr_va_sdst", valu & !VCC_BITS),
-        ("depctr_sa_sdst", salu),
-        ("depctr_va_vcc", valu & VCC_BITS),
+        (FieldName::DepctrVaSdst, valu & !VCC_BITS),
+        (FieldName::DepctrSaSdst, salu),
+        (FieldName::DepctrVaVcc, valu & VCC_BITS),
     ];
     all.into_iter().filter(|x| x.1 != 0).map(|x| x.0)
 }
@@ -133,7 +133,7 @@ fn rdna4(f: &Func, g: &Cfg) -> Vec<(usize, Item)> {
             if waits[k] != (0, 0) {
                 let mut wait = new(f, k, "s_wait_alu", Vec::new(), "hazard");
                 if let What::Inst(w) = &mut wait.1.what {
-                    let zero = |field: &str| (field.to_owned(), Field::Int(0));
+                    let zero = |field: FieldName| (field, Field::Int(0));
                     w.fields = depctr(waits[k]).map(zero).collect();
                 }
                 out.push(wait);
@@ -266,16 +266,19 @@ struct Site {
 
 impl Site {
     fn new(f: &Func, i: &Inst, tables: &[&[Rule]]) -> Site {
-        let coarse = i.field("cbsz") >= 2 && i.field("blgp") >= 2;
+        let coarse = i.field(FieldName::Cbsz) >= 2 && i.field(FieldName::Blgp) >= 2;
         let halved = i.op.is(Flag::HalvesPasses) && coarse;
         // Past the sources' bits, `op_sel` has one for the half it writes.
         let high = i.fields.iter().any(|(name, value)| match value {
-            Field::Bits(b) => name == "op_sel" && b.len() == i.args.len() && b.ends_with(&[1]),
+            Field::Bits(b) => {
+                *name == FieldName::OpSel && b.len() == i.args.len() && b.ends_with(&[1])
+            }
             _ => false,
         });
         // An SDWA op writes a dword (code 6) or part of one, and keeps the rest if it says so (2).
-        let part = i.bits("dst_sel").is_some_and(|sel| sel != 6);
-        let keeps = i.op.is(Flag::Partial) && i.bits("dst_unused").is_none_or(|rest| rest == 2);
+        let part = i.bits(FieldName::DstSel).is_some_and(|sel| sel != 6);
+        let keeps =
+            i.op.is(Flag::Partial) && i.bits(FieldName::DstUnused).is_none_or(|rest| rest == 2);
         let in_place = i.op.slots.first().is_some_and(|s| s.role == Role::RW);
         let accumulator = if in_place { 0 } else { 3 };
         let nop = i.op.is(Flag::Nop);
@@ -609,9 +612,9 @@ impl Flow for Sgprs<'_> {
         };
         // An `s_wait_alu` of the stream's own.
         let waited = |field| if i.bits(field) == Some(0) { !0 } else { 0 };
-        let vcc = waited("depctr_va_vcc") & VCC_BITS;
-        state.salu &= !waited("depctr_sa_sdst");
-        state.valu &= !(waited("depctr_va_sdst") & !VCC_BITS | vcc);
+        let vcc = waited(FieldName::DepctrVaVcc) & VCC_BITS;
+        state.salu &= !waited(FieldName::DepctrSaSdst);
+        state.valu &= !(waited(FieldName::DepctrVaSdst) & !VCC_BITS | vcc);
         let (salu, valu_made) = self.need(k, state);
         state.salu &= !salu;
         state.valu &= !valu_made;

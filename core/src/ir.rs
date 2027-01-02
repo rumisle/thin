@@ -8,7 +8,7 @@ use std::ops::Range;
 use pyo3::FromPyObject;
 
 use crate::diag::Loc;
-use crate::table::{Op, Role, Target};
+use crate::table::{FieldName, Op, Role, Target};
 
 /// One dword of register state.
 ///
@@ -175,7 +175,7 @@ pub struct Inst {
     /// Its explicit operands, destinations first.
     pub args: Vec<Operand>,
     /// Its fields.
-    pub fields: Vec<(String, Field)>,
+    pub fields: Vec<(FieldName, Field)>,
     /// The author's line.
     pub loc: Loc,
     /// The comment printed after it.
@@ -405,7 +405,7 @@ impl Inst {
     }
 
     /// A field that is a number or a flag, 0 if it is not given.
-    pub fn field(&self, name: &str) -> i64 {
+    pub fn field(&self, name: FieldName) -> i64 {
         match self.fields.iter().find(|x| x.0 == name) {
             Some((_, Field::Int(n))) => *n,
             _ => 0,
@@ -416,9 +416,9 @@ impl Inst {
 impl Inst {
     /// The bits of field `name`: as given, or as its encoding has them if it is not. None where
     /// there is no such field.
-    pub fn bits(&self, name: &str) -> Option<u64> {
+    pub fn bits(&self, name: FieldName) -> Option<u64> {
         let field = self.op.encodings.iter().rev().find_map(|(class, _)| {
-            let field = class.modifiers.iter().find(|f| f.name == name);
+            let field = class.modifiers.iter().find(|f| f.name == Some(name));
             field.map(|f| (f, class))
         });
         match (self.fields.iter().find(|f| f.0 == name), field) {

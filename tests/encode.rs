@@ -43,11 +43,11 @@ const REFUSED: [&str; 11] = [
     "[At(1, Constant)] v_pk_mov_b32",
     "[At(2, Constant)] v_pk_mov_b32",
     // LLVM takes op_sel there and writes none.
-    "[Field(\"op_sel\")] v_pk_fmac_f16",
+    "[Field(OpSel)] v_pk_fmac_f16",
     // Its short form reads an inline float as no other packed op does.
     "[At(1, Operand)] v_pk_fmac_f16",
     // The result is an integer, which has no output scale.
-    "[Field(\"omod\")] v_cvt",
+    "[Field(Omod)] v_cvt",
 ];
 
 /// What neither takes and does no harm: a wait for nothing, 1/(2π) as a bf16, EXEC as a VALU result,

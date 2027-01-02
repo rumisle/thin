@@ -519,11 +519,11 @@ fn instructions(f: &Func, counts: &Counts, loc: u32, text: &str) -> Vec<Item> {
         let (n, wait) = (i64::from(count), counter.wait);
         match (counter.field, out.last_mut().map(|i| &mut i.what)) {
             _ if count == FREE[0].0 => {}
-            (Some(field), Some(What::Inst(i))) => i.fields.push((field.into(), Field::Int(n))),
+            (Some(field), Some(What::Inst(i))) => i.fields.push((field, Field::Int(n))),
             (Some(field), _) => {
                 let mut item = Item::new(f.target, wait, Vec::new(), loc, text);
                 if let What::Inst(i) = &mut item.what {
-                    i.fields.push((field.into(), Field::Int(n)));
+                    i.fields.push((field, Field::Int(n)));
                 }
                 out.push(item);
             }
