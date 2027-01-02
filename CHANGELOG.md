@@ -3,7 +3,7 @@
 Notable changes to thin, newest first. Versions follow semantic
 versioning; before 1.0 a breaking release raises the minor version.
 
-## Unreleased
+## 0.2.1, 2 January 2027
 
 **Fixed**
 
@@ -79,7 +79,7 @@ is below this entry is of the thin before it, and what it lists as unreleased ne
 | the bank model of the LDS, counts by class | nothing |
 | the tutorials and `docs/dev/` | [docs/lang.md](docs/lang.md), [DESIGN.md](DESIGN.md) |
 
-## Unreleased
+## 0.2.1, 2 January 2027
 
 - Runtime: `Bound.profile(counters=None, trace=False)` runs the call once on a gfx1201 with
   hardware perf counters (SQ, GL2C, GRBM) and an SQ thread trace, through the ROCm runtime
